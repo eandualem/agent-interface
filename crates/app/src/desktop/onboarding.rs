@@ -23,9 +23,10 @@ use gpui::{
     SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
+pub(super) use self::new_or_join::SetUpFrom;
 use self::{
     joined::{Carried, Joined, carry_on},
-    new_or_join::Way,
+    new_or_join::{Clicked, Way},
     probe::{Core, Probe},
 };
 use super::{
@@ -312,7 +313,8 @@ enum NeedsChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Service {
     Checking,
-    /// The app is starting it, for a first run that closed partway.
+    /// The app is starting it, for a first run that closed partway or for what
+    /// the person clicked.
     Starting,
     Ready,
     /// It couldn't, and why, in technical words for Details.
@@ -349,6 +351,11 @@ pub(in crate::desktop) struct Onboarding {
     way: Option<Way>,
     /// That question was asked: Back from the name screen returns to it.
     asked: bool,
+    /// What the person clicked that may start a Core which is only stopped. It
+    /// stays, so Try again starts it again.
+    clicked: Option<Clicked>,
+    /// A profile there is made this setup needless: where it goes back to.
+    back: Option<SetUpFrom>,
     /// A profile this computer joined, which is opened without a guide.
     joined: Option<Joined>,
     /// What the keyboard reaches on the question, the join's page and the
@@ -404,6 +411,8 @@ impl Onboarding {
             flow: None,
             way: None,
             asked: false,
+            clicked: None,
+            back: None,
             joined: None,
             stops: Default::default(),
             details: false,
@@ -765,7 +774,8 @@ impl Onboarding {
     /// missing. Its setup runs when the person names that profile, and keeps
     /// a profile this computer already has. A first run that closed partway
     /// carries on with what it made, so a service that doesn't answer is
-    /// started first, with Agent Interface Core's own setup.
+    /// started first, with Agent Interface Core's own setup. So it is where the
+    /// person clicked for a setup, and never by itself.
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let Some(probe) = self.probe.clone() else {
             return;
@@ -781,8 +791,8 @@ impl Onboarding {
             return;
         }
         // A profile this computer only joined is opened, not made again.
-        if let Some(id) = probe.joined.as_ref().filter(|_| self.undecided()) {
-            self.keep_joined(id);
+        if let Some(id) = self.joined_to_open(&probe) {
+            self.keep_joined(&id);
             self.service = Service::Checking;
         }
         let (saved, joined) = (self.resume.clone(), self.joined.is_some());
@@ -791,7 +801,10 @@ impl Onboarding {
             self.service = Service::Ready;
             // What follows takes the computer as it is once nothing is missing.
             if missing(&probe).is_empty() {
-                self.choose_way(&probe);
+                if self.needs_a_start(&probe) {
+                    return self.start_stopped(probe, cx);
+                }
+                self.choose_way(&probe, cx);
             }
             cx.notify();
             return;
@@ -1441,7 +1454,7 @@ impl Onboarding {
                 let parts = match next {
                     Some(Stage::Needs) => self.needs(cx),
                     Some(Stage::Way) => self.way_parts(cx),
-                    None => self.opening_joined(),
+                    None => self.opening_joined().or_else(|| self.starting_core()),
                     Some(Stage::Profile) => flow.map(|flow| {
                         let parts = flow.update(cx, |flow, cx| flow.parts(window, cx));
                         (parts.title, parts.line, parts.body)

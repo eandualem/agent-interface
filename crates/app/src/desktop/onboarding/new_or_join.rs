@@ -2,7 +2,7 @@
 //! computer without a profile. Nothing is sent while it asks. A new one goes on
 //! with [`Flow`](super::Flow), a join with the page Settings has too.
 
-use super::{Core, NeedsChoice, Onboarding, Probe, Service, Stage, corner};
+use super::{Core, NeedsChoice, Onboarding, Probe, Service, Stage, corner, resume};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -22,11 +22,113 @@ pub(super) enum Way {
     Joining((Entity<Pane>, [Subscription; 3])),
 }
 
+/// Where Set up Agent Interface Core was clicked, to go back there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::desktop) enum SetUpFrom {
+    /// New workspace, with the name typed there.
+    NewWorkspace { name: String },
+    /// The popover that chooses the profile of the workspace `id`.
+    ProfileFor { id: String },
+    /// Settings, Profiles.
+    Settings,
+}
+
+/// What the person clicked that has a Core which is only stopped start its
+/// service. Nothing else does, but for a profile that is carried on with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Clicked {
+    SetUp(SetUpFrom),
+    NewProfile,
+}
+
 impl Onboarding {
+    /// Set up Agent Interface Core was clicked, before the first check ended.
+    pub(in crate::desktop) fn asked_from(&mut self, from: SetUpFrom) {
+        self.clicked = Some(Clicked::SetUp(from));
+    }
+
+    /// Where to go back to, once a profile was found there is.
+    pub(in crate::desktop) fn take_back(&mut self) -> Option<SetUpFrom> {
+        self.back.take()
+    }
+
+    /// Whether what was clicked needs a list that can't be read: Core starts
+    /// its service first then, and what it lists decides.
+    pub(super) fn needs_a_start(&self, probe: &Probe) -> bool {
+        probe.core == Core::ListUnavailable
+            && self.clicked.is_some()
+            && self.flow.is_none()
+            && self.pending_flow.is_none()
+            && self.way.is_none()
+            && self.joined.is_none()
+            && self.resume.is_none()
+    }
+
+    /// Have Core start its service, then go on with what it lists. A failure
+    /// is a screen with Try again, which comes here again.
+    pub(super) fn start_stopped(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        self.service = Service::Starting;
+        let mut request = self.setup_request.take();
+        let work = cx.background_executor().spawn(async move {
+            let result = resume::started(&probe, &mut request);
+            (result, request)
+        });
+        self.starting = Some(cx.spawn(async move |view, cx| {
+            let (result, request) = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.setup_request = request;
+                if view.leaving.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(now) => {
+                        view.probe = Some(now);
+                        view.service = Service::Ready;
+                        view.start_service(cx);
+                    }
+                    Err(reason) => {
+                        // The reason may be the service's own words, which stay out of the log.
+                        tracing::warn!(event = "setup_service_failed", "Agent service not started");
+                        view.service = Service::Failed(reason);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The title and line while a Core that was stopped starts, and while setup
+    /// fades after it.
+    pub(super) fn starting_core(&self) -> Option<(SharedString, SharedString, AnyElement)> {
+        let shown = self.service == Service::Starting || self.back.is_some();
+        if !shown || self.starting.is_none() || self.joined.is_some() || self.resume.is_some() {
+            return None;
+        }
+        Some((
+            "Starting Agent Interface Core".into(),
+            "It runs your agents on this computer.".into(),
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(ui::sending_spinner("core-starting"))
+                .into_any_element(),
+        ))
+    }
+
+    /// Show the question. What was clicked before it is answered with it.
+    fn ask(&mut self) {
+        self.asked = true;
+        self.clicked = None;
+        self.way = Some(Way::Asked);
+    }
+
     /// Go on once this computer is ready: ask, where Core lists no profile or
     /// can't be asked, as on a fresh computer; else carry on with the profile
-    /// there is. Once asked, only the person changes the way.
-    pub(super) fn choose_way(&mut self, probe: &Probe) {
+    /// there is, or leave a setup it makes needless. Once asked, only the person
+    /// changes the way.
+    pub(super) fn choose_way(&mut self, probe: &Probe, cx: &mut Context<Self>) {
         if self.flow.is_some()
             || self.pending_flow.is_some()
             || self.way.is_some()
@@ -34,13 +136,32 @@ impl Onboarding {
         {
             return;
         }
-        let none = matches!(probe.core, Core::NoProfile | Core::ListUnavailable);
-        if none && self.resume.is_none() {
-            self.asked = true;
-            self.way = Some(Way::Asked);
-        } else {
-            self.pending_flow = probe.client();
+        if self.resume.is_none() {
+            match self.clicked.clone() {
+                // The question was answered: its name is next.
+                Some(Clicked::NewProfile) => {}
+                _ if lists_none(probe) => return self.ask(),
+                Some(Clicked::SetUp(from)) => {
+                    self.back = Some(from);
+                    return self.leave(cx);
+                }
+                None => {}
+            }
         }
+        self.pending_flow = probe.client();
+    }
+
+    /// A profile this computer only joined and is to open now. Setup that was
+    /// asked for goes back to where that was instead, where it is listed.
+    pub(super) fn joined_to_open(&mut self, probe: &Probe) -> Option<String> {
+        if matches!(self.clicked, Some(Clicked::SetUp(_))) {
+            return None;
+        }
+        // The question was for a computer without a profile.
+        if self.clicked == Some(Clicked::NewProfile) && self.flow.is_none() && !lists_none(probe) {
+            self.asked = false;
+        }
+        probe.joined.clone().filter(|_| self.undecided())
     }
 
     /// Whether nothing was chosen, asked or carried on with yet.
@@ -54,7 +175,8 @@ impl Onboarding {
 
     fn new_profile(&mut self, cx: &mut Context<Self>) {
         self.way = None;
-        self.pending_flow = self.probe.as_ref().and_then(Probe::client);
+        self.clicked = Some(Clicked::NewProfile);
+        self.start_service(cx);
         cx.notify();
     }
 
@@ -81,7 +203,7 @@ impl Onboarding {
     fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flow = None;
         self.pending_flow = None;
-        self.way = Some(Way::Asked);
+        self.ask();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -99,8 +221,11 @@ impl Onboarding {
             // What failed, or is still to be answered, is about it.
             (self.joined, self.starting, self.opening) = (None, None, None);
             self.service = Service::Ready;
-            self.asked = true;
-            self.way = Some(Way::Asked);
+            // The last check still lists it. Core ran to remove it.
+            if let Some(probe) = &mut self.probe {
+                (probe.core, probe.joined) = (Core::NoProfile, None);
+            }
+            self.ask();
             cx.notify();
         }
     }
@@ -213,6 +338,11 @@ impl Onboarding {
             cx.stop_propagation();
         }
     }
+}
+
+/// Whether Core lists no profile, or its list can't be read.
+fn lists_none(probe: &Probe) -> bool {
+    matches!(probe.core, Core::NoProfile | Core::ListUnavailable)
 }
 
 /// The two answers, the new profile first, and the way past them.

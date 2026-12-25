@@ -955,7 +955,9 @@ something needs the person, the same shape holds the screen for it: under
 again after a failed install), with Check again and, where terminals still work, Continue
 with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
-whose reason is `meta` in the mono font on `field`. Without Agent Interface Core,
+whose reason is `meta` in the mono font on `field`. While a click has a stopped Core
+start its service, "Starting Agent Interface Core" has one line and a spinner, as a
+joined profile that is being opened. Without Agent Interface Core,
 "Agent Interface Core isn't installed" has Continue with terminals as its button and
 Check again as a text action. Where the app brings its own tmux and it can't be used,
 nobody is asked to install one: "Terminals can't start yet" has only Try again, which
