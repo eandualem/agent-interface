@@ -1057,6 +1057,11 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
         let name = match &self.served {
+            // Core may have given it a number.
+            Some(Served {
+                answer: Some(Answer::Started(name)),
+                ..
+            }) => name.as_str(),
             Some(served) => served.request.start.name(),
             None => snapshot.map_or("Your agent", |s| s.agent_name.as_str()),
         };
@@ -1064,6 +1069,7 @@ impl Pane {
         // machine's tag, and nothing here attaches to it.
         if let Some(there) = self.elsewhere().filter(|_| self.running()) {
             let (title, note) = started_elsewhere(name, there);
+            let words = title.clone();
             return div()
                 .size_full()
                 .flex()
@@ -1082,7 +1088,12 @@ impl Pane {
                         .items_center()
                         .gap(px(t.space.s8))
                         .child(ui::step_dot(ui::Step::Done))
-                        .child(div().text_color(c.text).child(title)),
+                        .child(
+                            div()
+                                .debug_selector(move || words)
+                                .text_color(c.text)
+                                .child(title),
+                        ),
                 )
                 .child(meta(note))
                 .child(

@@ -896,7 +896,12 @@ machines shown but not choosable. On another machine the agent works in a
 repository (`owner/name`, sent as `repo`) or a folder there (sent as `dir`),
 checked as text only and never made on this machine; the start names the
 machine by its full ID, and its tools come from
-`GET /api/profile/machines/{id}/runtimes`. A service without that route, or a
+`GET /api/profile/machines/{id}/runtimes`. A name is taken there while its agent is
+on another machine than the one chosen, or on one that isn't known (`Form::taken`),
+since that start would move the agent. A start on this computer names no machine, so
+Core moves nothing: it gives the new agent a number, or refuses while the machine
+that has the name is off. The form says so (`Form::used_elsewhere`) and holds
+nothing. A service without that route, or a
 machine whose Agent Interface Core is too old to list its tools (a 503 `unavailable`
 naming that machine), starts the profile's default tool. No pane opens here
 for an agent on another machine: it appears in the panel with that machine's

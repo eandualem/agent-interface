@@ -522,7 +522,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
     server.enqueue(
         "POST",
         "/api/agents/start",
-        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+        crate::desktop::tests::FakeReply::ok(started_reply("worker-2")),
     );
     let request = Request {
         client: no_client(),
@@ -567,6 +567,9 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
         assert!(view.running());
         assert!(!view.finished);
     });
+    // Core gave it a number, as the profile had a worker.
+    cx.refresh().unwrap();
+    assert!(cx.debug_bounds("worker-2 started").is_some(), "by its name");
     assert!(!opened.get());
     assert!(!backed.get());
 

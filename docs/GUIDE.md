@@ -403,6 +403,11 @@ Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
 menu opens **Earlier agent setups** to inspect or clear unfinished starts.
 
+An agent's name is used once in a profile. If an agent on another machine has the
+name you give one on this computer, the form says so, and the new agent may get a
+number, such as **worker-2**. While that machine is offline, choose another name.
+On another machine you can't use the name of an agent that is somewhere else.
+
 If this computer lacks something to start agents in a sandbox, **Add agent** says
 so under **Start**, with one command that adds it. Choose **Copy**, run it in a
 terminal, then choose **Check again**, and **Restart the service** if it offers

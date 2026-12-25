@@ -525,3 +525,83 @@ fn the_form_that_comes_back_keeps_a_machine_gone_offline(cx: &mut gpui::TestAppC
     let sent: Value = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!((adds.sent(), &sent["machine"]), (2, &json!(REMOTE)));
 }
+
+#[gpui::test]
+fn a_name_is_free_on_the_machine_that_has_its_agent(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    adds.choose(Some(REMOTE));
+    let name = |adds: &mut Adds, name: &str| {
+        adds.form().update(adds.cx, |form, cx| {
+            form.place
+                .update(cx, |place, cx| place.set_value("acme/backend", cx));
+            form.name.update(cx, |field, cx| field.set_value(name, cx));
+        });
+        adds.settle();
+    };
+    name(&mut adds, "worker");
+    adds.starts();
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+
+    // Core keeps the agent of that start, on the machine it was to run on.
+    let here = adds.server.connection().identity().installation_id.clone();
+    let agents = json!({"items": [
+        {"name": "worker", "machine": {"id": REMOTE, "name": "build-box"}},
+        {"name": "helper", "machine": {"id": here, "name": "laptop"}},
+        {"name": "somewhere"},
+    ]});
+    adds.server
+        .route("GET", "/api/agents", FakeReply::ok(agents));
+    adds.click("setup-try-again");
+    // A start there would move the agent of this computer, and maybe one of which
+    // the machine isn't known.
+    for taken in ["helper", "somewhere"] {
+        name(&mut adds, taken);
+        assert!(!adds.can_start(), "{taken}");
+    }
+    name(&mut adds, "worker");
+    assert!(adds.can_start(), "its own machine doesn't have it back");
+    adds.starts();
+    assert_eq!(adds.sent(), 2);
+}
+
+#[gpui::test]
+fn a_start_here_says_who_has_the_name_elsewhere_and_goes_all_the_same(
+    cx: &mut gpui::TestAppContext,
+) {
+    let numbered = "build-box has an agent with this name, so this one may get a number.";
+    let away = "build-box has an agent with this name and is offline. Choose another name.";
+    for (state, said) in [
+        ("online", numbered),
+        ("unknown", numbered),
+        ("offline", away),
+    ] {
+        let mut adds = Adds::open(Some(ready()), false, cx);
+        let here = adds.server.connection().identity().installation_id.clone();
+        let machines = json!({"machines": [
+            {"id": here, "name": "laptop", "home": true, "state": "online"},
+            {"id": REMOTE, "name": "build-box", "home": false, "state": state},
+        ]});
+        let agents = json!({"items": [
+            {"name": "worker", "machine": {"id": REMOTE, "name": "build-box"}},
+            {"name": "helper", "machine": {"id": here, "name": "laptop"}},
+            {"name": "somewhere"},
+        ]});
+        adds.server
+            .route("GET", "/api/profile/machines", FakeReply::ok(machines));
+        adds.server
+            .route("GET", "/api/agents", FakeReply::ok(agents));
+        adds.form()
+            .update(adds.cx, |form, cx| form.read_machines(cx));
+        adds.settle();
+        assert!(adds.shows(said), "{state}");
+        assert!(adds.can_start(), "{state}");
+
+        for quiet in ["helper", "somewhere", "another"] {
+            adds.form().update(adds.cx, |form, cx| {
+                form.name.update(cx, |field, cx| field.set_value(quiet, cx));
+            });
+            adds.settle();
+            assert!(!adds.shows(said) && adds.can_start(), "{quiet}");
+        }
+    }
+}

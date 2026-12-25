@@ -920,6 +920,9 @@ under Try again and Back, below Core's reason, without saying that it was the
 reason; there the restart holds Try again. A start that failed otherwise shows none.
 Try again brings the form back as it was filled in, unless what came of the start
 isn't known: it then asks about that same start.
+Where an agent on another machine has the name of one to start on this computer, a
+line under Name says so, `muted`, or `attention_text` while that machine is offline;
+Start stays open.
 
 When
 something needs the person, the same shape holds the screen for it: under

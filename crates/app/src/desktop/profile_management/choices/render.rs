@@ -76,7 +76,7 @@ impl Render for Form {
                 // The agent as it will be: its name, what it does, where it works.
                 let folder = self.folder(cx);
                 let elsewhere = self.elsewhere_name();
-                let taken = elsewhere.is_some() && self.agents.contains(&name);
+                let taken = self.taken(&name);
                 // Which machine it starts on, when the profile has another.
                 let machine_rows = self.machine_rows(cx);
                 let folder_rows = match &elsewhere {
@@ -120,6 +120,15 @@ impl Render for Form {
                                 "Name",
                                 self.name_control(&name, &typed, taken, from_folder),
                             ))
+                            .children(self.used_elsewhere(&name).map(|(said, attends)| {
+                                let words = said.clone();
+                                let said = match attends {
+                                    true => attention(said.into()),
+                                    false => note(said.into()),
+                                };
+                                let said = said.debug_selector(move || words);
+                                line("", said.into_any_element())
+                            }))
                             .children(machine_rows)
                             .children(folder_rows),
                     );

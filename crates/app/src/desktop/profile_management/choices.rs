@@ -39,6 +39,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod names;
 mod render;
 mod sandbox;
 
@@ -93,9 +94,9 @@ pub(super) struct Form {
     place: Entity<NameField>,
     /// The profile's machines, this one first, when there is another.
     machines: Vec<ProfileMachine>,
-    /// The profile's agents, read with its machines: a start on another
-    /// machine under one of their names would move that agent instead.
-    agents: Vec<String>,
+    /// The profile's agents, read with its machines, each with its own where that
+    /// is known: see [`Self::taken`] and [`Self::used_elsewhere`].
+    agents: BTreeMap<String, Option<String>>,
     /// Another machine chosen, by its full ID; `None` is this one.
     machine: Option<String>,
     /// What that machine's tools are, once read.
@@ -225,7 +226,7 @@ impl Form {
             repository,
             place,
             machines: Vec::new(),
-            agents: Vec::new(),
+            agents: BTreeMap::new(),
             machine: None,
             elsewhere: None,
             tools_read: 0,
@@ -291,9 +292,9 @@ impl Form {
             let machines = machine_choices(connection.machines().ok()?, &local);
             // No other machine now: applied too, so the row goes.
             if machines.is_empty() {
-                return Some((machines, Vec::new()));
+                return Some((machines, BTreeMap::new()));
             }
-            Some((machines, connection.agent_names().ok()?))
+            Some((machines, connection.agent_machines().ok()?))
         });
         cx.spawn(async move |this, cx| {
             let Some((machines, agents)) = work.await else {
@@ -1170,7 +1171,7 @@ impl Form {
             return None;
         }
         let runtime = elsewhere_tool(
-            self.agents.contains(&name),
+            self.taken(&name),
             self.elsewhere.as_ref(),
             self.runtime(),
             self.model.as_deref(),
