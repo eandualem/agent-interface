@@ -323,3 +323,154 @@ fn new_profile_goes_on_once_another_window_deleted_its_workspace(cx: &mut gpui::
         cx,
     );
 }
+
+/// A window on one profile, whose only workspace has no tab.
+fn without_tabs(
+    label: &str,
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (BrowserHarness, gpui::VisualTestContext) {
+    let (harness, mut vcx) = BrowserHarness::start(Some(label), true, Default::default(), cx);
+    let server = harness.server.as_ref().unwrap();
+    let tmux = server.connection().tmux_socket().to_path_buf();
+    let mut entry = server.identity_json();
+    entry["state"] = "serving".into();
+    entry["socket"] = serde_json::json!(server.socket_path());
+    entry["tmux_socket"] = serde_json::json!(tmux);
+    entry["credential_reference"] = serde_json::json!({"type": "socket"});
+    entry["accounts"] = "own".into();
+    let client = flow_cli(root, &entry, None);
+    harness
+        .window
+        .update(&mut vcx, |browser, window, cx| {
+            window.activate_window();
+            browser.profile_client = Some(Ok(client));
+            let space = &mut browser.layout.as_mut().unwrap().model_mut().workspaces[0];
+            space.tabs.clear();
+            space.selected.clear();
+            browser.save(cx);
+        })
+        .unwrap();
+    harness.wait_for_save(&mut vcx);
+    settle(&mut vcx);
+    (harness, vcx)
+}
+
+/// The roster lists `agents`, on a computer that is the profile's Home or not.
+fn listed(harness: &BrowserHarness, agents: serde_json::Value, home: bool) {
+    let origin = harness.server.as_ref().unwrap().identity_json();
+    let mut machine = origin["machine"].clone();
+    machine["home"] = home.into();
+    machine["state"] = "online".into();
+    let machines = serde_json::json!({ "machines": [machine] });
+    let mut snapshot = agent_interface_roster::Snapshot::default();
+    snapshot.update(
+        serde_json::json!({ "items": agents })
+            .to_string()
+            .as_bytes(),
+    );
+    snapshot.update_machines(Some(machines.to_string().as_bytes()));
+    assert!(snapshot.error.is_none() && snapshot.machines_read);
+    harness.agents.as_ref().unwrap().update(snapshot);
+}
+
+fn start_button(cx: &mut gpui::VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+    settle(cx);
+    cx.debug_bounds("start-orchestrator")
+}
+
+/// Skip for now ends where the person began: nothing was made meanwhile.
+#[gpui::test]
+fn a_workspace_without_tabs_starts_the_orchestrator_while_its_profile_has_no_agent(
+    cx: &mut gpui::TestAppContext,
+) {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-orchestrator", &root, cx);
+    let cx = &mut vcx;
+    assert!(start_button(cx).is_none(), "the agents were not read yet");
+    let mut failed = agent_interface_roster::Snapshot::default();
+    failed.unavailable();
+    harness.agents.as_ref().unwrap().update(failed);
+    assert!(start_button(cx).is_none(), "the agents could not be read");
+    let stopped = json!([{"name": "worker", "state": "offline"}]);
+    listed(&harness, stopped, true);
+    assert!(start_button(cx).is_none(), "an agent that stopped is one");
+    listed(&harness, json!([]), false);
+    assert!(start_button(cx).is_none(), "its Home is another computer");
+    listed(&harness, json!([]), true);
+    let button = start_button(cx).expect("no way to start the orchestrator");
+
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    harness.wait_until(cx, |browser| browser.profile_flow.is_some());
+    settle(cx);
+    let flow = harness
+        .window
+        .read_with(cx, |browser, _| {
+            browser.profile_flow.as_ref().unwrap().0.clone()
+        })
+        .unwrap();
+    cx.update(|window, cx| {
+        flow.update(cx, |flow, cx| {
+            assert!(flow.screen == Screen::Guide && flow.shown.get());
+            assert!(flow.has_keys(window, cx));
+            let title = flow.parts(window, cx).title;
+            assert_eq!(title.as_ref(), "Start your orchestrator");
+        });
+    });
+    assert_eq!(harness.reload_model().workspaces.len(), 1);
+
+    let skip = cx.debug_bounds("setup-choice-back").expect("Skip for now");
+    cx.simulate_click(skip.center(), gpui::Modifiers::none());
+    settle(cx);
+    harness.wait_for_save(cx);
+    assert!(
+        start_button(cx).is_some(),
+        "the person is back at the button"
+    );
+    harness
+        .window
+        .read_with(cx, |browser, _| {
+            assert!(browser.profile_flow.is_none());
+            assert!(browser.terminals.is_empty(), "a terminal was opened");
+            assert_eq!(browser.new_panes.len(), 1);
+        })
+        .unwrap();
+    let spaces = harness.reload_model().workspaces;
+    assert!(spaces.len() == 1 && spaces[0].tabs.is_empty());
+    harness.close(&mut vcx);
+}
+
+/// What is typed in New profile, left open in another workspace, is not lost.
+#[gpui::test]
+fn starting_the_orchestrator_goes_to_new_profile_left_open(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-left-open", &root, cx);
+    let cx = &mut vcx;
+    let flow = harness
+        .window
+        .update(cx, |browser, window, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            model.add_workspace("Second".into());
+            browser.save(cx);
+            browser.open_profile_flow(String::new(), window, cx);
+            browser.profile_flow.as_ref().unwrap().0.clone()
+        })
+        .unwrap();
+    harness.wait_for_save(cx);
+    settle(cx);
+    cx.simulate_input("Tea");
+    press_workspace(1, cx);
+    listed(&harness, serde_json::json!([]), true);
+    let button = start_button(cx).expect("no way to start the orchestrator");
+
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert!(flow.read_with(cx, |flow, _| flow.shown.get()));
+    cx.simulate_input("m");
+    let name = flow.read_with(cx, |flow, cx| flow.name.read(cx).value().to_owned());
+    assert_eq!(name, "Team");
+    harness.close(&mut vcx);
+}
