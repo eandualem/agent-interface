@@ -736,7 +736,9 @@ fn update_beside(target: &str, started: Option<&str>) -> (Result<Done, Failure>,
             Some("in a terminal") => format!("echo '{IN_A_TERMINAL}' >&2; exit 1"),
             Some("without a word") => "exit 1".to_owned(),
             // Over two lines, with a control character and more below.
-            _ => "printf 'agent-interface: it did\\n  not \\001answer\\n\\nmore\\n' >&2; exit 7"
+            _ => "printf 'agent-interface: set PGHOST to the socket directory of a running server\\n\
+                  the service that ran before is \\001stopped; \
+                  `agent-interface up --detach` starts it again.\\n\\nmore\\n' >&2; exit 7"
                 .to_owned(),
         };
         format!(
@@ -782,7 +784,12 @@ fn an_update_says_why_core_did_not_restart_its_service() {
     for target in [TARGET, APPLE] {
         for (started, why) in [
             ("in a terminal", format!("{IN_A_TERMINAL}.")),
-            ("another way", "it did not answer.".to_owned()),
+            (
+                "another way",
+                "set PGHOST to the socket directory of a running server; the service that ran \
+                 before is stopped; `agent-interface up --detach` starts it again."
+                    .to_owned(),
+            ),
             (
                 "without a word",
                 "Core said nothing (exit status: 1).".to_owned(),
