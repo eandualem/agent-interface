@@ -347,7 +347,7 @@ fn only_a_start_core_refused_here_brings_the_help(cx: &mut gpui::TestAppContext)
 #[gpui::test]
 fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppContext) {
     for machine in [None, Some(REMOTE)] {
-        let mut adds = Adds::open(Some(ready()), false, cx);
+        let mut adds = Adds::open(Some(lacks()), false, cx);
         if machine.is_some() {
             adds.choose(machine);
         }
@@ -361,13 +361,28 @@ fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppCont
                 field.update(cx, |field, cx| field.set_value(typed, cx));
             }
         });
+        // The form lies low on the page, so in a low window it is scrolled to.
+        // The help in it shows where it stands, while this computer is chosen.
+        adds.cx
+            .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(500.)));
         adds.settle();
+        let place = |adds: &mut Adds| adds.cx.debug_bounds("sandbox-help").map(|help| help.top());
+        let top = place(&mut adds);
+        adds.cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(gpui::px(600.), gpui::px(250.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-6000.))),
+            ..Default::default()
+        });
+        adds.settle();
+        let scrolled = place(&mut adds);
+        assert_eq!(scrolled != top, machine.is_none(), "{top:?} {scrolled:?}");
         let filled = adds.filled();
         adds.starts();
         assert_eq!(adds.failure().as_deref(), Some(REFUSED));
 
         adds.click("setup-try-again");
         assert_eq!(adds.filled(), filled);
+        assert_eq!(place(&mut adds), scrolled, "the page is at its top");
         // By the keys, which are in the form again.
         adds.starts();
         assert_eq!(adds.sent(), 2, "{machine:?}");
