@@ -113,6 +113,17 @@ esac
         requests.iter().filter(|r| r.path == "/health").count()
     }
 
+    /// The sample's agents run on another machine, which a restart here doesn't
+    /// touch: have the worker run on this one.
+    fn one_runs(&self) {
+        let mut agents = self.h.agents_json.clone();
+        let worker = agents["items"][0].as_object_mut().unwrap();
+        worker.remove("machine");
+        self.h
+            .core
+            .route("GET", "/api/agents", FakeReply::ok(&agents));
+    }
+
     fn nobody_runs(&self) {
         let nobody = FakeReply::ok(json!({"items": []}));
         self.h.core.route("GET", "/api/agents", nobody);
@@ -235,6 +246,7 @@ fn a_restart_runs_once_and_shows_what_core_says_after_it(cx: &mut gpui::TestAppC
 #[gpui::test]
 fn a_restart_asks_first_where_agents_run_and_says_when_it_failed(cx: &mut gpui::TestAppContext) {
     let mut tab = Tab::open(cx, "tools-asks");
+    tab.one_runs();
     tab.serve_both();
     tab.read();
     tab.click(RESTART);
@@ -283,6 +295,7 @@ fn a_restart_asks_first_where_agents_run_and_says_when_it_failed(cx: &mut gpui::
 #[gpui::test]
 fn a_read_that_a_restart_overtakes_is_not_followed_before_it_ends(cx: &mut gpui::TestAppContext) {
     let mut tab = Tab::open(cx, "tools-overtaken");
+    tab.one_runs();
     tab.serve_both();
     tab.read();
     let mut overtaken = 0;
