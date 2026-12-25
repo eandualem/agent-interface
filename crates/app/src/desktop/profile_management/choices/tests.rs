@@ -1472,6 +1472,90 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
     });
 }
 
+/// A guide whose tools are all installed, while Core still answers for the
+/// machine as it was before.
+fn guide_not_seen_yet<'a>(
+    label: &str,
+    root: &Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    crate::desktop::tests::FakeCore,
+    Entity<Form>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let (server, profile, connection, client) = setup_guide_fixture(label, root, None, &[]);
+    server.route("GET", ACCOUNTS, pools(not_seen(), not_seen()));
+    let (form, cx) = opened_guide(root, (profile, connection, client), cx);
+    (server, form, cx)
+}
+
+/// As Core lists a tool it hasn't found on the machine.
+fn not_seen() -> (Value, Value) {
+    let capabilities = json!({"sign_in": false, "managed_modes": [], "reason": "not_installed",
+                              "installed_version": null, "minimum_version": "0.2.0"});
+    (json!(null), capabilities)
+}
+
+fn seconds_go_by(seconds: u64, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..seconds {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn a_tool_just_installed_is_signed_in_to_once_core_has_seen_it(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_not_seen_yet("choices-seen-later", &root, cx);
+    form.update_in(cx, |view, _, cx| {
+        // As an install leaves it: chosen.
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert_eq!(view.sign_in_first(cx), None);
+        assert!(!view.can_start(cx));
+    });
+    seconds_go_by(30, cx);
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+
+    server.route("GET", ACCOUNTS, pools(not_seen(), usable(json!(null))));
+    seconds_go_by(10, cx);
+    let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), claude, "without a press");
+    });
+}
+
+#[gpui::test]
+fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_not_seen_yet("choices-never-seen", &root, cx);
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            let needed = view.needed();
+            assert!(!matches!(needed, Some(Needs::Other(_))), "{needed:?}");
+            assert!(!view.can_start(cx));
+        });
+        assert!(cx.debug_bounds("recheck-tools").is_none());
+        seconds_go_by(60, cx);
+    }
+
+    seconds_go_by(60, cx);
+    form.update_in(cx, |view, _, cx| {
+        let Some(Needs::Other(why)) = view.needed() else {
+            panic!("{:?}", view.needed());
+        };
+        assert!(why.contains("installed on this machine"), "{why}");
+        assert!(!view.can_start(cx));
+    });
+    assert!(cx.debug_bounds("recheck-tools").is_some());
+    let since = server.request_cursor();
+    seconds_go_by(60, cx);
+    assert_eq!(server.request_cursor(), since, "it asks no more");
+}
+
 #[gpui::test]
 fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
