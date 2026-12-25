@@ -71,6 +71,7 @@ pub fn show(
             // Before the group its buttons are in, so Tab begins with the first.
             let focus = cx.focus_handle().tab_index(-2);
             window.focus(&focus, cx);
+            super::held::asks(window, cx);
             // A button that goes while it has the keys leaves them to nothing,
             // and Enter would no longer accept.
             cx.on_focus_lost(window, |view: &mut Terms, window, cx| {
@@ -544,11 +545,12 @@ impl Terms {
             .relative()
             .size_full()
             .track_focus(&self.focus)
+            .capture_key_up(super::held::let_go)
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                // A key still held from the screen before is no answer to this one.
-                let held =
-                    event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "escape");
-                if !view.playing() && (held || view.stops.key(event, &view.focus, window, cx)) {
+                if !view.playing()
+                    && (view.stops.drops(event, window)
+                        || view.stops.key(event, &view.focus, window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -783,6 +785,7 @@ mod tests {
         // Move folders, then Open library in place.
         keys.press("tab", 2);
         keys.held("enter");
+        keys.held("space");
         assert!(keys.choice().is_none());
         keys.press("enter", 1);
         assert!(keys.choice() == Some(Choice::InPlace));

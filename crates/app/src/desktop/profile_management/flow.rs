@@ -1393,10 +1393,10 @@ impl Flow {
             return false;
         }
         match event.keystroke.key.as_str() {
-            "escape" if !self.first => self.close(cx),
             // The press that led here may still be held: only a new one is
-            // Continue.
-            "enter" if event.is_held => {}
+            // Cancel or Continue.
+            "enter" | "escape" if crate::desktop::held::is_held(event) => {}
+            "escape" if !self.first => self.close(cx),
             "enter" => self.create(cx),
             _ => return false,
         }

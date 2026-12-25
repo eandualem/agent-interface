@@ -569,6 +569,25 @@ fn the_sign_in_is_asked_for_once_the_service_restarted_by_hand(cx: &mut gpui::Te
     assert!(!guide.ran().iter().any(|ran| ran == START[0]));
 }
 
+/// Each press asks for the next step, so a key held on must not go through them.
+#[gpui::test]
+fn a_held_enter_copies_the_command_and_does_no_more(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-held", Some(lacks(json!("one"), "nothing")), cx);
+    assert_eq!(guide.enter(), [""; 0]);
+    assert_eq!(guide.button(), Some("Check again"));
+    let before = guide.ran().len();
+    for key in ["enter", "enter", "escape"] {
+        guide.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        settle(guide.cx);
+    }
+    assert_eq!(guide.ran().len(), before);
+    assert!(guide.form.read_with(guide.cx, |form, _| !form.finished));
+}
+
 /// Whoever is signed in must not be held where nothing can tell.
 #[gpui::test]
 fn accounts_that_cannot_be_read_after_a_restart_hold_no_start(cx: &mut gpui::TestAppContext) {
