@@ -146,6 +146,9 @@ pub(super) struct Form {
     held: Option<Snapshot>,
     /// A read of a guide's accounts is under way: Start waits for it.
     accounts_due: bool,
+    /// How often they were read again by themselves, for a tool Core hasn't
+    /// seen, since the tools were last read.
+    looks: u8,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
     /// Whether the window shows the form now, as whoever draws it says.
@@ -241,6 +244,7 @@ impl Form {
             accounts_read: 0,
             held: None,
             accounts_due: false,
+            looks: 0,
             signing_in: None,
             shown: Rc::new(Cell::new(true)),
             start: None,
@@ -480,6 +484,8 @@ impl Form {
                             }
                         }
                         form.state = state;
+                        // Only now: without a new read nothing would look.
+                        form.looks = 0;
                         form.read_accounts(cx);
                     }
                     Err(error) => {
@@ -554,6 +560,13 @@ impl Form {
     /// one source for this machine and for another. A guide reads them all
     /// anew each time, since its Start depends on them.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
+        self.ask_accounts(false, cx);
+    }
+
+    /// [`Self::read_accounts`], or `again` by itself for a tool Core hasn't
+    /// seen: that read holds no other tool's Start, and one that fails
+    /// changes nothing.
+    fn ask_accounts(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(catalog) = self.catalog() else {
             return;
         };
@@ -570,7 +583,7 @@ impl Form {
         }
         // This read asks for all an earlier one still owes, so it replaces it.
         self.accounts_read += 1;
-        self.accounts_due = self.guide;
+        self.accounts_due = self.guide && !again;
         let asked = self.accounts_read;
         let (held, profile) = (self.connection.clone(), self.profile.clone());
         let machine = self.machine.clone();
@@ -592,8 +605,34 @@ impl Form {
                 }
                 form.accounts_due = false;
                 let (read, held) = read.unwrap_or_default();
-                form.held = held.filter(|_| form.guide);
-                form.accounts_arrived(asked, read, cx);
+                if !again || held.is_some() {
+                    form.held = held.filter(|_| form.guide);
+                    form.accounts_arrived(asked, read, cx);
+                }
+                form.look_again(asked, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Read the accounts again in a moment, after the read numbered `asked`,
+    /// while Core hasn't seen a tool that is installed. Another read ends
+    /// this one's turn.
+    fn look_again(&self, asked: u64, cx: &mut Context<Self>) {
+        let unseen = self.catalog().is_some_and(|catalog| {
+            guide_tools(catalog).any(|r| r.available && self.needs(&r.id) == Some(Needs::Look))
+        });
+        if !unseen {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOOK_AGAIN).await;
+            let _ = this.update(cx, |form, cx| {
+                if !form.finished && asked == form.accounts_read {
+                    form.looks += 1;
+                    form.ask_accounts(true, cx);
+                }
             });
         })
         .detach();
@@ -625,7 +664,7 @@ impl Form {
                 .find(|r| {
                     eligible(r, self.guide)
                         && self.accounts.get(&r.id) == Some(&Authentication::Authenticated)
-                        && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
+                        && self.usable(&r.id)
                 })
                 .map(|r| r.id.clone())
         {
@@ -634,12 +673,10 @@ impl Form {
         } else if self.guide
             && !self.picked
             && self.start.is_none()
-            && matches!(self.needed(), Some(Needs::Other(_)))
+            && self.runtime().is_some_and(|r| !self.usable(&r.id))
             && let Some(id) = self.catalog().and_then(|catalog| {
                 guide_tools(catalog)
-                    .find(|r| {
-                        eligible(r, true) && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
-                    })
+                    .find(|r| eligible(r, true) && self.usable(&r.id))
                     .map(|r| r.id.clone())
             })
         {
@@ -659,12 +696,25 @@ impl Form {
             .iter()
             .find(|p| p.runtime == id)?;
         if pool.cannot_start() {
+            let reason = pool.capabilities.reason.as_deref();
+            // The catalog, read on this machine, has the tool. The machine
+            // reports its tools to Core only about once a minute.
+            if self.looks < LOOKS
+                && matches!(reason, None | Some("not_installed" | "runtime_unsupported"))
+            {
+                return Some(Needs::Look);
+            }
             return Some(Needs::Other(start_blocked(pool)));
         }
         // Without an account the app can add, the agent starts all the same
         // and is signed in in its terminal. So it does with accounts of which
         // none is the default: another one wouldn't become it either.
         (pool.items.is_empty() && pool.can_sign_in(true)).then_some(Needs::SignIn)
+    }
+
+    /// Whether an agent can start in the tool `id`, after a sign-in at most.
+    fn usable(&self, id: &str) -> bool {
+        matches!(self.needs(id), None | Some(Needs::SignIn))
     }
 
     /// [`Self::needs`] of the tool chosen, while a guide has no request open
@@ -676,11 +726,17 @@ impl Form {
     /// The tool the guide's main button signs in to, rather than starting in
     /// it: its ID, and its name for people.
     fn sign_in_first(&self, cx: &gpui::App) -> Option<(String, String)> {
+        self.waits_for(Needs::SignIn, cx)
+    }
+
+    /// The tool chosen, its ID and its name for people, while it needs `what`
+    /// and no start is under way or open.
+    fn waits_for(&self, what: Needs, cx: &gpui::App) -> Option<(String, String)> {
         let open = self
             .start
             .as_ref()
             .is_some_and(|(pane, _)| pane.read(cx).saved_open().is_some());
-        (!open && !self.busy(cx) && self.needed() == Some(Needs::SignIn))
+        (!open && !self.busy(cx) && self.needed() == Some(what))
             .then(|| self.runtime())
             .flatten()
             .map(|r| (r.id.clone(), r.display_name.clone()))
@@ -840,24 +896,52 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.client = form.client.with_path(path_env.into());
-                match outcome {
-                    install::Outcome::Failed(reason) => {
-                        form.installing.insert(runtime, Some(reason));
-                    }
-                    install::Outcome::Done | install::Outcome::Opened => {
-                        form.installing.remove(&runtime);
-                        form.select = Some(runtime);
-                        form.change();
-                        form.picked = true;
-                        form.load(true, cx);
-                    }
-                }
-                cx.notify();
+                form.installed(runtime, outcome, path_env, cx);
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// What installing the tool `runtime` came to, and the PATH since.
+    fn installed(
+        &mut self,
+        runtime: String,
+        outcome: install::Outcome,
+        path_env: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.client = self.client.with_path(path_env.into());
+        match outcome {
+            install::Outcome::Failed(reason) => {
+                self.installing.insert(runtime, Some(reason));
+            }
+            install::Outcome::Done | install::Outcome::Opened => {
+                if matches!(outcome, install::Outcome::Done) {
+                    self.ask_core_to_look(cx);
+                }
+                self.installing.remove(&runtime);
+                self.select = Some(runtime);
+                self.change();
+                self.picked = true;
+                self.load(true, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ask Core to look at this computer's tools now, not at its next look.
+    /// Nothing waits for it, and nothing is said when it can't:
+    /// [`Self::look_again`] sees the tool either way.
+    fn ask_core_to_look(&self, cx: &mut Context<Self>) {
+        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        cx.background_executor()
+            .spawn(async move {
+                let connection = held.or_else(|| profile.connect().ok())?;
+                let machine = &connection.identity().installation_id;
+                connection.refresh_accounts(machine).ok()
+            })
+            .detach();
     }
 
     /// Start the guide, or after it stopped, try again: the same request when
@@ -1449,6 +1533,8 @@ fn guide_tools(catalog: &Catalog) -> impl Iterator<Item = &Runtime> {
 enum Needs {
     /// An account signed in to, which the app can do.
     SignIn,
+    /// Core to see it, as after an install: the form looks again by itself.
+    Look,
     /// Something the app can't do: why it can't be used, for people.
     Other(String),
 }
@@ -1469,6 +1555,7 @@ fn guide_card(
             false,
             installable.then_some("Install"),
         ),
+        None if needs == Some(&Needs::Look) => ("Checking…", false, true, None),
         None if matches!(needs, Some(Needs::Other(_))) => ("Can't be used yet", true, false, None),
         None if signed_in => ("Signed in", false, false, None),
         None if needs.is_some() => ("Not signed in", false, false, None),
@@ -1484,6 +1571,11 @@ fn eligible(runtime: &Runtime, setup: bool) -> bool {
     }
     runtime.id != "shell" && runtime.available && runtime.launch_supported
 }
+/// How long after an answer the accounts are read again for a tool Core hasn't
+/// seen, and how often: two minutes in all. After that its service doesn't find
+/// the tool, and the person has to know.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+const LOOKS: u8 = 24;
 /// The tools setup starts a first agent in.
 const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];
 /// What a tool's card says about it: whether the agent can start signed in.
