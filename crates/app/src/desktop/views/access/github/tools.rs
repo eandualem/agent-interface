@@ -63,13 +63,15 @@ impl Tools {
     }
 
     /// Forget what was read and asked, and an answer still under way. A restart
-    /// goes on.
+    /// goes on, and one that failed is still to be said: it may have been while
+    /// nobody looked.
     pub(super) fn forget(&mut self) {
         *self = Self {
             client: self.client.take(),
             reading: self.reading,
             asked: self.asked + 1,
             working: self.working.filter(|now| *now == Working::Restarting),
+            failed: self.failed,
             ..Self::default()
         };
     }
