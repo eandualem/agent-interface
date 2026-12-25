@@ -42,6 +42,7 @@ mod model_name;
 mod navigation_origin;
 mod onboarding;
 mod own_browsers;
+mod own_tmux;
 mod pane_cards;
 mod pane_drag;
 mod pane_motion;
@@ -56,6 +57,7 @@ mod profile_shells;
 mod quick;
 pub(crate) mod reads;
 mod recent_agents;
+mod sandbox_help;
 mod settings;
 pub(crate) use settings::path as settings_path;
 mod command_requests;
@@ -476,7 +478,7 @@ struct AgentMenu {
     /// Why nothing is known of the agent, when that is so.
     silence: Option<String>,
     /// Whether it may be started though nobody knows if it runs.
-    unheard: bool,
+    may_start_unheard: bool,
     machine: Option<String>,
     in_flight: bool,
     /// Stop was chosen and waits to be confirmed.
@@ -676,6 +678,9 @@ struct Browser {
     squeezed: Vec<quick::Group>,
     /// How wide the status row was last drawn.
     row_width: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    /// Whether the status row cut its words as last drawn: those of a failed save,
+    /// then the message in the middle.
+    row_cut: [Rc<std::cell::Cell<bool>>; 2],
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -683,6 +688,8 @@ struct Browser {
     /// than its tabs' column took as last drawn: the column shares the rest
     /// among the tabs, agents and connections.
     beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
+    /// How tall what Core says of tmux over the agents was as last drawn.
+    tmux_line_height: Rc<std::cell::Cell<f32>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,

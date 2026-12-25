@@ -22,7 +22,7 @@ struct Window {
     /// The window Settings is over.
     host: gpui::WindowHandle<Browser>,
     client: Client,
-    _setup: tempfile::TempDir,
+    setup: tempfile::TempDir,
 }
 
 const REMOVE_OLD: &str = "DELETE /api/profiles/profile-old";
@@ -82,7 +82,7 @@ impl Window {
             page,
             host,
             client,
-            _setup: setup,
+            setup,
         };
         (window, vcx)
     }
@@ -117,10 +117,18 @@ impl Window {
 
     /// Join by code in the page's own fields, then open the profile.
     fn join_and_open(&self, cx: &mut VisualTestContext) {
+        self.join(cx);
+        self.open_joined(cx);
+    }
+
+    fn join(&self, cx: &mut VisualTestContext) {
         click("join-code", cx);
         cx.simulate_input(&"e".repeat(400));
         cx.simulate_keystrokes("enter");
         settle(cx);
+    }
+
+    fn open_joined(&self, cx: &mut VisualTestContext) {
         click("join-open", cx);
         self.saved(cx);
     }
@@ -158,7 +166,7 @@ cd '{}' || exit 9
 case "$1 $2" in
   'profiles list')
     if [ -e has-joined ]; then printf '{{"profiles":[%s]}}' "$(cat shown)"; else printf '{{"profiles":[]}}'; fi ;;
-  'profiles show') [ "$5" = profile-team ] || exit 1; cat shown ;;
+  'profiles show') [ "$5" = profile-team ] && [ ! -e away ] || exit 1; cat shown ;;
   'setup --file')
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
     : > has-joined
@@ -411,6 +419,48 @@ fn the_joined_profile_opens_in_the_workspace_the_removed_one_had(cx: &mut TestAp
     assert_eq!(only.id, before.workspaces[0].id);
     assert_eq!(only.profile_id.as_deref(), Some(window.team.profile_id()));
     assert_eq!(only.tabs.len(), before.workspaces[0].tabs.len());
+    window.harness.close(cx);
+}
+
+/// The service is away as Open is pressed: the workspace left takes the profile
+/// all the same, says why it can't be reached, and is the one that comes back.
+#[gpui::test]
+fn the_workspace_left_takes_a_joined_profile_that_cannot_be_reached_yet(cx: &mut TestAppContext) {
+    let (window, mut vcx) = Window::open(cx);
+    let cx = &mut vcx;
+    let before = window.harness.reload_model().workspaces.remove(0);
+    let is_the_one_left = || {
+        let after = window.harness.reload_model();
+        let [only] = after.workspaces.as_slice() else {
+            panic!("another workspace was made");
+        };
+        assert_eq!(only.id, before.id);
+        assert_eq!(only.profile_id.as_deref(), Some(window.team.profile_id()));
+        let tabs = |space: &agent_interface_model::Workspace| {
+            let ids = space.tabs.iter().map(|tab| tab.id.clone());
+            ids.collect::<Vec<_>>()
+        };
+        assert_eq!(tabs(only), tabs(&before));
+    };
+    window.remove(cx);
+    window.join(cx);
+    let away = window.setup.path().join("away");
+    std::fs::write(&away, "").unwrap();
+    window.open_joined(cx);
+    window.wait_for_host(cx, |browser| browser.profile_failure().is_some());
+    is_the_one_left();
+
+    std::fs::remove_file(&away).unwrap();
+    window
+        .host
+        .update(cx, |browser, _, cx| {
+            let origin = browser.selected_navigation_origin();
+            browser.retry_profile(origin.as_ref(), cx);
+        })
+        .unwrap();
+    window.wait_for_host(cx, |browser| !browser.profile_content_unavailable());
+    window.saved(cx);
+    is_the_one_left();
     window.harness.close(cx);
 }
 

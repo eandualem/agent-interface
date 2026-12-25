@@ -202,6 +202,35 @@ if [ -e "$destination" ] || [ -L "$destination" ]; then
         [ "$(cat "$destination/$marker")" = io.github.eandualem.agent-interface ] ||
         fail "Refusing to replace an installation not owned by this installer: $destination"
 fi
+# Name the libraries the app links that are missing, before anything is
+# downloaded or changed, and the guide's command that adds them. WebKitGTK's
+# package brings GTK and the others. Where the loader's cache can't be read or
+# isn't all it uses, starting the app below shows whether it can run.
+check_libraries() {
+    [ "$platform" = unknown-linux-gnu ] && [ -z "${LD_LIBRARY_PATH:-}" ] || return 0
+    # The installer adds the packages itself under WSL.
+    [ -z "$wsl_launcher" ] || return 0
+    known=$(PATH=${PATH:-}:/usr/sbin:/sbin ldconfig -p 2>/dev/null) || return 0
+    case $arch in aarch64) abi=AArch64 ;; *) abi=x86-64 ;; esac
+    missing=
+    for library in libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwebkit2gtk-4.1.so.0; do
+        printf '%s\n' "$known" | grep "$library (.*$abi" >/dev/null || missing="$missing $library"
+    done
+    [ -n "$missing" ] || return 0
+    if has apt-get; then
+        add='sudo apt update && sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal xdg-desktop-portal-gtk'
+    elif has dnf; then
+        add='sudo dnf install curl git tmux dejavu-sans-fonts dejavu-sans-mono-fonts fontconfig libxkbcommon-x11 mesa-libEGL vulkan-loader webkit2gtk4.1 xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk'
+    elif has pacman; then
+        add='sudo pacman -S --needed curl git tmux ttf-dejavu fontconfig libxkbcommon-x11 mesa vulkan-icd-loader webkit2gtk-4.1 xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk'
+    else
+        add='https://github.com/eandualem/agent-interface/blob/main/docs/INSTALL.md#runtime-prerequisites'
+    fi
+    printf 'Agent Interface: This computer lacks libraries the app needs:%s\n' "$missing" >&2
+    printf 'Nothing was downloaded or changed. Add them first, then run the installer again:\n\n  %s\n' "$add" >&2
+    exit 1
+}
+check_libraries
 # Make folders no other account can change, as Core's installer requires
 # of ~/Applications and ~/.local/bin, keeping what a stricter umask withholds.
 make_folder() {
@@ -511,7 +540,9 @@ else
     fi
     printf 'Or run: "%s/%s"\n' "$destination" "$executable"
 fi
-if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ]; then
+# An app that brings its own tmux puts it in place itself.
+if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ] &&
+    [ ! -x "$destination/Contents/Helpers/tmux" ]; then
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
@@ -528,7 +559,7 @@ note_agent_sandbox() {
     [ "$platform" = unknown-linux-gnu ] || return 0
     [ -d /sys/kernel/security/apparmor ] || return 0
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
-    printf '\n%s\n  %s doctor\n' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide, and check with:' "$(core_command)" >&2
+    printf '\n%s\n  %s sandbox check\n' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide, and check with:' "$(core_command)" >&2
 }
 
 # Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.

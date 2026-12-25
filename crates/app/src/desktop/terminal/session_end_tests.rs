@@ -353,22 +353,30 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
 ) {
     let label = "pane-unheard";
     let (harness, mut vcx) = without_a_session(label, cx);
+    let agents = harness.agents.clone().unwrap();
     let mut shows = |snapshot: Snapshot| {
         read(&harness, &mut vcx, snapshot);
         [
             "ended-without-alarm",
             "unheard-agent",
+            "unheard-agent-waits",
             "stopped-card",
             "resume-agent",
             "start-agent",
         ]
         .map(|name| vcx.debug_bounds(name).is_some())
     };
-    let unheard = [true, true, false, false, false];
+    let unheard = [true, true, false, false, false, false];
     let mut stopped = listed(label, false);
     assert_eq!(shows(stopped.clone()), unheard);
-    assert_eq!(shows(listed(label, true)), [false; 5], "it runs");
+    assert_eq!(shows(listed(label, true)), [false; 6], "it runs");
     assert_eq!(shows(stopped.clone()), unheard, "Core started anew");
+    // Its menu offers no start then, so the pane names none.
+    agents.set_tmux_mismatch(Some("The tmux server here is of another version.".into()));
+    let waits = [true, false, true, false, false, false];
+    assert_eq!(shows(stopped.clone()), waits, "tmux does not fit");
+    agents.set_tmux_mismatch(None);
+    assert_eq!(shows(stopped.clone()), unheard, "tmux fits again");
     assert!(stopped.apply(&Change::State {
         agent: "worker".into(),
         registration_id: REGISTRATION.into(),
@@ -377,7 +385,7 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
         since: None,
         issue: None,
     }));
-    assert_eq!(shows(stopped), [false, false, true, true, true]);
+    assert_eq!(shows(stopped), [false, false, false, true, true, true]);
     harness.close(&mut vcx);
 }
 
@@ -468,4 +476,30 @@ fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContex
         .map(|open| open.json().get("expected_registration_id").cloned())
         .collect();
     assert_eq!(expected, [None, Some("own".into()), None]);
+}
+
+/// Core and the pane look at the same tmux: one reason is enough.
+#[gpui::test]
+fn an_agents_pane_gives_cores_reason_alone_for_a_tmux_that_does_not_fit(cx: &mut TestAppContext) {
+    let (harness, mut vcx) = without_a_session("pane-tmux", cx);
+    let agents = harness.agents.clone().unwrap();
+    let own = "This terminal runs on tmux 3.5.";
+    let said = "The tmux server here is of another version.";
+    let pane = harness.window.read_with(&vcx, |browser, _| {
+        browser.terminals.values().next().unwrap().clone()
+    });
+    let pane = pane.unwrap();
+    let mut says = |core: Option<&str>| {
+        pane.update(&mut vcx, |pane, _| {
+            pane.error = Some(own.into());
+            pane.mismatched = true;
+        });
+        agents.set_tmux_mismatch(core.map(str::to_owned));
+        read(&harness, &mut vcx, listed("pane-tmux", false));
+        vcx.run_until_parked();
+        pane.read_with(&vcx, |pane, _| pane.says().unwrap().to_owned())
+    };
+    assert_eq!(says(Some(said)), said);
+    assert_eq!(says(None), own);
+    harness.close(&mut vcx);
 }

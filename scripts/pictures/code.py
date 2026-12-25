@@ -904,7 +904,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             status = 200
             body = dict(items=[], has_more=False, next_cursor=None, next_before_id=None)
             if path == "/health":
-                body = dict(status="ok", version="0.5.5")
+                body = dict(status="ok", version="0.5.6")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":

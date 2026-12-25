@@ -585,11 +585,13 @@ impl Render for Browser {
                     && roster.is_some_and(|r| {
                         r.runs_here(&attachment.session) && r.unheard(&attachment.session)
                     });
+                let starts = roster.is_some_and(|r| r.may_start_unheard(&attachment.session));
+                let unheard = unheard.then_some(starts);
                 let stopped = stopped.then(|| attachment.session.clone());
                 Some((stopped, registered, unheard))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {
-                let (stopped, protect_size, unheard) = sizing.unwrap_or((None, Some(false), false));
+                let (stopped, protect_size, unheard) = sizing.unwrap_or((None, Some(false), None));
                 terminal.update(cx, |terminal, cx| {
                     terminal.set_agent(stopped, protect_size, cx);
                     terminal.set_unheard(unheard, cx);
@@ -1818,6 +1820,8 @@ impl Browser {
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
             }
+            // Offered only by the draft of a workspace without tabs.
+            new_pane::NewPaneEvent::StartOrchestrator => {}
             // A saved empty pane is closed as any pane is.
             new_pane::NewPaneEvent::Dismiss => {}
         }

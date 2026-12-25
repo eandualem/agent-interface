@@ -114,6 +114,7 @@ impl Browser {
                 .clone()
                 .update(cx, |view, cx| view.profile_removed(id, cx));
         }
+        self.first_bind.take_if(|bind| bind.item.profile_id == id);
         // Each window notes it, as the joined profile may open in any of them.
         self.unbound_workspace = self.layout.as_ref().and_then(|layout| {
             let spaces = &layout.model().workspaces;
@@ -176,8 +177,8 @@ impl Browser {
 
     /// The workspace a removed profile left in this window, for `profile` to open
     /// in. None where that was deleted or given another profile meanwhile, or
-    /// `profile` has one already. It is handed out once.
-    pub(super) fn take_unbound_workspace(&mut self, profile: &str) -> Option<String> {
+    /// `profile` has one already.
+    pub(super) fn left_workspace(&mut self, profile: &str) -> Option<String> {
         self.unbound_workspace.as_ref()?;
         // Another window may have been the one to save it.
         if let Some(update) = self
@@ -187,30 +188,31 @@ impl Browser {
         {
             self.apply(update);
         }
-        let id = self.unbound_workspace.take()?;
+        let id = self.unbound_workspace.as_ref()?;
         let spaces = &self.layout.as_ref()?.model().workspaces;
         let free = spaces
             .iter()
-            .any(|space| space.id == id && space.profile_id.is_none());
+            .any(|space| &space.id == id && space.profile_id.is_none());
         let taken = spaces
             .iter()
             .any(|space| space.profile_id.as_deref() == Some(profile));
-        (free && !taken).then_some(id)
+        (free && !taken).then(|| id.clone())
     }
 
-    /// Show the workspace `id`, which has no profile, and give it this one, as
-    /// Choose profile does: its tabs stay.
+    /// Show the workspace `id`, which has no profile, and give it `profile`, as
+    /// Choose profile does: its tabs stay. One that wasn't `reached` it gets all
+    /// the same, and says itself why it can't be.
     pub(super) fn open_in_unbound(
         &mut self,
         id: &str,
-        item: &Item,
-        connection: &Connection,
+        profile: &str,
+        reached: Option<(&Item, &Connection)>,
         cx: &mut Context<Self>,
     ) {
         if let Some(layout) = &mut self.layout {
             layout.model_mut().choose_workspace(id);
         }
-        self.change_profile(id, None, item, connection, cx);
+        self.change_profile(id, None, profile, reached, cx);
         cx.notify();
     }
 
@@ -224,15 +226,17 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let left = self.take_unbound_workspace(profile);
-        let (Some(id), Some(Ok(client))) = (left, &self.profile_client) else {
+        if self.left_workspace(profile).is_none() {
             return self.open_profile_workspace(profile, name, window, cx);
-        };
+        }
         let mut selection = Selection::default();
-        let Ok(attempt) = selection.begin(client, profile) else {
-            return self.open_profile_workspace(profile, name, window, cx);
+        let attempt = match &self.profile_client {
+            Some(Ok(client)) => selection.begin(client, profile).ok(),
+            _ => None,
         };
-        let work = cx.background_executor().spawn(async move { attempt.run() });
+        let work = cx
+            .background_executor()
+            .spawn(async move { attempt.map(|attempt| attempt.run()) });
         let (profile, name) = (profile.to_owned(), name.to_owned());
         let generation = self.library_generation;
         cx.spawn_in(window, async move |this, cx| {
@@ -241,14 +245,17 @@ impl Browser {
                 if browser.library_generation != generation {
                     return;
                 }
-                match selection.accept(completion) {
-                    Some(Ok(selected)) => {
-                        browser.open_in_unbound(&id, selected.item(), selected.connection(), cx);
-                        window.activate_window();
-                    }
-                    // Its own workspace says why it can't be reached.
-                    _ => browser.open_profile_workspace(&profile, &name, window, cx),
-                }
+                // Another press, or another window, may have opened it meanwhile.
+                let Some(id) = browser.left_workspace(&profile) else {
+                    return browser.open_profile_workspace(&profile, &name, window, cx);
+                };
+                let selected = completion.and_then(|completion| selection.accept(completion));
+                let selected = selected.and_then(Result::ok);
+                let reached = selected
+                    .as_ref()
+                    .map(|selected| (selected.item(), selected.connection()));
+                browser.open_in_unbound(&id, &profile, reached, cx);
+                window.activate_window();
             });
         })
         .detach();

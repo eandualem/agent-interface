@@ -1587,7 +1587,30 @@ fn configure_linux(
     if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some_and(|value| value == "1") {
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
+    show_what_is_drawn(&native);
     Ok(())
+}
+
+/// Flush what WebKit has drawn when the view has a window of X's own. Without
+/// acceleration cairo keeps the picture in X's shared memory until a flush, and GDK
+/// flushes for a toplevel alone. GTK's X input method makes the view's window one of
+/// X's: letters typed into the page then stayed unseen until its size changed, as they
+/// do in a plain GTK window with WebKitGTK. It does so at a press, so each draw asks.
+#[cfg(target_os = "linux")]
+fn show_what_is_drawn(native: &webkit2gtk::WebView) {
+    use gtk::prelude::{ObjectExt, ToValue, WidgetExt};
+    // After WebKit's own handler. GDK gives a draw in such a window no surface in
+    // between: the context's target is the one that cairo keeps the picture for.
+    native.connect_local("draw", true, |values| {
+        if let [view, context] = values
+            && let Ok(view) = view.get::<gtk::Widget>()
+            && view.window().is_some_and(|own| own.has_native())
+            && let Ok(context) = context.get::<gtk::cairo::Context>()
+        {
+            context.target().flush();
+        }
+        Some(false.to_value())
+    });
 }
 
 /// Whether the page in `view` gets the keys typed with the pointer over it. X
@@ -1691,23 +1714,49 @@ const DIALOG_KEEPS_ESCAPE: &str = "{
 
 /// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
 /// pressed page has the keyboard, and with it the key that leads back out of
-/// it. WebKit passes one its page did not use to the view's parent, inside a
-/// call of its own: `on_escape` must not drop the view.
+/// it. An Escape that ended a word of an input method is not one of them. WebKit
+/// passes one its page did not use to the view's parent, inside a call of its
+/// own: `on_escape` must not drop the view.
 #[cfg(target_os = "linux")]
 fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
     use gtk::gdk::{ModifierType as M, keys::constants::Escape};
     use gtk::prelude::WidgetExt;
+    use webkit2gtk::{InputMethodContextExt, WebViewExt};
     use wry::WebViewExtUnix;
-    let Some(parent) = view.webview().parent() else {
+    let view = view.webview();
+    let Some(parent) = view.parent() else {
         return;
     };
+    // An input method writes the word and then hands on the Escape that ended it, so text
+    // no older than an Escape means that this one ended a word. At worst one Escape too
+    // many stays with the page, as each text keeps only one. Noted is text outside of any
+    // event, as over D-Bus, and an Escape's own. A letter's belongs to its own key: noted,
+    // it would keep an ordinary Escape typed before it into a page that is slow to answer.
+    let written = std::rc::Rc::new(std::cell::Cell::new(None::<u32>));
+    if let Some(input) = view.input_method_context() {
+        let written = written.clone();
+        input.connect_committed(move |_, _| {
+            let at = match gtk::current_event_time() {
+                // The clock of X's own times: milliseconds, and wrapping as they do.
+                0 => (gtk::glib::monotonic_time() / 1000) as u32,
+                at if gtk::current_event().and_then(|event| event.keyval()) == Some(*Escape) => at,
+                _ => return,
+            };
+            written.set(Some(at));
+        });
+    }
     parent.connect_key_press_event(move |_, event| {
         let modifiers =
             M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
         if event.keyval() != Escape || event.state().intersects(modifiers) {
             return gtk::glib::Propagation::Proceed;
         }
-        on_escape();
+        let ended_a_word = written
+            .take()
+            .is_some_and(|at| at.wrapping_sub(event.time()) as i32 >= 0);
+        if !ended_a_word {
+            on_escape();
+        }
         gtk::glib::Propagation::Stop
     });
 }

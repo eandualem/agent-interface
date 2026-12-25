@@ -683,17 +683,21 @@ pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
     }
 }
 
-/// Who the account is signed in as, when Core knows a name to show, else
-/// whether it is signed in. Nothing while neither is known: an account
-/// exists only once its login was verified, so no name is not no login.
-pub(super) fn login(account: &Account) -> Option<&str> {
+/// Who the account is signed in as, when Core knows a name to show.
+pub(in crate::desktop) fn signed_in_as(account: &Account) -> Option<&str> {
     let hint = account.hint.as_deref().map(str::trim);
     hint.filter(|hint| !hint.is_empty())
-        .or(match account.quota.state {
-            QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
-            QuotaState::SignedOut => Some("Signed out"),
-            QuotaState::Unknown => None,
-        })
+}
+
+/// [`signed_in_as`], else whether the account is signed in. Nothing while
+/// neither is known: an account exists only once its login was verified, so no
+/// name is not no login.
+pub(super) fn login(account: &Account) -> Option<&str> {
+    signed_in_as(account).or(match account.quota.state {
+        QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
+        QuotaState::SignedOut => Some("Signed out"),
+        QuotaState::Unknown => None,
+    })
 }
 
 /// When a signed-out account was last read: "last known Wed 16 Dec".
@@ -967,20 +971,27 @@ pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
 }
 
-/// Why no agent can start in a CLI on this machine: Core's reason, or that
-/// the machine hasn't reported the CLI yet, which is all `runtime_unsupported`
-/// says.
-pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
+/// Why no agent can start in a CLI that the app finds on this machine: Core's
+/// reason, or that the machine hasn't reported the CLI yet, which is all
+/// `runtime_unsupported` says. The app `updates` the CLI where its official
+/// installer puts that right.
+pub(in crate::desktop) fn start_blocked(pool: &Pool, updates: bool) -> String {
     let (cli, on) = (runtime_label(&pool.runtime), on_machine("", true));
     let caps = &pool.capabilities;
     match (caps.reason.as_deref(), caps.minimum_version.as_deref()) {
         (None | Some("runtime_unsupported"), _) => {
             format!("{cli} hasn’t been checked on {on} yet. Check again in a minute.")
         }
+        (Some("not_installed"), _) => format!(
+            "{cli} is installed on {on}, but Agent Interface Core’s service doesn’t find it."
+        ),
         (Some("unsupported_version"), Some(minimum)) => {
             let installed = caps.installed_version.as_deref().unwrap_or("too old");
             format!("{cli} on {on} is {installed}. An agent needs {minimum} or later.")
         }
+        (Some("native_executable_required"), _) if updates => format!(
+            "The {cli} on {on} can’t run in the sandbox the way it was installed. Update {cli} adds the official one beside it."
+        ),
         (Some(code), _) => reason_words(code, pool, &on),
     }
 }
@@ -1611,7 +1622,7 @@ pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
 }
 
 /// What a sign-in asks of the owner now, from its state and next action
-/// alone.
+/// alone. Whether its page opened isn't known, so nothing says it did.
 pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     match (action.state, action.next_action) {
         (SignInState::Waiting, NextAction::ChoosePlan) => which_plan("This account"),
@@ -1619,25 +1630,23 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
             format!("Starting {runtime}'s sign-in…")
         }
         (SignInState::Waiting, NextAction::OpenUrl) => {
-            format!("{runtime}'s sign-in page is open in your browser. Approve it there.")
+            format!("Approve the sign-in on {runtime}'s page in your browser.")
         }
         (SignInState::Waiting, NextAction::EnterOnSite) => {
-            format!("Enter this code on {runtime}'s sign-in page, open in your browser.")
+            format!("Enter this code on {runtime}'s sign-in page in your browser.")
         }
         (SignInState::Waiting, NextAction::PasteIntoApp) => match action.code_format {
             Some(CodeFormat::CodeWithState) => format!(
-                "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
-                 the whole code it shows you, including the # in the middle, and bring it back \
-                 here."
+                "Approve the sign-in on {runtime}'s page in your browser, then copy the whole \
+                 code it shows you, including the # in the middle, and bring it back here."
             ),
             Some(CodeFormat::CodeOrCallbackUrl) => format!(
-                "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
-                 the code it shows you, or the whole address the browser ends on, and bring it \
-                 back here."
+                "Approve the sign-in on {runtime}'s page in your browser, then copy the code it \
+                 shows you, or the whole address the browser ends on, and bring it back here."
             ),
             _ => format!(
-                "{runtime}'s sign-in page is open in your browser. Approve it there, then bring \
-                 the code it shows you back here."
+                "Approve the sign-in on {runtime}'s page in your browser, then bring the code \
+                 it shows you back here."
             ),
         },
         (SignInState::Waiting, NextAction::None) => {
@@ -1646,7 +1655,9 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
         (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
-        (SignInState::Expired, _) => "The sign-in took too long. Start again to sign in.".into(),
+        (SignInState::Expired, _) => {
+            "The sign-in took too long. Close this, then sign in again.".into()
+        }
         (SignInState::Cancelled, _) => "Nothing was kept.".into(),
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
     }
@@ -1783,11 +1794,11 @@ pub(super) fn sign_in_steps(action: &SignIn, runtime: &str, on: &str) -> [String
     ]
 }
 
-/// The step a sign-in is at, from 0, or 3 once signed in; `opened` says
-/// whether its page was opened in the browser.
-pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
+/// The step a sign-in is at, from 0, or 3 once signed in. While it waits,
+/// only a code `brought` back shows that its page was reached.
+pub(super) fn sign_in_step(action: &SignIn, brought: bool) -> usize {
     match action.state {
-        SignInState::Waiting if !opened => 0,
+        SignInState::Waiting if !brought => 0,
         SignInState::Waiting => 1,
         SignInState::SignedIn => 3,
         _ => 2,

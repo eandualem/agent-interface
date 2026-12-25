@@ -2,7 +2,10 @@
 
 Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
-source). Terminal sessions require tmux 3.4 or newer. Agents and
+source). Terminal sessions require tmux 3.4 or newer. On a Mac without one, the
+app puts its own in place, at `~/.local/lib/agent-interface-tools/tmux`. If it can't,
+first run says why and offers **Try again**. If first run says that Agent Interface
+Core is too old for this tmux, run the installer again to update it. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Interface Core; a workspace without a profile holds terminals.
 
@@ -34,6 +37,8 @@ profile from another machine** adds this computer to a profile you have
 already: paste a join code from one of its machines and choose the folder its
 work goes in, as under [Join a profile](#join-a-profile-from-this-machine). No
 profile is made then; the joined one opens by itself, with the agents it has.
+If this computer lacks something to start agents in a sandbox, and that is known
+by then, the screen says what first, and **Open** goes on.
 If it can't be opened yet, for example because its home is off, the screen says
 why and offers **Try again** and **Continue with terminals**. Until you choose
 **Continue** on a new profile's name, **Back** or Esc returns to the question.
@@ -43,21 +48,32 @@ and fields, Enter presses the one marked, or the main button, and Esc goes back.
 A new profile is set up under the name you give it; a computer that has a
 profile isn't asked and carries on with that one. First run then
 starts its first agent, the orchestrator, in Claude Code, Codex or
-Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
+Antigravity CLI. After an install the step says **Checking…** for up to two
+minutes, until Agent Interface Core has seen the tool; there is nothing to do
+meanwhile. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
 When the tool you choose has no account in the profile yet, the button signs
-in first, such as **Sign in to Claude Code**: finish on the provider's page in
-your browser, and the button then starts the agent. Where the app can't sign
-in for you, the agent starts and asks in its terminal. When no agent can start
-in a tool on this computer, for example because it is too old, the step says
-why under the tools. Put that right, then choose **Check tools again**.
+in first, such as **Sign in to Claude Code**: agents use their own sign-in, not
+the one from your terminal. Finish on the provider's page in your browser, and
+the button then starts the agent. Where the app can't sign in for you, the agent
+starts and asks in its terminal. When no agent can start in a tool on this
+computer, the step says why under the tools. If Claude Code or Codex is too old,
+or was installed in a way that can't run in the sandbox, the button updates it
+with its official installer, such as **Update Claude Code**. Put anything else
+right yourself, then choose **Check tools again**.
+
+If the step says that a tool is installed but Agent Interface Core's service
+doesn't find it, copy the command that fits how the service starts, run it in a
+terminal where the tool works, then choose **Check tools again**. If you set
+`PGHOST` or `PGPORT` for the service, set them in that terminal too: `service
+install` takes them from there.
 
 The agent starts in a sandbox. If this computer can't make one yet, the step
-says what is missing and why, with one command that adds it. Choose **Copy**, run
-the command in a terminal, then choose **Check again**. Agent Interface never
+says what is missing and why, with one command that adds it. Choose **Copy the
+command**, run it in a terminal, then choose **Check again**. Agent Interface never
 runs it for you. If the step then offers **Restart the service**, choose it: only
 then does Agent Interface Core notice the change. It asks first when agents are
 running. If the step says to restart the computer, do that and open Agent
@@ -66,19 +82,32 @@ Interface again.
 An older Agent Interface Core can't say what is missing, only that it can't
 sandbox agents. **How to fix it** then lists the commands to run in a terminal,
 and **Details** shows Agent Interface Core's reason. The step shows the same when
-restarting the service didn't help. Fix it, then choose **Check again**, or **Try
-again** if a start was refused: no agent was added.
+restarting the service didn't help. Fix it, then choose **Check again**.
+
+If a start was refused because the agent can't be sandboxed, no agent was added,
+and Agent Interface Core's reason stands on the step. Do what it says, then
+choose **Try again**. If Agent Interface Core also finds no Git or GitHub CLI that
+agents can use, what to do about it stands below the reason. Do that first, then
+choose **Check again**, or **Restart the service** where only a restart is needed;
+after that you can start the agent again. If the step says that a tool agents need
+in the sandbox is missing or can't be used as installed, this computer can make a
+sandbox: put that tool right.
 
 With an Agent Interface Core that supports it, the step then also offers
-**Run without a sandbox**. Such an agent runs as you: it can reach every file
-and sign-in you can, and only its tool's own permission settings limit it. The
-switch is off until you turn it on, and it counts for that one start.
+**Run without a sandbox**, but not after a start that such a tool stopped. Such an
+agent runs as you: it can reach every file and sign-in you can, and only its
+tool's own permission settings limit it. The switch is off until you turn it on,
+and it counts for that one start.
 
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the question, the Profile or the
-Orchestrator step to open the workspace without starting an agent.
+Orchestrator step to open the workspace without starting an agent. Once the
+workspace has a profile, you can start one later: close its tabs and choose
+**Start your orchestrator**. An empty workspace offers it while its profile has no
+agent, on the computer that is the profile’s Home. So does the profile's page in
+**Settings → Profiles**, beside **Add agent**.
 
 When the system asks for reduced motion, the scene and screen fades are
 left out. On WSL, and whenever the
@@ -389,6 +418,21 @@ for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
 menu opens **Earlier agent setups** to inspect or clear unfinished starts.
+
+An agent's name is used once in a profile. If an agent on another machine has the
+name you give one on this computer, the form says so, and the new agent may get a
+number, such as **worker-2**. While that machine is offline, choose another name.
+On another machine you can't use the name of an agent that is somewhere else.
+
+If this computer lacks something to start agents in a sandbox, **Add agent** says
+so under **Start**, with one command that adds it. Choose **Copy**, run it in a
+terminal, then choose **Check again**, and **Restart the service** if it offers
+that. You can choose **Start** before that is done, but Agent Interface Core may
+refuse it; only while the service restarts does it wait. Of another machine you
+choose, the form can't tell. After a refused start the page says why, and shows
+under **Try again** what this computer still lacks. **Try again** brings the form
+back as you filled it in.
+
 Open **Settings → Profiles → Saved requests** to check a profile creation after
 closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
@@ -734,7 +778,8 @@ menu to apply both, or undo the mode change.
 Only use **Add account** for a new login: the button in the header, or the
 **+** beside a CLI's name on **Accounts**, which starts with that CLI already
 chosen. Where supported, choose which machine keeps the login, then the CLI. The app opens the provider's
-sign-in page in your browser. The new account is named after its CLI:
+sign-in page in your browser. If no page opens, choose **Copy address** and open
+it in any browser. The new account is named after its CLI:
 use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
 it came from. Under a CLI's accounts, Usage notes what limits it on that
@@ -772,11 +817,11 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. An Antigravity account with more than one plan asks
 for one after the code: choose it under **Choose a plan**, then **Continue**.
 Closing the dialog asks Core to cancel a sign-in
-under way. If Core can't confirm, you can close again to leave the dialog.
+under way. If Core can't confirm, choose **Cancel** again to leave the dialog.
 Closing the window, or quitting the app, also cancels one this dialog started
 that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:
-choose **Close** in the dialog to cancel it.
+choose **Cancel** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account
@@ -831,8 +876,15 @@ ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
 Interface Core does not answer in time, the sidebar says "not answering" and how long
-ago it last read the agents. These are
-polled observations, so changes appear after the next successful response.
+ago it last read the agents. When the tmux server that runs on this machine and
+the installed tmux do not fit together, Agent Interface Core says so in a line over
+the agents, until they do, and an agent's pane that cannot be opened says the same.
+These are polled observations, so changes appear after the next successful response.
+
+Another terminal says so itself when it runs on a tmux that no tmux on this computer
+can open, as after an update of tmux. It goes on running. If it says which tmux to
+install, that one opens it. Or restart the computer: the pane then opens with a new
+shell in its saved folder, and what ran in it has ended.
 
 ## Organize workspaces and tabs
 
@@ -1027,7 +1079,9 @@ minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
 The pane of an agent on this machine says **Not known yet whether it runs** while there
 is no session and Agent Interface Core has not found out. It opens once the agent runs;
-to start the agent, use its menu under **AGENTS**.
+to start the agent, use its menu under **AGENTS**. While Agent Interface Core says there, over
+the agents, that the tmux on this machine does not fit together, only an offline agent of
+this machine can be started.
 If Agent Interface Core fails five times in a row to
 open the terminal, the pane shows the reason and goes on trying; **Open again** tries
 at once. If it refuses the access, the pane shows the reason and waits for
@@ -1215,8 +1269,17 @@ Once this machine has joined, **Open** with the profile's name shows the profile
 workspace, and makes one if there is none yet: choose there which of its agents, or
 which terminal or view, to open first.
 
+Agents start in a sandbox on this machine too. If it can't make one yet, the page
+says so under **Open**, with what is missing and one command that adds it. Choose
+**Copy**, run it in a terminal, then choose **Check again**; Agent Interface never
+runs it for you. If the page then offers **Restart the service**, choose it. You can
+choose **Open** before any of that is done; only while the service restarts does it
+wait.
+
 While Agent Interface Core can't take the join on yet, the page says that this
-machine hasn't joined yet, with the reason, and the app keeps trying.
+machine hasn't joined yet, with the reason, and the app keeps trying. If it is too
+old for the tmux that comes with the app, the page says so: update it as it says,
+then choose **Try again**, which keeps your join code and folder.
 
 The page follows the join and says how it ended: joined, already joined before,
 not approved, lapsed, cancelled, or why it couldn't join. **Cancel**, or leaving
@@ -2183,10 +2246,22 @@ account, and where you set the Git author of agents' commits. All of it is
 changed only on the profile's home machine; on another machine the tab shows
 the same state without its buttons and names the machine to open instead.
 
-The tab has two cards. **ON GITHUB** holds **Agents act as**, **GitHub
+The tab always has two cards. **ON GITHUB** holds **Agents act as**, **GitHub
 App** and **Your account**; **GIT AUTHOR** holds **Name** and **Email**.
 Each row says what it holds; choose it to open it in place. While a step is
 under way, a form is open or the App has a problem, its row stays open.
+
+**TOOLS ON THIS COMPUTER** stands above them while Agent Interface Core names a
+tool that agents in a sandbox need for GitHub and can't use here yet: Git or the
+GitHub CLI. Each line is what Core says to do. Do it, and the line goes by
+itself, or says what is next. Where only Core's service has to start again, the
+line has a button, **Restart the service**. If agents run on this computer, it
+asks first; they keep running while the service restarts. If the restart fails,
+the card gives the command to run in a terminal. The card speaks only of the
+computer you sit at, also where GitHub is changed on another machine: open Agent
+Interface on the profile's other computers to see theirs. It stops nothing else
+on the tab, and an Agent Interface Core that doesn't report these tools shows no
+card.
 
 **Agents act as**, shown to the profile's owner, sets the profile's default:
 **Automatic**, **Bot** or **You**. The row says who agents act as now,
@@ -2344,6 +2419,8 @@ view's top level, returns the pane to the new-pane chooser. An opened document
 or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
 back to the list, then its title and writer, then its controls. Escape goes
 back to the list too, unless the document's page uses that key itself. On Linux
+an Escape that finishes a word you are writing with an input method, as for
+Korean, leaves the document open, and the next one goes back; and
 the page gets what you type once you press in it, until you press elsewhere;
 without a press, Space, Shift-Space, Page Up, Page Down, Home, End and the up and
 down arrows scroll it. In a pane

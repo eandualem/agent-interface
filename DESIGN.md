@@ -169,6 +169,11 @@ extending an existing component to drawing a similar one in a view.
   first row with the needs-you mark, to which the names give way and then the
   globe; while the person has its window it is one
   row that ends in a muted `with you`, with the whole sentence as its tooltip.
+  What Core says while the tmux server and the tmux program on this computer do
+  not fit together stands under the heading, over the rows and outside their
+  scrolling: Core's own sentence, whole, in `muted` on as many lines as it takes.
+  It adds its height to the section and takes no row, and it is not there while
+  Core is not answering.
   An agent that asks so sorts with those that need the person, as does the one
   its swarm is under, and keeps a row while it is offline; the row that
   counts its browsers, open or folded, ends with the mark too, before its
@@ -259,7 +264,8 @@ extending an existing component to drawing a similar one in a view.
   profile's own computer the menu's words are **Not known yet whether it runs**. Its
   pane, when there is no session, says the same in `muted` in the place of an error, and
   under it **It opens here once it runs. To start it, use its menu under Agents.**, with
-  **Detach** alone.
+  **Detach** alone. While Core says that the tmux on that computer does not fit together,
+  its menu offers no start and the pane says only **It opens here once it runs.**
   A state marked **stale** stays, and has those words with it while the machine is
   offline.
   Only what needs a person is said in `attention_text` with a filled **Open
@@ -299,7 +305,9 @@ extending an existing component to drawing a similar one in a view.
   (struck when hidden), the panel's Agents and Connections switches and Done.
   A mode (rename, attach) says what it is on the left and takes the centre
   with its keys, which give way whole, the last first. A failed save shows its
-  error on the left with Retry saving and Discard on the right.
+  error on the left with Retry saving and Discard on the right. That error, and a
+  message in the middle, is one line; where the row cuts it, its tip has it whole,
+  `list_tip` wide at most.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
   panes in one frame (`pane` corners, its foot `s12` above the status row; a
   `quick_header` high header with the title in `view_title`, its controls,
@@ -414,11 +422,11 @@ read; hidden text; and the theme's own colours of selected text and of the
 cursor, where the line under or through a text is held to the colour it is on.
 
 A pair under its floor stands in the test by name with the contrast it has.
-Three are Dark's and five are Light's, on purpose, and so is Nord's `attention`
-as a shape: it stays the red of Nord's palette and shows by its hue, with words
-beside it. One Light's message on the terminal's red is white and has 3.67:1:
-dark words have 4.55:1 there and read worse. No other theme has one. A new pair
-of colour and ground gets a row in the test.
+Nord's `attention` does as a shape, on purpose: it stays the red of Nord's
+palette and shows by its hue, with words beside it. One Light's message on the
+terminal's red is white and has 3.67:1: dark words have 4.55:1 there and read
+worse. No other theme has one. A new pair of colour and ground gets a row in the
+test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
@@ -461,7 +469,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone. In the panel it gives way last: an agent's name shortens first, down to two fifths of the room the two share, and only then the tag. The row's options button is there only while the pointer is on the row and takes its room from the same line, so nothing lies over the tag. Its tooltip there has the machine's whole name and whether it is online, or when it was last seen |
 | `glance_items`, `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows, whole and from the end, before the name or its `machine_tag` shortens. `accent_text` while it runs, `attention_text` when it needs the person, as when an agent asks with one of the browsers, which the needs-you mark at the row's end says while the counts are out of sight, `muted` otherwise; zero items are not drawn. Each is a `glance_icon` icon, 4px from its number in `status` text |
 | `fact` | A label and value, one line of an agent's card |
-| `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in; for a first agent also **Not signed in**, which the main button puts right, and **Can't be used yet**, whose reason stands under the cards), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
+| `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in; for a first agent also **Not signed in**, which the main button puts right, **Checking…** with the turning arc until Core has seen a tool just installed or updated, and **Can't be used yet**, whose reason stands under the cards; **Updating…** and **Couldn't update** where the main button updates a tool that is too old), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
 | `filter_frame`, `choice_frame`, `choice_peek_slot` | A list's filter; a selectable chooser row (the new pane's agent tree under an agent); and the room at a row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent |
 | `view_header`, `keep_double_click`, `fresh_click`, `back_button`, `pill`, `info_card` | A view's 28 px header; what a control in a pane's top strip is wrapped in; the click of a button that takes the place of the one that asked, which the second press of a double click never answers; the reading view's way back; a tag; a summary panel |
 | `agent_mark`, `agent_tile`, `machine_chip` | An agent's upper-case initial on a round tint from its name (`access_mark`, `access_mark_large`); the same initial on a square tile of the `selected` ground, the agent's mark in the workspace views (`decision_mark` on a decision's card); the machine a grant is on, a server icon and its name in a mono badge |
@@ -762,7 +770,17 @@ too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the
 agent's: a label in the `access_label` column, what it holds and a muted note,
 opening in place one at a time. A step under way, a form, or a problem holds its
-row open.
+row open. A third card, **TOOLS ON THIS COMPUTER**, stands above them only while
+Core names a tool that sandboxed agents here can't use for GitHub yet, on every
+machine of the profile. Its heading says where and no more: each line is Core's
+sentence as it is, whole, wrapped and selectable, with the page's warning mark,
+and no word of ours says what is wrong. Where Core says that a restart is all
+that is next, the line has **Restart the service** beside it, below it in a
+narrow pane. While agents run here, or may, a question under the lines takes the
+buttons' place: **Restart now** or **Not now**. The button says Restarting the
+service…, then Checking this computer… until Core was asked again. A restart that
+failed gives the command for a terminal, with Copy, also where no line is left
+because the service is down.
 
 ## Independent reviews
 
@@ -821,7 +839,8 @@ change. Short windows scroll the entire column.
 The raised card has 20 px of padding. Terms groups its three points in a
 recessed well. Fields and the primary button are `setup_control` (36) tall.
 The profile field shows its initial and the orchestrator field shows a bot.
-Change opens the Git name and email fields. Runs in shows two tools per row
+The line of the Git name and email has its room from the start, empty until they are
+read. Change opens the Git name and email fields. Runs in shows two tools per row
 with a checked circle and accent border on the selection. More options sits
 above Start and expands in place.
 
@@ -863,25 +882,76 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
+Where Agent Interface Core's service doesn't find a tool that is installed, one
+sentence under the tool cards says so, then on `field` where to run the command
+and two of them, each with when it is the right one and Copy. Check tools again
+stands below.
+
 Errors are `meta` in `attention_text` under the button. On the Join page the
 reason Core gives for not taking a join on yet is no error: it is `muted` until
 the person cancels. What this computer lacks for the sandbox shows under the
 orchestrator's button as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one
-command in the mono font with Copy, wrapped and never shortened, and what to do
-after it. The button is Check again, and Checking this computer… until the answer
-is there. When only the service has to restart, the
-button is Restart the service; where agents run, the sentence says so first and
+command in the mono font with Copy, wrapped and never shortened, each `&&` at the
+start of a line, and what to do after it. The button is Copy the command until the command was copied, there or
+with Copy, then Check again. From the copy to the next check the sentence, in `text`, says Copied and
+what to do after it, since the end of `field` can be below the window's edge;
+not while Run without a sandbox is on, as the button starts the agent then.
+Without a command the button is Check again from the start.
+Until the answer is there it is Checking this computer…. When only the service
+has to restart, the button is Restart the service; where agents run, the sentence says so first and
 the button is Restart now, with Not now as a text action. Where Agent Interface
 Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
-help, it is one sentence with Check again as the button, or Try again after a
-refused start, and How to fix it and Details as text actions under the sentence.
+help, it is one sentence with Check again as the button, and How to fix it and
+Details as text actions under the sentence.
 One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
-or the reason in the mono font. Where Agent Interface Core takes that choice, the
-switch Run without a sandbox comes last in all of these, always off at first,
+or the reason in the mono font. After a refused start the button is Try again, and
+Agent Interface Core's reason stands on `field` right under the sentence, in its own
+words, as they say what to do; only How to fix it opens under it. Without a reason
+there is no `field`. Where nothing else is found, but the service names a tool it
+finds no version of, that tool may be why, or not. So what Agent Interface Core says
+to do about each such tool stands on a `field` below the reason, in place of How to
+fix it, and no word of ours names a cause. The button is Restart the service where
+that is all that each of them asks for, with the question first as above. Otherwise
+it is Check again once, then Try again, so that a start is never out of reach. After
+a restart the button starts the agent, whatever is still named. Where Agent Interface
+Core says with the refusal that a tool is in the way, on a computer that can make a
+sandbox, the sentence is: A tool that agents need in the sandbox is missing or can't
+be used as installed, so NAME didn't start. How to fix it is gone then, and so is Run
+without a sandbox, also after a restart, until a choice changes. Everything else stays
+as after any refusal. Where Agent Interface Core isn't running the
+profile, one sentence says that and its reason stands on `field` in its own words,
+in place of all of these, with Check again as the button. Where Agent Interface Core
+takes that choice, the switch Run without a sandbox comes last in all but that
+one, always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
-and the switch. When
+and the switch.
+
+The joined page of Join, in Settings and in first run, shows the same help under
+Open NAME, which stays the main button. Nothing that is missing, being checked or
+unknown holds it; only while the service restarts from this page is it off, and
+ready again once that ended, well or not. So the help has its
+own Secondary button under it, Check again or Restart the service, and Copy stays
+beside the command. In Settings its sentence and buttons stand left, as Open
+does; in first run they are centred. There is no Run without a sandbox, as
+nothing starts there. Where nothing is known to be missing, the page says nothing of it.
+
+Add agent's form shows that help too, under Start NAME and Cancel, standing left,
+with its own Secondary button and no Run without a sandbox. As with Open, only a
+restart of the service from there holds Start. The help is about this computer:
+with another machine chosen it is gone, but for a restart under way, which holds a
+start there as well. Where Agent Interface Core refused a start on this computer,
+the page that says NAME didn't start asks the computer again and shows the help
+under Try again and Back, below Core's reason, without saying that it was the
+reason; there the restart holds Try again. A start that failed otherwise shows none.
+Try again brings the form back as it was filled in, unless what came of the start
+isn't known: it then asks about that same start.
+Where an agent on another machine has the name of one to start on this computer, a
+line under Name says so, `muted`, or `attention_text` while that machine is offline;
+Start stays open.
+
+When
 something needs the person, the same shape holds the screen for it: under
 "Install tmux to continue" (or Git, or both) one button, Install tmux (Try
 again after a failed install), with Check again and, where terminals still work, Continue
@@ -924,7 +994,7 @@ that wraps, its circle level with the first line, and is never cut. The list
 scrolls within the card, at most `sign_in_plans` high: three plans of two lines
 each stand whole, and **Continue**, **Cancel** and the line that says a plan
 can't be used stay in sight. While the question stands, the code field, the
-clipboard offer, **Enter code** and **Open the page again** are gone, and
+clipboard offer, **Enter code**, **Copy address** and **Open the page again** are gone, and
 nothing opens the browser. The three steps are gone too, since with them Cancel
 would be out of sight in New profile in a new window, and so is the box with the
 account's name, which gives its room to the plans: when an account is signed in

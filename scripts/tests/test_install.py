@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import re
 import shlex
 import shutil
 import socket
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install.sh"
 APP_ID = "io.github.eandualem.agent-interface"
 CORE_FIXTURE = []
+LINKED = ("libxcb.so.1", "libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libwebkit2gtk-4.1.so.0")
 
 
 def core_fixture():
@@ -51,6 +53,7 @@ class InstallTests(unittest.TestCase):
         self.env.pop("XDG_DATA_HOME", None)
         self.env.pop("XDG_CONFIG_HOME", None)
         self.env.pop("WSL_DISTRO_NAME", None)
+        self.env.pop("LD_LIBRARY_PATH", None)
         self.env.pop("AGENT_INTERFACE_CORE_DIR", None)
         self.env.pop("AGENT_INTERFACE_CORE_DATA_DIR", None)
         # Ordinary fixtures must never inspect or configure the host's sandbox
@@ -62,6 +65,7 @@ class InstallTests(unittest.TestCase):
         self.command("sudo", "exit 99")
         self.command("apt-get", "exit 99")
         self.command("apparmor_parser", "exit 99")
+        self.libraries(*LINKED)
         self.destination = self.home / ".local/lib/agent-interface"
         self.desktop_bin = self.destination / "bin/agent-interface-desktop"
         self.launcher = self.home / f".local/share/applications/{APP_ID}.desktop"
@@ -70,6 +74,11 @@ class InstallTests(unittest.TestCase):
         path = self.tools / name
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
+
+    def libraries(self, *names, abi="libc6,x86-64"):
+        """The loader's cache holds these, whatever this computer has."""
+        lines = "".join(f"\t{name} ({abi}) => /usr/lib/{name}\n" for name in names)
+        self.command("ldconfig", f"cat <<'EOF'\n{len(names)} libs found in cache `/etc/ld.so.cache'\n{lines}EOF")
 
     def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None):
         archive = self.root / "app.tar.gz"
@@ -95,7 +104,7 @@ class InstallTests(unittest.TestCase):
                 info = tarfile.TarInfo(name)
                 data = text.encode()
                 info.size = len(data)
-                info.mode = 0o755 if name == executable else 0o644
+                info.mode = 0o755 if name == executable or name.endswith("/Helpers/tmux") else 0o644
                 tar.addfile(info, io.BytesIO(data))
         archive.with_suffix(".gz.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  app.tar.gz\n")
         return archive
@@ -221,6 +230,7 @@ exec "$@"
 
     def test_wsl_installs_runtime_and_registers_start_menu_entry(self):
         shortcut = self.wsl()
+        self.libraries()  # the packages it installs bring them
         result = self.install(self.package())
         self.assertEqual(shortcut.read_bytes(), self.launcher.read_bytes())
         self.assertEqual(shortcut.stat().st_mode & 0o777, 0o644)
@@ -322,6 +332,42 @@ if [ "$write_status" = true ]; then printf 200; fi
             "agent-interface-x86_64-unknown-linux-gnu.tar.gz"])
         requests = (self.root / "downloads.args").read_text().splitlines()
         self.assertIn("--progress-bar", requests[2])
+
+    def test_missing_libraries_end_the_install_before_the_download(self):
+        guide = re.findall(r"^```sh\n(sudo .*?)\n```", (ROOT / "docs/INSTALL.md").read_text(), re.M | re.S)
+        documented = {block.split()[1]: " ".join(block.replace("\\\n", " ").split()) for block in guide}
+        self.mock_download(self.package())
+        self.libraries("libxcb.so.1", "libxkbcommon.so.0", "libwebkit2gtk-4.1.so.0")
+        self.command("sudo", 'echo "$*" >> "$HOME/sudo"')
+        (self.tools / "apt-get").unlink()
+        self.without("apt-get", "dnf", "pacman")
+        for manager, command in (("apt-get", "sudo apt update && " + documented["apt"]), ("dnf", documented["dnf"]),
+                                 ("pacman", documented["pacman"]), (None, "docs/INSTALL.md#runtime-prerequisites")):
+            with self.subTest(manager=manager):
+                if manager:
+                    self.command(manager, "exit 99")
+                result = self.install(None, success=False)
+                self.assertIn("needs: libxkbcommon-x11.so.0\n", result.stderr)
+                self.assertIn(command + "\n", result.stderr)
+                self.assertFalse((self.root / "downloads.args").exists())
+                self.assertEqual(list(self.home.iterdir()), [])
+                if manager:
+                    (self.tools / manager).unlink()
+
+    def test_libraries_for_another_architecture_do_not_count(self):
+        archive = self.package(target="aarch64-unknown-linux-gnu")
+        self.command("uname", 'case "$1" in -s) echo Linux;; -m) echo aarch64;; esac')
+        self.libraries(*LINKED, abi="libc6,hard-float")
+        self.assertIn("needs: " + " ".join(LINKED) + "\n", self.install(archive, success=False).stderr)
+        self.libraries(*LINKED, abi="libc6,AArch64")
+        self.install(archive)
+
+    def test_where_the_loader_cannot_be_asked_the_app_itself_shows_it(self):
+        self.command("ldconfig", "exit 1")
+        self.install(self.package())
+        self.libraries()
+        self.env["LD_LIBRARY_PATH"] = "/opt/example/lib"
+        self.install(self.package())
 
     def test_checksum_failure_does_not_change_installation(self):
         self.install(self.package("0.1.1"))
@@ -706,6 +752,20 @@ esac''')
         self.assertEqual((self.root / "downloads").read_text().splitlines(), [
             "agent-interface-aarch64-apple-darwin.tar.gz.sha256",
             "agent-interface-aarch64-apple-darwin.tar.gz"])
+
+    @unittest.skipIf(any(os.path.exists(place + "/bin/tmux") for place in ("/opt/homebrew", "/usr/local")),
+                     "a tmux where the installer looks too")
+    def test_mac_app_with_its_own_tmux_needs_no_other(self):
+        self.without("tmux")
+        self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+        self.command("codesign", "exit 0")
+        asks = "Install tmux 3.4 or newer"
+        # A release from before the app brought one still needs the person's.
+        older = self.install(self.package(target="aarch64-apple-darwin"))
+        self.assertIn(asks, older.stdout)
+        own = {"Agent Interface.app/Contents/Helpers/tmux": "#!/bin/sh\necho 'tmux 3.8a'\n"}
+        newer = self.install(self.package("0.0.1", target="aarch64-apple-darwin", extra=own))
+        self.assertNotIn(asks, newer.stdout)
 
     def test_rollback_after_launcher_failure(self):
         self.install(self.package())

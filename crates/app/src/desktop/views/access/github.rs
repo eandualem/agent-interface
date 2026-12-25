@@ -27,6 +27,8 @@ use gpui::{
     prelude::*, px,
 };
 
+mod tools;
+
 /// GitHub's page for creating a fine-grained personal access token.
 const CREATE_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new";
 
@@ -281,6 +283,8 @@ pub(super) struct GitHub {
     fold: Option<Hub>,
     /// The width the tab was last drawn at.
     width: super::super::listing::Width,
+    /// What Core says of the tools agents need here.
+    pub(super) tools: tools::Tools,
 }
 
 impl GitHub {
@@ -311,12 +315,19 @@ impl GitHub {
             return_focus: None,
             fold: None,
             width: Default::default(),
+            tools: Default::default(),
         }
     }
 
     /// Read the App's state and setup, and a pending sign-in, on an I/O
     /// worker.
     pub(super) fn read(&mut self, cx: &mut Context<Self>) {
+        // Core's service is away while it restarts from here: that is no
+        // failure to show, and the restart's end reads again.
+        if self.tools.restarting() {
+            return;
+        }
+        self.read_tools(cx);
         if self.reading {
             self.again = true;
             return;
@@ -1044,6 +1055,7 @@ impl GitHub {
             slot => *slot = None,
         }
         self.visit += 1;
+        self.tools.forget();
         self.read = None;
         self.writes += 1;
         if self
@@ -1567,7 +1579,12 @@ impl GitHub {
             .pb(px(t.space.s20))
             .child(super::super::listing::measure(&self.width, &cx.entity()));
         let Some(read) = &self.read else {
-            return body.child(meta("Reading GitHub…"));
+            // Nothing is read until a restart from here ends.
+            return body.child(match self.tools.restarting() {
+                true => meta("Restarting the service…")
+                    .debug_selector(|| "access-github-restarting".into()),
+                false => meta("Reading GitHub…"),
+            });
         };
         let body = body.children(self.note.clone().map(|(text, warning)| {
             if warning {
@@ -1576,6 +1593,7 @@ impl GitHub {
                 meta(text)
             }
         }));
+        let body = body.children(self.tools_card(cx));
         let identity = read.identity.as_ref();
         if member(read) {
             let account = self.head(Hub::Account, token_said(identity), false, cx);

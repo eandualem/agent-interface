@@ -22,6 +22,7 @@ mod roster;
 mod sections;
 #[cfg(test)]
 mod tests;
+mod tmux_line;
 
 #[derive(Clone)]
 pub(super) struct TabDrag {

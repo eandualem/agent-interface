@@ -51,7 +51,7 @@ def play(program, name):
                 path = self.path.partition("?")[0]
                 if path.startswith("/api/conversations") or path == "/api/stream":
                     return send_json(self, 404, {})
-                send_json(self, 200, {"/health": dict(status="ok", version="0.5.5"), "/api/profile": served}.get(path, NOTHING))
+                send_json(self, 200, {"/health": dict(status="ok", version="0.5.6"), "/api/profile": served}.get(path, NOTHING))
 
             def log_message(self, *_):
                 pass

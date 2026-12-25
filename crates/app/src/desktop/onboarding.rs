@@ -20,7 +20,7 @@ use std::{
 use agent_interface_roster::profiles::{Connection, Item as Listed};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use self::{
@@ -31,6 +31,7 @@ use self::{
 use super::{
     components as ui,
     design::{colors, tokens},
+    own_tmux,
     profile_management::{
         Open,
         flow::{self, Flow},
@@ -45,6 +46,10 @@ const TAGLINE: &str = "Your agents. Working together. On your machine.";
 const CORNER: f32 = 216.;
 /// How often first run checks again while a system installer it opened runs.
 const WATCH: Duration = Duration::from_secs(4);
+/// How often, and how many times, a system installer that opened is looked for
+/// to bring it forward: its window comes a moment after its opener has ended.
+const RAISE_POLL: Duration = Duration::from_millis(200);
+const RAISE_LOOKS: usize = 25;
 /// How long the agent service gets to answer after the app starts it.
 const SERVICE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 const SERVICE_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
@@ -269,6 +274,8 @@ enum NeedsScreen {
     Missing {
         names: Vec<&'static str>,
         allows_terminals: bool,
+        /// Why the app's own tmux can't be used, in sentences.
+        own_failed: Option<String>,
     },
     CoreMissing,
     ServiceFailed {
@@ -319,6 +326,8 @@ pub(in crate::desktop) struct Onboarding {
     service: Service,
     installing: Option<Installing>,
     watching: bool,
+    /// Brings the system installer that opened to the front; dropping it stops that.
+    raising: Option<Task<()>>,
     /// The opening scene's clock; Skip moves it to the handoff.
     clock: scene::Clock,
     focus: FocusHandle,
@@ -345,6 +354,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
+    /// That start, until it is answered; dropping it drops the answer.
+    starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
@@ -373,6 +384,7 @@ impl Onboarding {
             service: Service::Checking,
             installing: None,
             watching: false,
+            raising: None,
             clock: Default::default(),
             focus,
             pending_flow: None,
@@ -386,6 +398,7 @@ impl Onboarding {
             resume,
             resume_identity,
             repaired: false,
+            starting: None,
             setup_request: None,
             opening: None,
             directory,
@@ -551,6 +564,7 @@ impl Onboarding {
         if self.leaving.is_some() {
             return;
         }
+        self.raising = None;
         // Global first-run setup progress belongs only to the default library;
         // recovery started inside an explicit `--data-dir` library must not
         // overwrite default-library resumption state.
@@ -574,6 +588,10 @@ impl Onboarding {
     /// The workspace says whether the guide's pane opened: first run ends
     /// only once it has.
     pub fn opened(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
+        // Its profile was removed meanwhile, and the question is back.
+        if self.opening.is_none() {
+            return;
+        }
         match result {
             Ok(()) => {
                 self.opening = None;
@@ -620,6 +638,7 @@ impl Onboarding {
         }
         if self.installing != Some(Installing::Running) && missing(&probe).is_empty() {
             self.installing = None;
+            self.raising = None;
         }
         let start = matches!(self.service, Service::Checking | Service::Ready);
         self.probe = Some(probe);
@@ -648,6 +667,7 @@ impl Onboarding {
             return Some(NeedsScreen::Missing {
                 names,
                 allows_terminals,
+                own_failed: probe.tmux_failed.clone(),
             });
         }
         let Service::Failed(reason) = &self.service else {
@@ -660,7 +680,7 @@ impl Onboarding {
         }
         let outdated = match &probe.core {
             Core::Outdated(note) => Some(note.clone()),
-            _ => None,
+            _ => (reason == own_tmux::CORE_TOO_OLD).then(|| reason.clone()),
         };
         Some(NeedsScreen::ServiceFailed {
             reason: reason.clone(),
@@ -681,7 +701,14 @@ impl Onboarding {
                 self.leave(cx);
             }
             NeedsChoice::InstallMissing => self.install(cx),
-            NeedsChoice::CheckMissingAgain => self.check(cx),
+            NeedsChoice::CheckMissingAgain => {
+                self.raising = None;
+                // What the last click came to may be cured, or of something else.
+                if matches!(self.installing, Some(Installing::Failed(_))) {
+                    self.installing = None;
+                }
+                self.check(cx);
+            }
             NeedsChoice::ContinueWithTerminals => {
                 cx.emit(Event::Terminal);
                 self.leave(cx);
@@ -758,7 +785,7 @@ impl Onboarding {
             let result = carry_on(&probe, &mut request, saved.as_deref(), joined);
             (result, request)
         });
-        cx.spawn(async move |view, cx| {
+        self.starting = Some(cx.spawn(async move |view, cx| {
             let (result, request) = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
@@ -795,8 +822,7 @@ impl Onboarding {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Make the first profile's flow, or carry on with the one made before.
@@ -909,6 +935,7 @@ impl Onboarding {
         }
         let path_env = probe.path_env.clone();
         self.installing = Some(Installing::Running);
+        self.raising = None;
         let work = cx.background_executor().spawn(async move {
             let mut outcome = install::Outcome::Done;
             for name in names {
@@ -921,20 +948,43 @@ impl Onboarding {
         });
         cx.spawn(async move |view, cx| {
             let outcome = work.await;
-            let _ = view.update(cx, |view, cx| {
-                view.installing = match outcome {
-                    install::Outcome::Done => None,
-                    install::Outcome::Opened => {
-                        view.watch(cx);
-                        Some(Installing::Opened)
-                    }
-                    install::Outcome::Failed(reason) => Some(Installing::Failed(reason)),
-                };
-                view.check(cx);
-            });
+            let _ = view.update(cx, |view, cx| view.installed(outcome, cx));
         })
         .detach();
         cx.notify();
+    }
+
+    fn installed(&mut self, outcome: install::Outcome, cx: &mut Context<Self>) {
+        self.installing = match outcome {
+            install::Outcome::Done => {
+                // Cured, though the check that says so takes seconds.
+                if let Some(probe) = &mut self.probe {
+                    probe.tmux_failed = None;
+                }
+                None
+            }
+            install::Outcome::Opened => {
+                self.watch(cx);
+                self.raise(install::in_front, cx);
+                Some(Installing::Opened)
+            }
+            install::Outcome::Failed(reason) => Some(Installing::Failed(reason)),
+        };
+        self.check(cx);
+    }
+
+    /// Bring the system installer that opened to the front. `in_front` asks for
+    /// that and says whether it is there. The first time it is ends this for
+    /// good, so a person who then returns to the app stays in it.
+    fn raise(&mut self, mut in_front: impl FnMut() -> bool + 'static, cx: &mut Context<Self>) {
+        self.raising = Some(cx.spawn(async move |_, cx| {
+            for _ in 0..RAISE_LOOKS {
+                if in_front() {
+                    break;
+                }
+                cx.background_executor().timer(RAISE_POLL).await;
+            }
+        }));
     }
 
     /// While a system installer first run opened is running, check now and
@@ -1028,6 +1078,7 @@ impl Onboarding {
             NeedsScreen::Missing {
                 names,
                 allows_terminals,
+                own_failed: failed,
             } => {
                 let what = names
                     .iter()
@@ -1049,7 +1100,9 @@ impl Onboarding {
                 let busy = self.installing == Some(Installing::Running);
                 let label = if busy {
                     format!("Installing {what}\u{2026}")
-                } else if matches!(self.installing, Some(Installing::Failed(_))) {
+                } else if matches!(self.installing, Some(Installing::Failed(_)))
+                    || (failed.is_some() && self.installing.is_none())
+                {
                     "Try again".to_owned()
                 } else {
                     format!("Install {what}")
@@ -1060,7 +1113,7 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label, true, busy).on_click(
+                            ui::setup_button("install-missing", label.clone(), true, busy).on_click(
                                 cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::InstallMissing, cx)
                                 }),
@@ -1068,12 +1121,15 @@ impl Onboarding {
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
-                                "Finish the installer that opened. This screen moves on by itself."
+                                format!("Finish Apple’s installer. If you don’t see it, choose {label} again. This screen moves on by itself.")
                                     .into(),
                                 false,
                             )),
                             Some(Installing::Failed(reason)) => {
                                 Some(note(reason.clone().into(), true))
+                            }
+                            None if failed.is_some() => {
+                                failed.map(|reason| note(reason.into(), true))
                             }
                             None => Some(note(
                                 "If you’ve already installed it, choose Check again.".into(),
@@ -1616,7 +1672,7 @@ fn set_up(
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_core(core, &probe.path_env, request, name)
+    install::initialize_core(core, &probe.path_env, request, name, probe.tmux.as_deref())
         .map_err(failure)?
         .ok_or_else(|| {
             "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
@@ -1686,7 +1742,10 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     #[test]
     fn only_completed_setup_skips_onboarding() {
@@ -1823,6 +1882,131 @@ mod tests {
     }
 
     #[gpui::test]
+    fn why_the_apps_tmux_cannot_be_used_stands_there_before_a_click(cx: &mut gpui::TestAppContext) {
+        let git = vec![("git", PathBuf::from("/usr/bin/git"))];
+        let mut probe = Probe::for_test("/usr/bin", git, None, Core::NotSetUp);
+        probe.tmux_failed = Some("The disk is full.".into());
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.apply_probe(probe, cx);
+            assert_eq!(view.installing, None);
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::Missing {
+                    own_failed: Some(reason),
+                    ..
+                }) if reason == "The disk is full."
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn a_cured_reason_is_gone_before_the_next_check_is_back(cx: &mut gpui::TestAppContext) {
+        let git = vec![("git", PathBuf::from("/usr/bin/git"))];
+        let mut probe = Probe::for_test("/usr/bin", git, None, Core::NotSetUp);
+        probe.tmux_failed = Some("The disk is full.".into());
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.apply_probe(probe, cx);
+            view.installing = Some(Installing::Running);
+            // One is under way, so the next is only asked for.
+            view.checking = true;
+            view.installed(install::Outcome::Done, cx);
+            assert!(view.recheck);
+            assert_eq!(view.installing, None);
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::Missing {
+                    own_failed: None,
+                    ..
+                })
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn check_again_forgets_why_the_last_click_failed(cx: &mut gpui::TestAppContext) {
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.checking = true;
+            for (before, after) in [
+                (Installing::Failed("The disk is full.".into()), None),
+                (Installing::Opened, Some(Installing::Opened)),
+            ] {
+                view.installing = Some(before);
+                view.apply_choice(NeedsChoice::CheckMissingAgain, cx);
+                assert_eq!(view.installing, after);
+            }
+            assert!(view.recheck);
+        });
+    }
+
+    #[gpui::test]
+    fn an_opened_installer_is_brought_forward_only_until_it_is_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        // How often it was asked, when it comes at `there` and `then` is done
+        // after the second time.
+        let mut asked = |there: usize, then: Option<NeedsChoice>| {
+            let looks = Rc::new(Cell::new(0));
+            let count = looks.clone();
+            onboarding.update(cx, |view, cx| {
+                // One check is under way, so that none is started here.
+                view.checking = true;
+                view.raise(
+                    move || {
+                        count.set(count.get() + 1);
+                        count.get() == there
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            for look in 2..RAISE_LOOKS + 5 {
+                cx.executor().advance_clock(RAISE_POLL);
+                cx.run_until_parked();
+                if look == 2
+                    && let Some(choice) = then.clone()
+                {
+                    onboarding.update(cx, |view, cx| view.apply_choice(choice, cx));
+                }
+            }
+            looks.get()
+        };
+        assert_eq!(asked(3, None), 3);
+        assert_eq!(asked(usize::MAX, None), RAISE_LOOKS);
+        assert_eq!(asked(usize::MAX, Some(NeedsChoice::CheckMissingAgain)), 2);
+        assert_eq!(
+            asked(usize::MAX, Some(NeedsChoice::ContinueWithTerminals)),
+            2
+        );
+    }
+
+    #[gpui::test]
+    fn a_core_too_old_for_the_apps_tmux_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
+        let found = vec![
+            ("git", PathBuf::from("/usr/bin/git")),
+            ("agent-interface", PathBuf::from("/usr/bin/agent-interface")),
+        ];
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let probe = Probe::for_test("/usr/bin", found, tmux, Core::ListUnavailable);
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.service = Service::Failed(own_tmux::CORE_TOO_OLD.into());
+            // A later check takes nothing away while the service is as it was.
+            view.apply_probe(probe, cx);
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::ServiceFailed {
+                    outdated: Some(note),
+                    ..
+                }) if note == own_tmux::CORE_TOO_OLD
+            ));
+        });
+    }
+
+    #[gpui::test]
     fn missing_tools_core_retries_and_healthy_probe_drive_first_run_transitions(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1868,6 +2052,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: false,
+                        own_failed: None,
                     }) if names == vec!["tmux", "git"]
                 ));
             })
@@ -1890,6 +2075,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: false,
+                        own_failed: None,
                     }) if names == vec!["tmux"]
                 ));
             })
@@ -1912,6 +2098,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: true,
+                        ..
                     }) if names == vec!["git"]
                 ));
             })
@@ -2058,6 +2245,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: true,
+                        ..
                     }) if names == vec!["git"]
                 ));
                 view.apply_choice(NeedsChoice::ContinueWithTerminals, cx);

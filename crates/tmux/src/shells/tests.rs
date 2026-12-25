@@ -262,11 +262,13 @@ exit "$status"
             (status, args.split(' ').collect())
         })
         .collect();
-    assert_eq!(calls.len(), 2);
-    assert!(calls[0].1.contains(&"list-sessions"));
-    assert_eq!(calls[0].0, "0");
-    assert!(calls[1].1.contains(&"new-session"));
-    assert_ne!(calls[1].0, "0");
+    // The usual tmux is on PATH too, so this one is asked for its version first.
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], ("0", vec!["-V"]));
+    assert!(calls[1].1.contains(&"list-sessions"));
+    assert_eq!(calls[1].0, "0");
+    assert!(calls[2].1.contains(&"new-session"));
+    assert_ne!(calls[2].0, "0");
     let lock = OpenOptions::new().append(true).open(&lock_path).unwrap();
     lock.try_lock().unwrap();
     assert_eq!(lock.metadata().unwrap().ino(), before.ino());
@@ -305,6 +307,55 @@ fn fifo_lock_is_rejected_without_waiting_for_a_reader() {
         .is_err()
     );
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+/// Other windows give up on the shell lock after ten seconds, and the first
+/// start of a tmux can take longer than that.
+#[test]
+fn no_window_waits_for_the_lock_while_a_tmux_is_asked_for_its_version() {
+    let server = TmuxServer::start().unwrap();
+    let socket = server.socket().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (asked, go) = (root.path().join("asked"), root.path().join("go"));
+    let slow = root.path().join("tmux");
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\n: >{}\nwhile [ ! -e {} ]; do sleep 0.01; done\necho 'tmux 3.3'\n",
+            sh_quoted(&asked),
+            sh_quoted(&go)
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The slow one comes first and is too old, so the usual one is used.
+    let mut path = root.path().as_os_str().to_owned();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let variables = std::env::vars_os()
+        .filter(|(name, _)| name != "PATH")
+        .chain([("PATH".into(), path)]);
+    let environment = Environment::from_variables(variables, root.path().to_owned()).unwrap();
+    let request = Request {
+        id: "0123456789ab".into(),
+        cwd: None,
+    };
+    let creator = {
+        let socket = socket.clone();
+        thread::spawn(move || ensure(&socket, &[request], &environment))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !asked.exists() {
+        assert!(Instant::now() < deadline, "the slow tmux was not asked");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut lock = socket.as_os_str().to_owned();
+    lock.push(".viewer-lock");
+    let held = File::open(&lock).is_ok_and(|lock| lock.try_lock().is_err());
+    std::fs::write(&go, "").unwrap();
+    creator.join().unwrap().unwrap();
+    assert!(!held, "the lock was held while a tmux was asked");
+    assert!(!pid(&server, "0123456789ab").is_empty());
 }
 
 #[test]

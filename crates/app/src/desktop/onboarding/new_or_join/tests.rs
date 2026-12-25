@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 mod keys;
+mod path;
+mod sandbox;
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {
@@ -43,10 +45,19 @@ cd '{root}' || exit 9
 case "$1 $2" in
   'profiles list') cat list 2>/dev/null || exit 3 ;;
   'profiles show') cat "show-$5" 2>/dev/null || exit 1 ;;
+  'sandbox check') echo asked >> checks; cat sandbox.json 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
     action=$(sed 's/.*"action":"\([a-z_]*\)".*/\1/' "$3")
+    case "$action" in
+      initialize|join_profile|start_service)
+        if [ -e needs ] && ! command -v "$(cat needs)" > /dev/null; then
+          sed "s/__ID__/$id/; s/__ACTION__/$action/" refusal | tee -a refused
+          exit 3
+        fi
+        ;;
+    esac
     [ -e "$action.answer" ] || exit 1
     [ -e "$action.list" ] && cp "$action.list" list
     sed "s/__ID__/$id/g" "$action.answer"; echo
@@ -119,12 +130,17 @@ esac
             "profile": if served { profile } else { Value::Null },
         });
         self.answers("join_profile", 0, ("completed", "joined", "none"), &data);
-        for entry in after {
+        self.lists_after("join_profile", after);
+    }
+
+    /// Once `action` was answered, the service runs and lists `profiles`.
+    fn lists_after(&self, action: &str, profiles: &[Value]) {
+        for entry in profiles {
             let id = entry["profile_id"].as_str().unwrap();
             self.write(&format!("show-{id}"), &entry.to_string());
         }
-        let list = json!({ "profiles": after }).to_string();
-        self.write("join_profile.list", &list);
+        let list = json!({ "profiles": profiles }).to_string();
+        self.write(&format!("{action}.list"), &list);
     }
 
     /// What first run finds here now.
@@ -134,7 +150,9 @@ esac
             ("agent-interface", self.core.clone()),
         ];
         let tmux = Some(PathBuf::from("/usr/bin/tmux"));
-        let mut probe = Probe::for_test("/usr/bin:/bin", found, tmux, Core::NotSetUp);
+        let home = self.dir.path().join("home");
+        let (_, path_env) = probe::path_lookup("/usr/bin:/bin", Some(&home), None);
+        let mut probe = Probe::for_test(path_env, found, tmux, Core::NotSetUp);
         probe.core_dir = Some(self.dir.path().join("service"));
         probe.ask();
         probe
@@ -647,7 +665,7 @@ fn a_profile_that_answers_after_first_run_was_left_brings_nothing_back(cx: &mut 
 fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.lists(&[machine.team(Some(true))]);
-    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    let (view, bound, cx) = alone(&machine, Some("profile-team"), cx);
     let guide = |view: &Entity<Onboarding>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let flow = view.flow.as_ref();
@@ -661,6 +679,189 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     settle(cx);
     assert_asked(cx);
     assert!(guide(&view, cx).is_none() && machine.sent().is_empty());
+
+    // So does the screen that says it couldn't be carried on with.
+    view.update(cx, |view, cx| {
+        (view.way, view.resume) = (None, Some("profile-team".into()));
+        view.service = Service::Failed("It doesn't answer.".into());
+        cx.notify();
+    });
+    settle(cx);
+    assert!(!shows("first-new", cx));
+    view.update(cx, |view, cx| view.profile_removed("profile-team", cx));
+    settle(cx);
+    assert_asked(cx);
+
+    // An answer about it that comes after that changes nothing: it isn't bound
+    // again, as its guide did above.
+    bound.borrow_mut().clear();
+    machine.lists(&[machine.team(Some(false))]);
+    view.update(cx, |view, cx| {
+        (view.way, view.resume) = (None, Some("profile-team".into()));
+        (view.service, view.repaired) = (Service::Checking, false);
+        view.start_service(cx);
+        assert!(view.service == Service::Starting);
+        view.profile_removed("profile-team", cx);
+    });
+    settle(cx);
+    assert_asked(cx);
+    assert!(bound.borrow().is_empty());
+    view.read_with(cx, |view, _| assert!(view.resume.is_none()));
+}
+
+/// Nothing still under way for a profile covers the question once it was removed.
+#[gpui::test]
+fn what_is_late_about_a_removed_profile_changes_nothing(cx: &mut TestAppContext) {
+    // Its workspace was still to be saved, or its guide's pane didn't open, or
+    // opens only now.
+    let mut covered = Vec::new();
+    for under_way in ["the workspace", "the pane", "the late pane"] {
+        let machine = Machine::fresh();
+        machine.lists(&[machine.team(Some(under_way != "the workspace"))]);
+        let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+        view.update(cx, |view, cx| {
+            if under_way != "the workspace" {
+                let open = Open::Agent {
+                    profile_id: "profile-team".into(),
+                    name: "orchestrator".into(),
+                };
+                let failed = (under_way == "the pane").then_some("It could not be reached.");
+                view.opening = Some((open, failed));
+            }
+            view.profile_removed("profile-team", cx);
+            if under_way == "the late pane" {
+                view.opened(Ok(()), cx);
+            }
+        });
+        cx.executor().advance_clock(SERVICE_WAIT * 2);
+        settle(cx);
+        let left = view.read_with(cx, |view, _| view.reveal().is_some());
+        if left || !shows("first-new", cx) {
+            covered.push(under_way);
+        }
+    }
+    assert!(covered.is_empty(), "{covered:?}");
+}
+
+/// Another was joined before the start for the removed one was answered.
+#[gpui::test]
+fn an_answer_about_a_removed_profile_is_not_taken_for_the_next(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, bound, cx) = alone(&machine, None, cx);
+    machine.lists(&[machine.team(Some(false))]);
+    let probe = machine.probe();
+    view.update(cx, |view, cx| {
+        (view.way, view.probe) = (None, Some(probe));
+        view.resume = Some("profile-gone".into());
+        view.service = Service::Checking;
+        view.start_service(cx);
+        assert!(view.service == Service::Starting);
+        view.profile_removed("profile-gone", cx);
+        let joined = crate::desktop::profile_join::Joined {
+            profile: Some("profile-team".into()),
+            name: "team".into(),
+            stay: false,
+        };
+        view.has_joined(&joined, cx);
+    });
+    settle(cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.resume.as_deref(), Some("profile-team"));
+    });
+    let now = Settings::current();
+    assert_eq!(now.setup_profile.as_deref(), Some("profile-team"));
+}
+
+#[gpui::test]
+fn a_joined_profile_removed_before_the_library_is_read_gets_no_workspace(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let mut layout = None;
+    let read = |_: &std::path::Path, browser: &mut Browser| layout = browser.layout.take();
+    let (library, window, mut vcx) = joined_over_a_library(&machine, read, cx);
+    let cx = &mut vcx;
+    wait_until(cx, window, |browser, _| browser.first_bind.is_some());
+    let before = reload_layout(library.path());
+    // Not from within the window, which it has to reach.
+    TestAppContext::update(cx, |cx| {
+        crate::desktop::workspace_profiles::profile_removed("profile-team", cx)
+    });
+    window
+        .update(cx, |browser, _, cx| {
+            browser.layout = layout;
+            cx.notify();
+        })
+        .unwrap();
+    settle(cx);
+    assert_asked(cx);
+    wait_until(cx, window, |browser, _| !browser.saving);
+    let now = reload_layout(library.path());
+    assert_eq!(now.workspaces.len(), 1);
+    assert_eq!(now.workspaces[0].name, before.workspaces[0].name);
+    assert!(now.workspaces[0].profile_id.is_none());
+    close_browser(window, cx);
+}
+
+/// The workspace a removed profile left can't take the joined one: first run
+/// says so at once, and Try again puts it there.
+#[gpui::test]
+fn a_workspace_left_that_is_not_bound_is_said_and_tried_again(cx: &mut TestAppContext) {
+    for (why, said) in [
+        ("no server", "tmux server could not be found"),
+        ("a conflict", "changed meanwhile"),
+    ] {
+        let machine = Machine::fresh();
+        let left = |library: &std::path::Path, browser: &mut Browser| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            browser.unbound_workspace = Some(model.workspaces[0].id.clone());
+            if why == "a conflict" {
+                // Another window renamed it, which this one hasn't read.
+                model.workspaces[0].name = "Ours".into();
+                browser.source = Some(Ok(library.join("tmux")));
+                browser.library = None;
+                let mut store =
+                    agent_interface_store::Store::open_existing_writable(library).unwrap();
+                let mut base = store.load().unwrap();
+                let mut theirs = base.model().clone();
+                theirs.workspaces[0].name = "Theirs".into();
+                assert!(!store.save(&mut base, &theirs).unwrap().conflict);
+            }
+        };
+        let (library, window, mut vcx) = joined_over_a_library(&machine, left, cx);
+        let cx = &mut vcx;
+        let view = window.read_with(cx, |browser, _| {
+            browser.onboarding.as_ref().unwrap().0.clone()
+        });
+        let view = view.unwrap();
+        wait_until(
+            cx,
+            window,
+            |_, cx| matches!(&view.read(cx).service, Service::Failed(reason) if reason.contains(said)),
+        );
+        settle(cx);
+        assert_not_reached(&view, cx);
+        assert!(
+            reload_layout(library.path()).workspaces[0]
+                .profile_id
+                .is_none()
+        );
+
+        window
+            .update(cx, |browser, _, _| {
+                browser.source = Some(Ok(library.path().join("tmux")));
+            })
+            .unwrap();
+        try_again(&view, &machine, cx);
+        first_run_ends(window, cx);
+        let saved = reload_layout(library.path());
+        assert_eq!(saved.workspaces.len(), 1, "{why}");
+        assert_eq!(
+            saved.workspaces[0].profile_id.as_deref(),
+            Some("profile-team"),
+            "{why}"
+        );
+        close_browser(window, cx);
+    }
 }
 
 #[gpui::test]

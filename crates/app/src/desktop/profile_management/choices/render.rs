@@ -30,15 +30,16 @@ fn line(label: &'static str, control: gpui::AnyElement) -> gpui::Div {
                 .child(control),
         )
 }
-/// A note in the form, in muted text.
+/// A note in the form, in muted text. In a narrow window it breaks its line, as
+/// [`attention`] does, rather than run out of the form.
 fn note(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.muted), &t.text.meta).child(text)
+    ui::text(div().min_w_0().text_color(c.muted), &t.text.meta).child(text)
 }
 /// A note in the form that asks for attention.
 fn attention(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.attention_text), &t.text.meta).child(text)
+    ui::text(div().min_w_0().text_color(c.attention_text), &t.text.meta).child(text)
 }
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -76,7 +77,7 @@ impl Render for Form {
                 // The agent as it will be: its name, what it does, where it works.
                 let folder = self.folder(cx);
                 let elsewhere = self.elsewhere_name();
-                let taken = elsewhere.is_some() && self.agents.contains(&name);
+                let taken = self.taken(&name);
                 // Which machine it starts on, when the profile has another.
                 let machine_rows = self.machine_rows(cx);
                 let folder_rows = match &elsewhere {
@@ -120,6 +121,15 @@ impl Render for Form {
                                 "Name",
                                 self.name_control(&name, &typed, taken, from_folder),
                             ))
+                            .children(self.used_elsewhere(&name).map(|(said, attends)| {
+                                let words = said.clone();
+                                let said = match attends {
+                                    true => attention(said.into()),
+                                    false => note(said.into()),
+                                };
+                                let said = said.debug_selector(move || words);
+                                line("", said.into_any_element())
+                            }))
                             .children(machine_rows)
                             .children(folder_rows),
                     );
@@ -228,6 +238,7 @@ impl Render for Form {
                     .pt(px(t.space.s6))
                     .child(
                         ui::button_if(ready, "setup-choice-submit", start, ui::Button::Primary)
+                            .debug_selector(|| "setup-choice-submit".into())
                             .on_click(cx.listener(move |form, _, _, cx| form.submit(&ticket, cx))),
                     )
                     .child(
@@ -243,6 +254,7 @@ impl Render for Form {
                         .on_click(cx.listener(|form, _, _, cx| form.finish(Event::Back, cx))),
                     ),
             )
+            .children(self.sandbox_place(cx))
             .into_any_element()
     }
 }
@@ -335,6 +347,7 @@ impl Form {
                 if !open {
                     offline.push(unavailable(
                         &label,
+                        chosen,
                         machine.state,
                         machine.last_seen.as_deref(),
                         now,
@@ -447,7 +460,13 @@ impl Form {
             .min_w_0()
             .items_center()
             .gap(px(t.space.s8))
-            .child(div().flex_1().min_w_0().child(self.name.clone()))
+            .child(
+                div()
+                    .debug_selector(|| "setup-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.name.clone()),
+            )
             .map(|el| {
                 if taken {
                     el.child(attention(
@@ -504,7 +523,7 @@ impl Form {
                         .any(|r| r.id == id && eligible(r, false))
                     {
                         choose_tool(&mut form.runtime, &mut form.model, &id);
-                        form.picked = true;
+                        form.pick();
                         cx.notify();
                     }
                 })),
@@ -620,17 +639,18 @@ impl Form {
             .child(text)
         };
         let busy = self.busy(cx);
-        let failure = self
-            .start
-            .as_ref()
-            .filter(|_| self.sandbox_refused(cx).is_none())
-            .and_then(|(pane, _)| pane.read(cx).failure());
+        let failure = self.shown_failure(cx);
         let refused = self.shown_refusal(cx);
         let sandbox = self.sandbox_button(cx);
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
         let mut body = div().w_full().flex().flex_col().gap(px(t.space.s16));
+        let hint = if name.is_empty() {
+            (!busy).then_some(("Give your orchestrator a name.", false))
+        } else {
+            (!valid).then_some(("Use letters, numbers, - _ or .", true))
+        };
         // Its name, with the agent's mark.
         body = body.child(
             div()
@@ -642,13 +662,11 @@ impl Form {
                         .child(ui::icon("bot", t.size.icon_large, c.muted))
                         .child(div().flex_1().min_w_0().child(self.name.clone())),
                 )
-                .when(!name.is_empty() && !valid, |el| {
-                    el.child(
-                        div()
-                            .pt(px(t.space.s6))
-                            .child(note("Use letters, numbers, - _ or .".into(), true)),
-                    )
-                }),
+                .children(hint.map(|(words, attention)| {
+                    div()
+                        .pt(px(t.space.s6))
+                        .child(note(words.into(), attention).debug_selector(|| words.into()))
+                })),
         );
         // The tool it runs in.
         let ticket = self.ticket.0.clone();
@@ -711,7 +729,7 @@ impl Form {
                                 if choose_tool(&mut form.runtime, &mut form.model, &id) {
                                     form.change();
                                 }
-                                form.picked = true;
+                                form.pick();
                                 cx.notify();
                             } else {
                                 form.install(id.clone(), cx);
@@ -731,8 +749,36 @@ impl Form {
             }
         };
         let needed = self.needed();
+        let quiet = |words: String| {
+            note(words.clone().into(), false)
+                .pt(px(t.space.s6))
+                .debug_selector(move || words)
+        };
         let why = match &needed {
-            Some(Needs::Other(why)) => Some(note(why.clone().into(), true).pt(px(t.space.s6))),
+            Some(Needs::Missed(why) | Needs::Update(why) | Needs::Other(why)) => {
+                let words = why.clone();
+                Some(
+                    note(why.clone().into(), true)
+                        .pt(px(t.space.s6))
+                        .debug_selector(move || words),
+                )
+            }
+            Some(Needs::Look) => {
+                Some(note("This can take a minute.".into(), false).pt(px(t.space.s6)))
+            }
+            // Whether the person is signed in there isn't known.
+            Some(Needs::SignIn) => Some(quiet(
+                "Agents use their own sign-in, not the one from your terminal.".into(),
+            )),
+            None => self
+                .signed_in_as()
+                .filter(|_| self.updating().is_none())
+                .map(|name| quiet(format!("Signed in as {name}."))),
+        };
+        let missed = match (&needed, self.runtime(), &self.sandbox) {
+            (Some(Needs::Missed(_)), Some(tool), Some((help, _))) => {
+                Some(help.update(cx, |help, cx| help.missed(&tool.display_name, cx)))
+            }
             _ => None,
         };
         body = body.child(
@@ -741,27 +787,38 @@ impl Form {
                 .flex_col()
                 .child(label("Runs in"))
                 .child(cards)
-                .children(why),
+                .children(why)
+                .children(missed),
         );
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
+            && !busy
         {
+            // This step's own start, stopped and still open, holds nothing.
+            let own = self
+                .start
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).saved_open().is_some());
+            let words = if *pending == 1 {
+                "An earlier start in this profile didn't finish. Finish or forget it before starting another.".to_owned()
+            } else {
+                format!(
+                    "{pending} earlier starts in this profile didn't finish. Finish or forget them before starting another."
+                )
+            };
             body = body.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(t.space.s8))
-                    .child(note(
-                        if *pending == 1 {
-                            "An earlier start in this profile didn't finish.".into()
-                        } else {
-                            format!("{pending} earlier starts in this profile didn't finish.")
-                                .into()
-                        },
-                        false,
-                    ))
+                    .child(
+                        note(words.clone().into(), !own)
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || words),
+                    )
                     .child(
                         ui::text_action("recover-pending-setup", "Earlier setups")
                             .on_click(cx.listener(|form, _, _, cx| form.recover(cx))),
@@ -783,7 +840,10 @@ impl Form {
             && !busy
             && guide_tools(catalog).any(|runtime| {
                 if runtime.available {
-                    matches!(self.needs(&runtime.id), Some(Needs::Other(_)))
+                    matches!(
+                        self.needs(&runtime.id),
+                        Some(Needs::Missed(_) | Needs::Update(_) | Needs::Other(_))
+                    )
                 } else {
                     probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
                 }
@@ -856,14 +916,26 @@ impl Form {
                 cx.notify();
             })),
         );
+        if self.custom_brief && !busy && self.brief.read(cx).value().trim().is_empty() {
+            let words =
+                "Write your instructions under More options, or choose Coordinating agent again.";
+            body = body.child(note(words.into(), false).debug_selector(|| words.into()));
+        }
         if self.more {
             body = body.child(self.more_options(cx));
         }
         // Start, and what it is doing.
         let tool = self.runtime().is_some();
+        let updating = self.updating();
+        let update = self.update_first(cx);
         let sign_in = self.sign_in_first(cx);
+        let looking = self.waits_for(Needs::Look, cx);
         let ready = if let Some((_, working)) = sandbox {
             !working
+        } else if updating.is_some() {
+            false
+        } else if update.is_some() {
+            !self.accounts_due
         } else if sign_in.is_some() {
             self.connection.is_some() && !self.accounts_due
         } else {
@@ -880,8 +952,14 @@ impl Form {
         };
         let start = if let Some((label, _)) = sandbox {
             Some(label.to_owned())
+        } else if let Some(tool) = &updating {
+            Some(format!("Updating {tool}…"))
+        } else if let Some((_, tool)) = &update {
+            Some(format!("Update {tool}"))
         } else if let Some((_, tool)) = &sign_in {
             Some(format!("Sign in to {tool}"))
+        } else if let Some((_, tool)) = &looking {
+            Some(format!("Checking {tool}…"))
         } else if self.mode(cx) == Mode::Unsandboxed {
             Some(format!("Start {name} without a sandbox"))
         } else {
@@ -906,19 +984,21 @@ impl Form {
             })
             .or(install_failed)
             .or(self.error.map(str::to_owned));
-        let working = busy || sandbox.is_some_and(|(_, working)| working);
+        let waiting = updating.is_some() || looking.is_some();
+        let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
             .w_full()
             .flex()
             .flex_col()
             .children(start.map(|start| {
+                // Its second press on a double click would answer what it says next.
                 ui::setup_button("setup-choice-submit", start, ready, working).on_click(
-                    cx.listener(move |form, _, window, cx| {
+                    ui::fresh_click(cx.listener(move |form, _, window, cx| {
                         if ready {
                             form.go_on(&expected, window, cx)
                         }
-                    }),
+                    })),
                 )
             }))
             .children(status.map(|status| {

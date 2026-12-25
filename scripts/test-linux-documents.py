@@ -41,9 +41,14 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     root = Path(directory)
     env, served, socket_path = prepare_profile_env(
         root,
-        extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",),
+        # An address of ibus given here would go before that of this script's own.
+        extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "IBUS_ADDRESS", "IBUS_ADDRESS_FILE"),
         settings_prefix=f"interface_size = {SCALE}\n",
     )
+    # Once installed, ibus' module for GTK is taken for each language that no other
+    # module names, as for C, its daemon running or not. Only the start that is about
+    # ibus uses it.
+    env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
     leaks = []
 
     class Trap(http.server.BaseHTTPRequestHandler):
@@ -58,13 +63,15 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     threading.Thread(target=trap.serve_forever, daemon=True).start()
     target = f'http://127.0.0.1:{trap.server_port}'
     html = '''<!doctype html><html><head><meta charset="utf-8"><style>
-body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } main { background: white; } button { font: inherit; margin: 12px; border: 0; padding: 8px; }
+body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } main { background: white; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
 </style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
 <dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
-<p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p></main><footer><p></p></footer>
+<p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button>
+<label><span>WORDTEST</span> <input size="4" onfocus="this.previousElementSibling.textContent='WORDREADY'" oninput="this.previousElementSibling.textContent={'안 ':'WORDFINISHED','안 안':'WORDENDED'}[this.value]||'WORDOTHER'"></label>
+<button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer><p></p></footer>
 <p style="margin-top: 100vh">FURTHERDOWN</p>
 <script>
 // Read after the host has applied its palette, not the authored CSS alone.
@@ -103,7 +110,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             status = 200
             if path == '/health':
                 # The version check the app makes before each connection.
-                body = dict(status='ok', version='0.5.2')
+                body = dict(status='ok', version='0.5.6')
             elif path == '/api/profile':
                 body = served
             elif path == '/api/documents/1':
@@ -145,7 +152,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
         # Bound OCR worker count on constrained runners.
         return run_command(env, *args, check=check, ocr_timeout=15)
 
-    app = wm = window = other = None
+    app = wm = window = other = ibus = None
     with (OUTPUT / 'app.txt').open('w') as app_log, (OUTPUT / 'wm.txt').open('w') as wm_log:
         try:
             subprocess.run(['xrdb', '-merge'], input=f'Xft.dpi: {DPI}\n', text=True, env=env, check=True)
@@ -341,6 +348,64 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
             assert app.wait(timeout=15) == 0, 'application quit failed'
             if SCALE == 100 and DPI == 96:
+                # Escape in the middle of a word belongs to the input method: the page keeps
+                # its Document, and the word. ibus shows nothing by itself: it has no panel.
+                ibus = subprocess.Popen(['ibus-daemon', '--panel', 'disable', '--emoji-extension', 'disable'],
+                                        env=env, stdout=wm_log, stderr=subprocess.STDOUT)
+
+                def composes_hangul():
+                    try:
+                        command('ibus', 'engine', 'hangul', check=False)
+                        return command('ibus', 'engine', check=False) == 'hangul'
+                    except subprocess.TimeoutExpired:
+                        return False
+
+                def press_the_field(by='WORDTEST'):
+                    click('Renderer')
+                    click(by)
+                    wait_for(lambda: find('WORDREADY'), 'field of the page pressed')
+
+                def type_a_finished_word():
+                    # The engine has Latin letters at first and again after each Escape, and
+                    # this key changes to Hangul. The page is told nothing of a word under
+                    # way. This one is finished, so what it has then shows that the engine
+                    # is there and composes.
+                    command('xdotool', 'key', 'shift+space')
+                    command('xdotool', 'type', '--delay', '50', 'dks ')
+                    wait_for(lambda: find('WORDFINISHED'), 'syllable and a space from ibus in the field')
+
+                wait_for(composes_hangul, 'ibus with its Hangul engine')
+                window = None
+                app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface-desktop'), '--data-dir', str(library)],
+                                       env=env | dict(GTK_IM_MODULE='ibus'), stdout=app_log, stderr=subprocess.STDOUT)
+                window = wait_for(lambda: command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid), check=False),
+                                  'window of the app with ibus').splitlines()[0]
+                command('xdotool', 'windowactivate', '--sync', window)
+                click('Documents')
+                press_the_field()
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape with nothing typed leads back to the list')
+                # The page answers a key after a second, so the letter is written before the
+                # app hears that the Escape was not used. It is no word that this one ended.
+                press_the_field(by='SLOWTEST')
+                command('xdotool', 'key', 'Escape', 'd')
+                wait_for(back_in_the_list, 'Escape leads back to the list from a slow page, a letter typed after it')
+                press_the_field()
+                type_a_finished_word()
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape after a finished word leads back to the list')
+                press_the_field()
+                type_a_finished_word()
+                command('xdotool', 'type', '--delay', '50', 'dks')
+                command('xdotool', 'key', 'Escape')
+                still_open = 'Document still open, with the word, after the Escape that ended it'
+                wait_for(lambda: find('WORDENDED'), still_open)
+                assert find('WORDENDED'), still_open
+                command('import', '-window', window, str(OUTPUT / 'word-ended.png'))
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'the next Escape leads back to the list')
+                command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
+                assert app.wait(timeout=15) == 0, 'application quit failed with ibus'
                 # An inherited escape hatch must fail closed in the native UI.
                 env['WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS'] = '1'
                 window = None
@@ -368,7 +433,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
-                *(['unsafe sandbox override refused'] if SCALE == 100 and DPI == 96 else []),
+                *(['Escape that ends a word of ibus, kept from the Document', 'unsafe sandbox override refused'] if SCALE == 100 and DPI == 96 else []),
             ], scale=SCALE, dpi=DPI, sandbox_pids=sandbox_pids, requests=requests), indent=2))
             print('Linux Documents smoke passed')
         finally:
@@ -378,7 +443,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     command('import', '-window', window, str(OUTPUT / 'current.png'))
                 except subprocess.SubprocessError:
                     pass
-            terminate_processes(app, other, wm, timeout=15)
+            terminate_processes(app, other, ibus, wm, timeout=15)
             server.shutdown()
             server.server_close()
             trap.shutdown()

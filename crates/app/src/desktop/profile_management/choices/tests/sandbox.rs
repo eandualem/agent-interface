@@ -35,18 +35,25 @@ struct Guide<'a> {
 
 impl<'a> Guide<'a> {
     fn open(label: &str, check: Option<Value>, cx: &'a mut gpui::TestAppContext) -> Self {
-        Self::found(label, check, "", cx)
+        Self::found(label, check, "", None, cx)
     }
 
     /// As [`Self::open`], with a service that starts no agent in a sandbox.
     fn behind(label: &str, check: Option<Value>, cx: &'a mut gpui::TestAppContext) -> Self {
-        Self::found(label, check, BEHIND, cx)
+        Self::found(label, check, BEHIND, None, cx)
+    }
+
+    /// As [`Self::open`], with a service that runs but doesn't serve the
+    /// profile, which it lists as `entry`.
+    fn unserved(label: &str, check: Value, entry: Value, cx: &'a mut gpui::TestAppContext) -> Self {
+        Self::found(label, Some(check), "", Some(entry), cx)
     }
 
     fn found(
         label: &str,
         check: Option<Value>,
         behind: &str,
+        unserved: Option<Value>,
         cx: &'a mut gpui::TestAppContext,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -68,18 +75,30 @@ impl<'a> Guide<'a> {
         // What the service found as it started, or nothing.
         std::fs::write(root.join("cannot_confine"), behind).unwrap();
         let found = root.join("cannot_confine");
+        let tools = root.join("tools.json");
+        let silent = root.join("silent");
+        if let Some(entry) = unserved {
+            std::fs::write(root.join("profile.json"), entry.to_string()).unwrap();
+            std::fs::write(&silent, "").unwrap();
+        }
         server.route_fn("GET", "/health", move |_| {
-            // As Core 0.5.5 answers.
+            if silent.exists() {
+                return crate::desktop::tests::FakeReply::json(503, json!({}));
+            }
+            // As Core answers.
             let mut health = json!({
                 "healthy": true,
                 "components": {"home": {"healthy": true}, "journal": {"healthy": true},
                                "service": {"healthy": true}},
-                "version": "0.5.5",
+                "version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
                 "started": "2026-12-24T23:36:30.917857248Z"
             });
             let reason = std::fs::read_to_string(&found).unwrap();
             if !reason.is_empty() {
                 health["cannot_confine"] = json!(reason);
+            }
+            if let Ok(tools) = std::fs::read_to_string(&tools) {
+                health["tools_missing"] = serde_json::from_str(&tools).unwrap();
             }
             crate::desktop::tests::FakeReply::ok(health)
         });
@@ -103,6 +122,57 @@ impl<'a> Guide<'a> {
     /// The service looked again as it started, and found nothing in the way.
     fn service_mended(&self) {
         std::fs::write(self.root.join("cannot_confine"), "").unwrap();
+    }
+
+    /// The tools the service says a sandboxed agent wouldn't find, from now on.
+    fn tools(&self, tools: Value) {
+        std::fs::write(self.root.join("tools.json"), tools.to_string()).unwrap();
+    }
+
+    /// The same, once it was restarted.
+    fn tools_after(&self, tools: Value) {
+        std::fs::write(self.root.join("tools_after.json"), tools.to_string()).unwrap();
+    }
+
+    /// Every start is refused with `message`.
+    fn refuses(&self, message: &str) {
+        let mut refused = sandbox_refused();
+        refused["message"] = json!(message);
+        std::fs::write(self.root.join("setup_reply.json"), refused.to_string()).unwrap();
+    }
+
+    /// Every start is refused with `answer`.
+    fn refuses_as(&self, mut answer: Value) {
+        answer["request_id"] = json!("__REQ_ID__");
+        std::fs::write(self.root.join("setup_reply.json"), answer.to_string()).unwrap();
+    }
+
+    /// Whether Run without a sandbox is there.
+    fn offers(&self) -> bool {
+        let offers = |form: &Form, cx: &gpui::App| form.offers_unsandboxed(cx);
+        self.form.read_with(self.cx, offers)
+    }
+
+    /// What the main button says in place of starting.
+    fn button(&self) -> Option<&'static str> {
+        let button = |form: &Form, cx: &gpui::App| form.sandbox_button(cx);
+        let (label, working) = self.form.read_with(self.cx, button)?;
+        assert!(!working);
+        Some(label)
+    }
+
+    /// The service serves the profile again.
+    fn served_again(&self) {
+        for file in ["profile.json", "silent"] {
+            std::fs::remove_file(self.root.join(file)).unwrap();
+        }
+    }
+
+    /// How often the tools' accounts were asked for.
+    fn accounts_read(&self) -> usize {
+        let asked = self.server.requests();
+        let accounts = |path: &str| path.starts_with("/api/runtime-accounts");
+        asked.iter().filter(|one| accounts(&one.path)).count()
     }
 
     fn agents(&self, items: Value) {
@@ -132,7 +202,7 @@ impl<'a> Guide<'a> {
     }
 
     fn shows(&mut self, selector: &'static str) -> bool {
-        self.cx.refresh().unwrap();
+        self.cx.update(|window, _| window.refresh());
         self.cx.debug_bounds(selector).is_some()
     }
 
@@ -174,6 +244,7 @@ fn the_service_restarts_before_the_first_agent_once_the_command_was_run(
     let left = guide.root.join("ran-by-the-app");
     let command = json!(format!("touch '{}' && echo done", left.display()));
     guide.answers(lacks(command.clone(), "restart_service"));
+    guide.enter();
     assert_eq!(guide.enter(), ["sandbox check"]);
     assert!(guide.shows("sandbox-help"));
     assert!(guide.shows("sandbox-missing-0"));
@@ -187,6 +258,7 @@ fn the_service_restarts_before_the_first_agent_once_the_command_was_run(
 
     // Core now looks at a computer that is ready; its service still isn't.
     guide.answers(ready());
+    assert_eq!(guide.enter(), [""; 0], "it copies first");
     assert_eq!(guide.enter(), ["sandbox check"]);
     assert!(!guide.shows("sandbox-missing-0"));
     assert!(guide.shows("sandbox-restart"));
@@ -221,7 +293,90 @@ fn a_computer_that_has_to_restart_is_never_restarted_from_here(cx: &mut gpui::Te
     assert!(!guide.shows("sandbox-restart"));
     assert_eq!(guide.copies("sandbox-copy").as_deref(), command.as_str());
     assert_eq!(guide.enter(), ["sandbox check"]);
+    guide.enter();
     assert_eq!(guide.enter(), ["sandbox check"]);
+}
+
+#[gpui::test]
+fn the_main_button_copies_the_command_before_it_checks_again(cx: &mut gpui::TestAppContext) {
+    let command = "first 'one  two' && second \\\"three\\\"";
+    let mut guide = Guide::open(
+        "sandbox-copy-first",
+        Some(lacks(json!(command), "nothing")),
+        cx,
+    );
+    let says = |guide: &mut Guide| {
+        guide
+            .form
+            .read_with(guide.cx, |form, cx| form.sandbox_button(cx))
+    };
+    let cannot = "This computer can't sandbox agents yet.";
+    // Still missing after a check, it offers the copy again.
+    for _ in 0..2 {
+        assert!(guide.shows(cannot));
+        guide
+            .cx
+            .write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        assert_eq!(says(&mut guide), Some(("Copy the command", false)));
+        assert_eq!(guide.enter(), [""; 0], "it only copies");
+        let copied = guide.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(command), "whole");
+        assert_eq!(says(&mut guide), Some(("Check again", false)));
+        assert!(
+            guide.shows("Copied. Run it in a terminal, then choose Check again."),
+            "what to do with it, under the button"
+        );
+        assert!(!guide.shows(cannot));
+        assert_eq!(guide.enter(), ["sandbox check"]);
+        assert!(guide.shows("sandbox-missing-0"));
+    }
+    assert_eq!(says(&mut guide), Some(("Copy the command", false)));
+    assert!(guide.shows(cannot));
+}
+
+/// The other box is for a tool that Core's service doesn't find.
+#[gpui::test]
+fn a_command_copied_from_the_other_box_leaves_the_sandboxs_copied(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!("one"), "nothing");
+    let mut guide = Guide::open("sandbox-two-boxes", Some(check), cx);
+    guide
+        .server
+        .route("GET", ACCOUNTS, pools(not_seen(), not_seen()));
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.read_accounts(cx));
+    seconds_go_by(180, guide.cx);
+    assert_eq!(guide.enter(), [""; 0], "it only copies");
+    let service = guide.copies("service-copy-0").unwrap();
+    assert!(service.ends_with(" service install"), "{service}");
+
+    let says = guide
+        .form
+        .read_with(guide.cx, |form, cx| form.sandbox_button(cx));
+    assert_eq!(says, Some(("Check again", false)));
+    assert!(guide.shows("Copied. Run it in a terminal, then choose Check again."));
+}
+
+/// Start stands above it then, not Check again.
+#[gpui::test]
+fn a_copied_command_is_not_spoken_of_while_the_start_needs_no_sandbox(
+    cx: &mut gpui::TestAppContext,
+) {
+    let check = lacks(json!("one"), "nothing");
+    let mut guide = Guide::open("sandbox-copied-without", Some(check), cx);
+    assert_eq!(guide.enter(), [""; 0], "it only copies");
+    for on in [false, true, false] {
+        guide.form.update(guide.cx, |form, cx| {
+            if form.without_sandbox != on {
+                form.switch_sandbox(cx);
+            }
+            assert_eq!(form.sandbox_button(cx).is_none(), on);
+        });
+        let copied = guide.shows("Copied. Run it in a terminal, then choose Check again.");
+        assert_eq!(copied, !on, "without a sandbox: {on}");
+        let cannot = guide.shows("This computer can't sandbox agents yet.");
+        assert_eq!(cannot, on, "without a sandbox: {on}");
+    }
 }
 
 #[gpui::test]
@@ -256,7 +411,7 @@ fn a_core_without_the_check_gives_commands_that_run_from_any_terminal(
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
     guide.form.update(guide.cx, |form, cx| {
-        form.sandbox.help = Some(Help::Fix);
+        open_help(form, Help::Fix, cx);
         cx.notify();
     });
     let core = guide.root.join("agent-interface");
@@ -322,8 +477,9 @@ fn an_older_core_whose_service_cannot_sandbox_starts_nothing(cx: &mut gpui::Test
     assert!(!guide.shows("sandbox-restart"));
     guide.click("sandbox-details");
     assert!(guide.shows("sandbox-reason"));
-    guide.form.read_with(guide.cx, |form, _| {
-        assert_eq!(form.sandbox.cannot_confine.as_deref(), Some(BEHIND));
+    guide.form.read_with(guide.cx, |form, cx| {
+        let sandbox = form.sandbox.as_ref().unwrap().0.read(cx);
+        assert_eq!(sandbox.cannot_confine.as_deref(), Some(BEHIND));
     });
 
     // Mended and restarted in a terminal: Check again finds out.
@@ -331,6 +487,33 @@ fn an_older_core_whose_service_cannot_sandbox_starts_nothing(cx: &mut gpui::Test
     assert_eq!(guide.enter(), ["sandbox check"]);
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
+}
+
+/// Only its words say what to do, and the page doesn't know the cause.
+#[gpui::test]
+fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
+    const WHY: &str = "The sandbox can't use \
+                       /opt/example/a-tool-manager/versions-side-by-side/current/shims/bin/tool. \
+                       Put the tool itself on the service's PATH.";
+    let mut guide = Guide::open("sandbox-refused-why", Some(ready()), cx);
+    let mut refused = sandbox_refused();
+    refused["message"] = json!(WHY);
+    let reply = guide.root.join("setup_reply.json");
+    std::fs::write(&reply, refused.to_string()).unwrap();
+    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+    assert!(guide.shows(WHY));
+    let mut bounds = |selector| guide.cx.debug_bounds(selector).unwrap();
+    assert!(bounds(WHY).right() < bounds("sandbox-help").right());
+    assert!(!guide.shows("sandbox-details"));
+    // The commands open beside it, not in its place.
+    guide.click("sandbox-fix");
+    assert!(guide.shows("sandbox-copy-0") && guide.shows(WHY));
+
+    refused["message"] = json!("");
+    std::fs::write(&reply, refused.to_string()).unwrap();
+    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+    assert!(guide.shows("sandbox-fix"));
+    assert!(!guide.shows("sandbox-refusal"), "an empty box");
 }
 
 #[gpui::test]
@@ -354,6 +537,26 @@ fn a_restart_that_did_not_help_is_not_offered_again(cx: &mut gpui::TestAppContex
     assert!(!guide.shows("sandbox-restart"));
     assert_eq!(guide.enter(), ["sandbox check"]);
     assert_eq!(guide.enter(), ["sandbox check"]);
+}
+
+#[gpui::test]
+fn after_an_install_core_is_asked_and_restarted_with_the_path_since(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!(null), "restart_service");
+    let mut guide = Guide::behind("sandbox-path", Some(check), cx);
+    const PATH: &str = "/usr/bin:/bin:/example/tools";
+    guide.form.update(guide.cx, |form, cx| {
+        form.installer = |_| (install::Outcome::Failed("No room.".into()), PATH.into());
+        form.install("claude".into(), cx);
+    });
+    settle(guide.cx);
+    let used = |guide: &Guide, command: &str| {
+        std::fs::read_to_string(guide.root.join(format!("path-{command}"))).unwrap()
+    };
+    guide.answers(ready());
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert_eq!(used(&guide, "sandbox"), PATH);
+    assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
+    assert_eq!(used(&guide, "service"), PATH);
 }
 
 #[gpui::test]
@@ -459,4 +662,305 @@ fn a_yes_to_no_sandbox_starts_on_a_computer_that_lacks_one(cx: &mut gpui::TestAp
             .form
             .read_with(guide.cx, |form, _| form.without_sandbox)
     );
+}
+
+/// The guide's profile as the service lists it while it doesn't serve it.
+fn not_served(state: &str, code: &str, reason: Value) -> Value {
+    json!({"state": state, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+           "code": code, "reason": reason})
+}
+
+/// Core's reason holds the start, and nothing else is said or offered: no
+/// start would work, in a sandbox or without one.
+fn assert_held(guide: &mut Guide) {
+    assert!(guide.shows("profile-unserved"));
+    for other in [
+        "sandbox-missing-0",
+        "sandbox-restart",
+        "sandbox-fix",
+        "sandbox-copy-1",
+    ] {
+        assert!(!guide.shows(other), "{other}");
+    }
+    guide.form.update(guide.cx, |form, cx| {
+        assert!(!form.offers_unsandboxed(cx));
+        // Switched on before, it gets past nothing.
+        form.without_sandbox = true;
+    });
+    // No start, so none of its words either: they say to start the service.
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(guide.shows("profile-unserved"));
+    guide
+        .form
+        .update(guide.cx, |form, _| form.without_sandbox = false);
+}
+
+#[gpui::test]
+fn a_profile_the_service_could_not_open_starts_nothing_until_it_is_served(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut entry = not_served("failed", "database_unreachable", json!("Example reason."));
+    // As Core sends one it could not open.
+    entry["display_name"] = json!(null);
+    entry["accounts"] = json!(null);
+    let check = lacks(json!("one"), "restart_service");
+    let mut guide = Guide::unserved("sandbox-profile-failed", check, entry, cx);
+    assert_held(&mut guide);
+    guide.answers(ready());
+    guide.served_again();
+    let read = guide.accounts_read();
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(!guide.shows("sandbox-help"));
+    assert!(guide.accounts_read() > read, "nothing answered for them");
+    assert_eq!(guide.enter()[0], "setup --file");
+}
+
+#[gpui::test]
+fn a_profile_kept_without_being_served_starts_nothing(cx: &mut gpui::TestAppContext) {
+    let entry = not_served("inactive", "pro_required", json!("Example reason."));
+    let mut guide = Guide::unserved("sandbox-profile-locked", ready(), entry, cx);
+    assert_held(&mut guide);
+}
+
+#[gpui::test]
+fn a_profile_not_served_without_a_reason_claims_nothing(cx: &mut gpui::TestAppContext) {
+    let entry = not_served("failed", "database_unreachable", json!(null));
+    let mut guide = Guide::unserved("sandbox-profile-unsaid", ready(), entry, cx);
+    assert!(!guide.shows("sandbox-help"));
+    assert_eq!(guide.enter()[0], "setup --file");
+}
+
+/// Core's refusal, word for word, on a Linux computer whose service found no Git.
+const NO_GIT: &str = "the agent's machine cannot sandbox claude: a sandboxed launch is refused: the service reads the system configuration of the git the agent runs, and the service found no git when it started: install it on the service's PATH and restart the service";
+
+/// What Core says to do about a tool.
+const FIRST: &str = "Do the first thing.";
+const THEN: &str = "Do the thing after it.";
+
+/// One of the service's tools, without a version found.
+fn unfound(name: &str, restart: bool, message: &str) -> Value {
+    json!({"name": name, "needed": "2.0", "found": null, "restart": restart, "message": message})
+}
+
+const START: [&str; 2] = ["setup --file", "sandbox check"];
+const RESTART: [&str; 2] = ["service restart", "sandbox check"];
+
+/// The tool may be the cause or not. So its step comes first, and the start is
+/// never out of reach.
+#[gpui::test]
+fn a_refused_start_names_the_step_for_a_tool_the_service_does_not_find(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut guide = Guide::open("sandbox-tools", Some(ready()), cx);
+    guide.refuses(NO_GIT);
+    guide.tools(json!([
+        unfound("git", false, FIRST),
+        unfound("gh", true, THEN)
+    ]));
+    // They hold nothing back before a start is refused, and aren't shown.
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.check_sandbox(cx));
+    settle(guide.cx);
+    assert!(!guide.shows("sandbox-help"));
+
+    // One of them needs more than a restart, which could do harm.
+    for _ in 0..2 {
+        assert_eq!(guide.enter(), START);
+        assert_eq!(guide.button(), Some("Check again"));
+        assert!(guide.shows(NO_GIT) && guide.shows(FIRST) && guide.shows(THEN));
+        assert!(!guide.shows("sandbox-fix"));
+        let offers = |form: &Form, cx: &gpui::App| form.offers_unsandboxed(cx);
+        assert!(guide.form.read_with(guide.cx, offers));
+        // It found nothing new, so the next press starts, as it may be mended.
+        assert_eq!(guide.enter(), ["sandbox check"]);
+        assert_eq!(guide.button(), None);
+        assert!(guide.shows(NO_GIT) && guide.shows(FIRST));
+    }
+
+    // Now it finds that a restart is next, and after that another thing.
+    assert_eq!(guide.enter(), START);
+    guide.tools(json!([unfound("git", true, FIRST)]));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert_eq!(guide.button(), Some("Restart the service"));
+    guide.tools_after(json!([unfound("gh", true, THEN)]));
+    assert_eq!(guide.enter(), RESTART);
+    assert!(guide.shows(THEN) && !guide.shows(FIRST) && !guide.shows(NO_GIT));
+    assert!(!guide.shows("sandbox-restart-failed"));
+    assert_eq!(guide.button(), None);
+
+    // Refused once more, with that one alone; then nothing is left.
+    assert_eq!(guide.enter(), START);
+    assert_eq!(guide.button(), Some("Restart the service"));
+    guide.tools_after(json!([]));
+    assert_eq!(guide.enter(), RESTART);
+    assert!(!guide.shows("sandbox-help"));
+    assert_eq!(guide.enter(), START);
+}
+
+#[gpui::test]
+fn a_restart_for_a_tool_asks_first_and_says_when_it_failed(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-tools-asks", Some(ready()), cx);
+    guide.refuses(NO_GIT);
+    guide.tools(json!([unfound("git", true, FIRST)]));
+    guide.agents(json!([{"name": "worker", "state": "busy", "online": true}]));
+    std::fs::write(guide.root.join("restart_fails"), "").unwrap();
+    assert_eq!(guide.enter(), START);
+    assert_eq!(guide.enter(), [""; 0], "it asks before it restarts");
+    assert!(guide.shows("sandbox-restart-ask") && guide.shows(FIRST));
+    guide.click("sandbox-restart-not-now");
+    assert_eq!(guide.button(), Some("Restart the service"));
+    assert_eq!(guide.enter(), [""; 0]);
+    assert_eq!(guide.button(), Some("Restart now"));
+    assert_eq!(guide.enter(), ["service restart"]);
+    assert!(guide.shows("sandbox-restart-failed") && guide.shows(NO_GIT));
+    assert_eq!(guide.button(), Some("Restart the service"));
+
+    // Back from Earlier setups the refusal's own words are gone, its step isn't.
+    guide.form.update(guide.cx, |form, cx| form.returned(cx));
+    settle(guide.cx);
+    assert!(!guide.shows(NO_GIT) && guide.shows(FIRST));
+    assert_eq!(guide.enter(), [""; 0]);
+    assert_eq!(guide.button(), Some("Restart now"));
+    assert!(guide.shows("sandbox-restart-ask"));
+    assert_eq!(guide.enter(), ["service restart"]);
+    assert!(guide.shows("sandbox-restart-failed"));
+}
+
+/// A version is only too old for GitHub, which stops no start.
+#[gpui::test]
+fn a_refused_start_without_such_a_tool_is_tried_again(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-tools-none", Some(ready()), cx);
+    guide.refuses(NO_GIT);
+    let mut old = unfound("git", true, FIRST);
+    old["found"] = json!("1.9");
+    guide.tools(json!([old]));
+    assert_eq!(guide.enter(), START);
+    assert_eq!(guide.button(), None);
+    assert!(guide.shows(NO_GIT) && !guide.shows(FIRST));
+    // Opening the commands doesn't forget that a start was refused.
+    guide.click("sandbox-fix");
+    guide.tools(json!([unfound("git", false, FIRST)]));
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.check_sandbox(cx));
+    settle(guide.cx);
+    assert!(guide.shows(FIRST));
+    assert_eq!(guide.button(), Some("Check again"));
+    // Another choice ends the refusal, and what was said with it.
+    guide.form.update(guide.cx, |form, cx| {
+        form.changed = true;
+        cx.notify();
+    });
+    assert!(!guide.shows("sandbox-help"));
+    assert_eq!(guide.button(), None);
+}
+
+/// Core's own refusal for a tool that stands in the sandbox's way: a GitHub
+/// CLI behind a launcher.
+fn unusable() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/setup/fixtures/setup-event-tool-unusable.json"
+    ))
+    .unwrap()
+}
+
+/// What that refusal says.
+static LAUNCHER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| unusable()["message"].as_str().unwrap().into());
+
+/// Said of a start refused for that reason, and of one without it.
+const IN_THE_WAY: &str = "A tool that agents need in the sandbox is missing or can't be used as installed, so orchestrator didn't start.";
+const CANNOT: &str = "This computer can't sandbox orchestrator, so it didn't start.";
+
+#[gpui::test]
+fn a_tool_in_the_sandboxs_way_leaves_cores_words_and_try_again(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-tool-unusable", Some(ready()), cx);
+    guide.refuses_as(unusable());
+    for _ in 0..2 {
+        assert_eq!(guide.enter(), START);
+        assert!(guide.shows(&LAUNCHER));
+        assert!(guide.shows(IN_THE_WAY) && !guide.shows(CANNOT));
+        assert!(!guide.shows("sandbox-fix"));
+        assert!(!guide.offers());
+        assert_eq!(guide.button(), None);
+    }
+
+    // Saved without that word, both can be read, and hold back no new start.
+    let controller = guide.form.read_with(guide.cx, |form, _| form.controller());
+    let controller = controller.unwrap();
+    assert_eq!(controller.pending("0a1b2c3d4e5f", &|| true), Ok(Vec::new()));
+    let saved = controller.ids().unwrap();
+    assert_eq!(saved.len(), 2);
+    for key in saved {
+        let refused = controller.read(&key).unwrap().first_result.unwrap();
+        assert_eq!(refused.message.as_deref(), Some(LAUNCHER.as_str()));
+        assert!(!refused.tool_unusable);
+    }
+}
+
+/// This computer can sandbox an agent, so going without is no way out.
+#[gpui::test]
+fn a_tool_in_the_sandboxs_way_has_its_step_and_no_start_without_a_sandbox(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut guide = Guide::open("sandbox-tool-unusable-step", Some(ready()), cx);
+    guide.refuses_as(unusable());
+    guide.tools(json!([unfound("gh", false, FIRST)]));
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows(&LAUNCHER) && guide.shows(FIRST));
+    assert_eq!(guide.button(), Some("Check again"));
+    assert!(!guide.offers());
+    assert!(guide.shows(IN_THE_WAY));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert_eq!(guide.button(), None);
+    assert!(!guide.offers());
+
+    guide.tools(json!([unfound("gh", true, FIRST)]));
+    assert_eq!(guide.enter(), START);
+    assert_eq!(guide.button(), Some("Restart the service"));
+    assert!(!guide.offers());
+    guide.tools_after(json!([unfound("gh", true, THEN)]));
+    assert_eq!(guide.enter(), RESTART);
+    assert!(guide.shows(THEN));
+    assert_eq!(guide.button(), None);
+    assert!(!guide.offers());
+}
+
+#[gpui::test]
+fn what_is_found_after_a_tool_in_the_sandboxs_way_is_mended_as_ever(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-tool-unusable-found", Some(ready()), cx);
+    guide.refuses_as(unusable());
+    std::fs::write(guide.root.join("cannot_confine"), BEHIND).unwrap();
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows("sandbox-restart"));
+    assert!(!guide.offers());
+    assert_eq!(guide.enter(), RESTART);
+
+    guide.answers(lacks(json!(null), "nothing"));
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows("sandbox-missing-0"));
+    assert_eq!(guide.button(), Some("Check again"));
+    assert!(!guide.offers());
+    // Another choice ends the refusal. Who can't add what is missing goes on so.
+    guide.form.update(guide.cx, |form, cx| {
+        form.name
+            .update(cx, |field, cx| field.set_value("lead", cx));
+    });
+    assert!(guide.shows("sandbox-missing-0"));
+    assert!(guide.offers());
+}
+
+#[gpui::test]
+fn a_refusal_for_a_reason_the_app_does_not_know_is_like_one_without(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-reason-unknown", Some(ready()), cx);
+    for reason in [json!(null), json!("a_later_word"), json!(3)] {
+        let mut refused = unusable();
+        refused["reason"] = reason;
+        guide.refuses_as(refused);
+        assert_eq!(guide.enter(), START);
+        assert!(guide.shows(CANNOT) && guide.shows(&LAUNCHER));
+        assert!(guide.shows("sandbox-fix"));
+        assert!(guide.offers());
+    }
 }

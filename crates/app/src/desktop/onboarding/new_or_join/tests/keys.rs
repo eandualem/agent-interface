@@ -5,7 +5,7 @@ use super::*;
 use gpui::{ClipboardItem, KeyUpEvent, Keystroke};
 
 /// Press `key` and let it go, as a person does: a focused button acts on that.
-fn press(key: &str, cx: &mut VisualTestContext) {
+pub(super) fn press(key: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(key);
     let keystroke = Keystroke::parse(key).unwrap();
     cx.simulate_event(KeyUpEvent { keystroke });
@@ -27,14 +27,14 @@ fn held(key: &str, cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn tabs(count: usize, cx: &mut VisualTestContext) {
+pub(super) fn tabs(count: usize, cx: &mut VisualTestContext) {
     for _ in 0..count {
         press("tab", cx);
     }
 }
 
 /// From the question to the Join page and its fields, with keys only.
-fn fill_by_keys(folder: &std::path::Path, cx: &mut VisualTestContext) {
+pub(super) fn fill_by_keys(folder: &std::path::Path, cx: &mut VisualTestContext) {
     tabs(2, cx);
     press("enter", cx);
     assert!(shows("join-folder", cx));

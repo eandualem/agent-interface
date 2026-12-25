@@ -405,6 +405,10 @@ pub struct Event {
     /// A result's message as one line of plain text, absent when it said
     /// nothing and on progress.
     pub message: Option<String>,
+    /// The machine can sandbox an agent, but a tool that agents need there is
+    /// missing or can't be used as installed. Known only from the answer itself:
+    /// [`Prepared::outcome_checkpoint`] doesn't keep it.
+    pub tool_unusable: bool,
 }
 
 /// What every line of the setup command's output has. The fields its kind
@@ -478,6 +482,16 @@ impl FirstAgentData {
                 && self.launch_id.is_none()
                 && self.greeting_delivery_id.is_none())
     }
+}
+
+/// What only a first agent's result has.
+#[derive(Deserialize)]
+struct FirstAgentWire {
+    data: FirstAgentData,
+    /// More on the code. Whatever stands here can be read, as a word this app
+    /// doesn't know says no more than none.
+    #[serde(default)]
+    reason: Value,
 }
 
 /// What a cancellation's result reports: all of it from the one answer
@@ -684,6 +698,7 @@ impl Decoder {
             ready_agent: None,
             launch_id: None,
             message: None,
+            tool_unusable: false,
         };
         match decoded {
             DecodedLine::Step { step, status, .. } => {
@@ -722,9 +737,8 @@ impl Decoder {
                         }
                     }
                     Action::FirstAgent => {
-                        let data = serde_json::from_slice::<DataWire<FirstAgentData>>(bytes)
-                            .map_err(|_| Error::Invalid)?
-                            .data;
+                        let FirstAgentWire { data, reason } =
+                            serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
                         let launch_id = data.launch_id.clone().flatten();
                         if !data.whole()
                             || [&data.ready, &launch_id]
@@ -733,6 +747,8 @@ impl Decoder {
                         {
                             return Err(Error::Invalid);
                         }
+                        event.tool_unusable =
+                            code == "sandbox_unavailable" && reason == "tool_unusable";
                         if completed && code == "agent_ready" {
                             // Ready only for this agent, whose CLI still ran after
                             // its launch; a launch is not always named.

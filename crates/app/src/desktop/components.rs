@@ -212,6 +212,12 @@ pub fn button(
     button_if(true, id, label, kind)
 }
 
+/// The button to the guide that starts a profile's first agent.
+pub fn start_orchestrator(kind: Button) -> Stateful<Div> {
+    button("start-orchestrator", "Start your orchestrator", kind)
+        .debug_selector(|| "start-orchestrator".into())
+}
+
 /// A [`button`] that can be pressed only while it is `ready`. While it is
 /// not, it looks off ([`button_off`]) and does not answer the pointer; the
 /// caller leaves out what a press does. One whose words say that work goes
@@ -994,6 +1000,7 @@ impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         // As wide as its words, not as a menu is at least.
         over_pages(menu().min_w_0())
+            .debug_selector(|| self.text.to_string())
             .when_some(self.max_width, |el, width| el.max_w(px(width)))
             .child(self.text.clone())
     }

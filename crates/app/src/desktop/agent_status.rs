@@ -222,6 +222,11 @@ struct Current {
     not_answering: bool,
     /// What the roster last said about not answering, with the age it gave.
     said: Option<String>,
+    /// What Core says of the tmux on this computer, while its server and its
+    /// program do not fit together.
+    tmux_mismatch: Option<gpui::SharedString>,
+    /// The run of Core whose answers the views go by.
+    core_run: String,
     /// Monotonic revision bumped whenever observable state changes.
     revision: u64,
     /// Monotonic counter bumped on every applied roster observation, even when
@@ -258,6 +263,8 @@ impl Default for Current {
             swarm_labels_window: None,
             not_answering: false,
             said: None,
+            tmux_mismatch: None,
+            core_run: String::new(),
             revision: 1,
             observed_seq: 0,
         }
@@ -578,6 +585,25 @@ impl LiveAgents {
         })
     }
 
+    /// Whether the profile has no agent and this computer is its Home, where the
+    /// first one starts: by the newest read, as for [`Self::absent`]. An agent
+    /// that has stopped is still one.
+    pub fn none_registered(&self) -> bool {
+        let current = self.0.current.borrow();
+        let local = self.0.origin.as_ref();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.error.is_none()
+                && snapshot
+                    .observed_at
+                    .is_some_and(|read| read.elapsed() < TOLERANCE)
+                && snapshot.states.is_empty()
+                && snapshot.machines.iter().any(|machine| {
+                    machine.home == Some(true)
+                        && local.is_some_and(|local| local.installation_id == machine.id)
+                })
+        })
+    }
+
     /// How the agent `name` is, as far as anybody knows: one that the home lists
     /// as stopped before its machine has said so may run. Its state is then not
     /// known, and the status says why. A stale state stays, with the reason
@@ -638,6 +664,30 @@ impl LiveAgents {
         let local = local.map(|origin| origin.installation_id.as_str());
         let away = matches!(current.silences.get(name), Some(Silence::Away { .. }));
         !away && current.silences.connected(details.machine.as_ref(), local)
+    }
+
+    /// Whether an agent that is [`Self::unheard`] may be started. Not on this
+    /// computer while its tmux does not fit together: a start could not see
+    /// whether the agent runs. Core says nothing of the tmux on another one.
+    pub fn may_start_unheard(&self, name: &str) -> bool {
+        self.unheard(name) && !(self.tmux_mismatch().is_some() && self.runs_here(name))
+    }
+
+    /// What Core says of the tmux on this computer, as it wrote it, while the
+    /// server that runs there and its program do not fit together.
+    pub fn tmux_mismatch(&self) -> Option<gpui::SharedString> {
+        self.0.current.borrow().tmux_mismatch.clone()
+    }
+
+    /// Take in what Core says of the tmux on this computer. Whether that changed.
+    pub(super) fn set_tmux_mismatch(&self, said: Option<String>) -> bool {
+        let mut current = self.0.current.borrow_mut();
+        let changed = current.tmux_mismatch.as_deref() != said.as_deref();
+        if changed {
+            current.tmux_mismatch = said.map(Into::into);
+            current.revision = current.revision.wrapping_add(1);
+        }
+        changed
     }
 
     /// The hosting machine from the current profile observation.
@@ -1512,16 +1562,19 @@ impl LiveAgents {
         if self.0.origin.as_ref() != Some(&update.identity) {
             return false;
         }
-        let runs = {
+        let (runs, restarted) = {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
+            let restarted = current.core_run != update.core_run;
+            current.core_run = update.core_run;
             let changed = current.runs != update.runs;
             if changed {
                 current.activity = activity(&update.runs);
                 current.runs = update.runs;
             }
-            changed
+            (changed, restarted)
         };
+        let tmux = self.set_tmux_mismatch(update.tmux_mismatch.take());
         self.0.current.borrow_mut().not_answering =
             update.error == Some(agent_interface_roster::profiles::Error::Unavailable);
         let roster = match update.error {
@@ -1541,12 +1594,13 @@ impl LiveAgents {
         let said = self.not_answering_text();
         let reworded =
             std::mem::replace(&mut self.0.current.borrow_mut().said, said.clone()) != said;
-        if runs || reworded {
+        // What Core can do now may differ, and every view goes by it.
+        if runs || reworded || restarted {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
             current.revision = current.revision.wrapping_add(1);
         }
-        runs || roster || reworded
+        runs || roster || reworded || restarted || tmux
     }
 
     /// What the agents row says while Core is not answering.
@@ -1668,6 +1722,8 @@ mod tests {
             snapshot,
             error: None,
             runs: Runs::default(),
+            tmux_mismatch: None,
+            core_run: String::new(),
         }
     }
 
@@ -1691,6 +1747,26 @@ mod tests {
         let reopened = acquire(&mut sources, identity);
         assert!(!reopened.observed());
         assert!(old_callback.upgrade().is_none());
+    }
+
+    /// Each read brings what Core says of tmux: the windows are drawn anew only
+    /// once that changes.
+    #[test]
+    fn what_core_says_of_tmux_is_news_once() {
+        let identity = origin("a", "1");
+        let agents = LiveAgents::for_identity(identity.clone(), Snapshot::default());
+        let read = |said: Option<&str>| {
+            let mut update = observation(&identity, "idle");
+            update.tmux_mismatch = said.map(str::to_owned);
+            agents.update_bound(update)
+        };
+        read(None);
+        let said = "The tmux server here is of another version.";
+        assert!(read(Some(said)));
+        assert_eq!(agents.tmux_mismatch().as_deref(), Some(said));
+        assert!(!read(Some(said)), "nothing new");
+        assert!(read(None));
+        assert_eq!(agents.tmux_mismatch(), None);
     }
 
     #[test]

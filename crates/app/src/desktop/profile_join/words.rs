@@ -1,7 +1,7 @@
 //! What the page's title and line say of a join, in Settings and first run
 //! alike.
 
-use super::{Pane, Stage};
+use super::{Pane, Stage, own_tmux};
 use agent_interface_roster::pro::Feature;
 use gpui::SharedString;
 
@@ -23,6 +23,7 @@ impl Pane {
                     None => "Asking its home.".into(),
                 },
             ),
+            Stage::TooOld { .. } => ("Couldn't join".into(), own_tmux::CORE_TOO_OLD.into()),
             Stage::Waiting(pending) => {
                 let name = &pending.profile_name;
                 let line = match self.standing() {

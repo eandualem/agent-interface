@@ -3,7 +3,7 @@ use std::io::Cursor;
 use gpui::{Modifiers, px, size};
 use serde_json::{Value, json};
 
-use super::Held;
+use super::{Held, Source};
 use crate::desktop::views::{
     Section, ViewEvent,
     test_core::{BoundViewHarness, FakeCore, FakeReply},
@@ -43,6 +43,23 @@ fn open(
         cx,
     );
     h.wait_until(|pane, _| pane.waiting_decision_ids().is_some());
+    // The first draw begins the other reads of the queue. What they come to
+    // stands above the decisions, so these keep their place only after.
+    h.draw();
+    h.wait_until(|pane, cx| {
+        let waiting = &pane.reports.waiting;
+        let joins = waiting.joins.as_ref().map(|(r, _)| r.read(cx).current);
+        let commands = waiting.commands.as_ref().map(|(r, _)| r.read(cx).current);
+        let sites = waiting.sites.as_ref().map(|(r, _)| r.read(cx));
+        [
+            joins.flatten(),
+            commands.flatten(),
+            sites.and_then(|r| r.current),
+            sites.and_then(|r| r.handovers_current()),
+        ]
+        .iter()
+        .all(Option::is_some)
+    });
     h.draw();
     h
 }
@@ -53,9 +70,13 @@ fn asked(h: &BoundViewHarness) -> usize {
     requests.iter().filter(|r| r.path == BYTES).count()
 }
 
-/// Wait until the only picture held is as `held` says, and draw it.
+/// Wait until the image is as `held` says, and draw it. The still of the
+/// Video beside it is read on its own and may be so before.
 fn wait_held(h: &mut BoundViewHarness, held: fn(&Held) -> bool) {
-    h.wait_until(|pane, _| pane.reports.waiting.pictures.held.values().any(held));
+    h.wait_until(|pane, _| {
+        let mut pictures = pane.reports.waiting.pictures.held.iter();
+        pictures.any(|(source, now)| matches!(source, Source::Document { .. }) && held(now))
+    });
     h.draw();
 }
 

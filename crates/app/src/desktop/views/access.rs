@@ -777,6 +777,11 @@ impl Pane {
         }
         if self.shown == Shown::GitHub {
             self.github.update(cx, |github, cx| github.read(cx));
+            // The service is away while it restarts from that tab, which the
+            // band below would call an error. The next poll reads.
+            if self.github.read(cx).tools.restarting() {
+                return;
+            }
         }
         if self.reading {
             self.again = true;

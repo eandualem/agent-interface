@@ -4,7 +4,8 @@ You do not need to install Rust or Zig yourself. The online installer installs
 Agent Interface and then tries to install Agent Interface Core from its signed
 release (`--archive` installs the app alone; see
 [Connect Agent Interface Core](#connect-agent-interface-core)). Terminal sessions require
-**tmux 3.4 or newer**.
+**tmux 3.4 or newer**. On macOS the app brings its own and puts it in place where you
+have none.
 
 The archives, installation and data paths use `agent-interface`; the desktop
 executable is `agent-interface-desktop` (`agent-interface` is Agent Interface
@@ -22,12 +23,11 @@ later; with older Git a pointer is shown as its author wrote it.
 
 On Ubuntu under WSL, the installer installs missing runtime packages and registers
 the Windows Start entry, asking for your Linux password through sudo when needed.
-On other systems, install the prerequisites before running the installer, which
-checks the packaged executable before finishing. On macOS, if you use Homebrew, run:
-
-```sh
-brew install tmux
-```
+On other systems, install the prerequisites before running the installer. On Linux
+it looks for the libraries the app links before it downloads anything, and names
+the command that adds missing ones; it checks the packaged executable before
+finishing. On macOS there is no tmux to install first: the app puts its own at
+`~/.local/lib/agent-interface-tools/tmux`, and uses yours instead if it is new enough.
 
 On Linux, the desktop must provide system fonts, fontconfig, FreeType, XCB, xkbcommon,
 xkbcommon-x11, a usable Vulkan or EGL/OpenGL driver, and WebKitGTK 4.1 (with GTK 3 and libsoup 3): the app links
@@ -130,8 +130,8 @@ open "$HOME/Applications/Agent Interface.app"
 ```
 
 The app uses the normal Dock and application menu.
-Homebrew's standard Apple silicon and Intel tmux locations are recognized even
-when Finder has a different `PATH` from your terminal.
+A tmux from Homebrew, MacPorts or Nix is found in its usual place even when Finder
+has a different `PATH` from your terminal.
 
 The app is ad-hoc signed, without an Apple Developer certificate or notarization.
 If macOS blocks the first launch, try opening the app, then use **System Settings
@@ -170,28 +170,28 @@ sandbox without disabling native terminals. Do not set
 
 ### Linux agent sandbox
 
-Agent Interface Core starts agents in a sandbox of its own, which needs
-unprivileged user namespaces and `pasta` (from passt). Ask it what this
+Agent Interface Core starts agents in a sandbox of its own, which needs Linux 6.12
+or later, unprivileged user namespaces and `pasta` (from passt). Ask it what this
 computer lacks:
 
 ```sh
-agent-interface doctor
+agent-interface sandbox check
 ```
 
-A common reason is AppArmor, which restricts user namespaces on Ubuntu 24.04
-and newer. It does when this reports `= 1`:
+It names each missing thing, says why it is needed and, on Ubuntu 24.04 and on
+26.04 or later, gives one command that adds it. It runs nothing itself. A stock
+Ubuntu 24.04 can need all three: a newer kernel, an AppArmor profile that lets
+`agent-interface` make user namespaces, and a newer passt than Ubuntu's own.
 
-```sh
-sysctl kernel.apparmor_restrict_unprivileged_userns
-```
+AppArmor restricts user namespaces on Ubuntu 23.10 and newer, and the installer
+says so when it finds this, but changes nothing. The profile gives the right to
+this one program. Every program you run can then make user namespaces too, by
+starting through it, as every program could before Ubuntu 23.10. The `passt`
+package, which the sandbox needs too, lets them do the same. If others administer
+this computer, decide that with them.
 
-The installer says so when it finds this, and changes nothing. A stock Ubuntu
-24.04 LTS needs three changes: a 6.12 or later kernel, an AppArmor change that
-allows unprivileged user namespaces, and a newer passt than Ubuntu's own.
-`agent-interface docs getting-started` has the steps. Allowing user namespaces for every
-program (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, until
-the next restart) weakens a protection of the whole system, so decide that with
-whoever administers it. Then restart the service and try again:
+If the check asks for a restart of the computer, restart it and run the check again.
+Once nothing is missing, restart the service, which looks only as it starts:
 
 ```sh
 agent-interface service restart
@@ -296,9 +296,9 @@ with it and starts with its service; there is no database to install or set up.
 On Linux this needs glibc 2.36 or later.
 
 Running the installer again updates Agent Interface Core to its latest release
-and updates its login service if installed (on macOS it reinstalls the
-LaunchAgent so it runs through the new bundle; on Linux it restarts the service
-if it is running); your agents' sessions keep running.
+and restarts its service if it is running, however it was started; a stopped
+service stays stopped, and your agents' sessions keep running. If the service
+can't be restarted, as when it runs in a terminal, the installer says so, and why.
 It never installs a version older than the one installed, also after
 `agent-interface upgrade` updated it, or older than the lowest version this
 Agent Interface works with. The one exception repairs a broken install: if the
@@ -316,10 +316,12 @@ and finishes installing the app.
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Interface Core, then
 continues with onboarding. Onboarding offers to install Git or tmux when one
-is missing (on macOS, Git counts as missing until the command line tools are
-installed, and **Install Git** opens Apple's installer for them); after you
-install one yourself in a terminal, choose **Check again**. It then
-asks you to name your first profile, with your Git name and
+is missing. On macOS the app's own tmux needs no step: only if it can't be put in
+place does onboarding say why, with **Try again**. Git counts as missing there until
+the command line tools are installed, and **Install Git** opens Apple's installer for
+them. After you install one yourself in a terminal, choose **Check again**. On a
+computer without a profile it then asks whether to set up a new one or join one
+from another machine. For a new one, it asks you to name it, with your Git name and
 email if you want to add them, and sets Agent Interface Core up with that profile.
 On a computer that already has a profile, onboarding goes on with that one,
 whatever name you type. Then it starts your orchestrator in Claude Code, Codex
@@ -340,8 +342,12 @@ computer can't sandbox it, the Orchestrator step says what is missing and gives
 one command that adds it, for you to run in a terminal. An older Agent
 Interface Core can't say what is missing: **How to fix it** lists the commands
 to run, and **Details** has Agent Interface Core's reason. Fix it, then choose
-**Check again**, or **Try again** after a refused start. On Linux, see
-[Linux agent sandbox](#linux-agent-sandbox).
+**Check again**. If a start was refused, the reason stands on the step: do what it
+says, then choose **Try again**. A Git or GitHub CLI that agents can't use is named
+there too, with what to do about it. On Linux, see
+[Linux agent sandbox](#linux-agent-sandbox). When Agent Interface Core isn't running
+the profile, the step shows its reason instead, and **Check again** goes on once
+the profile runs.
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command
 and connects to each over the private Unix socket the service reports. The
@@ -462,6 +468,14 @@ the Trash, then remove its download cache:
 
 ```sh
 rm -rf "$HOME/Applications/.agent-interface-download"
+```
+
+The app's own tmux lies in `~/.local/lib/agent-interface-tools`. Agent Interface Core
+uses that folder too, and a terminal that still runs may need it. Remove it only once
+Agent Interface Core is gone as well and no terminal runs any more:
+
+```sh
+rm -rf "$HOME/.local/lib/agent-interface-tools"
 ```
 
 On Linux, quit the app and remove these installation files:

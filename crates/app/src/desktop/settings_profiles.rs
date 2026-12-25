@@ -68,6 +68,8 @@ pub(super) struct Profiles {
     client: Option<Client>,
     list: List,
     detail: Option<(Entity<Management>, Vec<Subscription>)>,
+    /// What scrolls all of it, which is Settings'.
+    scroll: gpui::ScrollHandle,
     join: Option<(Entity<super::profile_join::Pane>, [Subscription; 2])>,
     /// The Renew Pro card's code field and its word that Pro is back, made
     /// the first time the card shows.
@@ -85,6 +87,7 @@ impl Profiles {
             client: None,
             list: List::Loading,
             detail: None,
+            scroll: gpui::ScrollHandle::new(),
             join: None,
             renew: None,
             _released: Self::released(cx),
@@ -108,6 +111,7 @@ impl Profiles {
             client: Some(client),
             list: List::Loading,
             detail: None,
+            scroll: gpui::ScrollHandle::new(),
             join: None,
             renew: None,
             _released: Self::released(cx),
@@ -116,6 +120,12 @@ impl Profiles {
             .detach();
         page.refresh(cx);
         page
+    }
+
+    /// Shown in what scrolls by `scroll`.
+    pub(super) fn in_scroll(mut self, scroll: gpui::ScrollHandle) -> Self {
+        self.scroll = scroll;
+        self
     }
 
     /// This page's held action in the app's Pro session: Renew Pro.
@@ -141,14 +151,28 @@ impl Profiles {
         self.join(window, cx);
     }
 
-    /// Open Saved requests, as its button does.
+    /// Open the page of a profile as its row does, or Saved requests as its
+    /// button does.
     #[cfg(test)]
     pub(super) fn open_for_test(
         &mut self,
+        profile: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Management> {
-        self.open(None, window, cx);
+        self.open(profile, window, cx);
+        self.detail.as_ref().unwrap().0.clone()
+    }
+
+    /// Open the profile `id`, as its row does.
+    #[cfg(test)]
+    pub(super) fn open_profile_for_test(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Management> {
+        self.open(Some(id), window, cx);
         self.detail.as_ref().unwrap().0.clone()
     }
 
@@ -172,6 +196,7 @@ impl Profiles {
             client: None,
             list: List::Ready(Vec::new()),
             detail: Some((detail, Vec::new())),
+            scroll: gpui::ScrollHandle::new(),
             join: None,
             renew: None,
             _released: Self::released(cx),
@@ -293,7 +318,9 @@ impl Profiles {
     fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let directory = self.origin.directory.clone();
-        let pane = cx.new(|cx| Management::new(client, directory.clone(), id, cx));
+        let scroll = self.scroll.clone();
+        let pane =
+            cx.new(|cx| Management::new(client, directory.clone(), id, cx).in_scroll(scroll));
         window.focus(&pane.read(cx).focus.clone(), cx);
         let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.detail = None;
@@ -320,12 +347,26 @@ impl Profiles {
                 });
             },
         );
+        let location = directory.clone();
+        let orchestrator = cx.subscribe(
+            &pane,
+            move |page, _, start: &super::profile_management::StartOrchestrator, cx| {
+                let (profile, client) = (start.0.clone(), page.client.clone());
+                in_browser(location.clone(), cx, move |b, window, cx| {
+                    if let Some(client) = client {
+                        b.use_profile_client(client);
+                    }
+                    window.activate_window();
+                    b.open_orchestrator(&profile, window, cx)
+                });
+            },
+        );
         let asked = window.window_handle().downcast::<Browser>();
         let open = cx.subscribe(&pane, move |page, _, open: &Open, cx| {
             let (open, client, directory) = (open.clone(), page.client.clone(), directory.clone());
             cx.defer(move |cx| show_in_browser(open, asked, client, directory, cx));
         });
-        self.detail = Some((pane, vec![back, open, connections, usage]));
+        self.detail = Some((pane, vec![back, open, connections, usage, orchestrator]));
         cx.notify();
     }
 
@@ -421,7 +462,7 @@ fn show_in_browser(
             // What opens is in the window, under Settings: unsaved theme
             // edits keep Settings open, asking, and nothing opens.
             if browser.leave_settings(cx) {
-                browser.open_from_setup(open, None, window, cx);
+                browser.open_from_setup(open, None, None, window, cx);
             }
         });
     }
