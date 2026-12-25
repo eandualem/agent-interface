@@ -322,6 +322,12 @@ impl GitHub {
     /// Read the App's state and setup, and a pending sign-in, on an I/O
     /// worker.
     pub(super) fn read(&mut self, cx: &mut Context<Self>) {
+        // Core's service is away while it restarts from here: that is no
+        // failure to show, and the restart's end reads again.
+        if self.tools.restarting() {
+            return;
+        }
+        self.read_tools(cx);
         if self.reading {
             self.again = true;
             return;
@@ -1049,6 +1055,7 @@ impl GitHub {
             slot => *slot = None,
         }
         self.visit += 1;
+        self.tools.forget();
         self.read = None;
         self.writes += 1;
         if self
@@ -1581,6 +1588,7 @@ impl GitHub {
                 meta(text)
             }
         }));
+        let body = body.children(self.tools_card(cx));
         let identity = read.identity.as_ref();
         if member(read) {
             let account = self.head(Hub::Account, token_said(identity), false, cx);

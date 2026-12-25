@@ -1061,6 +1061,17 @@ pub struct ToolMissing {
     pub message: String,
 }
 
+impl ToolMissing {
+    /// None for an entry that says nothing.
+    fn parse(tool: &serde_json::Value) -> Option<Self> {
+        let message = tool.get("message")?.as_str()?;
+        (!message.trim().is_empty()).then(|| Self {
+            restart: tool.get("restart") == Some(&serde_json::Value::Bool(true)),
+            message: message.to_owned(),
+        })
+    }
+}
+
 impl Health {
     fn read(socket: &Path, wait: Duration) -> Result<Self, Error> {
         let response = local::service_response(
@@ -1090,7 +1101,13 @@ impl Health {
             started: text("started"),
             cannot_confine: text("cannot_confine"),
             tmux_mismatch: text("tmux_mismatch"),
-            tools_missing: Vec::new(),
+            tools_missing: health
+                .get("tools_missing")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(ToolMissing::parse)
+                .collect(),
         })
     }
 }

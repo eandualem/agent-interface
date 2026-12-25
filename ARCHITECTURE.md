@@ -6508,7 +6508,19 @@ is followed without a stream. Changes go one at a time, and a read that started 
 a change's reply is dropped rather than shown over it. A start opens Core's page
 itself; `credential_exists` turns into a replace confirmation naming the existing App
 or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
-and `home_only` hides every action and names the home machine. The same read carries
+and `home_only` hides every action and names the home machine.
+The tools that agents here can't use for GitHub yet are not GitHub's to say but the
+service's on this computer: `tools_missing` in `GET /health` on the profile's socket
+(`Connection::health`), of which the app keeps each entry's `restart` and `message`.
+No list and an empty one both show nothing, and what can't be read there costs no
+other field. Core looks at the tools to answer, which may take seconds, so
+`views/access/github/tools.rs` reads it apart from the rest of the tab, begun with
+each of the tab's reads, one at a time and for 15 seconds at most; the roster's own
+pass gives up after two and doesn't carry it. A read that fails keeps the lines. A
+restart (`Client::restart_service`, after `Client::agents_running`) is one of the
+tab's changes, so nothing else is sent meanwhile. Until it ends neither the tab nor,
+while the tab is shown, the pane reads, as the service is away and that is no
+error; an answer asked for before it is dropped. The identity's read carries
 `git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
 set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),

@@ -770,7 +770,16 @@ too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the
 agent's: a label in the `access_label` column, what it holds and a muted note,
 opening in place one at a time. A step under way, a form, or a problem holds its
-row open.
+row open. A third card, **TOOLS ON THIS COMPUTER**, stands above them only while
+Core names a tool that sandboxed agents here can't use for GitHub yet, on every
+machine of the profile. Its heading says where and no more: each line is Core's
+sentence as it is, whole, wrapped and selectable, with the page's warning mark,
+and no word of ours says what is wrong. Where Core says that a restart is all
+that is next, the line has **Restart the service** beside it, below it in a
+narrow pane. While agents run here, or may, a question under the lines takes the
+buttons' place: **Restart now** or **Not now**. The button says Restarting the
+service…, then Checking this computer… until Core was asked again. A restart that
+failed gives the command for a terminal, with Copy.
 
 ## Independent reviews
 
