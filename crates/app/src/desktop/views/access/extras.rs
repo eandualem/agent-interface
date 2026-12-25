@@ -164,7 +164,7 @@ impl Pane {
                             );
                         })))
                     } else {
-                        switch.opacity(c.pane_dim).cursor_default()
+                        switch.opacity(c.off_dim).cursor_default()
                     };
                     switch.into_any_element()
                 }

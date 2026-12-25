@@ -390,11 +390,10 @@ and selected text on the selection; the other panes' terminals and a stopped
 agent's last output are dimmed on purpose and have no floor. A view in a pane
 without the focus is dimmed to `pane_dim` too. Its `text`, `text_2`, `muted`,
 `accent_text` and `attention_text`, and the sign that an agent needs you, have
-for their floor what the weakest theme has there today (`DIMMED` in the test),
-so that none gets worse; it is not a goal, and its other colours have none. The
-test also tells the states of a row from each other, the pinned tabs' block and
-the status row from the window, changed words from their line, and the colours
-of the code and of an agent's state.
+for their floor what 0.85 gives in the weakest theme (`DIMMED` in the test); its
+other colours have none. The test also tells the states of a row from each other,
+the pinned tabs' block and the status row from the window, changed words from
+their line, and the colours of the code and of an agent's state.
 
 A program picks its text's colours itself, so the grid holds them to 4.5:1 as
 it draws (`view/readable.rs`): one that reads less on its own cell's ground
