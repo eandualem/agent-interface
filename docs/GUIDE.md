@@ -77,7 +77,8 @@ You can choose **Skip for now** on the Profile or Orchestrator step to
 open the workspace without starting an agent. To start one later, close the
 workspace’s tabs and choose **Start your orchestrator**. An empty workspace
 offers it while its profile has no agent, on the computer that is the profile’s
-Home.
+Home. So does the profile's page in **Settings → Profiles**, beside **Add
+agent**.
 
 When the system asks for reduced motion, the scene and screen fades are
 left out. On WSL, and whenever the

@@ -6,7 +6,7 @@ missing, and an older Core, which can't say what is missing, only its service's
 reason. Then a profile the service doesn't serve, and on a computer that can, a
 tool that Core hasn't seen yet, the same once its service is known to miss it, and a
 start refused for want of an account. Last the workspace that a skipped first run
-leaves, once its tab is closed.
+leaves, once its tab is closed, and its profile's page in Settings.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -142,6 +142,20 @@ def without_tabs(ui, _):
     ui.still()
     ui.key("ctrl+shift+w")
     step(ui, "11-workspace-without-tabs", "orchestrator")
+    # So does the profile's page in Settings, near its end. A low window is also a
+    # narrow one, where the pages of Settings are icons without a name to click.
+    low = H < 800
+    if low:
+        ui.resize(1000, 900)
+    ui.key("ctrl+comma")
+    ui.click("Profiles")
+    ui.click("Work", min_y=150)
+    if low:
+        ui.resize(W, H)
+    ui.scroll(W // 2, H // 2, times=60)
+    ui.still()
+    ui.wait("orchestrator", min_y=H // 4)
+    ui.shot("12-profile-in-settings")
 
 
 def first_run(draw, check, capabilities, *, cannot=CANNOT, held=accounts(), word="sandbox"):
