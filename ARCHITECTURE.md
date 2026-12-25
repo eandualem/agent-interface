@@ -777,6 +777,11 @@ service a terminal's PATH, for one that starts at login and one that doesn't, an
 the app runs neither. What was copied there is kept apart from the sandbox's
 command, which the main button follows. A tool just installed is `Needs::Look` too
 while the accounts can't be read (`Form::unread`), for the same two minutes.
+Where the reason is `unsupported_version` and the app knows the tool's official
+installer, it is `Needs::Update`: the main button and Enter run that installer, as
+Install does, and never by themselves. Core may go on naming the old version after
+it, so a tool just updated (`Form::updated`) is `Needs::Look` for those two minutes
+as well; one that nobody updated is said to be too old at once.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it

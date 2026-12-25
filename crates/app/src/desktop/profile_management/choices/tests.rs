@@ -335,6 +335,22 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
         guide_card(by_id("codex"), false, Some(&Needs::Look), None),
         ("Checking…", false, true, None)
     );
+    // What the official installer brings a tool that is there is an update, and
+    // one that failed no longer counts once the tool can be used.
+    let too_old = Needs::Update("why".into());
+    assert_eq!(
+        guide_card(by_id("codex"), true, Some(&too_old), Some(&None)),
+        ("Updating…", false, true, None)
+    );
+    let failed = Some("boom".into());
+    assert_eq!(
+        guide_card(by_id("codex"), true, Some(&too_old), Some(&failed)),
+        ("Couldn't update", true, false, None)
+    );
+    assert_eq!(
+        guide_card(by_id("codex"), true, None, Some(&failed)),
+        ("Signed in", false, false, None)
+    );
     // An account doesn't make up for a tool that can't be used.
     assert_eq!(
         guide_card(

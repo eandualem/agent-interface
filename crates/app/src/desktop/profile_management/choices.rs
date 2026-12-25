@@ -155,6 +155,9 @@ pub(super) struct Form {
     /// The tool last installed, until the accounts were read after it or were
     /// asked for often enough.
     unread: Option<String>,
+    /// The tool whose installer last ended well, until its accounts were asked
+    /// for often enough: Core may still name the version it had.
+    updated: Option<String>,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
     /// Whether the window shows the form now, as whoever draws it says.
@@ -257,6 +260,7 @@ impl Form {
             accounts_due: false,
             looks: 0,
             unread: None,
+            updated: None,
             signing_in: None,
             shown: Rc::new(Cell::new(true)),
             start: None,
@@ -508,6 +512,8 @@ impl Form {
                             form.state = State::Failed;
                         }
                         form.error = Some(error);
+                        // One just updated is still waited for.
+                        form.look_again(form.accounts_read, cx);
                     }
                 }
                 cx.notify();
@@ -621,6 +627,9 @@ impl Form {
                 if held.is_some() || form.looks >= LOOKS {
                     form.unread = None;
                 }
+                if form.looks >= LOOKS {
+                    form.updated = None;
+                }
                 if !again || held.is_some() {
                     let refused = form
                         .refused_in(cx)
@@ -728,9 +737,14 @@ impl Form {
             {
                 return Some(Needs::Look);
             }
+            let too_old = reason == Some("unsupported_version") && installable(id);
+            if too_old && self.looks < LOOKS && self.updated.as_deref() == Some(id) {
+                return Some(Needs::Look);
+            }
             let why = start_blocked(pool);
             return Some(match reason {
                 Some("not_installed") => Needs::Missed(why),
+                _ if too_old => Needs::Update(why),
                 _ => Needs::Other(why),
             });
         }
@@ -757,6 +771,21 @@ impl Form {
         self.waits_for(Needs::SignIn, cx)
     }
 
+    /// The tool the guide's main button updates, rather than starting in it:
+    /// its ID, and its name for people.
+    fn update_first(&self, cx: &gpui::App) -> Option<(String, String)> {
+        let needed = self.needed()?;
+        matches!(needed, Needs::Update(_))
+            .then(|| self.waits_for(needed, cx))
+            .flatten()
+    }
+
+    /// The name of the tool chosen, while its installer runs.
+    fn updating(&self) -> Option<String> {
+        let tool = self.runtime()?;
+        (self.installing.get(&tool.id) == Some(&None)).then(|| tool.display_name.clone())
+    }
+
     /// The tool chosen, its ID and its name for people, while it needs `what`
     /// and no start is under way or open.
     fn waits_for(&self, what: Needs, cx: &gpui::App) -> Option<(String, String)> {
@@ -771,7 +800,8 @@ impl Form {
     }
 
     /// The guide's main button, and Enter: see to a sandbox this computer
-    /// lacks, sign in to the tool chosen where it needs that first, else start.
+    /// lacks, update the tool chosen or sign in to it where it needs that
+    /// first, else start.
     fn go_on(
         &mut self,
         expected: &Arc<std::sync::atomic::AtomicBool>,
@@ -781,6 +811,15 @@ impl Form {
         if self.sandbox_button(cx).is_some() {
             if self.ticket.accepts(expected) {
                 self.mend_sandbox(cx);
+            }
+            return;
+        }
+        if self.updating().is_some() {
+            return;
+        }
+        if let Some((runtime, _)) = self.update_first(cx) {
+            if !self.accounts_due && self.ticket.accepts(expected) {
+                self.install(runtime, cx);
             }
             return;
         }
@@ -956,6 +995,8 @@ impl Form {
                 if matches!(outcome, install::Outcome::Done) {
                     self.ask_core_to_look(cx);
                     self.unread = Some(runtime.clone());
+                    self.updated = Some(runtime.clone());
+                    self.looks = 0;
                 }
                 self.installing.remove(&runtime);
                 self.select = Some(runtime);
@@ -1210,6 +1251,7 @@ impl Form {
             && (self.sandbox_button(cx).is_some()
                 || matches!(self.state, State::Ready { pending, .. } if pending > 0)
                 || self.accounts_due
+                || self.updating().is_some()
                 || self.needed().is_some());
         may_start(saved_open, held, || {
             if !self.guide {
@@ -1611,6 +1653,8 @@ enum Needs {
     SignIn,
     /// Core to see it, as after an install: the form looks again by itself.
     Look,
+    /// A newer version, which its official installer brings: why, for people.
+    Update(String),
     /// Core's service to find it, which the app does: that, for people.
     Missed(String),
     /// Something the app can't do: why it can't be used, for people.
@@ -1623,24 +1667,36 @@ fn guide_card(
     needs: Option<&Needs>,
     installing: Option<&Option<String>>,
 ) -> (&'static str, bool, bool, Option<&'static str>) {
-    let installable = probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id);
     match installing {
+        Some(None) if runtime.available => ("Updating…", false, true, None),
         Some(None) => ("Installing…", false, true, None),
-        Some(Some(_)) => ("Couldn't install", true, false, Some("Try again")),
-        None if !runtime.available => (
+        Some(Some(_)) if !runtime.available => ("Couldn't install", true, false, Some("Try again")),
+        // The main button tries again.
+        Some(Some(_)) if matches!(needs, Some(Needs::Update(_))) => {
+            ("Couldn't update", true, false, None)
+        }
+        _ if !runtime.available => (
             "Not installed",
             false,
             false,
-            installable.then_some("Install"),
+            installable(&runtime.id).then_some("Install"),
         ),
-        None if needs == Some(&Needs::Look) => ("Checking…", false, true, None),
-        None if matches!(needs, Some(Needs::Missed(_) | Needs::Other(_))) => {
+        _ if needs == Some(&Needs::Look) => ("Checking…", false, true, None),
+        _ if matches!(
+            needs,
+            Some(Needs::Missed(_) | Needs::Update(_) | Needs::Other(_))
+        ) =>
+        {
             ("Can't be used yet", true, false, None)
         }
-        None if signed_in => ("Signed in", false, false, None),
-        None if needs.is_some() => ("Not signed in", false, false, None),
-        None => ("Installed", false, false, None),
+        _ if signed_in => ("Signed in", false, false, None),
+        _ if needs.is_some() => ("Not signed in", false, false, None),
+        _ => ("Installed", false, false, None),
     }
+}
+/// Whether the app knows the official installer of the tool `id`.
+fn installable(id: &str) -> bool {
+    probe::TOOLS.iter().any(|(tool, ..)| *tool == id)
 }
 /// Whether an agent can start in `runtime`. Through setup (`setup`), as a
 /// guide starts: setup starts Claude Code, Codex and Antigravity only. Else
