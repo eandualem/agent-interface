@@ -1000,6 +1000,15 @@ impl Form {
         cx.notify();
     }
 
+    /// Why the last start stopped, in words. For want of a sandbox the step
+    /// says more than that, in its own place.
+    fn shown_failure(&self, cx: &gpui::App) -> Option<String> {
+        self.start
+            .as_ref()
+            .filter(|_| self.sandbox_refused(cx).is_none())
+            .and_then(|(pane, _)| pane.read(cx).failure())
+    }
+
     /// Where the agent works, and whether setup makes that folder: the one
     /// chosen, or for a guide, a folder of its own under ~/Agents.
     fn folder(&self, cx: &gpui::App) -> Option<(PathBuf, bool)> {

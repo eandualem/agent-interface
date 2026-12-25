@@ -1661,6 +1661,57 @@ fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppC
     });
 }
 
+#[gpui::test]
+fn a_start_refused_for_want_of_an_account_is_over_once_signed_in(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("account_required");
+    refused["message"] = json!("Sign in to Claude Code first, then try again");
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-account-required", &root, Some((3, &refused)), &[]);
+    let none = || usable(json!(null));
+    server.route("GET", ACCOUNTS, pools(none(), usable(json!("a"))));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert!(view.can_start(cx));
+    });
+
+    // The account is gone by the time the agent starts.
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let mut signed_in = codex_sign_in("signed_in", json!("a"));
+    signed_in["runtime"] = json!("claude");
+    form.update_in(cx, |view, _, cx| {
+        let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+        assert_eq!(view.sign_in_first(cx), claude);
+    });
+    let refusal = form.update_in(cx, |view, _, cx| view.shown_failure(cx));
+
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::ok(signed_in),
+    );
+    server.route("GET", ACCOUNTS, pools(none(), usable(json!("a"))));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.can_start(cx));
+        assert_eq!(view.shown_failure(cx), None, "it is signed in");
+    });
+    // Why nothing started, without a next step that isn't the button's.
+    assert_eq!(
+        refusal.as_deref(),
+        Some("Sign in to Claude Code first, then try again.")
+    );
+    let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();
+    assert_eq!(sent.lines().count(), 1, "it doesn't start by itself");
+}
+
 /// The refusal of a machine that can't sandbox any agent, as Core words it.
 fn sandbox_refused() -> Value {
     json!({
