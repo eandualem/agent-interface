@@ -1712,6 +1712,53 @@ fn a_start_refused_for_want_of_an_account_is_over_once_signed_in(cx: &mut gpui::
     assert_eq!(sent.lines().count(), 1, "it doesn't start by itself");
 }
 
+#[gpui::test]
+fn a_refusal_for_want_of_an_account_outlasts_an_edit(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("account_required");
+    refused["message"] = json!("Sign in to Claude Code first, then try again");
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-account-edited", &root, Some((3, &refused)), &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    // Whether there is an account can't be read by then: no sign-in is offered.
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed);
+    let rename = |view: &mut Form, name: &str, cx: &mut Context<Form>| {
+        view.name.update(cx, |field, cx| field.set_value(name, cx));
+    };
+    for (early, name) in [(true, "lead"), (false, "chief")] {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.runtime.as_deref(), Some("claude"));
+            let ticket = view.ticket.0.clone();
+            view.submit(&ticket, cx);
+            assert!(view.busy(cx));
+            if early {
+                rename(view, name, cx);
+            }
+        });
+        settle(cx);
+        if !early {
+            form.update_in(cx, |view, _, cx| rename(view, name, cx));
+        }
+        form.update_in(cx, |view, _, cx| {
+            assert!(view.changed && !view.busy(cx));
+            assert_eq!(view.sign_in_first(cx), None);
+            assert!(view.shown_failure(cx).is_some(), "edited early: {early}");
+        });
+    }
+
+    // It says nothing of another tool, and still holds for this one.
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert_eq!(view.shown_failure(cx), None);
+        view.step_tool(1, cx);
+        assert!(view.shown_failure(cx).is_some());
+    });
+}
+
 /// The refusal of a machine that can't sandbox any agent, as Core words it.
 fn sandbox_refused() -> Value {
     json!({
