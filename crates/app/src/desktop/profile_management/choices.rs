@@ -11,7 +11,7 @@ use crate::{
             probe,
         },
         sandbox_help::SandboxHelp,
-        views::{FirstSignIn, SignInEnded, start_blocked},
+        views::{FirstSignIn, SignInEnded, signed_in_as, start_blocked},
     },
     profiles::{Client, journal, setup_controller::Controller},
 };
@@ -805,6 +805,22 @@ impl Form {
         matches!(needed, Needs::Update(_))
             .then(|| self.waits_for(needed, cx))
             .flatten()
+    }
+
+    /// Who the tool chosen is signed in as, by its default account, where Core
+    /// knows a name for it.
+    fn signed_in_as(&self) -> Option<&str> {
+        let id = &self.runtime()?.id;
+        if self.accounts.get(id) != Some(&Authentication::Authenticated) {
+            return None;
+        }
+        let mut pools = self.held.as_ref()?.runtimes.iter();
+        let pool = pools.find(|p| &p.runtime == id)?;
+        let default = pool.items.iter().find(|account| {
+            let named = pool.default_account_id.as_ref();
+            named.map_or(account.is_default, |id| *id == account.id)
+        })?;
+        signed_in_as(default)
     }
 
     /// The name of the tool chosen, while its installer runs.

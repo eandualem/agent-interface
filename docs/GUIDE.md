@@ -42,13 +42,14 @@ beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
 When the tool you choose has no account in the profile yet, the button signs
-in first, such as **Sign in to Claude Code**: finish on the provider's page in
-your browser, and the button then starts the agent. Where the app can't sign
-in for you, the agent starts and asks in its terminal. When no agent can start
-in a tool on this computer, the step says why under the tools. If Claude Code or
-Codex is too old, or was installed in a way that can't run in the sandbox, the
-button updates it with its official installer, such as **Update Claude Code**.
-Put anything else right yourself, then choose **Check tools again**.
+in first, such as **Sign in to Claude Code**: agents use their own sign-in, not
+the one from your terminal. Finish on the provider's page in your browser, and
+the button then starts the agent. Where the app can't sign in for you, the agent
+starts and asks in its terminal. When no agent can start in a tool on this
+computer, the step says why under the tools. If Claude Code or Codex is too old,
+or was installed in a way that can't run in the sandbox, the button updates it
+with its official installer, such as **Update Claude Code**. Put anything else
+right yourself, then choose **Check tools again**.
 
 If the step says that a tool is installed but Agent Interface Core's service
 doesn't find it, copy the command that fits how the service starts, run it in a
@@ -778,11 +779,11 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. An Antigravity account with more than one plan asks
 for one after the code: choose it under **Choose a plan**, then **Continue**.
 Closing the dialog asks Core to cancel a sign-in
-under way. If Core can't confirm, you can close again to leave the dialog.
+under way. If Core can't confirm, choose **Cancel** again to leave the dialog.
 Closing the window, or quitting the app, also cancels one this dialog started
 that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:
-choose **Close** in the dialog to cancel it.
+choose **Cancel** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account
