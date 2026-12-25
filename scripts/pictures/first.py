@@ -7,9 +7,10 @@ reason. Then a profile the service doesn't serve, and on a computer that can, a
 tool that Core hasn't seen yet, the same once its service is known to miss it, a
 start refused for want of an account, a tool that is too old, an earlier start left
 open, a name and instructions left empty, a tool to sign in to, and one signed in
-to with an address. Then a start refused for want of a sandbox, with Core's reason,
-the same with a tool that may be why, and with a restart as its step. Last the workspace that a skipped first run
-leaves, once its tab is closed, and its profile's page in Settings.
+to with an address. Then a start refused because a tool is in the sandbox's way, and
+for want of a sandbox: with Core's reason, the same with a tool that may be why, and
+with a restart as its step. Last the workspace that a skipped first run leaves, once
+its tab is closed, and its profile's page in Settings.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -185,17 +186,29 @@ def signed_in_as(ui, _):
 
 
 def why_refused(ui, core):
+    health = core.replies["/health"]
+    git = dict(name="git", needed="2.0", found=None)
+    install = dict(git, restart=False, message="Install Git on this computer. Then run `agent-interface service install` in a "
+                                               "new terminal, so that the service finds it.")
+    # Core says that a tool is in the way, and which needs more than a restart.
+    core.refusal.write_text(json.dumps(dict(REFUSED, code="sandbox_unavailable", reason="tool_unusable", message=(
+        "a sandboxed launch is refused: the service found no git when it started: install it on the service's PATH and "
+        "restart the service"))) + "\n")
+    health["tools_missing"] = [install]
+    ui.key("Return")
+    step(ui, "21-refused-tool-in-the-way", "Install")
+    # Check again finds none, so the next press starts anew, now refused without that word.
+    del health["tools_missing"]
+    ui.key("Return")
+    ui.still()
     # Example words, as long as real ones, with a path that no line holds in a low window.
     core.refusal.write_text(json.dumps(dict(REFUSED, code="sandbox_unavailable", message=(
         "the sandbox can't use the git at /opt/example/version-manager/installed-programs/versions-kept-side-by-side/current/"
         "shims/bin/git, as it starts another program: put that program itself on the service's PATH"))) + "\n")
-    health = core.replies["/health"]
-    git = dict(name="git", needed="2.0", found=None)
     ui.key("Return")
     step(ui, "18-refused-why", "another")
     # Refused again, now with a tool that needs more than a restart.
-    health["tools_missing"] = [dict(git, restart=False, message="Install Git on this computer. Then run `agent-interface service "
-                                    "install` in a new terminal, so that the service finds it.")]
+    health["tools_missing"] = [install]
     ui.key("Return")
     step(ui, "19-refused-tool", "Install")
     health["tools_missing"] = [dict(git, restart=True, message="Git came after the service had started. The service finds it once it "

@@ -1,0 +1,20 @@
+{
+  "schema_version": 4,
+  "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f7b",
+  "seq": 1,
+  "type": "result",
+  "action": "first_agent",
+  "status": "action_required",
+  "code": "sandbox_unavailable",
+  "reason": "tool_unusable",
+  "message": "the agent's machine cannot sandbox claude: a sandboxed launch is refused: the gate's gh at \"/opt/mise/shims/gh\" is a launcher (it leads to \"/opt/mise/bin/mise\"), not gh itself: put the program itself on your PATH, then run `agent-interface service install` in a new terminal, or, for a service you started by hand, `agent-interface down` and then `agent-interface up --detach`",
+  "data": {
+    "agent_name": "guide",
+    "ready": "not_started",
+    "launch_id": null,
+    "greeting_delivery_id": null,
+    "evidence": ""
+  },
+  "completed_steps": [],
+  "retry": "new_request"
+}

@@ -701,16 +701,17 @@ impl Pane {
                     None => Ok(()),
                 };
                 let result = admission.and_then(|_| match command {
-                    Command::Read => Ok(()),
-                    Command::Submit => controller.submit(&key, &live, emit).map(|_| ()),
-                    Command::Retry => controller.retry(&key, &live, emit).map(|_| ()),
-                    Command::Cancel => controller.cancel(&key, &live, emit).map(|_| ()),
-                    Command::RetryCancel => controller.retry_cancel(&key, &live, emit).map(|_| ()),
+                    Command::Read => Ok(None),
+                    Command::Submit => controller.submit(&key, &live, emit).map(Some),
+                    Command::Retry => controller.retry(&key, &live, emit).map(Some),
+                    Command::Cancel => controller.cancel(&key, &live, emit).map(Some),
+                    Command::RetryCancel => controller.retry_cancel(&key, &live, emit).map(Some),
                 });
-                let _ = sender.unbounded_send(Update::Finished(
-                    Box::new(controller.read(&key)),
-                    result.err(),
-                ));
+                let mut read = controller.read(&key);
+                if let (Ok(snapshot), Ok(Some(event))) = (&mut read, &result) {
+                    keep_unsaved(snapshot, event);
+                }
+                let _ = sender.unbounded_send(Update::Finished(Box::new(read), result.err()));
             })
             .detach();
         cx.spawn(async move |this, cx| {
@@ -823,6 +824,17 @@ impl Pane {
         let ticket = self.ticket.begin();
         self.busy = false;
         self.invoke(Command::Read, &ticket, cx);
+    }
+}
+/// Put what the journal doesn't keep of the first agent's result, that a tool is
+/// unusable, back onto the very same one read from it.
+fn keep_unsaved(snapshot: &mut Snapshot, event: &Event) {
+    let saved = Event {
+        tool_unusable: false,
+        ..event.clone()
+    };
+    if snapshot.first_result.as_ref() == Some(&saved) {
+        snapshot.first_result = Some(event.clone());
     }
 }
 fn progress_matches(
@@ -971,6 +983,13 @@ impl Pane {
     pub fn sandbox_refused(&self) -> Option<String> {
         let event = self.refused_for("sandbox_unavailable")?;
         Some(event.message.clone().unwrap_or_default())
+    }
+
+    /// Whether [`Self::sandbox_refused`] is for a tool that stands in the
+    /// sandbox's way, on a computer that can make one.
+    pub fn tool_unusable(&self) -> bool {
+        self.refused_for("sandbox_unavailable")
+            .is_some_and(|event| event.tool_unusable)
     }
 
     /// Why this start stopped, without what to do next, when nobody is signed
