@@ -736,10 +736,12 @@ fn update_beside(target: &str, started: Option<&str>) -> (Result<Done, Failure>,
             Some("in a terminal") => format!("echo '{IN_A_TERMINAL}' >&2; exit 1"),
             Some("without a word") => "exit 1".to_owned(),
             // Over two lines, with a control character and more below.
-            _ => "printf 'agent-interface: set PGHOST to the socket directory of a running server\\n\
+            _ => {
+                "printf 'agent-interface: set PGHOST to the socket directory of a running server\\n\
                   the service that ran before is \\001stopped; \
                   `agent-interface up --detach` starts it again.\\n\\nmore\\n' >&2; exit 7"
-                .to_owned(),
+                    .to_owned()
+            }
         };
         format!(
             "#!/bin/sh\nif [ \"$*\" = 'service restart --if-running' ]; then\n  [ -s '{serves}' ] || {{ echo 'No service runs.'; exit 0; }}\n  {restart}\nfi\necho 'agent-interface {version}'\n"
