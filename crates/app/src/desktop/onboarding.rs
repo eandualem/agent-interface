@@ -1113,11 +1113,11 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label.clone(), true, busy).on_click(
-                                cx.listener(|view, _, _, cx| {
+                            ui::setup_button("install-missing", label.clone(), true, busy)
+                                .debug_selector(|| "install-missing".into())
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::InstallMissing, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
@@ -1146,15 +1146,18 @@ impl Onboarding {
                         // Installed from a terminal meanwhile: found
                         // without running the installer again.
                         .when(!busy, |row| {
-                            row.child(ui::text_action("missing-again", "Check again").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
-                                }),
-                            ))
+                            row.child(
+                                ui::text_action("missing-again", "Check again")
+                                    .debug_selector(|| "missing-again".into())
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                                    })),
+                            )
                         })
                         .when(allows_terminals, |row| {
                             row.child(
                                 ui::text_action("terminals-only", "Continue with terminals")
+                                    .debug_selector(|| "terminals-only".into())
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
                                     })),
@@ -1898,6 +1901,65 @@ mod tests {
                 }) if reason == "The disk is full."
             ));
         });
+    }
+
+    /// Where the app brings its own tmux nobody is asked to install one, and the
+    /// page for Git, which is missing too, comes by itself.
+    #[gpui::test]
+    fn the_apps_tmux_that_failed_has_a_page_with_one_button(cx: &mut gpui::TestAppContext) {
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let no_git = Probe::for_test("/usr/bin", Vec::new(), tmux, Core::NotSetUp);
+        let mut failed = Probe::for_test("/usr/bin", Vec::new(), None, Core::NotSetUp);
+        failed.tmux_failed = Some("The disk is full.".into());
+        *probe::FOUND.lock().unwrap() = Some(failed.clone());
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Onboarding::for_test(&Settings::default(), true, cx));
+        view.update(cx, |view, cx| view.apply_probe(failed, cx));
+        let buttons = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let all = [
+                "own-tmux-again",
+                "install-missing",
+                "missing-again",
+                "terminals-only",
+            ];
+            all.into_iter()
+                .filter(|&name| cx.debug_bounds(name).is_some())
+                .collect::<Vec<_>>()
+        };
+        let press = |cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds("own-tmux-again").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+        };
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+
+        // It is busy during a check, and a click then asks for no other.
+        view.update(cx, |view, cx| {
+            view.checking = true;
+            cx.notify();
+        });
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+        press(cx);
+        view.update(cx, |view, _| {
+            assert!(!view.recheck);
+            view.checking = false;
+        });
+
+        // The same reason again leaves the page as it was, and nothing is installed.
+        buttons(cx);
+        press(cx);
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+        view.read_with(cx, |view, _| assert_eq!(view.installing, None));
+
+        *probe::FOUND.lock().unwrap() = Some(no_git);
+        press(cx);
+        assert_eq!(
+            buttons(cx),
+            ["install-missing", "missing-again", "terminals-only"]
+        );
+        view.read_with(cx, |view, _| assert_eq!(view.installing, None));
     }
 
     #[gpui::test]
