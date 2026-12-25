@@ -22,8 +22,10 @@ later; with older Git a pointer is shown as its author wrote it.
 
 On Ubuntu under WSL, the installer installs missing runtime packages and registers
 the Windows Start entry, asking for your Linux password through sudo when needed.
-On other systems, install the prerequisites before running the installer, which
-checks the packaged executable before finishing. On macOS, if you use Homebrew, run:
+On other systems, install the prerequisites before running the installer. On Linux
+it looks for the libraries the app links before it downloads anything, and names
+the command that adds missing ones; it checks the packaged executable before
+finishing. On macOS, if you use Homebrew, run:
 
 ```sh
 brew install tmux
