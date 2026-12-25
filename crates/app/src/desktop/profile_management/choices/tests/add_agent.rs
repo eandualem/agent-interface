@@ -13,6 +13,14 @@ const REMOTE: &str = "remotedesk01";
 /// Core's answer where the machine can't sandbox the agent, or lacks its tool.
 const REFUSED: &str = "The machine \"example\" cannot run an agent in its sandbox yet. Run `agent-interface sandbox check` there: it says what is missing and how to add it.";
 
+/// A service and its program, for a computer as [`Adds::open`] says.
+pub(super) struct Service {
+    pub dir: tempfile::TempDir,
+    pub root: std::path::PathBuf,
+    pub server: FakeCore,
+    pub client: Client,
+}
+
 struct Adds<'a> {
     root: std::path::PathBuf,
     server: FakeCore,
@@ -21,11 +29,8 @@ struct Adds<'a> {
     _dir: tempfile::TempDir,
 }
 
-impl<'a> Adds<'a> {
-    /// The form, filled in, where Core answers `check`, or doesn't know the
-    /// question. With `behind` its service says it can't sandbox an agent.
-    fn open(check: Option<Value>, behind: bool, cx: &'a mut gpui::TestAppContext) -> Self {
-        allow_external_wakes(cx);
+impl Service {
+    pub fn new(check: Option<Value>, behind: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let server = FakeCore::start("add-agent");
@@ -84,6 +89,26 @@ impl<'a> Adds<'a> {
             identity["instance_id"] = entry["instance_id"].clone();
             FakeReply::ok(identity)
         });
+        Self {
+            dir,
+            root,
+            server,
+            client,
+        }
+    }
+}
+
+impl<'a> Adds<'a> {
+    /// The form, filled in, where Core answers `check`, or doesn't know the
+    /// question. With `behind` its service says it can't sandbox an agent.
+    fn open(check: Option<Value>, behind: bool, cx: &'a mut gpui::TestAppContext) -> Self {
+        allow_external_wakes(cx);
+        let Service {
+            dir,
+            root,
+            server,
+            client,
+        } = Service::new(check, behind);
         let (profile, library) = (server.profile_id().to_owned(), root.clone());
         let (page, cx) = cx.add_window_view(|_, cx| {
             Management::new(Some(client), Some(library), Some(profile), cx)
@@ -207,11 +232,11 @@ impl<'a> Adds<'a> {
     }
 }
 
-fn ready() -> Value {
+pub(super) fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
 }
 
-fn lacks() -> Value {
+pub(super) fn lacks() -> Value {
     json!({
         "ready": false,
         "missing": [{"what": "user_namespaces", "title": "Example title", "why": "Example reason.",
@@ -358,7 +383,7 @@ fn only_a_start_core_refused_here_brings_the_help(cx: &mut gpui::TestAppContext)
 #[gpui::test]
 fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppContext) {
     for machine in [None, Some(REMOTE)] {
-        let mut adds = Adds::open(Some(lacks()), false, cx);
+        let mut adds = Adds::open(Some(ready()), false, cx);
         if machine.is_some() {
             adds.choose(machine);
         }
@@ -372,28 +397,13 @@ fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppCont
                 field.update(cx, |field, cx| field.set_value(typed, cx));
             }
         });
-        // The form lies low on the page, so in a low window it is scrolled to.
-        // The help in it shows where it stands, while this computer is chosen.
-        adds.cx
-            .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(500.)));
         adds.settle();
-        let place = |adds: &mut Adds| adds.cx.debug_bounds("sandbox-help").map(|help| help.top());
-        let top = place(&mut adds);
-        adds.cx.simulate_event(gpui::ScrollWheelEvent {
-            position: gpui::point(gpui::px(600.), gpui::px(250.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-6000.))),
-            ..Default::default()
-        });
-        adds.settle();
-        let scrolled = place(&mut adds);
-        assert_eq!(scrolled != top, machine.is_none(), "{top:?} {scrolled:?}");
         let filled = adds.filled();
         adds.starts();
         assert_eq!(adds.failure().as_deref(), Some(REFUSED));
 
         adds.click("setup-try-again");
         assert_eq!(adds.filled(), filled);
-        assert_eq!(place(&mut adds), scrolled, "the page is at its top");
         // By the keys, which are in the form again.
         adds.starts();
         assert_eq!(adds.sent(), 2, "{machine:?}");

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 mod add_agent;
+mod in_settings;
 mod sandbox;
 
 /// A profile the Rust service serves: the only kind setup schema 4 takes.

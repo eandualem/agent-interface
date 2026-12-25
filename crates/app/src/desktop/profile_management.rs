@@ -290,8 +290,13 @@ pub(super) struct Management {
     profile_id: Option<String>,
     directory: Option<PathBuf>,
     setup: Option<(gpui::Entity<setup::Pane>, gpui::Subscription)>,
-    /// Where the page is scrolled to, also after a setup stood in its place.
+    /// What scrolls the page, which is Settings', and where the page was in it when
+    /// `setup` took its place.
     scroll: gpui::ScrollHandle,
+    place: gpui::Point<gpui::Pixels>,
+    /// Where to scroll to as this is drawn next, and not before: Settings has other
+    /// pages in the same box, and one of them may show now.
+    scroll_to: Option<gpui::Point<gpui::Pixels>>,
     choices: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
     /// A shell in a profile on the Rust service, with Git's commands to run there.
     sign_in: Option<(gpui::Entity<sign_in::Pane>, gpui::Subscription)>,
@@ -332,6 +337,8 @@ impl Management {
             directory: None,
             setup: None,
             scroll: gpui::ScrollHandle::new(),
+            place: gpui::Point::default(),
+            scroll_to: None,
             choices: None,
             sign_in: None,
             secrets: None,
@@ -529,6 +536,11 @@ impl Management {
         let setup = cx.new(|cx| setup::Pane::new(client, directory, profile, cx));
         self.attach_setup(setup, None, window, cx);
     }
+    /// Shown in what scrolls by `scroll`.
+    pub(super) fn in_scroll(mut self, scroll: gpui::ScrollHandle) -> Self {
+        self.scroll = scroll;
+        self
+    }
     /// Show `setup`. The `form` it was started from comes back, as it was
     /// filled in, when the person tries again.
     fn attach_setup(
@@ -545,7 +557,7 @@ impl Management {
             &setup,
             window,
             move |pane, _, _: &setup::Again, window, cx| {
-                pane.setup = None;
+                pane.leave_setup();
                 pane.choices = form.take();
                 if let Some((form, _)) = &pane.choices {
                     form.update(cx, |form, cx| form.reopen(cx));
@@ -563,12 +575,18 @@ impl Management {
             {
                 return;
             }
-            pane.setup = None;
+            pane.leave_setup();
             window.focus(&pane.focus, cx);
             cx.notify();
         });
         self.setup = Some((setup, subscription));
+        self.place = self.scroll.offset();
         cx.notify();
+    }
+    /// The page is back, where it was.
+    fn leave_setup(&mut self) {
+        self.setup = None;
+        self.scroll_to = Some(self.place);
     }
     fn choices(&mut self, expected: &Arc<AtomicBool>, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy
@@ -1469,6 +1487,9 @@ fn message(error: controller::Error) -> &'static str {
 
 impl Render for Management {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(place) = self.scroll_to.take() {
+            self.scroll.set_offset(place);
+        }
         if let Some((setup, _)) = &self.setup {
             return div()
                 .id("profile-management-setup")
@@ -1617,6 +1638,7 @@ impl Render for Management {
                             .child(ui::group_title("Agents", ""))
                             .child(
                                 ui::button("new-agent-setup", "Add agent", ui::Button::Secondary)
+                                    .debug_selector(|| "new-agent-setup".into())
                                     .on_click(cx.listener(move |pane, _, window, cx| {
                                         pane.choices(&expected, window, cx)
                                     })),
@@ -1809,8 +1831,6 @@ impl Render for Management {
         div()
             .id("profile-management-body")
             .size_full()
-            .scrolls_y()
-            .track_scroll(&self.scroll)
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {

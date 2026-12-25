@@ -228,6 +228,7 @@ impl Render for Form {
                     .pt(px(t.space.s6))
                     .child(
                         ui::button_if(ready, "setup-choice-submit", start, ui::Button::Primary)
+                            .debug_selector(|| "setup-choice-submit".into())
                             .on_click(cx.listener(move |form, _, _, cx| form.submit(&ticket, cx))),
                     )
                     .child(
@@ -448,7 +449,13 @@ impl Form {
             .min_w_0()
             .items_center()
             .gap(px(t.space.s8))
-            .child(div().flex_1().min_w_0().child(self.name.clone()))
+            .child(
+                div()
+                    .debug_selector(|| "setup-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.name.clone()),
+            )
             .map(|el| {
                 if taken {
                     el.child(attention(

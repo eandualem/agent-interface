@@ -881,6 +881,9 @@ refusal on this computer (`Answer::Refused`) the page asks again and shows what 
 missing under Core's reason (`setup/sandbox.rs`). The form is kept behind that page:
 Try again brings it back, and its next start has a request ID of its own. It then
 reads the profile's agents again, as Core keeps the agent of a start it refused.
+Settings' page is what scrolls, so `SettingsWindow` hands its `ScrollHandle` down to
+`Management`: the profile's page comes back where it was before a setup took its
+place.
 Each connection the form makes reads the profile's entry anew first
 (`profile_management::connect_anew`), as Machines and Open shell do: a restart, from the form or
 in a terminal, gives the service another `instance_id`.

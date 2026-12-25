@@ -1139,13 +1139,15 @@ impl Pane {
             }
             actions = actions.child(
                 ui::button("setup-leave", leave, ui::Button::Secondary)
+                    .debug_selector(|| "setup-leave".into())
                     .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
             );
         }
         div()
-            .id("setup-progress")
             .size_full()
-            .scrolls_y()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s10))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(move |pane, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key.as_str() == "escape" {
@@ -1156,20 +1158,19 @@ impl Pane {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(t.space.s10))
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(ui::step_dot(step))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .child(ui::step_dot(step))
-                            .child(div().text_color(c.text).child(title)),
-                    )
-                    .children(note.map(meta))
-                    .child(actions)
-                    .children(self.sandbox_place(cx)),
+                            .debug_selector(|| "setup-title".into())
+                            .text_color(c.text)
+                            .child(title),
+                    ),
             )
+            .children(note.map(meta))
+            .child(actions)
+            .children(self.sandbox_place(cx))
             .into_any_element()
     }
 }

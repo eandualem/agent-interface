@@ -108,6 +108,9 @@ static LAST_PAGE: std::sync::atomic::AtomicU8 =
 pub struct SettingsWindow {
     origin: super::settings_profiles::Origin,
     page: Page,
+    /// Where the page is scrolled to. Profiles has it too, for a page that another
+    /// takes the place of.
+    scroll: gpui::ScrollHandle,
     /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
     /// Built when Pro is first chosen, so other pages never ask Agent Interface Core.
@@ -564,6 +567,7 @@ impl SettingsWindow {
             profiles: None,
             pro: None,
             error: None,
+            scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             recording: None,
             refusal: None,
@@ -619,6 +623,7 @@ impl SettingsWindow {
         let (origin, focus) = (self.origin.clone(), self.focus.clone());
         let profiles = cx.new(|cx| {
             super::settings_profiles::Profiles::new_with_client(origin, focus, client, cx)
+                .in_scroll(self.scroll.clone())
         });
         self.profiles = Some(profiles.clone());
         self.select_page(Page::Profiles, cx);
@@ -2125,6 +2130,10 @@ impl Render for SettingsWindow {
             );
         }
         let editing = self.fills();
+        if editing {
+            // It scrolls itself, and leaves the page at its top.
+            self.scroll.set_offset(gpui::Point::default());
+        }
         let content = match self.page {
             Page::General => self.general(cx),
             Page::Appearance => match &self.editing {
@@ -2144,6 +2153,7 @@ impl Render for SettingsWindow {
                                 self.focus.clone(),
                                 cx,
                             )
+                            .in_scroll(self.scroll.clone())
                         })
                     })
                     .clone();
@@ -2185,6 +2195,7 @@ impl Render for SettingsWindow {
             );
         let body = div()
             .id("settings-page")
+            .debug_selector(|| "settings-page-body".into())
             .min_h_0()
             .pt(px(t.space.s4))
             .pl(px(t.space.s20))
@@ -2195,7 +2206,11 @@ impl Render for SettingsWindow {
             .when(editing, |el| el.flex_1().flex().flex_col())
             .when(!editing, |el| el.flex_initial())
             .scrolls_when(!editing)
-            .child(content);
+            .map(|body| match editing {
+                true => body,
+                false => body.track_scroll(&self.scroll),
+            })
+            .child(content.debug_selector(|| "settings-page-content".into()));
         // Below the page and not on it: a long one would scroll it away.
         let error = self.error.clone().map(|error| {
             ui::text(
