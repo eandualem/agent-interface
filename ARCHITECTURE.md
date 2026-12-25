@@ -183,7 +183,12 @@ offer to start it, where `LiveAgents::unheard` says so: the home itself lists th
 as `unknown` with `online` false, and its machine is connected (`Silences::connected`).
 That can last, and the home may list an agent of its own so too, for which there is no
 `Silence`: the menu, and its pane once tmux says that there is no such session, then say
-`silence::UNHEARD`. A state that Core marks as stale stays as it is, with those words beside it
+`silence::UNHEARD`. While Core says that the tmux server and the tmux program on its
+computer do not fit together (`BoundRosterUpdate::tmux_mismatch`), a start there could not
+see whether the agent runs, so `LiveAgents::may_start_unheard` leaves it out for the agents
+of that computer; one that is `offline` keeps it. The agents panel alone shows the sentence,
+as Core wrote it (`sidebar/tmux_line.rs`); nothing compares its text.
+A state that Core marks as stale stays as it is, with those words beside it
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
 gives its state the same reading, but only while the roster has that registration under
@@ -1535,7 +1540,10 @@ shown; the 30 seconds run from the roster read that the last good list
 read followed, so the runs stop showing when the roster does. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
 runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
-and the agent card read.
+and the agent card read. Between the roster and the runs, a good pass asks
+`GET /health` anew for `tmux_mismatch`, for at most two seconds: a slow answer
+never holds back the roster, one that fails leaves what was said before, and
+the windows are woken only when that changes.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its

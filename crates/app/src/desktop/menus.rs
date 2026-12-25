@@ -180,8 +180,7 @@ impl Browser {
                 .unwrap_or_else(|| "State report is stale.".into());
             menu = menu.child(note(reason, c.attention_text));
         }
-        let unheard = agent.unheard.then(|| super::silence::UNHEARD.into());
-        if let Some(silence) = agent.silence.clone().or(unheard) {
+        if let Some(silence) = agent.silence.clone() {
             let why = note(silence, c.muted);
             menu = menu.child(why.debug_selector(|| "agent-menu-silence".into()));
         }
@@ -310,7 +309,7 @@ impl Browser {
                     stop.on_click(ask(true))
                 });
             }
-            if agent.unheard {
+            if agent.may_start_unheard {
                 menu = menu
                     .child(ui::menu_rule())
                     .child(start(div().text_color(c.muted)));

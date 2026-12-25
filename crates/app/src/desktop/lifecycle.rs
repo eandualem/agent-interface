@@ -1867,7 +1867,8 @@ mod tests {
             let mut wrong = Vec::new();
             // Whether it is on the profile's own machine, and how its machine is
             // listed; then whether its menu offers a start, offers its terminal and
-            // Stop, and says that nobody knows.
+            // Stop, and says that nobody knows. At the last three, Core says that the
+            // tmux on this machine does not fit together.
             for (label, own, listed, agent, [start, open, line]) in [
                 ("lc-silent", false, unread, silent, [false, true, true]),
                 ("lc-unread", false, unread, unknown, [false, true, true]),
@@ -1876,6 +1877,9 @@ mod tests {
                 ("lc-away", false, offline, unknown, [false, true, true]),
                 ("lc-online", true, unread, runs, [false, true, false]),
                 ("lc-stopped", false, unread, stopped, [true, false, false]),
+                ("lc-tmux", true, unread, unknown, [false, true, true]),
+                ("lc-tmux-other", false, online, unknown, [true, true, true]),
+                ("lc-tmux-off", true, unread, stopped, [true, false, false]),
             ] {
                 let (state, source, online) = agent;
                 let machine = if own {
@@ -1898,6 +1902,11 @@ mod tests {
                 });
                 snapshot.update_machines(machines.as_ref().map(|text| text.as_bytes()));
                 let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let agents = harness.agents.as_ref().unwrap();
+                if label.starts_with("lc-tmux") {
+                    let said = "The tmux server here is of another version.";
+                    agents.set_tmux_mismatch(Some(said.into()));
+                }
                 harness
                     .window
                     .update(&mut vcx, |browser, window, cx| {

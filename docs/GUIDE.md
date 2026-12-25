@@ -810,7 +810,9 @@ ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
 Interface Core does not answer in time, the sidebar says "not answering" and how long
-ago it last read the agents. These are
+ago it last read the agents. When the tmux server that runs on this machine and
+the installed tmux do not fit together, Agent Interface Core says so in a line over
+the agents, until they do. These are
 polled observations, so changes appear after the next successful response.
 
 ## Organize workspaces and tabs
@@ -1006,7 +1008,9 @@ minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
 The pane of an agent on this machine says **Not known yet whether it runs** while there
 is no session and Agent Interface Core has not found out. It opens once the agent runs;
-to start the agent, use its menu under **AGENTS**.
+to start the agent, use its menu under **AGENTS**. While Agent Interface Core says there, over
+the agents, that the tmux on this machine does not fit together, only an offline agent of
+this machine can be started.
 If Agent Interface Core fails five times in a row to
 open the terminal, the pane shows the reason and goes on trying; **Open again** tries
 at once. If it refuses the access, the pane shows the reason and waits for

@@ -10,6 +10,23 @@ fn health() -> String {
     json!({ "version": version }).to_string()
 }
 
+/// The profile `label`, whose service listens at `socket`.
+fn profile(label: &str, socket: &std::path::Path) -> Profile {
+    Profile::parse(
+        &serde_json::to_vec(&json!({
+            "state": "serving", "protocol_version": 2,
+            "profile_id": format!("profile-{label}"),
+            "display_name": label,
+            "instance_id": format!("instance-{label}"),
+            "machine": {"id": format!("machine-{label}")},
+            "socket": socket, "tmux_socket": socket.with_file_name("tmux.sock"),
+            "credential_reference": {"type": "socket"}
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
 // Two requests after the handshake: a sentinel roster, then either another
 // observation or a refusal from a replacement bound at the same socket path.
 // With `recovers`, the second is a refusal (401) and a third good one follows.
@@ -21,20 +38,7 @@ fn provider(
 ) -> (tempfile::TempDir, Profile, JoinHandle<()>) {
     let directory = tempfile::tempdir().unwrap();
     let (path, mut listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
-    let tmux = directory.path().join("tmux.sock");
-    let profile = Profile::parse(
-        &serde_json::to_vec(&json!({
-            "state": "serving", "protocol_version": 2,
-            "profile_id": format!("profile-{label}"),
-            "display_name": label,
-            "instance_id": format!("instance-{label}"),
-            "machine": {"id": format!("machine-{label}")},
-            "socket": path, "tmux_socket": tmux,
-            "credential_reference": {"type": "socket"}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let profile = profile(label, &path);
     let server = thread::spawn(move || {
         let mut attempt = 0;
         while attempt < if recovers { 4 } else { 3 } {
@@ -257,4 +261,111 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
     while woken.try_recv() == Ok(()) {}
     assert_eq!(woken.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     server.join().unwrap();
+}
+
+/// How a service answers one read of its health: with a status and a body, or never.
+type Answer = Option<(u16, String)>;
+
+/// A service that tells `events` of each read of its agents and of its health, and
+/// answers the latter as `answers` says. What a connection reads first is answered
+/// at once.
+fn told(
+    events: mpsc::Sender<&'static str>,
+    answers: mpsc::Receiver<Answer>,
+) -> (tempfile::TempDir, Profile) {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
+    let profile = profile("tmux", &path);
+    thread::spawn(move || {
+        let mut connected = false;
+        let mut unanswered = Vec::new();
+        while let Ok(mut stream) = unix_http::accept(&listener, Duration::from_secs(10), "request")
+        {
+            let Ok(request) = unix_http::read_headers(&mut stream) else {
+                continue;
+            };
+            let (status, body) = match request.split(' ').nth(1).unwrap() {
+                "/health" if !connected => (200, health()),
+                "/health" => {
+                    let _ = events.send("health");
+                    match answers.recv() {
+                        Ok(Some(answer)) => answer,
+                        Ok(None) => {
+                            unanswered.push(stream);
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                "/api/profile" => {
+                    connected = true;
+                    let identity = json!({
+                        "protocol_version": 2,
+                        "profile_id": "profile-tmux", "instance_id": "instance-tmux",
+                        "machine": {"id": "machine-tmux"}
+                    });
+                    (200, identity.to_string())
+                }
+                "/api/agents" => {
+                    let _ = events.send("agents");
+                    (200, json!({ "items": [] }).to_string())
+                }
+                _ => (404, "{}".into()),
+            };
+            let _ = unix_http::write_response(&mut stream, status, &body);
+        }
+    });
+    (directory, profile)
+}
+
+/// Each pass shows its roster before it asks what Core says of tmux. That wakes a
+/// window only when it is new, and stays until a good read comes without it.
+#[test]
+fn what_core_says_of_tmux_follows_the_roster_and_holds_nothing_up() {
+    let (event, events) = mpsc::channel();
+    let (answer, answers) = mpsc::channel();
+    let (_directory, profile) = told(event.clone(), answers);
+    let connection = profile.connect().unwrap();
+    let source = BoundRosterSource::start(connection, move || {
+        let _ = event.send("wake");
+    })
+    .unwrap();
+    // The longest step is the one after a health without an answer: the 2 seconds it
+    // is given, then `POLL`, 0.2 seconds here. The rest is room for a busy machine,
+    // and still less than the 15 seconds of a read without a time of its own.
+    let next = || events.recv_timeout(Duration::from_secs(10)).unwrap();
+    // One pass, from its roster to the next one's: what was said when the roster
+    // showed, and what the window was woken for after the health was answered.
+    let pass = |answered: Answer| {
+        assert_eq!(next(), "wake");
+        let shown = source.take_update().unwrap().tmux_mismatch;
+        assert_eq!(next(), "health");
+        answer.send(answered).unwrap();
+        let mut news = None;
+        if next() == "wake" {
+            news = Some(source.take_update().unwrap().tmux_mismatch);
+            assert_eq!(next(), "agents");
+        }
+        (shown, news)
+    };
+    let fits = json!({
+        "healthy": true,
+        "components": {"home": {"healthy": true}, "journal": {"healthy": true}, "service": {"healthy": true}},
+        "version": "0.5.6", "started": "2026-12-24T23:37:12.743784488Z"
+    });
+    let said = Some("The tmux server here is of another version.".to_owned());
+    let mut differs = fits.clone();
+    differs["tmux_mismatch"] = json!(said);
+    let good = |health: &serde_json::Value| Some((200, health.to_string()));
+
+    assert_eq!(next(), "agents");
+    assert_eq!(pass(good(&fits)), (None, None));
+    assert_eq!(pass(good(&differs)), (None, Some(said.clone())));
+    assert_eq!(pass(good(&differs)), (said.clone(), None), "the same again");
+    assert_eq!(pass(Some((500, "{}".into()))), (said.clone(), None));
+    assert_eq!(pass(None), (said.clone(), None), "no answer at all");
+    assert_eq!(pass(good(&fits)), (said, Some(None)));
+    // The service goes first: the worker may wait for what it says of its health.
+    drop(answer);
+    drop(source);
 }

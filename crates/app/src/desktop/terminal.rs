@@ -415,8 +415,9 @@ pub(super) struct LiveTerminal {
     /// The name of the stopped agent this attachment shows. A bound pane
     /// starts it through its connection.
     agent: Option<String>,
-    /// Whether Core does not know yet if its agent, one of this machine, runs.
-    unheard: bool,
+    /// While Core does not know yet if its agent, one of this machine, runs:
+    /// whether the agent's menu offers to start it.
+    unheard: Option<bool>,
     /// Its agent's own restart, as the roster and one inspection tell it.
     restarts: Restarts,
     /// Whether `error` is its session's end, not an attach's error.
@@ -611,14 +612,17 @@ impl LiveTerminal {
         }
     }
 
-    /// Whether this pane is that of an agent of this machine of which Core does
-    /// not know yet if it runs ([`super::agent_status::LiveAgents::unheard`]).
-    pub fn set_unheard(&mut self, unheard: bool, cx: &mut Context<Self>) {
+    /// Some while this pane is that of an agent of this machine of which Core does
+    /// not know yet if it runs ([`super::agent_status::LiveAgents::unheard`]), with
+    /// whether its menu offers to start it.
+    pub fn set_unheard(&mut self, unheard: Option<bool>, cx: &mut Context<Self>) {
         if self.unheard != unheard {
+            if self.unheard.is_some() != unheard.is_some() {
+                // It may have its session by now: the wait since its last try was
+                // for what was known then.
+                self.retry = Retry::default();
+            }
             self.unheard = unheard;
-            // It may have its session by now: the wait since its last try was
-            // for what was known then.
-            self.retry = Retry::default();
             self.sync_reconnect_task(cx);
             self.redraw(cx);
         }
@@ -983,7 +987,7 @@ impl LiveTerminal {
             environment,
             restoring: false,
             agent: None,
-            unheard: false,
+            unheard: None,
             restarts: Restarts::default(),
             error_is_end: false,
             roster: None,
@@ -1790,7 +1794,7 @@ impl LiveTerminal {
             environment: None,
             restoring: false,
             agent: None,
-            unheard: false,
+            unheard: None,
             restarts: Restarts::default(),
             error_is_end: false,
             roster: None,
@@ -1895,7 +1899,8 @@ impl Render for LiveTerminal {
         let explained = card.is_some() || renamed || restarting;
         let doubt = self.doubt(cx);
         let calm = !explained && self.calm(&doubt, cx);
-        let unheard = !explained && self.unheard && self.missing;
+        let starts = self.unheard.filter(|_| !explained && self.missing);
+        let unheard = starts.is_some();
         // An agent that exited and was not seen since needs nobody either, but it
         // may never come back, so the pane says why and leaves the way in. Nor does
         // one of which Core does not know yet whether it runs.
@@ -1916,10 +1921,14 @@ impl Render for LiveTerminal {
         // pane says under its terminal why it ended, if it says so.
         let quiet_end = drawn.quiet_end || card.is_some() || remote_pane || unheard;
         let mut ended = drawn.ended.filter(|_| card.is_none() && !keeps_screen);
-        if let Some(ended) = ended.as_mut().filter(|_| unheard) {
+        if let (Some(ended), Some(starts)) = (&mut ended, starts) {
             ended.error = Some(super::silence::UNHEARD.into());
-            ended.message =
-                "It opens here once it runs. To start it, use its menu under Agents.".into();
+            ended.message = if starts {
+                "It opens here once it runs. To start it, use its menu under Agents."
+            } else {
+                "It opens here once it runs."
+            }
+            .into();
         }
         if let Some(view) = &self.view {
             let quiet_key = (view.entity_id(), quiet_end, card.is_some());
@@ -2037,8 +2046,9 @@ impl Render for LiveTerminal {
                                     .when(self.another_is_listed(), |el| {
                                         el.debug_selector(|| "name-is-anothers".into())
                                     })
-                                    .when(unheard, |el| {
-                                        el.debug_selector(|| "unheard-agent".into())
+                                    .when_some(starts, |el, starts| {
+                                        let which = ["unheard-agent-waits", "unheard-agent"];
+                                        el.debug_selector(|| which[usize::from(starts)].into())
                                     }),
                             )
                         })

@@ -3,7 +3,9 @@
 out of reach, one whose machine has not reported since the home restarted, and
 one here that the home itself lists as not known.
 Plans, Team's tip, the agent's menu, the card beside its name and both Agent
-cards; and files on their way to an agent, over its terminal.
+cards; and files on their way to an agent, over its terminal. Last, the menu and
+the pane of the one here while the home says that tmux here does not fit together,
+with that sentence over the agents.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 silent.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -56,6 +58,10 @@ AGENTS = {
 # A stopped agent keeps its row in the panel while it leads a swarm.
 SWARM = dict(name="docs", status="developing", initiator="scout", coordinator="docs-coder", members=[dict(name="docs-coder")])
 SCREEN = ["Running the whole suite on the release branch.", "Send me a picture of the page that looks wrong."]
+# What the home says of the tmux here, once `misfit` is set.
+TMUX = ("The tmux server that runs on this computer is of another version than its tmux program, so the two "
+        "cannot talk to each other. Close all agents, then open them again.")
+misfit = threading.Event()
 NOTHING = dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 
@@ -78,7 +84,7 @@ PLANS = [plan(name) for name in AGENTS if AGENTS[name][3]]
 
 def answers(served):
     return {
-        "/health": dict(status="ok", version="0.5.5"),
+        "/health": dict(status="ok", version="0.5.5", **(dict(tmux_mismatch=TMUX) if misfit.is_set() else {})),
         "/api/profile": served,
         "/api/agents": dict(items=[agent(name) for name in AGENTS]),
         "/api/swarms": dict(items=[SWARM]),
@@ -217,6 +223,20 @@ def draw(ui, env):
     words = ui.find("known", **over)
     if words and redness(ui, words) > 0.02:
         missed(name, "a calm colour")
+
+    # The home says that tmux here does not fit together: that agent cannot be started.
+    # Another agent's terminal is beside the menu, so that its words are the menu's.
+    misfit.set()
+    ui.wait("tmux", tries=30, **panel)
+    ui.click("harbor", tries=30, **panel)
+    ui.wait("suite", tries=30, **over)
+    ui.click("willow", button=3, tries=30, **panel)
+    shot(ui, "9-menu-tmux", [("known", menu), ("Stop", menu)], [("Resume", menu), ("Start", menu)])
+    ui.key("Escape")
+    ui.click("willow", tries=30, **panel)
+    ui.hover_at(5, 5)
+    sentence = [(word, panel) for word in ("tmux", "version", "again")]
+    shot(ui, "10-pane-tmux", [*sentence, ("known", over), ("opens", over)], [("menu", over), ("unavailable", over)])
 
 
 with tempfile.TemporaryDirectory(prefix="ai-silent-") as d:

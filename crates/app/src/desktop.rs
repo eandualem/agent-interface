@@ -476,7 +476,7 @@ struct AgentMenu {
     /// Why nothing is known of the agent, when that is so.
     silence: Option<String>,
     /// Whether it may be started though nobody knows if it runs.
-    unheard: bool,
+    may_start_unheard: bool,
     machine: Option<String>,
     in_flight: bool,
     /// Stop was chosen and waits to be confirmed.
@@ -678,6 +678,8 @@ struct Browser {
     /// than its tabs' column took as last drawn: the column shares the rest
     /// among the tabs, agents and connections.
     beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
+    /// How tall what Core says of tmux over the agents was as last drawn.
+    tmux_line_height: Rc<std::cell::Cell<f32>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,
