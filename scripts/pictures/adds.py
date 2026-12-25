@@ -9,7 +9,8 @@ Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
 HOME, XDG and tmux are private to this run; Core is a stand-in that refuses every
 start, and nothing it names is ever run. The folder is chosen in the system's own
 dialog, so this needs `xdg-desktop-portal-gtk`. The window is wide while the script
-reads and clicks, and has the size asked for in the pictures.
+reads and clicks, and has the size asked for in the pictures. The script stops at the
+first step that doesn't come.
 """
 import http.server, json, sys, tempfile, time
 from pathlib import Path
@@ -81,37 +82,74 @@ exit 2
                     answers(READY)
                     replies["/health"]["cannot_confine"] = CANNOT
 
-                return filled(ui, root / "website") and draw(ui, answers, behind, reason)
+                filled(ui, root / "website")
+                draw(ui, answers, behind, reason)
         finally:
             server.shutdown()
             server.server_close()
+
+
+def need(found, what):
+    """Stop where a step doesn't come: every picture after it would show something else."""
+    if not found:
+        sys.exit(f"stopped: {what} did not come")
+    return found
 
 
 def down(ui):
     ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=40)
 
 
+def beside(ui, word):
+    """Press the orange button left of `word`: what stands on it can't be read."""
+    x, y = ui.middle(found := need(ui.wait(word, last=True), word))
+    ui.click_at(x - found["width"] // 2 - 65, y, settle=5)
+
+
+def start(ui, said):
+    """Start the agent, by the keys, or by its button where they aren't in the form. The
+    page that comes says `said`."""
+    ui.key("ctrl+Return", settle=5)
+    if not ui.find("Back"):
+        beside(ui, "Cancel")
+    need(ui.wait("Back", tries=20) and ui.wait(said), "the page after a refused start")
+
+
+def try_again(ui):
+    beside(ui, "Back")
+    need(ui.wait("Cancel"), "the form after Try again")
+
+
+def check_again(ui):
+    # The last on the page: the help's sentence and Try again say it too, above.
+    need(ui.click("again", last=True, settle=4), "Check again")
+    need(ui.wait("Restart"), "Restart the service")
+
+
+def restart(ui):
+    need(ui.click("Restart", settle=3), "Restart the service")
+    need(ui.wait("Restarting"), "the restart")
+
+
 def filled(ui, folder):
     ui.key("ctrl+comma", settle=3)
-    page = ui.click("Profiles", tries=30)
-    if not page or not ui.click("Work", tries=20, min_x=page["left"] + page["width"]):
-        return False
-    ui.wait("accounts", tries=20)
+    page = need(ui.click("Profiles", tries=30), "Profiles in Settings")
+    need(ui.click("Work", tries=20, min_x=page["left"] + page["width"]), "the profile")
+    # Its sections come one after another.
+    ui.still()
     down(ui)
     # The last Add on the page: its other sections may have one.
-    if not ui.click("Add", last=True, settle=3):
-        return False
+    need(ui.click("Add", last=True, settle=3), "Add agent")
     down(ui)
-    row = ui.wait("works", tries=20)
-    if not row or not ui.click("Choose", min_x=row["left"], settle=5):
-        return False
+    row = need(ui.wait("works", tries=20), "the form")
+    need(ui.click("Choose", min_x=row["left"], settle=5), "Choose")
     # A slash opens the dialog's field for a path.
     ui.command("xdotool", "type", "--delay", "80", str(folder))
     time.sleep(2)
     ui.key("Return", settle=3)
     if not ui.find("Change"):
         ui.key("Return", settle=3)
-    return ui.wait("Change")
+    need(ui.wait("Change"), "the folder")
 
 
 def shot(ui, name, *, low=0):
@@ -128,43 +166,40 @@ def shot(ui, name, *, low=0):
 
 
 def form(ui, answers, behind, _):
-    found = ui.wait("Copy")
+    need(ui.wait("Copy"), "what is missing")
     shot(ui, "1-form-missing", low=6)
     behind()
-    found = ui.click("again", last=True, settle=4) and found
+    check_again(ui)
     shot(ui, "2-form-restart", low=4)
-    found = ui.click("Restart", settle=3) and found
+    restart(ui)
     shot(ui, "3-form-restarting", low=4)
-    return found
 
 
 def page(ui, answers, behind, reason):
     answers(READY)
     reason[0] = ORDINARY
-    ordinary = ui.click("website", last=True, settle=5) and ui.wait("running", tries=20)
+    start(ui, "running")
     shot(ui, "4-refused-nothing-missing", low=40)
-    ordinary = ui.click("again", settle=4) and ordinary
+    try_again(ui)
     answers(THREE)
     reason[0] = NO_SANDBOX
-    started = ordinary and ui.click("website", last=True, settle=5) and ui.wait("start", tries=20)
+    start(ui, "start")
+    need(ui.wait("Copy"), "what is missing")
     shot(ui, "5-refused", low=40)
     behind()
-    down(ui)
-    found = ui.click("again", last=True, settle=4) and started
+    check_again(ui)
     shot(ui, "6-refused-restart", low=40)
-    # Its only "again": there is none left in the help.
-    found = ui.click("again", settle=4) and found
+    try_again(ui)
     shot(ui, "7-form-back", low=4)
-    found = ui.click("website", last=True, settle=5) and found
-    found = ui.click("Restart", settle=3) and found
+    start(ui, "start")
+    restart(ui)
     shot(ui, "8-refused-restarting", low=40)
-    return found
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ai-adds-wm-") as d:
         env, *_ = prepare_profile_env(Path(d))
         with window_manager(env, OUT):
-            drawn = [adds(form), adds(page)]
+            adds(form)
+            adds(page)
             print("done")
-    sys.exit(0 if all(drawn) else 1)
