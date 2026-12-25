@@ -208,3 +208,109 @@ fn an_answer_after_first_run_went_on_stops_nothing(cx: &mut TestAppContext) {
     assert_eq!(shows("join-sandbox", cx), stopped);
     assert_eq!(bound.borrow().is_empty(), stopped);
 }
+
+/// Who has the keys around a restart that fails: a look, not a check.
+#[gpui::test]
+fn probe_who_has_the_keys_around_a_failed_restart(cx: &mut TestAppContext) {
+    let mut log = Vec::new();
+    for real_window in [false, true] {
+        for drawn_between in [false, true] {
+            let machine = Machine::fresh();
+            machine.write("taken", "");
+            machine.write("sandbox.json", &ready().to_string());
+            cannot_confine(&machine);
+            machine.joins(true, &[machine.team(Some(false))]);
+            let mut kept = None;
+            let view;
+            let mut held;
+            let cx: &mut VisualTestContext = if real_window {
+                let (library, window, vcx) = first_run_on(&machine, cx);
+                held = vcx;
+                view = window
+                    .read_with(&held, |browser, _| {
+                        browser.onboarding.as_ref().unwrap().0.clone()
+                    })
+                    .unwrap();
+                kept = Some((library, window));
+                &mut held
+            } else {
+                let (alone_view, _bound, vcx) = alone(&machine, None, cx);
+                view = alone_view;
+                vcx
+            };
+            fill_by_keys(&machine.dir.path().join("taken/team"), cx);
+            press("enter", cx);
+            let who = |cx: &mut VisualTestContext| {
+                let named = view.update_in(cx, |view, window, cx| {
+                    let page = match &view.way {
+                        Some(Way::Joining((pane, _))) => Some(pane.read(cx).focus.clone()),
+                        _ => None,
+                    };
+                    if page.as_ref().is_some_and(|page| page.is_focused(window)) {
+                        "the page"
+                    } else if view.focus.is_focused(window) {
+                        "first run"
+                    } else if page.is_some_and(|page| page.contains_focused(window, cx)) {
+                        "a stop on the page"
+                    } else if view.focus.contains_focused(window, cx) {
+                        "a stop of first run"
+                    } else if window.focused(cx).is_some() {
+                        "something not drawn, or outside"
+                    } else {
+                        "nothing"
+                    }
+                });
+                let runs = std::fs::read_to_string(machine.dir.path().join("restarts"));
+                let runs = runs.unwrap_or_default().lines().count();
+                format!(
+                    "{named}, page there {}, restarts {runs}",
+                    shows("join-go-on", cx)
+                )
+            };
+            let name = format!("real window {real_window}, drawn between {drawn_between}");
+            log.push(format!("{name}: joined: {}", who(cx)));
+            if drawn_between {
+                // Held down for as long as a frame takes, as a person's press is.
+                let position = cx.debug_bounds("sandbox-mend").unwrap().center();
+                let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+                cx.update(|window, cx| {
+                    let down = gpui::MouseDownEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    };
+                    window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                    window.refresh();
+                });
+                log.push(format!("{name}: held down: {}", who(cx)));
+                cx.update(|window, cx| {
+                    let up = gpui::MouseUpEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    };
+                    window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                    window.refresh();
+                });
+            } else {
+                click_unanswered("sandbox-mend", cx);
+            }
+            log.push(format!("{name}: during: {}", who(cx)));
+            settle(cx);
+            log.push(format!("{name}: failed: {}", who(cx)));
+            press("enter", cx);
+            log.push(format!("{name}: Enter after: {}", who(cx)));
+            press("tab", cx);
+            log.push(format!("{name}: Tab: {}", who(cx)));
+            press("enter", cx);
+            log.push(format!("{name}: Enter on it: {}", who(cx)));
+            if let Some((_library, window)) = kept {
+                close_browser(window, cx);
+            }
+        }
+    }
+    panic!("SEEN\n{}", log.join("\n"));
+}
