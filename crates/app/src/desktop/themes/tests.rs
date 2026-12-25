@@ -221,6 +221,37 @@ fn a_theme_of_the_other_kind_gets_its_menu_and_terminal_from_its_own_colours() {
 }
 
 #[test]
+fn a_theme_of_a_surface_and_a_text_has_words_that_read_over_every_bundled_one() {
+    let mut wrong = Vec::new();
+    for (parent, _) in BUNDLED {
+        for (surface, text) in [("#fafafa", "#222222"), ("#101010", "#eeeeee")] {
+            let own = format!(
+                r##"{{ "extends": "{parent}", "color": {{ "surface": "{surface}", "text": "{text}" }} }}"##
+            );
+            let c = resolve_text("mine", &own).unwrap().colors;
+            let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+            for (name, words, ground, least) in [
+                ("text_2", c.text_2, c.surface, 4.5),
+                ("text_2 on the window", c.text_2, c.chrome, 4.5),
+                ("text_2 at the window's foot", c.text_2, foot, 4.5),
+                ("muted", c.muted, c.surface, 4.5),
+                ("accent_text", c.accent_text, c.surface, 4.5),
+                ("attention_text", c.attention_text, c.surface, 4.5),
+                ("code_string", c.code_string, c.surface, 4.5),
+                ("code_number", c.code_number, c.surface, 4.5),
+                ("faint", c.faint, c.surface, 3.0),
+            ] {
+                let ratio = contrast(words, ground);
+                if ratio < least {
+                    wrong.push(format!("{surface} over {parent}: {name} {ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn a_bundled_themes_terminal_has_the_text_of_its_panes() {
     // Only then does a theme over it that sets a text get it in its terminal
     // too. Solarized Dark chose another for its terminal.
