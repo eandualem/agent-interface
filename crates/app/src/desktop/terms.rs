@@ -126,6 +126,23 @@ fn record(mut settings: Settings, at: chrono::DateTime<chrono::Utc>) -> Settings
     settings
 }
 
+/// Why the earlier library's folders couldn't be seen to.
+fn unfinished(error: &std::io::Error) -> String {
+    format!("Setup could not finish. {error}")
+}
+
+/// Why the acceptance couldn't be saved in the settings, and what to do.
+fn unsaved(error: &std::io::Error) -> String {
+    let path = settings::path();
+    let Some(folder) = path.as_deref().and_then(std::path::Path::parent) else {
+        return format!("Your settings can't be saved. ({error})");
+    };
+    format!(
+        "Your settings can't be saved in {}. Make sure that you can write there and that the disk isn't full, then choose Accept again. ({error})",
+        folder.display()
+    )
+}
+
 /// What opens the app once the terms are accepted.
 type Launch = Box<dyn FnOnce(&mut App)>;
 
@@ -143,7 +160,7 @@ struct Terms {
     focus: gpui::FocusHandle,
     /// The acceptance is being saved.
     saving: bool,
-    /// Why the last save failed.
+    /// Why the last answer couldn't be carried out, for people.
     problem: Option<String>,
 }
 
@@ -166,7 +183,7 @@ impl Terms {
                 Ok(()) => cx.quit(),
                 Err(error) => {
                     view.saving = false;
-                    view.problem = Some(error.to_string());
+                    view.problem = Some(unfinished(&error));
                     cx.notify();
                 }
             });
@@ -192,6 +209,7 @@ impl Terms {
         next.intro_seen |= self.first;
         let handle = window.window_handle();
         let decision = self.earlier.clone().zip(self.choice);
+        let moving = decision.is_some();
         cx.spawn(async move |view, cx| {
             let result = if let Some((offer, choice)) = decision {
                 cx.background_executor().spawn(async move {
@@ -226,7 +244,11 @@ impl Terms {
                     }
                     Err(error) => {
                         tracing::warn!(event = "terms_save_failed", %error, "Terms acceptance not saved");
-                        view.problem = Some(error.to_string());
+                        view.problem = Some(if moving {
+                            unfinished(&error)
+                        } else {
+                            unsaved(&error)
+                        });
                     }
                 }
                 cx.notify();
@@ -421,8 +443,7 @@ impl Terms {
             line = "Your folders are still on disk.";
             body = div().child(problem.clone());
         }
-        body = body.when_some(self.problem.clone(), |body, problem| {
-            let words = format!("Setup could not finish. {problem}");
+        body = body.when_some(self.problem.clone(), |body, words| {
             body.child(
                 ui::text(
                     div().pt(px(t.space.s10)).text_color(c.attention_text),
@@ -431,7 +452,7 @@ impl Terms {
                 .child(words.clone())
                 .debug_selector(move || words),
             )
-            .when(self.choice.is_some() || self.earlier.is_none(), |body| {
+            .when(self.choice.is_some(), |body| {
                 body.child("Choose Accept to try again.")
             })
         });
