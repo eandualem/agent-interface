@@ -997,8 +997,21 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 shot(v, "small-lower")
                 ui.resize(W, H)
 
+            def small_head(v):  # the smallest window, for the tabs beside the title
+                ui.resize(640, 420)
+                shot(v, "small")
+                ui.resize(W, H)
+
+            def small_skills(v):  # and with a skill open beside the shelves
+                small_head(v)
+                if click("agent-interface-documents"):
+                    ui.resize(640, 420)
+                    shot(v, "small-open")
+                    ui.resize(W, H)
+
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting, usage=signing_in, github=small)
+            LAST = dict(connections=waiting, usage=signing_in, github=small, activity=small_head,
+                        interactions=small_head, access=small_head, skills=small_skills)
 
             ui.shot("00-main")
             for v in CHOSEN:
