@@ -421,8 +421,9 @@ fn parse(output: &str) -> Vec<(&'static str, PathBuf)> {
 
 /// Keep the shell's precedence, but also find tools installed while the app
 /// was open. Some login profiles do not source the installer's shell rc file.
-/// Use this same PATH for provider discovery and the submitted setup request.
-fn path_lookup(
+/// Use this same PATH for provider discovery and the submitted setup request. It
+/// is kept, so it names the usual folders before they are there ([`can_come`]).
+pub(super) fn path_lookup(
     path_env: &str,
     home: Option<&Path>,
     self_exe: Option<&Path>,
@@ -437,7 +438,7 @@ fn path_lookup(
         PathBuf::from("/usr/local/bin"),
     ]);
     for directory in extra {
-        if directory.is_dir()
+        if (directory.is_dir() || can_come(&directory))
             && !directories.contains(&directory)
             && directory.to_str().is_some_and(|path| !path.contains(':'))
         {
@@ -462,6 +463,23 @@ fn path_lookup(
         })
         .collect();
     (found, path_env)
+}
+
+/// Whether the missing `directory` can still be made. Agent Interface Core refuses
+/// every start in a sandbox over a PATH with a folder it can't follow: so not
+/// where a file, a link to nowhere or a folder that can't be listed or entered is
+/// in the way.
+fn can_come(directory: &Path) -> bool {
+    // Homebrew has that folder on a Mac alone.
+    if !cfg!(target_os = "macos") && directory.starts_with("/opt/homebrew") {
+        return false;
+    }
+    let missing = |part: &Path| {
+        let found = part.symlink_metadata();
+        found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let nearest = directory.ancestors().find(|part| !missing(part));
+    nearest.is_some_and(|part| part.read_dir().is_ok())
 }
 
 /// Whether `profile`, else the first profile Agent Interface Core serves,
@@ -581,6 +599,17 @@ pub fn login_path() -> String {
         .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
     let home = std::env::var_os("HOME").map(PathBuf::from);
     path_lookup(&path_env, home.as_deref(), None).1
+}
+
+/// `path_env` for a tool's installer: without the folders that aren't there. An
+/// installer names its own folder in the shell's startup files only where the
+/// PATH lacks it.
+pub fn installer_path(path_env: &str) -> String {
+    let there = std::env::split_paths(path_env).filter(|folder| folder.is_dir());
+    std::env::join_paths(there)
+        .ok()
+        .and_then(|path| path.into_string().ok())
+        .unwrap_or_else(|| path_env.to_owned())
 }
 
 /// Resolve only the provider executable; never probe ambient provider content.
@@ -712,6 +741,58 @@ mod tests {
             resolve_core_cli_with(Some(&home), None, None, &found_other, None),
             Some(core_cli)
         );
+    }
+
+    #[test]
+    fn a_missing_folder_with_something_else_in_its_way_is_left_out() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(".local"), "").unwrap();
+        std::os::unix::fs::symlink("nowhere", home.path().join(".opencode")).unwrap();
+        let (_, path) = path_lookup("/usr/bin", Some(home.path()), None);
+        assert!(!path.contains(home.path().to_str().unwrap()), "{path}");
+    }
+
+    #[test]
+    fn a_missing_folder_below_one_that_cannot_be_followed_is_left_out() {
+        let home = tempfile::tempdir().unwrap();
+        // Entered but not listed, and listed but not entered.
+        let above = [(".local", 0o311), (".opencode", 0o600)];
+        let set = |name: &str, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(home.path().join(name), mode).unwrap();
+        };
+        for (name, mode) in above {
+            std::fs::create_dir(home.path().join(name)).unwrap();
+            set(name, mode);
+        }
+        let (_, path) = path_lookup("/usr/bin", Some(home.path()), None);
+        for (name, _) in above {
+            set(name, 0o700);
+        }
+        assert!(!path.contains(home.path().to_str().unwrap()), "{path}");
+    }
+
+    #[test]
+    fn an_installer_gets_no_folder_that_is_not_there() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".opencode/bin");
+        let named = |path: &str| std::env::split_paths(path).any(|part| part == folder);
+        for there in [false, true] {
+            if there {
+                std::fs::create_dir_all(&folder).unwrap();
+            }
+            let (_, path) = path_lookup("/usr/bin", Some(home.path()), None);
+            assert!(named(&path), "{path}");
+            assert_eq!(named(&installer_path(&path)), there, "{path}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn homebrews_folder_of_a_mac_is_left_out_on_linux() {
+        let (_, path) = path_lookup("/usr/bin", None, None);
+        let there = Path::new("/opt/homebrew/bin").is_dir();
+        assert_eq!(path.contains("/opt/homebrew"), there, "{path}");
     }
 
     #[test]

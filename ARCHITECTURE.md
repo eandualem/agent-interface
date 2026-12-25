@@ -734,7 +734,12 @@ interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
 shells can supply PATH too. Standard installation directories, including
 OpenCode's `~/.opencode/bin`, are appended without overriding the shell's PATH
-order. The shell has an eight-second deadline; its output goes to a temporary
+order, also those that aren't there yet: the PATH is kept, and a program that
+comes later is found by it. Agent Interface Core refuses every start in a sandbox
+over a folder in PATH that it can't follow, so a missing one is left out where a
+file, a link to nowhere or a folder that can't be listed or entered is in its way
+(`can_come`), and Homebrew's `/opt/homebrew/bin` on any computer but a Mac.
+The shell has an eight-second deadline; its output goes to a temporary
 file instead of a pipe, with positional reads limited to 256 KiB. Agent Interface Core
 counts as answering when the first profile it serves (after setup, the one
 setup named) lists, shows, connects and returns its roster; these reads change
@@ -911,8 +916,9 @@ the tool is signed in to and isn't shown under another tool, but no other edit
 takes it away (`Form::shown_failure`). The person starts the agent.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
-official installer and the login shell's PATH; OpenCode, which setup can't
-start, is not offered. While Claude Code or Codex shows as not installed, Check tools again
+official installer and the login shell's PATH, without the folders that aren't
+there (`installer_path`): an installer names its own folder in the shell's
+startup files only where the PATH lacks it. OpenCode, which setup can't start, is not offered. While Claude Code or Codex shows as not installed, Check tools again
 reads the login shell's PATH again and reloads the tools, so one installed
 outside the app is found. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
@@ -6273,9 +6279,9 @@ before the answer came: there is nothing to cancel.
 A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
 before it begins a join too. The page then says that it is too old and neither
 follows the join nor asks again by itself. Try again reads the login shell's PATH
-anew (`probe::login_path`), as Homebrew's folder may be there only since, and
-sends the same request with it; the page keeps that PATH. Meanwhile and before,
-Cancel, Back or closing the page sends nothing. A join that came to wait for
+anew (`probe::login_path`), as a tmux may have come since in a folder that only
+the shell's startup files name, and sends the same request with it; the page keeps
+that PATH. Meanwhile and before, Cancel, Back or closing the page sends nothing. A join that came to wait for
 approval was begun, so there the answer is one that is asked again.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
