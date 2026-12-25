@@ -34,6 +34,8 @@ profile from another machine** adds this computer to a profile you have
 already: paste a join code from one of its machines and choose the folder its
 work goes in, as under [Join a profile](#join-a-profile-from-this-machine). No
 profile is made then; the joined one opens by itself, with the agents it has.
+If this computer lacks something to start agents in a sandbox, the screen says
+what first, and **Open** goes on.
 If it can't be opened yet, for example because its home is off, the screen says
 why and offers **Try again** and **Continue with terminals**. Until you choose
 **Continue** on a new profile's name, **Back** or Esc returns to the question.
@@ -1221,6 +1223,13 @@ same, and the page names the folder for you to make.
 Once this machine has joined, **Open** with the profile's name shows the profile's
 workspace, and makes one if there is none yet: choose there which of its agents, or
 which terminal or view, to open first.
+
+Agents start in a sandbox on this machine too. If it can't make one yet, the page
+says so under **Open**, with what is missing and one command that adds it. Choose
+**Copy**, run it in a terminal, then choose **Check again**; Agent Interface never
+runs it for you. If the page then offers **Restart the service**, choose it. You can
+choose **Open** before any of that is done; only while the service restarts does it
+wait.
 
 While Agent Interface Core can't take the join on yet, the page says that this
 machine hasn't joined yet, with the reason, and the app keeps trying.

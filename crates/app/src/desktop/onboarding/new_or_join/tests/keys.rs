@@ -27,7 +27,7 @@ fn held(key: &str, cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn tabs(count: usize, cx: &mut VisualTestContext) {
+pub(super) fn tabs(count: usize, cx: &mut VisualTestContext) {
     for _ in 0..count {
         press("tab", cx);
     }

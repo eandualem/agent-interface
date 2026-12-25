@@ -3,9 +3,10 @@
 //! page runs and what it draws.
 
 use super::*;
-use crate::desktop::tests::{FakeCore, FakeReply, write_test_script};
+use crate::desktop::tests::{FakeCore, FakeReply, click_unanswered, write_test_script};
 use gpui::{Modifiers, VisualTestContext};
 use serde_json::Value;
+use std::{cell::RefCell, rc::Rc};
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Computer {
@@ -23,7 +24,11 @@ impl Computer {
         let agents = FakeReply::ok(json!({ "items": [], "total": 0 }));
         team.route("GET", "/api/agents", agents);
         let stale = dir.path().join("cannot_confine");
+        let silent = dir.path().join("silent");
         team.route_fn("GET", "/health", move |_| {
+            if silent.exists() {
+                return FakeReply::json(503, json!({}));
+            }
             let mut health = json!({
                 "healthy": true,
                 "components": {"home": {"healthy": true}, "journal": {"healthy": true},
@@ -50,7 +55,7 @@ impl Computer {
 cd '{}' || exit 9
 case "$1 $2" in
   'sandbox check') echo "$1 $2" >> calls; cat sandbox.json 2>/dev/null || exit 1 ;;
-  'service restart') echo "$1 $2" >> calls; rm -f cannot_confine ;;
+  'service restart') echo "$1 $2" >> calls; [ ! -e fails ] || exit 1; rm -f cannot_confine ;;
   'profiles list') printf '{{"profiles":[%s]}}' "$(cat shown)" ;;
   'profiles show') cat shown ;;
   'setup --file')
@@ -129,6 +134,19 @@ fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
 
+/// The profiles whose workspace the page asks for from now on.
+fn opens(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<String>>> {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(pane, move |_, open: &OpenWorkspace, _| {
+            seen.borrow_mut().push(open.0.clone());
+        })
+        .detach()
+    });
+    opened
+}
+
 fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, Modifiers::default());
@@ -145,15 +163,40 @@ fn what_the_computer_lacks_stands_under_a_way_on_that_waits_for_nothing(
     let mut at = |selector| cx.debug_bounds(selector).expect(selector);
     assert!(at("join-open").bottom() <= at("join-sandbox").top());
 
-    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let seen = opened.clone();
-    let _opens = cx.update(|_, cx| {
-        cx.subscribe(&pane, move |_, open: &OpenWorkspace, _| {
-            seen.borrow_mut().push(open.0.clone());
-        })
-    });
+    let opened = opens(&pane, cx);
     click("join-open", cx);
     assert_eq!(*opened.borrow(), ["profile-team"]);
+}
+
+#[gpui::test]
+fn open_waits_while_the_service_restarts_whether_it_does_or_not(cx: &mut gpui::TestAppContext) {
+    for fails in [false, true] {
+        let computer = Computer::new(Some(ready()), joined_reply());
+        std::fs::write(computer.dir.path().join("cannot_confine"), "").unwrap();
+        if fails {
+            std::fs::write(computer.dir.path().join("fails"), "").unwrap();
+        }
+        let (pane, cx) = computer.joins(cx);
+        let opened = opens(&pane, cx);
+        click_unanswered("sandbox-mend", cx);
+        click_unanswered("join-open", cx);
+        assert!(opened.borrow().is_empty(), "opened during the restart");
+        settle(cx);
+        assert_eq!(shows("sandbox-restart-failed", cx), fails);
+        click("join-open", cx);
+        assert_eq!(*opened.borrow(), ["profile-team"], "fails: {fails}");
+    }
+}
+
+#[gpui::test]
+fn open_is_ready_while_the_computer_is_checked_again(cx: &mut gpui::TestAppContext) {
+    let computer = Computer::new(Some(lacks("one")), joined_reply());
+    let (pane, cx) = computer.joins(cx);
+    let opened = opens(&pane, cx);
+    click_unanswered("sandbox-mend", cx);
+    click_unanswered("join-open", cx);
+    assert_eq!(*opened.borrow(), ["profile-team"]);
+    assert_eq!(computer.ran(), ["sandbox check"], "not answered by then");
 }
 
 #[gpui::test]
@@ -202,6 +245,27 @@ fn a_service_that_has_not_looked_since_is_restarted_from_the_page(cx: &mut gpui:
     let ran = ["sandbox check", "service restart", "sandbox check"];
     assert_eq!(computer.ran(), ran);
     assert!(!shows("sandbox-help", cx) && shows("join-open", cx));
+}
+
+#[gpui::test]
+fn a_service_that_cannot_sandbox_is_shown_without_an_answer_of_core(cx: &mut gpui::TestAppContext) {
+    let computer = Computer::new(None, joined_reply());
+    std::fs::write(computer.dir.path().join("cannot_confine"), "").unwrap();
+    let (_pane, cx) = computer.joins(cx);
+    assert!(shows("sandbox-fix", cx) && shows("join-open", cx));
+    assert!(!shows("sandbox-restart", cx) && !shows("without-sandbox", cx));
+    click("sandbox-mend", cx);
+    assert_eq!(computer.ran(), ["sandbox check"; 2]);
+    assert!(shows("sandbox-fix", cx));
+}
+
+#[gpui::test]
+fn a_service_that_does_not_answer_claims_nothing(cx: &mut gpui::TestAppContext) {
+    // Its list still has the profile as served.
+    let computer = Computer::new(Some(ready()), joined_reply());
+    std::fs::write(computer.dir.path().join("silent"), "").unwrap();
+    let (_pane, cx) = computer.joins(cx);
+    assert!(shows("join-open", cx) && !shows("join-sandbox", cx));
 }
 
 #[gpui::test]

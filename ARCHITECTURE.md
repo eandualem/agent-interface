@@ -6000,7 +6000,17 @@ with what is missing above it and for this user alone (0700,
 `profile_join/joined.rs`). The app asks for no version, as nothing answers for
 one on a fresh computer. If it can't be made, the page says that the join went
 through and which folder is missing, and first run waits there for the person to
-go on. Core
+go on. Beside each join it sends, the page asks `sandbox check --json`
+(`Client::sandbox_check`), which can take 15 seconds the first time, and the join
+waits for none of it. First run stops at the joined page only where the answer is
+in by then and something is missing; ready, no answer or a later one stop
+nothing. The page shows the answer with `desktop/sandbox_help.rs`, as a new
+profile's guide does, but under Open, which stays the main button: the help has a
+button of its own there. Open waits for a restart of the service begun on this
+page and for nothing else (`Pane::opens`): a workspace opened meanwhile can't
+reach its profile, and doesn't try again by itself. Once Core serves the profile
+here, and unless first run goes on, its service is asked for `cannot_confine`
+too, over a connection made for that question. Core
 refuses a join over a root with the result codes `dedicated_root_required`
 (`data.profile` is the profile that lacks one on `data.machine_name`, or null
 when it is the joined profile here), `workspace_root_invalid` and
