@@ -191,8 +191,9 @@ def draw(ui, env):
     shot(ui, "3-agent-menu", [("reach", menu), ("Restart", menu), ("Stop", menu)], [("Resume", menu), ("Start", menu)])
     ui.key("Escape")
     # The home does not know of this one, on a machine that is there: it can be started.
-    row = ui.click("willow", button=3, tries=30, **panel)
-    menu = dict(max_x=W // 2, min_y=row["top"] if row else 0)
+    # Its row is so low that the menu opens upward, over the rows above.
+    ui.click("willow", button=3, tries=30, **panel)
+    menu = dict(max_x=W // 2, min_y=H // 2)
     shot(ui, "7-menu-not-known", [("known", menu), ("Stop", menu), ("Resume", menu), ("Start", menu)])
     ui.key("Escape")
 
