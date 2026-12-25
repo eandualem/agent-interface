@@ -881,6 +881,11 @@ impl Form {
                 cx.notify();
             })),
         );
+        if self.custom_brief && !busy && self.brief.read(cx).value().trim().is_empty() {
+            let words =
+                "Write your instructions under More options, or choose Coordinating agent again.";
+            body = body.child(note(words.into(), false).debug_selector(|| words.into()));
+        }
         if self.more {
             body = body.child(self.more_options(cx));
         }
