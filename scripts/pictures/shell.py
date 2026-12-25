@@ -15,12 +15,12 @@ then without its connection, one refused, one that never opened. Then Settings,
 an owner's plan in it, its Import menu and its theme editor. Last, Pro in its
 last days, with a sign-in that waits for its one-time code.
 """
-import base64, json, os, subprocess, sys, tempfile, time
+import base64, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
-CHANGE = sys.argv[3:4] == ["change:panel"]
+CHANGE, DIM = (sys.argv[3:4] == [view] for view in ("change:panel", "dim"))
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -57,6 +57,8 @@ AGENTS = {
     "desktop-rev-a": ("codex", "idle", 2800, ["No findings."]),
 }
 STOPPED = [n for n, a in AGENTS.items() if a[1] == "offline"]
+# A pane keeps an agent's page by its registration, 32 hexadecimal digits.
+REGISTERED = "5" * 32
 SWARMS = [dict(name="delivery-055", status="developing", initiator="agent-interface-core", coordinator="coder",
                members=[dict(name=m) for m in ("coder", "reviewer-astra", "reviewer-neon")]),
           dict(name="accounts-055", status="merging", initiator="agent-interface-core", coordinator="coordinator",
@@ -177,9 +179,9 @@ exit 2
 
     def agent_item(name, runtime, state, since):
         state, machine = moved.get(name, (state, dict(id=served["machine"]["id"], name="linux-build-1")))
-        if CHANGE and state == "busy":
+        if (CHANGE or DIM) and state == "busy":
             state = "idle"  # The arc of one at work turns, so no two pictures are the same.
-        return dict(name=name, registration_id="r-" + name, runtime=runtime, model=None, role="main",
+        return dict(name=name, registration_id=REGISTERED if DIM and name == "product-website" else "r-" + name, runtime=runtime, model=None, role="main",
                     state=state, online=state != "offline", state_since=NOW - since, dir="/work/" + name,
                     machine=machine)
 
@@ -219,6 +221,10 @@ exit 2
                                   **(dict(state_source="stale") if n in stale else {}))
                              for n, (m, s, r) in ELSEWHERE.items()]
                 body = dict(items=items)
+            elif DIM and path == "/api/agents/product-website/inspect":
+                runtime, state, since, lines = AGENTS["product-website"]
+                body = dict(agent_item("product-website", runtime, state, since), known=True, tags=[], state_age_seconds=since,
+                            description="Writes and keeps the product's website.", last_message=lines[0])
             elif path == "/api/status/services":
                 body = dict(machines=[dict(served["machine"], name="linux-build-1", home=True, state="online"),
                                       dict(ONLINE, home=False, state="online"),
@@ -314,11 +320,36 @@ exit 2
         tab("desktop-rev-a", ag("desktop-rev-a")),
         tab("notes", sh("home")),
     ]
+    if DIM:
+        # A terminal in the focus, and beside it the page of an agent that waits.
+        AGENTS["product-website"] = ("claude", "waiting_for_human", 2 * 3600 + 600, ["Which install line should the page lead with?"])
+        front = ag("atlas")
+        tabs.append(tab("Site", split("right", 0.5, front, leaf(
+            agent=None, view="agent", view_agent="product-website", view_section="overview",
+            view_registration_id=REGISTERED)), focus=front))
     model = dict(version=2, focus=False, selected="0000000000ff", workspaces=[
-        dict(id="0000000000ff", name="Awesome space", profile_id=served["profile_id"], selected=sh_tab["id"], tabs=tabs)])
+        dict(id="0000000000ff", name="Awesome space", profile_id=served["profile_id"], selected=(tabs[-1] if DIM else sh_tab)["id"], tabs=tabs)])
     library = write_library(root, model)
 
     try:
+        if DIM:
+            # The same window in THEME, then in one of the person's own that only dims less.
+            settings = root / "config/agent-interface/settings.toml"
+            own = settings.parent / "themes/at-085.json"
+            own.parent.mkdir()
+            own.write_text(json.dumps(dict(name="At 0.85", extends=THEME, color=dict(pane_dim=0.85))))
+            middle, came = (270 + W) // 2, True
+            with window_manager(env, OUT):
+                for name, theme in (("1-today", THEME), ("2-at-085", "at-085")):
+                    text, lines = re.subn(r"(?m)^theme = .*$", f'theme = "{theme}"', settings.read_text())
+                    assert lines == 1, "one theme in the settings"
+                    settings.write_text(text)
+                    with open_window(ROOT, env, library, OUT, (W, H), log=f"{name}.txt") as ui:
+                        came &= bool(ui.wait("Desktop", tries=60, min_x=270, max_x=middle))
+                        came &= bool(ui.wait("question", tries=60, min_x=middle))
+                        ui.still()
+                        ui.shot(name)
+            sys.exit(0 if came else "the terminal or the page did not come")
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             PANEL = 270
             upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
