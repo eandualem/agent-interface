@@ -2,6 +2,7 @@ use super::*;
 use crate::desktop::reads::contrast;
 
 mod contrast;
+mod other_kind;
 
 #[test]
 fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
@@ -178,19 +179,21 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
             assert!(ratio >= 4.5, "{text}: {name} {ratio:.2}");
         }
     }
-    // A dark terminal beside light panes keeps the dark colours, and a palette
-    // the theme or its parent sets is kept anywhere.
+    // A dark terminal beside light panes keeps the dark colours, also those of
+    // a parent, which a light terminal does not.
     let dark_terminal = r##"{ "color": { "surface": "#ffffff", "text": "#222222" },
         "terminal": { "background": "#101010", "text": "#eeeeee" } }"##;
     let theme = resolve_text("mine", dark_terminal).unwrap();
     assert_eq!(theme.terminal.palette, palette(false));
-    let child =
-        r##"{ "extends": "nord", "terminal": { "background": "#ffffff", "text": "#222222" } }"##;
-    let theme = resolve_text("mine", child).unwrap();
-    assert_eq!(
-        theme.terminal.palette,
-        resolve("nord").unwrap().terminal.palette
-    );
+    for (surface, words, light) in [("#101010", "#eeeeee", false), ("#ffffff", "#222222", true)] {
+        let child = format!(
+            r##"{{ "extends": "nord", "terminal": {{ "background": "{surface}", "text": "{words}" }} }}"##
+        );
+        let kept = resolve("nord").unwrap().terminal.palette;
+        let expected = if light { palette(true) } else { kept };
+        let theme = resolve_text("mine", &child).unwrap();
+        assert_eq!(theme.terminal.palette, expected, "{child}");
+    }
 }
 
 #[test]
@@ -364,6 +367,9 @@ fn a_themes_own_window_never_gets_words_that_read_worse_than_its_parents() {
                     p.attention_text,
                     3.5,
                 ),
+                ("color.accent", c.accent, p.accent, 3.0),
+                ("color.attention", c.attention, p.attention, 3.0),
+                ("color.ok", c.ok, p.ok, 3.0),
             ] {
                 // Only words the parent chose can be better than those made.
                 if !over.set.contains_key(name) || open.iter().any(|rule| rule.name == name) {

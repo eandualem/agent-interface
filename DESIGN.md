@@ -353,14 +353,14 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use. A colour a parent theme chose is kept, but for words
-and grounds from a theme of the other kind, light or dark, that cannot be read
-in this one. Settings and quick views have a page of their own in a dark theme
-(`design/pages.rs`), and a theme's words are made to read there in the same
-way; Dark's own stay as they are. A dark theme's menu lies 14 % from its pane
-toward its text, and nearer, down to 5 %, where its words would not read on
-it. With soft words it is then darker than the window and Settings' page, and
-its edge and shadow set it off.
+and Light themselves use. A colour a parent theme chose is kept, but for those
+of a theme of the other kind, light or dark, that do not do in this one
+(`themes/made/other_kind.rs`). Settings and quick views have a page of their
+own in a dark theme (`design/pages.rs`), and a theme's words are made to read
+there in the same way; Dark's own stay as they are. A dark theme's menu lies
+14 % from its pane toward its text, and nearer, down to 5 %, where its words
+would not read on it. With soft words it is then darker than the window and
+Settings' page, and its edge and shadow set it off.
 
 Code is coloured by what a word is, with these tokens and no others, in the
 code view and in a fenced block of Markdown that names its language. Changed
