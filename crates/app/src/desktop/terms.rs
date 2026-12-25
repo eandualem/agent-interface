@@ -707,6 +707,10 @@ mod tests {
                 prefer_character_input: false,
             });
             self.settle();
+            // An Enter that accepts closes the window before it is let go.
+            if self.opened.get() {
+                return;
+            }
             self.cx.simulate_event(KeyUpEvent { keystroke });
             self.settle();
         }

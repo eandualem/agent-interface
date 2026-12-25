@@ -168,12 +168,14 @@ fn what_the_check_finds_after_a_refusal_comes_into_sight(cx: &mut gpui::TestAppC
     let mut low = Low::open("sight-found", ready(), cx);
     low.enter();
     let before = low.place(HELP).size.height;
+    // Its words are short, those of a refusal long: more things than there are.
     let mut check = lacks(json!("one"), "nothing");
-    let missing = check["missing"][0].clone();
-    check["missing"] = json!([missing, missing, missing]);
+    check["missing"] = vec![check["missing"][0].clone(); 9].into();
     std::fs::write(low.root.join("sandbox.json"), check.to_string()).unwrap();
     low.enter();
-    assert!(low.place(HELP).size.height > before, "nothing was added");
+    low.place("sandbox-missing-8");
+    let after = low.place(HELP).size.height;
+    assert!(after > before, "{after:?} is no taller than {before:?}");
     low.assert_answered();
 }
 
