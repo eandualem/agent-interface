@@ -59,7 +59,9 @@ token: where a drawing and a principle disagree, the principle wins.
     while empty, then a line more for each line written, up to `writing_most`
     of the window or the room its owner has, whichever is less; past that its
     lines scroll. Every such field is the one growing `NameField`, never a
-    copy in a view; fields that fill an editor stay as they are.
+    copy in a view; fields that fill an editor stay as they are. Enter sends
+    or confirms by a press alone: one still held, as from opening what the
+    field is in, does nothing there. Where Enter starts a line it repeats.
 
 ## Where the design lives
 
