@@ -41,12 +41,21 @@ in first, such as **Sign in to Claude Code**: finish on the provider's page in
 your browser, and the button then starts the agent. Where the app can't sign
 in for you, the agent starts and asks in its terminal. When no agent can start
 in a tool on this computer, for example because it is too old, the step says
-why under the tools. Put that right, then choose **Check again**.
+why under the tools. Put that right, then choose **Check tools again**.
 
-The agent starts in a sandbox. If this computer can't make one, the step says
-so and no agent is added. **How to fix it** lists the commands to run in a
-terminal, and **Details** shows Agent Interface Core's reason. Fix it, then
-choose **Try again**.
+The agent starts in a sandbox. If this computer can't make one yet, the step
+says what is missing and why, with one command that adds it. Choose **Copy**, run
+the command in a terminal, then choose **Check again**. Agent Interface never
+runs it for you. If the step then offers **Restart the service**, choose it: only
+then does Agent Interface Core notice the change. It asks first when agents are
+running. If the step says to restart the computer, do that and open Agent
+Interface again.
+
+An older Agent Interface Core can't say what is missing, only that it can't
+sandbox agents. **How to fix it** then lists the commands to run in a terminal,
+and **Details** shows Agent Interface Core's reason. The step shows the same when
+restarting the service didn't help. Fix it, then choose **Check again**, or **Try
+again** if a start was refused: no agent was added.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file
@@ -2304,7 +2313,10 @@ Interface Core keeps for you. A bar at the top of the Workspace pane switches be
 view's top level, returns the pane to the new-pane chooser. An opened document
 or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
 back to the list, then its title and writer, then its controls. Escape goes
-back to the list too, unless the document's page uses that key itself. In a pane
+back to the list too, unless the document's page uses that key itself. On Linux
+the page gets what you type once you press in it, until you press elsewhere;
+without a press, Space, Shift-Space, Page Up, Page Down, Home, End and the up and
+down arrows scroll it. In a pane
 narrower than 900 points the way back is its arrow alone and the writer is
 left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
@@ -2370,9 +2382,17 @@ keeps its question and one line of its outline, and a check once it has an
 answer. An open card shows, in order, what the agent wrote: its outline, the
 documents it linked to (choose one to open it in a pane), its background, and
 the options, each with what the agent says it sets in motion; the recommended
-one says so. Choose an option, write a note, or both; a note alone is your own
+one says so. The Videos it linked to stand among the documents. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
 A note takes text only: the card says so when you paste a picture into it.
+Pictures the agent put in the background show where it put them, with what they
+show under each. Choose one to see it over the whole window; Escape or another
+click closes it, and the keys go back to your note if you were writing one. You
+can answer while a picture is still being read. When one could not be read,
+**Try again** reads it once more; one that is no longer there says so and keeps
+its text; and one the app can't draw, such as an AVIF picture or one over 32 MiB,
+has **Open its Document** instead. A Video shows its picture with its length,
+then its title and what it is about.
 Under the background are the plan item your answer unblocks (choose it to open
 that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these

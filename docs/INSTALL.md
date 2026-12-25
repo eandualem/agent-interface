@@ -82,8 +82,11 @@ build it on your computer.
 With the runtime prerequisites installed, install the latest release with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
+
+It downloads with curl, or with wget where there is no curl, as on a new Ubuntu
+desktop; the shell then says first that it can't find curl.
 
 The installer downloads the matching archive and checks its SHA-256 checksum
 before extracting or running it. You can also download and inspect `install.sh`
@@ -109,7 +112,8 @@ example uses Apple silicon; substitute the filename you downloaded for your
 computer.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh -o install.sh ||
+  wget -nv -O install.sh https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh
 sh install.sh --archive "$HOME/Downloads/agent-interface-aarch64-apple-darwin.tar.gz"
 ```
 
@@ -230,7 +234,7 @@ Open your **Ubuntu 24.04 or newer** distribution from the Windows Start menu.
 Run the installer in its Linux terminal, not PowerShell:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 The installer installs missing runtime packages, downloads the prebuilt app,
@@ -245,9 +249,10 @@ WSL with `"$HOME/.local/lib/agent-interface/bin/agent-interface-desktop"`.
 Use **Interface size** at the bottom right during first run (or **Settings →
 Appearance → Interface size** afterwards) if WSL draws text too small on a
 high-resolution display. On the orchestrator screen, **Install** installs Claude Code or Codex inside
-WSL directly. After installing a tool yourself inside WSL, choose **Check again**
-under the tools so setup finds it; it is there while Claude Code or Codex
-shows as not installed, and when setup could not read the profile's tools.
+WSL directly. After installing a tool yourself inside WSL, choose **Check tools
+again** under the tools so setup finds it; it is there while Claude Code or Codex
+shows as not installed. When setup could not read the profile's tools, choose
+**Check again**.
 
 After setup, add a tab with Ctrl+Shift+T, choose **terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal
@@ -281,6 +286,10 @@ manifest can't be downloaded, the installer tries once more five seconds later,
 then finishes with the app installed, leaves any Agent Interface Core already
 installed as it is, and says Agent Interface Core was not installed or not
 updated.
+
+If your terminal does not look for programs in `~/.local/bin`, the installer
+gives the whole path, `~/.local/bin/agent-interface`, which works at once. It
+changes no shell's settings. Ubuntu looks there from the next time you log in.
 
 Agent Interface Core keeps its data in its own PostgreSQL server, which comes
 with it and starts with its service; there is no database to install or set up.
@@ -327,9 +336,11 @@ and the service doesn't start when it carries on, it says **Agents can't
 start yet**, with the same two choices and the reason under **Details**.
 
 Onboarding starts the orchestrator in Agent Interface Core's sandbox. When this
-computer can't sandbox it, the Orchestrator step says so and nothing is added:
-**How to fix it** lists the commands to run, **Details** has Agent Interface
-Core's reason, and **Try again** starts it once that is fixed. On Linux, see
+computer can't sandbox it, the Orchestrator step says what is missing and gives
+one command that adds it, for you to run in a terminal. An older Agent
+Interface Core can't say what is missing: **How to fix it** lists the commands
+to run, and **Details** has Agent Interface Core's reason. Fix it, then choose
+**Check again**, or **Try again** after a refused start. On Linux, see
 [Linux agent sandbox](#linux-agent-sandbox).
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command

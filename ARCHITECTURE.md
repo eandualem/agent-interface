@@ -765,7 +765,7 @@ or in a tool the app can't sign in to.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
-start, is not offered. While Claude Code or Codex shows as not installed, Check again
+start, is not offered. While Claude Code or Codex shows as not installed, Check tools again
 reads the login shell's PATH again and reloads the tools, so one installed
 outside the app is found. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
@@ -784,6 +784,24 @@ pane's bounds. Skip for now on either step continues to the workspace without st
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
+
+What the computer lacks for the sandbox is Core's to say: `agent-interface
+sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
+off the main thread by the app's module of that name. `choices/sandbox.rs` asks
+as the step loads, on Check again, after a start refused for want of a sandbox,
+and after a restart; only the latest answer counts. The app shows the answer's
+command and never runs it. The answer looks at the machine, while the running
+service looked only as it started, so the service is asked at the same time:
+`cannot_confine` in `GET /health` on the profile's socket is its own reason
+(`Connection::health`), left out where it can sandbox an agent. While it
+gives one on a computer that is ready, the main button runs `agent-interface
+service restart` instead of a start, after asking where `Client::agents_running`
+finds agents on this computer in any profile, or can't tell. Where Core has no
+such command, or a restart changed nothing, nothing starts either: the step shows
+that reason, and the main button asks again. The main button waits for both
+answers, 15 seconds at most, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without either answer the
+start goes ahead.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from
@@ -1884,8 +1902,12 @@ active window, so a report from a page in a window not in use never takes
 another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings takes the native keyboard
-back from the page as it opens (`focus_native`), and so does a press
-in the quick view after a press on a page (`release_native`).
+back from the page as it opens (`focus_native`), and as it asks about those edits,
+whatever wanted it closed, and as it is left (`release_native`). The last two
+happen by themselves too, once a setup is done: the window does not come forward
+for them. Every press the window hears takes it back as well, since one in a page
+reaches the page alone; it is heard on the window, as Settings and a quick view
+keep presses from the elements under them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
@@ -2037,7 +2059,27 @@ service's opaque `older` cursor. Every set the contract may grow decodes an
 unknown value to its stated reading (an unknown state is closed, an unknown
 block kind is drawn as one this version cannot show, and an unknown link kind
 shows its title and opens nothing), so a newer service never makes the queue
-unreadable. A document link reads only the document's metadata history for
+unreadable. A decision's details and an answer's blocks are read one by one: a
+known kind in a broken form is drawn as one this version cannot show, and costs
+neither the other blocks nor the record. The bytes of a picture in a decision
+(`views/decisions/pictures.rs` in the roster crate) come from the Document's own
+media route at the revision the block names, or from the still of the version of a
+Video it names, with that still's digest as `If-Match`. At most 32 MiB are
+read; a block that says more is refused before anything is sent. A 404, a 412
+and a 409 that says `changed` mean the picture is gone; anything else, as a
+machine that is offline or a refused profile binding, may pass and can be
+tried again. The app reads and decodes the pictures of the decisions that are open
+(`desktop/views/decisions/pictures.rs`), at most two at once and each on a thread
+of its own, before the pane is drawn, for the size its frame has at the window's
+scale; drawing only looks them up. They are held by where they lie, which names bytes
+that never change, so a poll of the queue reads none again. A Video's still goes
+the same way; its room takes the shape the block gives the Video, an image's
+room follows the width of the text, and neither waits for the picture. A card folded, its
+context hidden, another section or the pane leaving the layout stops the reads and
+lets go of the pixels, on the graphics card too. The large view is read anew at
+its own size, is drawn by the conversation's viewer, and closes when the keys go
+elsewhere or its picture is no longer among those open, so native pages, hidden
+while it is open, never stay hidden behind nothing. A document link reads only the document's metadata history for
 its newest revision and leaves the reader to read and check the HTML once; an
 issue or pull request link opens on GitHub only when its repository is a
 plain `owner/name`. Only the last link chosen opens, and only while Waiting
@@ -4641,17 +4683,38 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. X gives a key to the window under the pointer, so a page also
-gets an Escape meant for the app, pressed or not. WebKit passes a key its page
-did not use on to the view's parent widget, where `on_unused_escape` hears a
-plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+those shortcuts. Within the window that has the keyboard, X gives a key to the
+innermost window under the pointer that selects keys. A page's windows select
+them only from a press in the page until the app takes the keyboard back or
+another page is pressed (`give_keys`), so a page nobody pressed takes nothing
+typed for the app. On Linux alone the reader scrolls such a page itself, by a script
+of its own (`Surface::scroll`). The
+press is heard in GTK: the page's own notice comes late from a busy page, and
+its scripts can send one without a press. The notice, which chooses the page's
+pane, counts only while the page has the keys by a press. A window that comes
+back in front gets X's focus for itself, so its pressed page is given it again
+(`Browser::refocus_page`), as long as its pane is the chosen one and no question
+is open: the app also brings a window forward to focus something else in it.
+One page in the whole app is the pressed one: whoever presses a page in a second
+window and goes back to the first by the keyboard types for the app there.
+While a page has X's focus GPUI knows no active window: the platform wrapper then
+names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
+session, Close window and Settings act on it. X itself is asked which has it, as
+it is before the keyboard is taken back from a pressed page (`release_focus`):
+with another program in front, that page is no longer the pressed one and nothing
+else changes. A pressed page has Escape too. WebKit
+passes a key its page did not use on to the view's parent widget, where
+`on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
-own on Escape without preventing the key also leaves the document at the same
+own on Escape without preventing the key, or a dialog or popover inside a
+shadow root, which the script does not see, also leaves the document at the same
 press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
-until the pane is drawn again, and closing the document destroys it. Child placement uses
+until the pane is drawn again, and closing the document destroys it. A page destroyed
+while it has X's focus, as by Close pane or Detach, gives it to the window first: X
+would leave it with nobody. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale and for WebKitGTK's own scaling by the screen's text
 resolution over 96 dpi (`Xft.dpi` without `GDK_SCALE`, as on i3). Teardown, queued GTK event dispatch and the

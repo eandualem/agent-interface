@@ -212,7 +212,11 @@ pub(super) fn text_blocks(
                 lead = Some(text.clone());
                 continue;
             }
-            Text::Lead { text } | Text::Paragraph { text } => Block::Paragraph(plain(text)),
+            // A picture or a Video outside a decision is what it shows, in words.
+            Text::Lead { text }
+            | Text::Paragraph { text }
+            | Text::Image { text, .. }
+            | Text::Video { text, .. } => Block::Paragraph(plain(text)),
             Text::Heading { text } => Block::Heading(2, plain(text)),
             Text::List { ordered, items } => Block::List {
                 start: ordered.then_some(1),
