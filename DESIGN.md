@@ -860,19 +860,24 @@ Profile alone, as a joined profile has its orchestrator. A joined profile that c
 reason as the line, Try again as the button and Continue with terminals as a
 text action.
 
-The question, the Join page in first run and the joined profile that can't be
-opened yet work by keyboard alone (`components::Stops`). Tab and Shift+Tab reach
-every button and field in the order they stand, Interface size last, and stay on
-the screen; what they land on scrolls into view and has a `focus_ring` border in
-`focus`, on an accent button in `on_accent`, as `focus` is the accent too.
-Return presses what has the keys, else the main button. Esc is Back where there
-is one, and never gives a running join up. A key still held from the screen
-before does nothing, a held Space included where a button has the keys.
+The question, the Join page in first run and every page there for what is
+missing or didn't work, such as Install Git, work by keyboard alone
+(`components::Stops`). Tab and Shift+Tab reach every button and field in the
+order they stand, Interface size last, and stay on the screen; what they land
+on scrolls into view and has a `focus_ring` border in `focus`, on an accent
+button in `on_accent`, as `focus` is the accent too. Return presses what has
+the keys, else the main button. Pressed for the main button, before Tab has
+reached one, it asks for no second check while one runs, but still installs. On
+a button that has the keys it does what a click does, also then. Esc is Back
+where there is one, and never gives a running join up. A key still held from
+the screen before does nothing, a held Space included where a button has the
+keys.
 
-Terms works the same way, but for the links in its sentence, which need the
-pointer. Return is Accept only where Accept shows: at the choice about an earlier
-library it presses nothing until Tab has reached a button, so no folder is ever
-moved by Return alone. Esc goes back to that choice, but not while saving.
+Terms works the same way, the two links in its sentence included: Return opens
+the page there and accepts nothing. Return is Accept only where Accept shows:
+at the choice about an earlier library it presses nothing until Tab has reached
+a button, so no folder is ever moved by Return alone. Esc goes back to that
+choice, but not while saving.
 
 Return presses the main button also where a low window has it below the edge.
 What comes of it, on Terms and on the orchestrator's screen, then scrolls into view

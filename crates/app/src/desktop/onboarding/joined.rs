@@ -219,33 +219,20 @@ impl Onboarding {
         ))
     }
 
-    /// Whether the screen for a joined profile that can't be opened shows.
-    pub(super) fn is_unreached(&self) -> bool {
-        self.joined.is_some()
-            && matches!(
-                self.needs_screen(),
-                Some(super::NeedsScreen::ServiceFailed { .. })
-            )
-    }
-
     /// The screen for a joined profile that can't be opened, and why.
     pub(super) fn unreached(
         &self,
         reason: &str,
+        main: Option<NeedsChoice>,
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let title = match &self.joined.as_ref()?.name {
             Some(name) => format!("Joined {name}"),
             None => "This computer joined a profile".into(),
         };
-        let body = ui::setup_card(
-            ui::setup_button("joined-again", "Try again", true, false)
-                .debug_selector(|| "joined-again".into())
-                .on_click(
-                    cx.listener(|view, _, _, cx| view.apply_choice(NeedsChoice::RetryService, cx)),
-                ),
-        )
-        .child(
+        let again = ui::setup_button("joined-again", "Try again", true, false)
+            .debug_selector(|| "joined-again".into());
+        let body = ui::setup_card(Self::main_button(again, main, cx)).child(
             ui::setup_actions().gap(px(tokens().space.s20)).child(
                 ui::text_action("joined-terminals", "Continue with terminals")
                     .debug_selector(|| "joined-terminals".into())

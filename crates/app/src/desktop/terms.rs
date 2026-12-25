@@ -302,6 +302,45 @@ impl Render for Terms {
     }
 }
 
+/// What Accept means. Its links are controls in the flow of its words, each with
+/// a place of its own for the pointer and the keys: GPUI's text with links takes
+/// no keys, and looks for the pointer as if the lines weren't centred.
+fn agreement() -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let ring = px(t.size.focus_ring);
+    let link = |id: &'static str, label: &'static str, page: &'static str| {
+        ui::stop_quiet(div().id(id))
+            .debug_selector(move || id.into())
+            // The ring keeps its room around the words, so they stay as it comes.
+            .m(-ring)
+            .border(ring)
+            .border_color(gpui::transparent_black())
+            .rounded(px(t.radius.icon_button))
+            .cursor_pointer()
+            .text_color(c.accent_text)
+            .child(label)
+            .on_click(move |_, _, cx| cx.open_url(page))
+    };
+    let terms = link("terms-of-service", "Terms of Service", TERMS_URL);
+    let privacy = link("privacy-policy", "Privacy Policy", PRIVACY_URL);
+    ui::text(
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .line_height(px(t.space.s18))
+    .children("Accept means you agree to the ".split_inclusive(' '))
+    .child(div().flex().child(terms).child(" "))
+    .child("and ")
+    .child(div().flex().child(privacy).child(", "))
+    .child("version ")
+    .child(format!("{VERSION}."))
+}
+
 impl Terms {
     fn playing(&self) -> bool {
         self.clock
@@ -358,22 +397,6 @@ impl Terms {
                     ),
             );
         }
-        let agreement = format!(
-            "Accept means you agree to the Terms of Service and Privacy Policy, version {VERSION}."
-        );
-        let links = ["Terms of Service", "Privacy Policy"].map(|label| {
-            let start = agreement.find(label).unwrap();
-            start..start + label.len()
-        });
-        let text = gpui::StyledText::new(agreement).with_highlights(links.clone().map(|range| {
-            (
-                range,
-                gpui::HighlightStyle {
-                    color: Some(c.accent_text.into()),
-                    ..Default::default()
-                },
-            )
-        }));
         let body = div()
             .w_full()
             .flex()
@@ -383,19 +406,7 @@ impl Terms {
                 ui::setup_button("accept-terms", "Accept", true, self.saving)
                     .on_click(cx.listener(|view, _, window, cx| view.accept(window, cx))),
             )
-            .child(
-                ui::text(
-                    div().w_full().text_center().text_color(c.muted),
-                    &t.text.meta,
-                )
-                .line_height(px(t.space.s18))
-                .child(
-                    gpui::InteractiveText::new("terms-links", text)
-                        .on_click(links.to_vec(), |index, _, cx| {
-                            cx.open_url([TERMS_URL, PRIVACY_URL][index])
-                        }),
-                ),
-            );
+            .child(agreement());
         let mut title = "Before you start";
         let mut line = "Agent Interface is a free preview.";
         let (mut points, mut body) = (Some(points), body);
@@ -830,15 +841,49 @@ mod tests {
             cx.notify();
         };
         keys.terms.update(&mut keys.cx, choose).unwrap();
-        // Accept, then Change folder choice.
-        keys.press("tab", 2);
+        // Accept, the two links, then Change folder choice.
+        keys.press("tab", 4);
         keys.press("enter", 1);
         assert!(keys.choice().is_none());
-        // Accept, Change folder choice, then Quit, which ends no test.
+        // Quit comes after it, and ends no test.
         keys.terms.update(&mut keys.cx, choose).unwrap();
-        keys.press("tab", 3);
+        keys.press("tab", 5);
         keys.press("enter", 1);
         assert!(keys.choice() == Some(Choice::NotNow));
+    }
+
+    #[gpui::test]
+    fn the_links_are_opened_with_keys_and_accept_nothing(cx: &mut gpui::TestAppContext) {
+        let mut keys = Keys::open(None, false, cx);
+        // They come after Accept.
+        keys.press("tab", 1);
+        for page in [TERMS_URL, PRIVACY_URL] {
+            keys.press("tab", 1);
+            keys.press("enter", 1);
+            assert_eq!(keys.cx.opened_url().as_deref(), Some(page));
+            assert!(keys.choice().is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_is_opened_by_a_click_anywhere_on_it(cx: &mut gpui::TestAppContext) {
+        let mut keys = Keys::open(None, false, cx);
+        for right in [false, true] {
+            for (link, page) in [
+                ("terms-of-service", TERMS_URL),
+                ("privacy-policy", PRIVACY_URL),
+            ] {
+                let place = keys.cx.debug_bounds(link).expect(link);
+                let x = if right {
+                    place.right() - px(1.)
+                } else {
+                    place.left() + px(1.)
+                };
+                keys.click(gpui::point(x, place.center().y));
+                assert_eq!(keys.cx.opened_url().as_deref(), Some(page), "{right}");
+                assert!(keys.choice().is_none());
+            }
+        }
     }
 
     #[gpui::test]
@@ -855,8 +900,8 @@ mod tests {
             };
             keys.terms.update(&mut keys.cx, over).unwrap();
             keys.settle();
-            // Accept, Quit, Replay the opening.
-            keys.press("tab", 3);
+            // Accept, the two links, Quit, Replay the opening.
+            keys.press("tab", 5);
             assert!(keys.choice().is_none());
             keys.press("enter", 1);
             let playing = keys.terms.read_with(&keys.cx, |view, _| view.playing());
