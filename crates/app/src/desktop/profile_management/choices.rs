@@ -606,8 +606,14 @@ impl Form {
                 form.accounts_due = false;
                 let (read, held) = read.unwrap_or_default();
                 if !again || held.is_some() {
+                    let refused = form.account_refused(cx) && form.sign_in_first(cx).is_some();
                     form.held = held.filter(|_| form.guide);
                     form.accounts_arrived(asked, read, cx);
+                    // Only an account that came since ends that refusal: one
+                    // that was there all along would hide it unexplained.
+                    if refused && form.signed_in() {
+                        form.changed = true;
+                    }
                 }
                 form.look_again(asked, cx);
                 cx.notify();
@@ -1001,12 +1007,32 @@ impl Form {
     }
 
     /// Why the last start stopped, in words. For want of a sandbox the step
-    /// says more than that, in its own place.
+    /// says more than that, in its own place. For want of an account the main
+    /// button is what to do next, and once a choice changed, or the tool was
+    /// signed in to, Start is an ordinary new start again.
     fn shown_failure(&self, cx: &gpui::App) -> Option<String> {
+        let pane = self.start.as_ref()?.0.read(cx);
+        if pane.sandbox_refused().is_some() {
+            return None;
+        }
+        match pane.account_required() {
+            Some(_) if self.changed => None,
+            Some(why) if self.sign_in_first(cx).is_some() => Some(why),
+            _ => pane.failure(),
+        }
+    }
+
+    /// Whether the last start was refused for want of an account.
+    fn account_refused(&self, cx: &gpui::App) -> bool {
         self.start
             .as_ref()
-            .filter(|_| self.sandbox_refused(cx).is_none())
-            .and_then(|(pane, _)| pane.read(cx).failure())
+            .is_some_and(|(pane, _)| pane.read(cx).account_required().is_some())
+    }
+
+    /// Whether the tool chosen has an account that is signed in.
+    fn signed_in(&self) -> bool {
+        self.runtime()
+            .is_some_and(|r| self.accounts.get(&r.id) == Some(&Authentication::Authenticated))
     }
 
     /// Where the agent works, and whether setup makes that folder: the one

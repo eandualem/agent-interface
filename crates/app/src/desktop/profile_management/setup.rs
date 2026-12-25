@@ -949,14 +949,26 @@ impl Pane {
     /// computer can't sandbox the agent and its request is closed: nothing
     /// was added, and only a new request can follow.
     pub fn sandbox_refused(&self) -> Option<String> {
+        let event = self.refused_for("sandbox_unavailable")?;
+        Some(event.message.clone().unwrap_or_default())
+    }
+
+    /// Why this start stopped, without what to do next, when nobody is signed
+    /// in to its tool and its request is closed.
+    pub fn account_required(&self) -> Option<String> {
+        said(self.refused_for("account_required")?)
+    }
+
+    /// The result this start stopped on, when that is `code` and closed its
+    /// request.
+    fn refused_for(&self, code: &str) -> Option<&Event> {
         self.failure()?;
         let Page::Operation { snapshot, .. } = &self.page else {
             return None;
         };
         let snapshot = snapshot.as_deref().filter(|s| s.closed())?;
         let event = snapshot.first_result.as_ref()?;
-        (event.code.as_deref() == Some("sandbox_unavailable"))
-            .then(|| event.message.clone().unwrap_or_default())
+        (event.code.as_deref() == Some(code)).then_some(event)
     }
 
     /// The saved request this start made, while it is open: whether it can
