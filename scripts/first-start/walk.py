@@ -86,12 +86,13 @@ def machine(out):
 
 
 def bare(out):
-    """The machine without what the guide has a person install. A new Ubuntu desktop has wget."""
+    """The machine without what the installer looks for and a new Ubuntu desktop may lack. It has wget.
+    The guide's other packages stay: the system itself needs some of them, as its boot loader FreeType."""
     log = out / "bare.txt"
-    packages = documented("sudo apt install").replace("\\\n", " ").split("install", 1)[1]
     for command in ("sudo apt-get update -q", "sudo apt-get install -y -q wget",
-                    f"sudo apt-get remove -y -q {' '.join(packages.split())}",
-                    "for each in curl tmux git wget; do echo \"$each: $(command -v $each || echo none)\"; done"):
+                    "sudo apt-get remove -y -q curl git tmux libxkbcommon-x11-0 libwebkit2gtk-4.1-0",
+                    "for each in curl tmux git wget; do echo \"$each: $(command -v $each || echo none)\"; done",
+                    "! ldconfig -p | grep -e libxkbcommon-x11.so.0 -e libwebkit2gtk-4.1.so.0"):
         if code := shell(command, log):
             return code
     return 0
@@ -236,6 +237,7 @@ SCREENS = [
     ("tools-missing", r"^Install .*to continue$", r"^Install (tmux|Git)( and (tmux|Git))?$", 900),
     ("core-missing", r"Core isn.t installed$", None, 0),
     ("agents-cannot-start", r"^Agents can.t start yet$", None, 0),
+    ("new-or-join", r"^A new profile, or one you have\?$", r"^Set up a new profile$", 60),
     ("name-the-profile", r"^Name your first profile$", r"^Continue$", 360),
     ("orchestrator", r"^Start your orchestrator$", None, 0),
 ]
