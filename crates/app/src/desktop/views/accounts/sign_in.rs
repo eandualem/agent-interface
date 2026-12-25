@@ -3024,6 +3024,9 @@ impl Dialog {
             };
             steps = steps.child(
                 div()
+                    .when(step == ui::Step::Current, |el| {
+                        el.debug_selector(move || format!("sign-in-at-{n}"))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(t.space.s8))
