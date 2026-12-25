@@ -1531,7 +1531,7 @@ impl Browser {
                     browser.first_open = true;
                     browser.open_from_setup(open.clone(), None, Some(String::new()), window, cx);
                 }
-                Event::Terminal => {
+                Event::Skip | Event::Terminal => {
                     // Only genuine first run seeds a starting tab; skipping
                     // upgrade or Settings recovery preserves any existing empty
                     // workspace unchanged.
@@ -1540,13 +1540,17 @@ impl Browser {
                         .as_ref()
                         .is_some_and(|layout| layout.model().tab().is_none());
                     if browser.onboarding_first_run && empty {
-                        let creation = browser.creation_target();
-                        browser.create_from(
-                            super::layout_edit::Create::Tab,
-                            creation.as_ref(),
-                            window,
-                            cx,
-                        );
+                        if matches!(event, Event::Terminal) {
+                            browser.open_first_terminal(window, cx);
+                        } else {
+                            let creation = browser.creation_target();
+                            browser.create_from(
+                                super::layout_edit::Create::Tab,
+                                creation.as_ref(),
+                                window,
+                                cx,
+                            );
+                        }
                     }
                 }
                 Event::Done => {
@@ -1554,8 +1558,13 @@ impl Browser {
                     browser.onboarding_first_run = false;
                     let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
                     // Drop stale terminal focus requests for panes no longer selected.
+                    // The first terminal's pane is selected once its save lands.
                     if let Some(id) = browser.terminal_to_focus.as_deref()
                         && selected_id.as_deref() != Some(id)
+                        && browser
+                            .shell_after_save
+                            .as_ref()
+                            .is_none_or(|leaf| leaf.id != id)
                     {
                         browser.terminal_to_focus = None;
                     }
@@ -1740,7 +1749,7 @@ impl Browser {
                     let (own, label) = (flow.own.clone(), flow.workspace.clone());
                     browser.open_from_setup(open.clone(), own, Some(label), window, cx);
                 }
-                Event::Terminal => {
+                Event::Skip => {
                     let empty = browser
                         .layout
                         .as_ref()
@@ -1755,7 +1764,8 @@ impl Browser {
                         );
                     }
                 }
-                Event::Adopted(..) | Event::Gone(_) => {}
+                // First run's alone.
+                Event::Adopted(..) | Event::Gone(_) | Event::Terminal => {}
                 Event::Close => {
                     browser.profile_flow = None;
                     // It also closes by itself, once its agent is up: a code

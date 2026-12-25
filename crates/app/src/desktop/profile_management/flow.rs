@@ -44,7 +44,9 @@ pub(in crate::desktop) enum Event {
     Bind(Box<Selected>),
     /// The guide is up: open its pane in that workspace.
     Open(Open),
-    /// No guide for now: leave the workspace on a terminal.
+    /// No guide for now: leave the workspace on the New pane page.
+    Skip,
+    /// First run's setup is stalled: open a terminal instead.
     Terminal,
     /// Cancelled, or finished; whatever was made stays.
     Close,
@@ -939,7 +941,7 @@ impl Flow {
             }
             match event {
                 choices::Event::Back => {
-                    cx.emit(Event::Terminal);
+                    cx.emit(Event::Skip);
                     flow.close(cx);
                 }
                 choices::Event::Opened(open) => {
@@ -1348,7 +1350,13 @@ impl Flow {
                 },
             )
             .debug_selector(|| "terminals-only".into())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(if stalled {
+                    Event::Terminal
+                } else {
+                    Event::Skip
+                })
+            }))
         } else {
             ui::text_action("profile-flow-cancel", "Cancel")
                 .debug_selector(|| "profile-flow-cancel".into())

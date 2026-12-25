@@ -42,6 +42,10 @@ use super::{
 use crate::profiles::Client;
 
 const TAGLINE: &str = "Your agents. Working together. On your machine.";
+/// What tmux is for, on a page that stands because there is none.
+const TMUX_LINE: &str = "Agent Interface keeps your terminals running with tmux.";
+/// For the person to type where the app's own tmux can't be used.
+const BREW_TMUX: &str = "brew install tmux";
 /// The room Interface size takes in its corner, with a little to spare.
 const CORNER: f32 = 216.;
 /// How often first run checks again while a system installer it opened runs.
@@ -223,7 +227,9 @@ pub(in crate::desktop) enum Event {
     Bind(Box<FirstBind>),
     /// The guide is up: open its pane.
     Open(Open),
-    /// No guide for now: the workspace opens on a terminal.
+    /// No guide for now: the workspace opens on the New pane page.
+    Skip,
+    /// Continue with terminals: the workspace opens on a running one.
     Terminal,
     /// The layer has faded away.
     Done,
@@ -271,11 +277,14 @@ enum NeedsScreen {
         open: Open,
         reason: &'static str,
     },
+    /// The tmux the app brings can't be used, and why, in sentences.
+    OwnTmuxFailed {
+        reason: String,
+        brew: bool,
+    },
     Missing {
         names: Vec<&'static str>,
         allows_terminals: bool,
-        /// Why the app's own tmux can't be used, in sentences.
-        own_failed: Option<String>,
     },
     CoreMissing,
     ServiceFailed {
@@ -291,7 +300,9 @@ enum NeedsChoice {
     OpenFailedTerminals,
     InstallMissing,
     CheckMissingAgain,
+    CopyBrewTmux,
     ContinueWithTerminals,
+    Skip,
     CheckCoreAgain,
     RetryService,
     ToggleDetails,
@@ -345,6 +356,8 @@ pub(in crate::desktop) struct Onboarding {
     stops: ui::Stops,
     /// The service's technical reason is shown.
     details: bool,
+    /// Homebrew's command was copied since the last Try again.
+    copied: bool,
     /// The layer began to fade.
     leaving: Option<Instant>,
     /// A first profile made before the app last closed, to carry on with.
@@ -394,6 +407,7 @@ impl Onboarding {
             joined: None,
             stops: Default::default(),
             details: false,
+            copied: false,
             leaving: None,
             resume,
             resume_identity,
@@ -660,6 +674,13 @@ impl Onboarding {
             });
         }
         let probe = self.probe.as_ref()?;
+        // Before Git, which has its page once this is cured.
+        if let Some(reason) = &probe.tmux_failed {
+            return Some(NeedsScreen::OwnTmuxFailed {
+                reason: reason.clone(),
+                brew: probe.brew,
+            });
+        }
         let names = missing(probe);
         if !names.is_empty() {
             // Terminals need only tmux: without Git, they can still go on.
@@ -667,7 +688,6 @@ impl Onboarding {
             return Some(NeedsScreen::Missing {
                 names,
                 allows_terminals,
-                own_failed: probe.tmux_failed.clone(),
             });
         }
         let Service::Failed(reason) = &self.service else {
@@ -703,14 +723,24 @@ impl Onboarding {
             NeedsChoice::InstallMissing => self.install(cx),
             NeedsChoice::CheckMissingAgain => {
                 self.raising = None;
+                self.copied = false;
                 // What the last click came to may be cured, or of something else.
                 if matches!(self.installing, Some(Installing::Failed(_))) {
                     self.installing = None;
                 }
                 self.check(cx);
             }
+            NeedsChoice::CopyBrewTmux => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(BREW_TMUX.into()));
+                self.copied = true;
+                cx.notify();
+            }
             NeedsChoice::ContinueWithTerminals => {
                 cx.emit(Event::Terminal);
+                self.leave(cx);
+            }
+            NeedsChoice::Skip => {
+                cx.emit(Event::Skip);
                 self.leave(cx);
             }
             NeedsChoice::CheckCoreAgain => {
@@ -898,10 +928,8 @@ impl Onboarding {
                     view.opening = Some((open.clone(), None));
                     cx.emit(Event::Open(open.clone()));
                 }
-                flow::Event::Terminal => {
-                    cx.emit(Event::Terminal);
-                    view.leave(cx);
-                }
+                flow::Event::Skip => view.apply_choice(NeedsChoice::Skip, cx),
+                flow::Event::Terminal => view.apply_choice(NeedsChoice::ContinueWithTerminals, cx),
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
                     if view.directory.is_none() {
@@ -956,13 +984,7 @@ impl Onboarding {
 
     fn installed(&mut self, outcome: install::Outcome, cx: &mut Context<Self>) {
         self.installing = match outcome {
-            install::Outcome::Done => {
-                // Cured, though the check that says so takes seconds.
-                if let Some(probe) = &mut self.probe {
-                    probe.tmux_failed = None;
-                }
-                None
-            }
+            install::Outcome::Done => None,
             install::Outcome::Opened => {
                 self.watch(cx);
                 self.raise(install::in_front, cx);
@@ -1032,6 +1054,46 @@ impl Onboarding {
         }
     }
 
+    /// Homebrew's tmux as a command to copy. The app never runs it.
+    fn brew_tmux(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, c) = (tokens(), colors());
+        let copy = if self.copied { "Copied" } else { "Copy" };
+        ui::text(
+            div()
+                .mt(px(t.space.s10))
+                .px(px(t.space.s10))
+                .py(px(t.space.s8))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .rounded(px(t.radius.row))
+                .bg(c.field)
+                .border(px(t.size.hairline))
+                .border_color(c.line)
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child("Homebrew is on this Mac. Run this in a terminal, then try again.")
+                .child(
+                    div()
+                        .text_color(c.code)
+                        .font_family(t.font.mono.clone())
+                        .child(BREW_TMUX),
+                ),
+        )
+        .child(
+            ui::text_action("own-tmux-copy", copy)
+                .debug_selector(|| "own-tmux-copy".into())
+                .on_click(
+                    cx.listener(|view, _, _, cx| view.apply_choice(NeedsChoice::CopyBrewTmux, cx)),
+                ),
+        )
+    }
+
     /// A screen that needs the person: an install, or a service that won't
     /// start. One button, and for the service, a way on with terminals.
     fn needs(
@@ -1075,10 +1137,40 @@ impl Onboarding {
                     body,
                 ))
             }
+            NeedsScreen::OwnTmuxFailed { reason, brew } => {
+                // The check itself puts the app's tmux in place.
+                let busy = self.checking;
+                let label = if busy {
+                    "Checking\u{2026}"
+                } else {
+                    "Try again"
+                };
+                let again = ui::setup_button("own-tmux-again", label, true, busy)
+                    .debug_selector(|| "own-tmux-again".into())
+                    .when(!busy, |button| {
+                        button.on_click(cx.listener(|view, _, _, cx| {
+                            view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                        }))
+                    });
+                let body = ui::setup_card(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(again)
+                        .child(note(reason.into(), true))
+                        .when(brew, |card| card.child(self.brew_tmux(cx))),
+                )
+                .into_any_element();
+                Some((
+                    "Terminals can\u{2019}t start yet".into(),
+                    TMUX_LINE.into(),
+                    body,
+                ))
+            }
             NeedsScreen::Missing {
                 names,
                 allows_terminals,
-                own_failed: failed,
             } => {
                 let what = names
                     .iter()
@@ -1086,7 +1178,7 @@ impl Onboarding {
                     .collect::<Vec<_>>()
                     .join(" and ");
                 let line = match names.as_slice() {
-                    ["tmux"] => "Agent Interface keeps your terminals running with tmux.",
+                    ["tmux"] => TMUX_LINE,
                     ["git"] => "Your agents use Git for their work.",
                     _ => {
                         "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
@@ -1100,9 +1192,7 @@ impl Onboarding {
                 let busy = self.installing == Some(Installing::Running);
                 let label = if busy {
                     format!("Installing {what}\u{2026}")
-                } else if matches!(self.installing, Some(Installing::Failed(_)))
-                    || (failed.is_some() && self.installing.is_none())
-                {
+                } else if matches!(self.installing, Some(Installing::Failed(_))) {
                     "Try again".to_owned()
                 } else {
                     format!("Install {what}")
@@ -1113,11 +1203,11 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label.clone(), true, busy).on_click(
-                                cx.listener(|view, _, _, cx| {
+                            ui::setup_button("install-missing", label.clone(), true, busy)
+                                .debug_selector(|| "install-missing".into())
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::InstallMissing, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
@@ -1127,9 +1217,6 @@ impl Onboarding {
                             )),
                             Some(Installing::Failed(reason)) => {
                                 Some(note(reason.clone().into(), true))
-                            }
-                            None if failed.is_some() => {
-                                failed.map(|reason| note(reason.into(), true))
                             }
                             None => Some(note(
                                 "If you’ve already installed it, choose Check again.".into(),
@@ -1146,15 +1233,18 @@ impl Onboarding {
                         // Installed from a terminal meanwhile: found
                         // without running the installer again.
                         .when(!busy, |row| {
-                            row.child(ui::text_action("missing-again", "Check again").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
-                                }),
-                            ))
+                            row.child(
+                                ui::text_action("missing-again", "Check again")
+                                    .debug_selector(|| "missing-again".into())
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                                    })),
+                            )
                         })
                         .when(allows_terminals, |row| {
                             row.child(
                                 ui::text_action("terminals-only", "Continue with terminals")
+                                    .debug_selector(|| "terminals-only".into())
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
                                     })),
@@ -1881,47 +1971,74 @@ mod tests {
         });
     }
 
+    /// Where the app brings its own tmux nobody is asked to install one, and the
+    /// page for Git, which is missing too, comes by itself.
     #[gpui::test]
-    fn why_the_apps_tmux_cannot_be_used_stands_there_before_a_click(cx: &mut gpui::TestAppContext) {
-        let git = vec![("git", PathBuf::from("/usr/bin/git"))];
-        let mut probe = Probe::for_test("/usr/bin", git, None, Core::NotSetUp);
-        probe.tmux_failed = Some("The disk is full.".into());
-        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
-        onboarding.update(cx, |view, cx| {
-            view.apply_probe(probe, cx);
-            assert_eq!(view.installing, None);
-            assert!(matches!(
-                view.needs_screen(),
-                Some(NeedsScreen::Missing {
-                    own_failed: Some(reason),
-                    ..
-                }) if reason == "The disk is full."
-            ));
-        });
-    }
+    fn the_apps_tmux_that_failed_has_a_page_with_one_button(cx: &mut gpui::TestAppContext) {
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let no_git = Probe::for_test("/usr/bin", Vec::new(), tmux, Core::NotSetUp);
+        let mut failed = Probe::for_test("/usr/bin", Vec::new(), None, Core::NotSetUp);
+        failed.tmux_failed = Some("The disk is full.".into());
+        *probe::FOUND.lock().unwrap() = Some(failed.clone());
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Onboarding::for_test(&Settings::default(), true, cx));
+        view.update(cx, |view, cx| view.apply_probe(failed.clone(), cx));
+        let buttons = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let all = [
+                "own-tmux-again",
+                "own-tmux-copy",
+                "install-missing",
+                "missing-again",
+                "terminals-only",
+            ];
+            all.into_iter()
+                .filter(|&name| cx.debug_bounds(name).is_some())
+                .collect::<Vec<_>>()
+        };
+        let press_on = |button, cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+        };
+        let press = |cx: &mut gpui::VisualTestContext| press_on("own-tmux-again", cx);
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
 
-    #[gpui::test]
-    fn a_cured_reason_is_gone_before_the_next_check_is_back(cx: &mut gpui::TestAppContext) {
-        let git = vec![("git", PathBuf::from("/usr/bin/git"))];
-        let mut probe = Probe::for_test("/usr/bin", git, None, Core::NotSetUp);
-        probe.tmux_failed = Some("The disk is full.".into());
-        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
-        onboarding.update(cx, |view, cx| {
-            view.apply_probe(probe, cx);
-            view.installing = Some(Installing::Running);
-            // One is under way, so the next is only asked for.
+        // It is busy during a check, and a click then asks for no other.
+        view.update(cx, |view, cx| {
             view.checking = true;
-            view.installed(install::Outcome::Done, cx);
-            assert!(view.recheck);
-            assert_eq!(view.installing, None);
-            assert!(matches!(
-                view.needs_screen(),
-                Some(NeedsScreen::Missing {
-                    own_failed: None,
-                    ..
-                })
-            ));
+            cx.notify();
         });
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+        press(cx);
+        view.update(cx, |view, _| {
+            assert!(!view.recheck);
+            view.checking = false;
+        });
+
+        // The same reason again leaves the page as it was, and nothing is installed.
+        buttons(cx);
+        press(cx);
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+        view.read_with(cx, |view, _| assert_eq!(view.installing, None));
+
+        // Homebrew's is only a command to copy.
+        failed.brew = true;
+        *probe::FOUND.lock().unwrap() = Some(failed);
+        press(cx);
+        assert_eq!(buttons(cx), ["own-tmux-again", "own-tmux-copy"]);
+        press_on("own-tmux-copy", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("brew install tmux"));
+
+        *probe::FOUND.lock().unwrap() = Some(no_git);
+        press(cx);
+        assert_eq!(
+            buttons(cx),
+            ["install-missing", "missing-again", "terminals-only"]
+        );
+        view.read_with(cx, |view, _| assert_eq!(view.installing, None));
     }
 
     #[gpui::test]
@@ -2034,6 +2151,7 @@ mod tests {
                 let kind = match event {
                     Event::Bind(_) => "bind",
                     Event::Open(_) => "open",
+                    Event::Skip => "skip",
                     Event::Terminal => "terminal",
                     Event::Done => "done",
                 };
@@ -2052,7 +2170,6 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: false,
-                        own_failed: None,
                     }) if names == vec!["tmux", "git"]
                 ));
             })
@@ -2075,7 +2192,6 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: false,
-                        own_failed: None,
                     }) if names == vec!["tmux"]
                 ));
             })

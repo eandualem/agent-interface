@@ -8,8 +8,8 @@ use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*};
 
 use super::{
     Attaching, AttachmentEdit, Beside, Browser, Choice, Owed, Selection, SessionChooser, Target,
-    agent_status, navigation_origin, settings, split_resize, terminal::Expected, views, workspace,
-    workspace_profiles,
+    agent_status, layout_edit::Create, navigation_origin, settings, split_resize,
+    terminal::Expected, views, workspace, workspace_profiles,
 };
 use crate::library::{Library, WindowLayout};
 
@@ -98,6 +98,36 @@ impl Browser {
             self.save_notice = Some("The pane changed. Choose again.".into());
             cx.notify();
         }
+    }
+
+    /// First run's Continue with terminals: the empty workspace's first tab,
+    /// with a terminal in its pane, in one save. Without a shell environment
+    /// the pane offers what to open instead, and the reason is said.
+    pub(super) fn open_first_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(Err(error)) = &self.shell_environment {
+            let notice = format!("Cannot open terminal: {error}");
+            let target = self.creation_target();
+            self.create_from(Create::Tab, target.as_ref(), window, cx);
+            self.save_notice = Some(notice);
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let (Some(cwd), Some(layout)) = (self.launch_directory(), &self.layout) else {
+            return;
+        };
+        let (base, mut proposed) = layout.save_snapshot();
+        // Another window may have filled the workspace meanwhile.
+        if proposed.tab().is_some() || !proposed.add_tab(None, cwd, false) {
+            return;
+        }
+        self.creation_from = Some(Selection::capture(layout.model()));
+        self.shell_after_save = proposed.pane().cloned();
+        self.save_edit((base, proposed), window, cx);
     }
 
     pub(super) fn open_terminal(

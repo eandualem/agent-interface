@@ -15,6 +15,9 @@ const CORE_LOOKS_SINCE: (u32, u32, u32) = (0, 5, 6);
 /// Said instead of Core's own words where it cannot find the app's tmux.
 pub(super) const CORE_TOO_OLD: &str = "This Agent Interface Core is too old for the tmux that comes with the app. Update it by running the installer again, or install tmux with Homebrew (brew.sh), then try again.";
 
+/// The one reason that another tmux would not cure.
+pub(super) const DISK_FULL: &str = "The disk is full. Free some space, then try again.";
+
 /// What Agent Interface Core 0.5.5 says where it finds no tmux.
 #[cfg(test)]
 pub(super) const NO_TMUX: &str = "tmux is not on PATH. Install tmux 3.4 or later and try again.";
@@ -80,7 +83,7 @@ fn judged(brought: Result<Option<String>, Failure>, chosen: io::Result<PathBuf>)
         Ok(_) => does_not_run("it gave no version"),
         Err(Failure::DoesNotRun(how)) => does_not_run(&how),
         Err(Failure::NotWritable(_)) => "Agent Interface couldn't put its tmux into ~/.local/lib/agent-interface-tools. Check that you may write there, then try again.".into(),
-        Err(Failure::DiskFull(_)) => "The disk is full. Free some space, then try again.".into(),
+        Err(Failure::DiskFull(_)) => DISK_FULL.into(),
         Err(Failure::FolderInPlace) => "A folder stands where tmux belongs: ~/.local/lib/agent-interface-tools/tmux. Move it away, then try again.".into(),
         Err(Failure::Other(error)) => format!(
             "Agent Interface couldn't put its tmux in place: {}. Or install tmux with Homebrew (brew.sh), then try again.",

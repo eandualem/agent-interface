@@ -255,9 +255,7 @@ fn question(cx: &mut Context<Onboarding>) -> impl IntoElement + use<> {
         ui::SetupStep::Profile,
         ui::text_action("first-skip", "Skip for now")
             .debug_selector(|| "first-skip".into())
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-            })),
+            .on_click(cx.listener(|view, _, _, cx| view.apply_choice(NeedsChoice::Skip, cx))),
     ))
 }
 
