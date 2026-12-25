@@ -161,9 +161,14 @@ A theme that sets a colour and leaves out those that follow from it gets them
 made from its own colours instead of the extended theme's. So `surface`,
 `text`, `accent`, `attention` and `ok` already give a whole theme. A colour a
 parent theme chose is kept, `on_accent` and `on_attention` only while they read
-on the fill the theme sets; one that is only what this table makes of the
-parent's own colours is made again. A theme counts as light here when its
-`surface` is lighter than its `text`, whatever its `type`.
+on the fill the theme sets, and `text_2`, `muted`, `faint`, `accent_text`,
+`attention_text`, `code_string` and `code_number` only while they have the
+contrast named below on everything they are drawn on. Where the theme sets
+`surface` or `text`, the grounds `ground`, `chrome`, `panel`,
+`outgoing_surface`, `field`, `hover`, `selected`, `raised`, `raised_hover` and
+`menu` are kept only while `text` has 3:1 on them. One that is only what this
+table makes of the parent's own colours is made again. A theme counts as light
+here when its `surface` is lighter than its `text`, whatever its `type`.
 
 | Left out | Made from | How, in a dark theme (in a light one) |
 | --- | --- | --- |

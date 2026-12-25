@@ -352,8 +352,10 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use. Settings and quick views have a page of their own in
-a dark theme (`design/pages.rs`), and a theme's words are made to read there in
+and Light themselves use. Words a parent theme chose are kept in a theme over
+it only while they read on that theme's grounds, and grounds only while its
+text shows on them. Settings and quick views have a page of their own in a
+dark theme (`design/pages.rs`), and a theme's words are made to read there in
 the same way; Dark's own stay as they are. A dark theme's menu lies 14 % from
 its pane toward its text, and nearer, down to 5 %, where its words would not
 read on it. With soft words it is then darker than the window and Settings'

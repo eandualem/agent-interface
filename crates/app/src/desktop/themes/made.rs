@@ -110,6 +110,21 @@ const ON_MENU: &[(&str, f32, f32)] = &[
     ("color.attention_text", READS, 3.0),
 ];
 
+/// The grounds that text stands on. One a parent chose is kept while the text
+/// has `STAYS` on it.
+const GROUNDS: &[&str] = &[
+    "color.ground",
+    "color.chrome",
+    "color.panel",
+    "color.outgoing_surface",
+    FIELD,
+    "color.hover",
+    "color.selected",
+    "color.raised",
+    "color.raised_hover",
+    "color.menu",
+];
+
 /// How one colour is made.
 pub(super) struct Rule {
     /// Its token, such as `color.menu`.
@@ -313,20 +328,14 @@ impl Rule {
         self.read(table, made)
     }
 
-    /// `words` as they read on everything they stand on: the first step
-    /// that does, toward the text or lighter or darker (see `on`). Shapes end
-    /// at the muted, also where they start beyond it.
-    fn read(&self, table: &Table, words: Rgba) -> Option<Rgba> {
-        // A tint is no word's colour, and `mix` would take its alpha away.
-        if self.on.is_empty() {
-            return Some(words);
-        }
+    /// What it stands on (see `on`) as `table` has it, with the contrast it
+    /// needs there.
+    fn grounds(&self, table: &Table) -> Option<Vec<(Rgba, f32)>> {
         let surface = colour(table, SURFACE)?;
         let tinted = |tint, under| Some(over(written(table, tint)?, colour(table, under)?));
         let near = |name| Some(contrast(colour(table, name)?, surface) <= FAR);
         let (panel, field) = (near("color.panel")?, near(FIELD)?);
-        let grounds: Vec<(Rgba, f32)> = self
-            .on
+        self.on
             .iter()
             .filter(|(ground, _)| match *ground {
                 TINTED_GROUP | WARNED_GROUP => panel,
@@ -343,7 +352,34 @@ impl Rule {
                 };
                 Some((ground, least))
             })
-            .collect::<Option<_>>()?;
+            .collect()
+    }
+
+    /// Whether the colour `table` holds shows on everything it stands on.
+    fn stands(&self, table: &Table) -> Option<bool> {
+        let words = colour(table, self.name)?;
+        let shows = |&(ground, least): &(Rgba, f32)| contrast(words, ground) >= least;
+        Some(self.grounds(table)?.iter().all(shows))
+    }
+
+    /// Whether it is a ground on which the text does not show.
+    fn hides_text(&self, table: &Table) -> bool {
+        GROUNDS.contains(&self.name)
+            && colour(table, self.name)
+                .zip(colour(table, TEXT))
+                .is_some_and(|(ground, text)| contrast(text, ground) < STAYS)
+    }
+
+    /// `words` as they read on everything they stand on: the first step
+    /// that does, toward the text or lighter or darker (see `on`). Shapes end
+    /// at the muted, also where they start beyond it.
+    fn read(&self, table: &Table, words: Rgba) -> Option<Rgba> {
+        // A tint is no word's colour, and `mix` would take its alpha away.
+        if self.on.is_empty() {
+            return Some(words);
+        }
+        let surface = colour(table, SURFACE)?;
+        let grounds = self.grounds(table)?;
         let end = match self.how {
             // Disabled words are drawn as shapes are: never past the muted.
             How::Step(..) if self.on == SHAPES => {
@@ -432,19 +468,26 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
 /// wherever one they are made from changed. Where only what they are drawn on
-/// did, they move if they no longer show there. A label is for its fill alone:
-/// where this theme sets the fill, one a parent chose stays only while it reads
-/// there. A terminal's ground and text are a pair: where a file chose one, the
-/// other changes only if it reads with it, and a pair this theme changed reads
-/// in the end unless files chose both.
+/// did, they move if they no longer show there. Words a parent chose are kept
+/// while they show on all they stand on, a ground while this theme's text
+/// shows on it (see `GROUNDS`). A label is for its fill alone: where this
+/// theme sets the fill, one a parent chose stays only while it reads there. A
+/// terminal's ground and text are a pair: where a file chose one, the other
+/// changes only if it reads with it, and a pair this theme changed reads in
+/// the end unless files chose both.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
     let chosen = |name: &str| own.contains(name) || !open.iter().any(|rule| rule.name == name);
-    for rule in open {
+    for rule in RULES {
         let any = |names: &[&str]| names.iter().any(|name| changed.contains(name));
         let made = if own.contains(rule.name) {
             None
+        } else if chosen(rule.name) {
+            let touched = any(&rule.sources(light)) || any(&rule.limits());
+            let lost = touched && rule.stands(table) == Some(false)
+                || any(&[SURFACE, TEXT]) && rule.hides_text(table);
+            lost.then(|| rule.make(table)).flatten()
         } else if any(&rule.sources(light)) {
             rule.make(table)
         } else if any(&rule.limits()) {

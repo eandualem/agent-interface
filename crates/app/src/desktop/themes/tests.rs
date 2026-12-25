@@ -633,3 +633,97 @@ fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
     std::fs::write(&large, " ".repeat(MAX_THEME_BYTES as usize + 1)).unwrap();
     assert!(read(&large).is_err());
 }
+
+/// Prints every colour of the shipped themes and of made ones over each, then
+/// fails, so that the runner shows them.
+#[test]
+fn every_table() {
+    let line = |label: &str, read: &Read| {
+        let mut line = format!("TABLE {label} |");
+        for group in ["color", "terminal"] {
+            for (name, value) in read.table[group].as_table().unwrap() {
+                let value: String = value.to_string().split_whitespace().collect();
+                line += &format!(" {group}.{name}={value}");
+            }
+        }
+        line
+    };
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 16) as usize % below
+    };
+    let mut lines = Vec::new();
+    let shipped = ["dark", "light"]
+        .into_iter()
+        .chain(BUNDLED.iter().map(|(id, _)| *id));
+    for parent in shipped {
+        let over = table(parent, &mut Vec::new()).unwrap();
+        lines.push(line(parent, &over));
+        let mut children: Vec<Vec<(String, String)>> = [
+            &[("surface", "#fafafa"), ("text", "#222222")][..],
+            &[("surface", "#101010"), ("text", "#eeeeee")],
+            &[("surface", "#ffffff"), ("text", "#000000")],
+            &[("surface", "#1e1e2e"), ("text", "#cdd6f4")],
+            &[("surface", "#555555"), ("text", "#ffffff")],
+            &[("surface", "#202428")],
+            &[("surface", "#fdf6e3")],
+            &[("text", "#dddddd")],
+            &[("text", "#333333")],
+            &[("chrome", "#555555")],
+            &[("accent", "#b48ead")],
+            &[("accent", "#0000ff")],
+            &[("attention", "#8f3040")],
+            &[("muted", "#505050")],
+            &[("panel", "#2c2c2c")],
+            &[("field", "#8fa8c8")],
+        ]
+        .iter()
+        .map(|sets| {
+            sets.iter()
+                .map(|(name, hex)| (name.to_string(), hex.to_string()))
+                .collect()
+        })
+        .collect();
+        let colours: Vec<(&String, gpui::Rgba)> = over.table["color"]
+            .as_table()
+            .unwrap()
+            .iter()
+            .filter_map(|(name, value)| Some((name, design::hex(value.as_str()?)?)))
+            .collect();
+        // Half of them any colours, half the parent's own, moved a little.
+        for made in 0..60 {
+            let mut sets = Vec::new();
+            for at in 0..=next(6) {
+                let (mut name, mut colour) = colours[next(colours.len())];
+                if let Some(first) = ["surface", "text"].get(at)
+                    && made % 4 < 2
+                {
+                    (name, colour) = *colours.iter().find(|(name, _)| name == first).unwrap();
+                }
+                for part in [&mut colour.r, &mut colour.g, &mut colour.b] {
+                    *part = if made % 2 == 0 {
+                        next(256) as f32 / 255.0
+                    } else {
+                        (*part + (next(41) as f32 - 20.0) / 255.0).clamp(0.0, 1.0)
+                    };
+                }
+                sets.push((name.clone(), design::to_hex(colour)));
+            }
+            children.push(sets);
+        }
+        for (at, sets) in children.iter().enumerate() {
+            let tokens: serde_json::Map<String, serde_json::Value> = sets
+                .iter()
+                .map(|(name, hex)| (name.clone(), hex.as_str().into()))
+                .collect();
+            let theme = serde_json::json!({ "extends": parent, "color": tokens }).to_string();
+            let read = overlay(&theme, "mine", &mut vec!["mine".into()]).unwrap();
+            let label = format!("{parent}/{at} {}", serde_json::Value::from(tokens));
+            lines.push(line(&label, &read));
+        }
+    }
+    panic!("{}\n", lines.join("\n"));
+}
