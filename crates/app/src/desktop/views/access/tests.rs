@@ -10,6 +10,8 @@ mod extras;
 mod orders;
 #[cfg(debug_assertions)]
 mod swarms;
+#[cfg(debug_assertions)]
+mod tools;
 
 use super::browsers::BrowserChange;
 use super::*;

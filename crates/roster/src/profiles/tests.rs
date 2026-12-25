@@ -678,6 +678,7 @@ fn health_says_why_the_service_cannot_sandbox_an_agent() {
             started: Some(OLD_START.into()),
             cannot_confine: Some("the sandbox probe failed: agent-interface confine: the sandbox could not be applied: the new user namespace cannot be set up (/proc/self/setgroups: EACCES: Permission denied)".into()),
             tmux_mismatch: None,
+            tools_missing: Vec::new(),
         })
     );
     let sandboxes = |started: Option<&str>| {
@@ -686,6 +687,7 @@ fn health_says_why_the_service_cannot_sandbox_an_agent() {
             started: started.map(str::to_owned),
             cannot_confine: None,
             tmux_mismatch: None,
+            tools_missing: Vec::new(),
         })
     };
     assert_eq!(Health::parse(can), sandboxes(Some(NEW_START)));
@@ -707,8 +709,58 @@ fn health_says_that_tmux_does_not_fit_together() {
             started: Some(NEW_START.into()),
             cannot_confine: None,
             tmux_mismatch: Some("The tmux server here is of another version.".into()),
+            tools_missing: Vec::new(),
         })
     );
+}
+
+/// Core's own answer, and lists it might give one day.
+#[test]
+fn health_names_the_tools_a_sandboxed_agent_would_not_find() {
+    let mut body: Value =
+        serde_json::from_slice(include_bytes!("fixtures/health-tools-missing.json")).unwrap();
+    let says = |restart: bool, message: &str| ToolMissing {
+        restart,
+        message: message.into(),
+    };
+    let messages = [0, 1].map(|at| body["tools_missing"][at]["message"].clone());
+    assert_eq!(
+        read(&body).tools_missing,
+        messages.map(|message| says(false, message.as_str().unwrap()))
+    );
+
+    body["cannot_confine"] = json!("Why not.");
+    body["tmux_mismatch"] = json!("Another version.");
+    let odd = json!([
+        {"restart": true, "message": "First."},
+        {"restart": true},
+        {"restart": true, "message": " "},
+        7,
+        {"restart": "true", "message": "Last."}
+    ]);
+    let good = vec![says(true, "First."), says(false, "Last.")];
+    for (tools, tools_missing) in [
+        (odd, good),
+        (json!([]), Vec::new()),
+        (json!({"later": true}), Vec::new()),
+    ] {
+        body["tools_missing"] = tools;
+        // None of it costs the rest.
+        assert_eq!(
+            read(&body),
+            Health {
+                version: Some("0.5.0".into()),
+                started: Some("2026-12-24T08:00:00Z".into()),
+                cannot_confine: Some("Why not.".into()),
+                tmux_mismatch: Some("Another version.".into()),
+                tools_missing,
+            }
+        );
+    }
+}
+
+fn read(health: &Value) -> Health {
+    Health::parse(health.to_string().as_bytes()).unwrap()
 }
 
 mod files;

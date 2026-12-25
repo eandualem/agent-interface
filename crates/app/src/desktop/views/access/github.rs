@@ -27,6 +27,8 @@ use gpui::{
     prelude::*, px,
 };
 
+mod tools;
+
 /// GitHub's page for creating a fine-grained personal access token.
 const CREATE_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new";
 
@@ -281,6 +283,8 @@ pub(super) struct GitHub {
     fold: Option<Hub>,
     /// The width the tab was last drawn at.
     width: super::super::listing::Width,
+    /// What Core says of the tools agents need here.
+    pub(super) tools: tools::Tools,
 }
 
 impl GitHub {
@@ -311,6 +315,7 @@ impl GitHub {
             return_focus: None,
             fold: None,
             width: Default::default(),
+            tools: Default::default(),
         }
     }
 

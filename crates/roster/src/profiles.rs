@@ -1046,6 +1046,19 @@ pub struct Health {
     /// While the tmux server that runs on its machine and the tmux program there
     /// do not fit together: what it says of that, a whole sentence for the person.
     pub tmux_mismatch: Option<String>,
+    /// The tools an agent's GitHub access needs that a sandboxed agent on its
+    /// machine wouldn't find, whether or not GitHub is connected. Empty too
+    /// where it doesn't say.
+    pub tools_missing: Vec<ToolMissing>,
+}
+
+/// One of [`Health::tools_missing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolMissing {
+    /// Whether to start the service again is all that is next.
+    pub restart: bool,
+    /// What to do on its machine, in whole sentences for the person.
+    pub message: String,
 }
 
 impl Health {
@@ -1077,6 +1090,7 @@ impl Health {
             started: text("started"),
             cannot_confine: text("cannot_confine"),
             tmux_mismatch: text("tmux_mismatch"),
+            tools_missing: Vec::new(),
         })
     }
 }
