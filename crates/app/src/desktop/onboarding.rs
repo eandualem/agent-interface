@@ -28,6 +28,7 @@ use self::{
 use super::{
     components as ui,
     design::{colors, tokens},
+    own_tmux,
     profile_management::{
         Open,
         flow::{self, Flow},
@@ -250,6 +251,8 @@ enum NeedsScreen {
     Missing {
         names: Vec<&'static str>,
         allows_terminals: bool,
+        /// Why the app's own tmux can't be used, in sentences.
+        own_failed: Option<String>,
     },
     CoreMissing,
     ServiceFailed {
@@ -609,6 +612,7 @@ impl Onboarding {
             return Some(NeedsScreen::Missing {
                 names,
                 allows_terminals,
+                own_failed: probe.tmux_failed.clone(),
             });
         }
         let Service::Failed(reason) = &self.service else {
@@ -737,13 +741,23 @@ impl Onboarding {
                     Err(reason) => {
                         // The reason may be the service's own words, which stay out of the log.
                         tracing::warn!(event = "setup_service_failed", "Agent service not started");
-                        view.service = Service::Failed(reason);
+                        view.service_failed(reason);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn service_failed(&mut self, reason: String) {
+        // Said in the screen's own line, not under Details.
+        if reason == own_tmux::CORE_TOO_OLD
+            && let Some(probe) = &mut self.probe
+        {
+            probe.core = Core::Outdated(reason.clone());
+        }
+        self.service = Service::Failed(reason);
     }
 
     /// Make the first profile's flow, or carry on with the one made before.
@@ -974,6 +988,7 @@ impl Onboarding {
             NeedsScreen::Missing {
                 names,
                 allows_terminals,
+                own_failed: failed,
             } => {
                 let what = names
                     .iter()
@@ -995,7 +1010,9 @@ impl Onboarding {
                 let busy = self.installing == Some(Installing::Running);
                 let label = if busy {
                     format!("Installing {what}\u{2026}")
-                } else if matches!(self.installing, Some(Installing::Failed(_))) {
+                } else if matches!(self.installing, Some(Installing::Failed(_)))
+                    || (failed.is_some() && self.installing.is_none())
+                {
                     "Try again".to_owned()
                 } else {
                     format!("Install {what}")
@@ -1020,6 +1037,9 @@ impl Onboarding {
                             )),
                             Some(Installing::Failed(reason)) => {
                                 Some(note(reason.clone().into(), true))
+                            }
+                            None if failed.is_some() => {
+                                failed.map(|reason| note(reason.into(), true))
                             }
                             None => Some(note(
                                 "If you’ve already installed it, choose Check again.".into(),
@@ -1463,7 +1483,7 @@ fn set_up(
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_core(core, &probe.path_env, request, name)
+    install::initialize_core(core, &probe.path_env, request, name, probe.tmux.as_deref())
         .map_err(failure)?
         .ok_or_else(|| {
             "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
@@ -1670,6 +1690,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn why_the_apps_tmux_cannot_be_used_stands_there_before_a_click(cx: &mut gpui::TestAppContext) {
+        let git = vec![("git", PathBuf::from("/usr/bin/git"))];
+        let mut probe = Probe::for_test("/usr/bin", git, None, Core::NotSetUp);
+        probe.tmux_failed = Some("The disk is full.".into());
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.apply_probe(probe, cx);
+            assert_eq!(view.installing, None);
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::Missing {
+                    own_failed: Some(reason),
+                    ..
+                }) if reason == "The disk is full."
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn a_core_too_old_for_the_apps_tmux_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
+        let found = vec![
+            ("git", PathBuf::from("/usr/bin/git")),
+            ("agent-interface", PathBuf::from("/usr/bin/agent-interface")),
+        ];
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let probe = Probe::for_test("/usr/bin", found, tmux, Core::ListUnavailable);
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, _| {
+            view.probe = Some(probe);
+            view.service_failed(own_tmux::CORE_TOO_OLD.into());
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::ServiceFailed {
+                    outdated: Some(note),
+                    ..
+                }) if note == own_tmux::CORE_TOO_OLD
+            ));
+        });
+    }
+
+    #[gpui::test]
     fn missing_tools_core_retries_and_healthy_probe_drive_first_run_transitions(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1715,6 +1776,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: false,
+                        own_failed: None,
                     }) if names == vec!["tmux", "git"]
                 ));
             })
@@ -1737,6 +1799,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: false,
+                        own_failed: None,
                     }) if names == vec!["tmux"]
                 ));
             })
@@ -1759,6 +1822,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: true,
+                        ..
                     }) if names == vec!["git"]
                 ));
             })
@@ -1905,6 +1969,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: true,
+                        ..
                     }) if names == vec!["git"]
                 ));
                 view.apply_choice(NeedsChoice::ContinueWithTerminals, cx);

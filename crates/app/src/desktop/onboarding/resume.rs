@@ -3,6 +3,7 @@
 //! waited for by its ID.
 
 use super::{
+    super::own_tmux,
     probe::{self, Core, Probe},
     wait_failure, wait_for_profile,
 };
@@ -31,7 +32,7 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
         .ok_or("Agent Interface Core couldn't be reached.")?;
     let mut state = probe::answers(Some(client.clone()), Some(id));
     if state == Core::ListUnavailable {
-        if let Err(reason) = start_service(&client, kept) {
+        if let Err(reason) = start_service(probe, &client, kept) {
             return Err(probe::saved_failure(Some(client), Some(id)).unwrap_or(reason));
         }
         state = probe::answers(Some(client), Some(id));
@@ -47,7 +48,7 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
 /// Have Core start this computer's service, or say why it didn't. A Core from
 /// before `start_service` is asked for `discover_profiles` instead, which
 /// starts the service too; what else that finds is never used.
-fn start_service(client: &Client, kept: &mut Kept) -> Result<(), String> {
+fn start_service(probe: &Probe, client: &Client, kept: &mut Kept) -> Result<(), String> {
     loop {
         let (action, id) = kept.get_or_insert_with(|| fresh(Action::Start));
         let event = client.service(*action, id).map_err(unanswered)?;
@@ -62,6 +63,19 @@ fn start_service(client: &Client, kept: &mut Kept) -> Result<(), String> {
             Some(Outcome::Stopped) | None => {
                 if event.retry.as_deref() != Some("same_request") {
                     *kept = None;
+                }
+                let (code, message) = (event.code.as_deref(), event.message.as_deref());
+                let old = probe.path("agent-interface").is_some_and(|core| {
+                    own_tmux::core_misses_ours(
+                        core,
+                        &probe.path_env,
+                        code.unwrap_or_default(),
+                        message.unwrap_or_default(),
+                        probe.tmux.as_deref(),
+                    )
+                });
+                if old {
+                    return Err(own_tmux::CORE_TOO_OLD.into());
                 }
                 let reason = event.message.or(event.code).unwrap_or_default();
                 return Err(format!("Agent Interface Core's setup stopped: {reason}"));
