@@ -130,9 +130,12 @@ impl Probe {
                 }
             }
         }
+        // "Try again" looks for Homebrew's tmux from the app's own PATH, not the
+        // login shell's: a Homebrew that only the shell knows wouldn't help.
+        let app_path = std::env::var("PATH").unwrap_or_default();
         let brew = tmux_failed
             .as_ref()
-            .is_some_and(|reason| brew_helps(reason, &path_env));
+            .is_some_and(|reason| brew_helps(reason, &app_path));
         let mut probe = Self {
             found,
             path_env,
