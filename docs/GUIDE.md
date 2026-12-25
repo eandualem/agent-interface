@@ -45,6 +45,12 @@ in for you, the agent starts and asks in its terminal. When no agent can start
 in a tool on this computer, for example because it is too old, the step says
 why under the tools. Put that right, then choose **Check tools again**.
 
+If the step says that a tool is installed but Agent Interface Core's service
+doesn't find it, copy the command that fits how the service starts, run it in a
+terminal where the tool works, then choose **Check tools again**. If you set
+`PGHOST` or `PGPORT` for the service, set them in that terminal too: `service
+install` takes them from there.
+
 The agent starts in a sandbox. If this computer can't make one yet, the step
 says what is missing and why, with one command that adds it. Choose **Copy the
 command**, run it in a terminal, then choose **Check again**. Agent Interface never
@@ -68,7 +74,10 @@ The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the Profile or Orchestrator step to
-open the workspace without starting an agent.
+open the workspace without starting an agent. To start one later, close the
+workspace’s tabs and choose **Start your orchestrator**. An empty workspace
+offers it while its profile has no agent, on the computer that is the profile’s
+Home.
 
 When the system asks for reduced motion, the scene and screen fades are
 left out. On WSL, and whenever the

@@ -770,7 +770,12 @@ just installed is reported late. After an install that ended well the form asks
 Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
 guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
 and the main button say that it is being checked. After two minutes Core's
-reason stands there like any other. A tool just installed is `Needs::Look` too
+reason stands there like any other. Where that is `not_installed`, though the app
+finds the tool, it is `Needs::Missed`: Core looks only in the PATH its service was
+started with. `SandboxHelp::missed` then shows the two commands that give the
+service a terminal's PATH, for one that starts at login and one that doesn't, and
+the app runs neither. What was copied there is kept apart from the sandbox's
+command, which the main button follows. A tool just installed is `Needs::Look` too
 while the accounts can't be read (`Form::unread`), for the same two minutes.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
@@ -851,8 +856,18 @@ once and are saved with acceptance. Progress is saved as `[setup]` in
 `settings.toml`: an interrupted first run resumes without the scene, and a
 profile made before the app closed (`profile`) goes straight to its orchestrator.
 **New Profile…** in the application menu shows the same two screens in the
-content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
+content area, titled "New profile" and "Start your orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
+
+A workspace without tabs offers the guide alone, by a button in its finder
+(`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
+the newest roster read succeeded, is still fresh and lists nobody, and this
+computer is the profile's Home. `Browser::open_orchestrator` reads the profile
+again and opens `Flow::guide_for` over that workspace, for as long as it is on
+the profile; Skip for now then makes no tab. The agent's tab opens in that
+workspace too (`Flow::own`), while it is there and on the profile, else in the
+profile's first. New profile or a guide that shows in any workspace of the window
+is gone to instead, never replaced.
 
 Before any of this, and before the workspace window exists, `desktop::terms`
 asks for acceptance of the Terms of Service and Privacy Policy in a window of

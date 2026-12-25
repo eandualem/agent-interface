@@ -10,7 +10,7 @@ use super::super::{
     design::{colors, tokens},
     views::{self, Section, peer_rows},
 };
-use super::{NewPane, catalog::*};
+use super::{NewPane, NewPaneEvent, catalog::*};
 
 impl NewPane {
     /// The prompt over the listing.
@@ -311,6 +311,13 @@ impl Render for NewPane {
                     )
                     .child(format!("Choose what to open first in {name}")),
                 )
+                .when(self.agents.none_registered(), |el| {
+                    el.child(div().flex().pb(px(t.space.s12)).child(
+                        ui::start_orchestrator(ui::Button::Primary).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(NewPaneEvent::StartOrchestrator)),
+                        ),
+                    ))
+                })
             })
             .child(self.listing(cx))
             .capture_key_down(cx.listener(|chooser, event: &gpui::KeyDownEvent, _, cx| {

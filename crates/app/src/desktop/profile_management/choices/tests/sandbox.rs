@@ -293,6 +293,29 @@ fn the_main_button_copies_the_command_before_it_checks_again(cx: &mut gpui::Test
     assert!(guide.shows(cannot));
 }
 
+/// The other box is for a tool that Core's service doesn't find.
+#[gpui::test]
+fn a_command_copied_from_the_other_box_leaves_the_sandboxs_copied(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!("one"), "nothing");
+    let mut guide = Guide::open("sandbox-two-boxes", Some(check), cx);
+    guide
+        .server
+        .route("GET", ACCOUNTS, pools(not_seen(), not_seen()));
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.read_accounts(cx));
+    seconds_go_by(180, guide.cx);
+    assert_eq!(guide.enter(), [""; 0], "it only copies");
+    let service = guide.copies("service-copy-0").unwrap();
+    assert!(service.ends_with(" service install"), "{service}");
+
+    let says = guide
+        .form
+        .read_with(guide.cx, |form, cx| form.sandbox_button(cx));
+    assert_eq!(says, Some(("Check again", false)));
+    assert!(guide.shows("Copied. Run it in a terminal, then choose Check again."));
+}
+
 /// Start stands above it then, not Check again.
 #[gpui::test]
 fn a_copied_command_is_not_spoken_of_while_the_start_needs_no_sandbox(
