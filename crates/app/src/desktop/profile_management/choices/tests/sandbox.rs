@@ -478,7 +478,7 @@ fn after_an_install_core_is_asked_and_restarted_with_the_path_since(cx: &mut gpu
     let path = "/usr/bin:/bin:/example/tools";
     guide.form.update(guide.cx, |form, cx| {
         let failed = install::Outcome::Failed("No room.".into());
-        form.installed("claude".into(), failed, path.into(), cx);
+        form.installed("claude".into(), false, failed, path.into(), cx);
     });
     let used = |guide: &Guide, command: &str| {
         std::fs::read_to_string(guide.root.join(format!("path-{command}"))).unwrap()
