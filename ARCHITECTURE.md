@@ -310,8 +310,9 @@ the mark of a download along. A present one of another version is kept as
 own version. A present one that gives no answer in time stops all of it until
 the next start: its version is unknown, and a server may still need it. A link
 in the place counts as no tmux and is replaced. What fails leaves the present
-file as it was; so far it is only logged. A build without `Helpers/tmux`, such
-as `cargo run` or a Linux package, brings nothing.
+file as it was and is logged; [first run](#first-run-setup) also puts it on its
+screen. A build without `Helpers/tmux`, such as `cargo run` or a Linux package,
+brings nothing.
 
 `tmux_binary` is for starting a server. One that runs already gets its tmux from
 `crates/tmux/src/server.rs`, because an update of tmux leaves the server as it
@@ -721,7 +722,13 @@ redraw the view that shows them.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
 [`tmux_binary` resolver](#the-apps-own-tmux) and version check: one older than 3.4 counts as missing, and the
-screen says which version it found. Git and the Agent Interface Core CLI are looked up after the user's
+screen says which version it found. A package with a tmux of its own puts that in
+place first (`place` in `desktop/own_tmux.rs`). The folder's lock makes this wait
+for the `bring` of the app's start, so on a Mac without tmux nothing is said about
+it. What counts is whether there is a tmux to use afterwards, not what `bring`
+said, since it does not run a file again that is there already. If there is none,
+the screen gives the reason before anybody clicks, and its button is Try again.
+Git and the Agent Interface Core CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
 shells can supply PATH too. Standard installation directories, including
@@ -758,6 +765,14 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
+An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
+does not look where the app puts its tmux, so its setup stops with
+`runtime_missing`. If its message is about tmux and terminals use the app's, first
+run asks that Core for its `--version`, and says that it is too old instead of
+repeating that there is no tmux. This holds for `initialize` and for the
+`start_service` below, where the sentence stands in the screen's line, not under
+Details. Terminals go on in both cases.
+
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
 is unavailable, first run sends setup's `start_service`, which starts this
@@ -780,7 +795,8 @@ Interface Core isn't installed" offers Continue with terminals and Check again. 
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
-screen says so. Installs run off the UI thread with a fifteen-minute deadline,
+screen says so. For tmux on macOS the button first tries the app's own again, and
+turns to Homebrew only if there is still none to use. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
 line. First run checks again when an install ends and every few seconds while a
 system installer it opened is running. GitHub CLI is not checked: nothing in

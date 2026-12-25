@@ -32,6 +32,7 @@ case "$1 $2" in
     if [ -e shown ]; then printf '{{"profiles":[%s]}}' "$(cat shown)"; else echo '{{"profiles":[]}}'; fi
     ;;
   'profiles show') cat shown 2>/dev/null || exit 1 ;;
+  '--version ') echo 'agent-interface 0.5.5' ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
@@ -168,6 +169,24 @@ fn a_core_from_before_start_service_is_asked_to_discover_under_a_new_id() {
         );
         assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
     }
+}
+
+#[test]
+fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
+    let mut core = Fake::new();
+    core.probe.tmux = agent_interface_tmux::own::place();
+    core.answers(
+        "start_service",
+        ("action_required", "runtime_missing", "same_request"),
+    );
+    let answer = core.dir.path().join("start_service.answer");
+    let said = std::fs::read_to_string(&answer).unwrap();
+    let said = said.replace("Core says runtime_missing", own_tmux::NO_TMUX);
+    std::fs::write(&answer, said).unwrap();
+    assert_eq!(
+        resume_profile(&core.probe, &mut Default::default(), SAVED),
+        Err(own_tmux::CORE_TOO_OLD.into())
+    );
 }
 
 #[test]
