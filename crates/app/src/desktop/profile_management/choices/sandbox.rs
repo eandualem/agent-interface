@@ -354,10 +354,16 @@ impl Form {
             return div();
         };
         let (after, selector) = after(check);
+        // The panel's end can be below the window's edge.
+        let copied = check.command.is_some() && self.sandbox.to_copy().is_none();
+        let said = match copied {
+            true => format!("Copied. {after}").into(),
+            false => CANNOT.into(),
+        };
         div()
             .flex()
             .flex_col()
-            .child(sentence(CANNOT.into()))
+            .child(sentence(said).when(copied, |el| el.text_color(c.text)))
             .child(
                 panel()
                     .flex()
