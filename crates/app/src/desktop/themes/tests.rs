@@ -240,6 +240,11 @@ fn a_theme_of_a_surface_and_a_text_has_words_that_read_over_every_bundled_one() 
                 ("code_string", c.code_string, c.surface, 4.5),
                 ("code_number", c.code_number, c.surface, 4.5),
                 ("faint", c.faint, c.surface, 3.0),
+                ("text on the window", c.text, c.chrome, 4.5),
+                ("text on a panel", c.text, c.panel, 4.5),
+                ("text on a field", c.text, c.field, 4.5),
+                ("text on a row pointed at", c.text, c.hover, 4.5),
+                ("text on a chosen row", c.text, c.selected, 4.5),
             ] {
                 let ratio = contrast(words, ground);
                 if ratio < least {
