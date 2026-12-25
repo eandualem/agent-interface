@@ -186,8 +186,9 @@ Ubuntu 24.04 can need all three: a newer kernel, an AppArmor profile that lets
 AppArmor restricts user namespaces on Ubuntu 23.10 and newer, and the installer
 says so when it finds this, but changes nothing. The profile gives the right to
 this one program. Every program you run can then make user namespaces too, by
-starting through it, as every program could before Ubuntu 23.10. If others
-administer this computer, decide that with them.
+starting through it, as every program could before Ubuntu 23.10. The `passt`
+package, which the sandbox needs too, lets them do the same. If others administer
+this computer, decide that with them.
 
 If the check asks for a restart of the computer, restart it and run the check again.
 Once nothing is missing, restart the service, which looks only as it starts:
