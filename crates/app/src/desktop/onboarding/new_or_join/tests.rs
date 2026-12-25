@@ -692,7 +692,9 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     settle(cx);
     assert_asked(cx);
 
-    // An answer about it that comes after that changes nothing.
+    // An answer about it that comes after that changes nothing: it isn't bound
+    // again, as its guide did above.
+    bound.borrow_mut().clear();
     machine.lists(&[machine.team(Some(false))]);
     view.update(cx, |view, cx| {
         (view.way, view.resume) = (None, Some("profile-team".into()));
