@@ -161,7 +161,7 @@ impl<'a> Guide<'a> {
     }
 
     fn shows(&mut self, selector: &'static str) -> bool {
-        self.cx.refresh().unwrap();
+        self.cx.update(|window, _| window.refresh());
         self.cx.debug_bounds(selector).is_some()
     }
 
