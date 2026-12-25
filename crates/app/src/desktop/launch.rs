@@ -98,6 +98,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     cx.defer(new_profile)
                 }
             });
+            super::held::watch(cx);
             cx.on_action(|_: &TermsOfService, cx| cx.open_url(terms::TERMS_URL));
             cx.on_action(|_: &PrivacyPolicy, cx| cx.open_url(terms::PRIVACY_URL));
             cx.on_action(|_: &ClosePane, cx| {
@@ -564,6 +565,7 @@ pub(super) fn open_browser_with_status(
             browser.workspace_profiles = workspace_profiles;
             browser.profile_client = profile_client;
             browser.keep_lost_focus(window, cx);
+            super::held::asks(window, cx);
             cx.observe_window_bounds(window, |browser, window, cx| {
                 browser.remember_window(window, cx)
             })
