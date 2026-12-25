@@ -43,7 +43,7 @@ done
 mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
   set -- shell held held:handover held:waits silent terms first terminal library code code:typing code:undo code:asking
-  for view in activity interactions access skills policies plans usage team reviews connections; do set -- "$@" "views:$view"; done
+  for view in activity interactions access skills policies plans usage team reviews connections github; do set -- "$@" "views:$view"; done
   for view in documents sheets beside short empty menus narrow share decisions; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
