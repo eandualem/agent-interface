@@ -22,16 +22,19 @@ pub fn view_header(name: &str, title: impl Into<SharedString>) -> Div {
 
 /// A quick view's header: its title alone, then the subtitle and controls
 /// callers add, leaving room at the end for the buttons the quick view lays
-/// over it.
+/// over it. In a narrow view what does not fit beside the title goes on a line
+/// of its own under it.
 pub fn quick_header(title: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s12))
-            .h(px(t.size.quick_header))
+            .min_h(px(t.size.quick_header))
+            .py(px(t.space.s4))
             .pl(px(t.space.s20))
             .pr(px(t.size.quick_actions))
             .border_b(px(t.size.hairline))
@@ -1046,4 +1049,55 @@ pub fn fact(label: impl Into<SharedString>, value: impl IntoElement) -> Div {
             .child(label.into()),
     )
     .child(div().flex_1().min_w_0().text_color(c.text_2).child(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, IntoElement, Render};
+
+    /// A quick view's header with these choices at its end, `width` wide.
+    struct Header {
+        width: f32,
+        choices: [&'static str; 3],
+    }
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let choices = self
+                .choices
+                .map(|label| segment(label, label, false).debug_selector(move || label.into()));
+            let header = quick_header("Title")
+                .child(div().flex_1())
+                .child(segments().children(choices))
+                .debug_selector(|| "header".into());
+            div().w(px(self.width)).flex().flex_col().child(header)
+        }
+    }
+
+    #[gpui::test]
+    fn no_choice_in_a_narrow_header_lies_under_its_close_button(cx: &mut gpui::TestAppContext) {
+        let t = tokens();
+        for choices in [
+            ["Agents", "Browsers", "GitHub"],
+            ["Last hour", "Today", "7 days"],
+        ] {
+            for width in [320., 1000.] {
+                let (_, cx) = cx.add_window_view(|_, _| Header { width, choices });
+                cx.run_until_parked();
+                let header = cx.debug_bounds("header").unwrap();
+                let end = header.right() - px(t.size.quick_actions);
+                for label in choices {
+                    let choice = cx.debug_bounds(label).unwrap();
+                    assert!(choice.left() >= header.left(), "{label} at {width}");
+                    assert!(choice.right() <= end, "{label} at {width}: {choice:?}");
+                    assert!(choice.bottom() <= header.bottom(), "{label} at {width}");
+                }
+                if width == 1000. {
+                    // On one line it stays as high as every other header.
+                    assert_eq!(header.size.height, px(t.size.quick_header));
+                }
+            }
+        }
+    }
 }
