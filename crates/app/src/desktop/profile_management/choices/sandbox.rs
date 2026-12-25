@@ -354,8 +354,11 @@ impl Form {
             return div();
         };
         let (after, selector) = after(check);
-        // The panel's end can be below the window's edge.
-        let copied = check.command.is_some() && self.sandbox.to_copy().is_none();
+        // The panel's end can be below the window's edge. A start without a
+        // sandbox needs none of it.
+        let copied = check.command.is_some()
+            && self.sandbox.to_copy().is_none()
+            && self.mode(cx) == Mode::Sandboxed;
         let said = match copied {
             true => format!("Copied. {after}").into(),
             false => CANNOT.into(),
