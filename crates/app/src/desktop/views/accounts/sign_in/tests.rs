@@ -370,6 +370,30 @@ fn continue_shows_only_where_a_cli_can_be_signed_in_to(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn only_usage_points_to_agents_for_an_account_that_is_there(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    // Alone it stands in a first run, which has no Agents tab yet.
+    for alone in [false, true] {
+        harness.update(|_, _, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.alone = alone;
+                cx.notify();
+            })
+        });
+        harness.draw();
+        let text = harness.read(|_, cx| dialog.read(cx).selection.borrow().texts().join("\n"));
+        assert!(
+            text.contains("Your first account becomes the default"),
+            "{text}"
+        );
+        assert_eq!(text.contains("choose it in Agents"), !alone, "{text}");
+    }
+    harness.finish();
+}
+
+#[gpui::test]
 fn escaping_the_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
     add(&mut harness, &accounts, Some("codex"));
@@ -610,7 +634,7 @@ fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::Te
             .note
             .as_deref()
             .unwrap()
-            .contains("Close again")
+            .contains("Choose Cancel again")
     }));
 
     // The deadline can pass while hidden. Resume on wake even if Core
