@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 mod keys;
+mod sandbox;
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {
@@ -43,6 +44,7 @@ cd '{root}' || exit 9
 case "$1 $2" in
   'profiles list') cat list 2>/dev/null || exit 3 ;;
   'profiles show') cat "show-$5" 2>/dev/null || exit 1 ;;
+  'sandbox check') echo asked >> checks; cat sandbox.json 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
