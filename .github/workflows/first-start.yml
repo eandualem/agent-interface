@@ -1,0 +1,62 @@
+# Walks a new person's way with the public release, from the install command to the first agent, on
+# machines that are thrown away. It has no account, no licence key and no secret; nobody signs in.
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: First start
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  walk:
+    name: Public release (ubuntu-24.04, ${{ matrix.round }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # bare: the installer names what is missing, and its command has to be enough.
+        # libraries: the guide's packages first, then the install command, once.
+        round: [bare, libraries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OUT: ${{ github.workspace }}/first-start
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - name: What the machine has
+        run: python3 -u scripts/first-start/walk.py machine "$OUT"
+      - name: Without the app's libraries, curl, tmux and Git
+        if: matrix.round == 'bare'
+        run: python3 -u scripts/first-start/walk.py bare "$OUT"
+      - name: The install command, the command it prints, and the install command again
+        if: matrix.round == 'bare'
+        run: python3 -u scripts/first-start/walk.py stopped "$OUT"
+      - name: The guide's packages, then the install command
+        if: matrix.round == 'libraries'
+        run: python3 -u scripts/first-start/walk.py libraries "$OUT"
+      # Only after the install, which may need libraries that these bring along. The service
+      # needs the user's own systemd, which a desktop's login starts.
+      - name: A desktop, and what drives and reads it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xfwm4 xdotool x11-utils xclip \
+            imagemagick dbus-x11 tesseract-ocr tesseract-ocr-eng libgl1-mesa-dri mesa-vulkan-drivers
+          sudo loginctl enable-linger "$USER"
+      - name: The app, screen after screen
+        run: >-
+          XDG_RUNTIME_DIR=/run/user/$(id -u) xvfb-run -a -s '-screen 0 1440x900x24 -noreset'
+          dbus-run-session -- python3 -u scripts/first-start/walk.py start "$OUT"
+      - name: The steps
+        if: always()
+        run: cat "$OUT/steps.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: first-start-ubuntu-24.04-${{ matrix.round }}
+          path: first-start/
+          if-no-files-found: error
+          retention-days: 7
