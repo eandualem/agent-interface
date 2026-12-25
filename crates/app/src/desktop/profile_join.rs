@@ -1363,6 +1363,7 @@ mod tests {
 
     mod folder;
     mod no_login_service;
+    mod sandbox;
     mod unanswered;
     mod unused;
 
