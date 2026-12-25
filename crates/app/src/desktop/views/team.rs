@@ -428,11 +428,8 @@ fn agent_row(
         let button = ui::icon_button(selector.clone(), "ellipsis")
             .debug_selector(move || selector)
             .occlude()
-            .when(menu_open, |el| el.bg(c.selected))
-            .tooltip(|_, cx| {
-                cx.new(|_| ui::Tip::new("Open its card, start, restart, stop"))
-                    .into()
-            })
+            .when(menu_open, |el| el.bg(c.selected));
+        let button = ui::menu_tip(button, "Open its card, start, restart, stop", menu_open)
             .on_click(cx.listener(move |pane, _, _, cx| {
                 cx.stop_propagation();
                 let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, key.clone());

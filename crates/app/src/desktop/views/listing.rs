@@ -926,14 +926,14 @@ pub(super) fn order_button<V: 'static>(
 ) -> Stateful<Div> {
     let t = tokens();
     let label = filter.sort.0.label(filter.sort.1);
-    let mut button = ui::icon_button(id, "arrow-up-down")
-        .debug_selector(move || id.into())
-        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
-        .on_click(cx.listener(move |view, _, _, cx| {
+    let menu_open = filter.menu == Some(Menu::Sort);
+    let button = ui::icon_button(id, "arrow-up-down").debug_selector(move || id.into());
+    let mut button =
+        ui::menu_tip(button, label, menu_open).on_click(cx.listener(move |view, _, _, cx| {
             list(view).toggle(Menu::Sort);
             cx.notify();
         }));
-    if filter.menu == Some(Menu::Sort) {
+    if menu_open {
         let mut menu = ui::menu()
             .absolute()
             .top(px(t.size.icon_button + t.space.s4))
