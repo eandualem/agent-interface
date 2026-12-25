@@ -3386,8 +3386,9 @@ the real window with a terminal fixture on a private X11 desktop
 while retaining a screenshot, and runs `scripts/test-linux-documents.py` across
 four zoom and DPI pairs (`100/96`, `150/96`, `100/144`, `100/192`) to verify
 Document rendering, WebRTC and network isolation, WebKit process sandboxing,
-and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
-sandbox-override refusal; this does not establish WSLg hardware compatibility.
+and (at `100/96`) file-chooser, navigation and popup denial, fail-closed
+sandbox-override refusal, and that an Escape that ends a word of ibus leaves the
+Document open; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,

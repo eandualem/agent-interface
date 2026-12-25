@@ -179,8 +179,10 @@ a private terminal fixture (`scripts/test-linux-desktop.py`), and Documents
 (`scripts/test-linux-documents.py`) across four interface zoom and display DPI
 settings (`100%/96`, `150%/96`, `100%/144`, `100%/192`), checking WebRTC and
 network isolation, the WebKit process sandbox, and (at `100%/96`) file-chooser,
-navigation and popup denial and fail-closed sandbox override refusal. Record
-local verification in the pull request alongside hosted CI.
+navigation and popup denial, fail-closed sandbox override refusal, and that an
+Escape that ends a word of an input method leaves the Document open, which needs
+`ibus`, `ibus-gtk3` and `ibus-hangul`. Record local verification in the pull
+request alongside hosted CI.
 
 ## The terminal engine's native build
 
