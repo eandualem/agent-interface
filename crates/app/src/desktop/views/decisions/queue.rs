@@ -420,7 +420,7 @@ fn card(
         .bg(c.panel)
         .border(px(t.size.hairline))
         .border_color(ui::rule())
-        .child(head(pane, decision, ready, open, cx))
+        .child(head(pane, decision, ready, open, window, cx))
         .child(
             ui::text(div().text_color(c.text), &t.text.card_title).child(selectable(
                 pane,

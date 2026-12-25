@@ -124,6 +124,8 @@ pub(super) struct State {
     /// The decision whose note a picture was last pasted into: a note takes
     /// text only, which its card says until the note changes.
     pictured: Option<String>,
+    /// The width the head of each card was last drawn at.
+    head: super::listing::Width,
     /// The pictures of the decisions that are open.
     pub(super) pictures: pictures::Pictures,
     /// The wording each card was last drawn with: what the person read.
