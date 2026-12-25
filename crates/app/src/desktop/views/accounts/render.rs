@@ -393,7 +393,7 @@ impl Render for AccountTip {
         let (t, c) = (tokens(), colors());
         let account = &self.0;
         if account.uses.is_empty() {
-            return ui::menu().min_w_0().child(account.tip.clone());
+            return ui::over_pages(ui::menu().min_w_0()).child(account.tip.clone());
         }
         let line =
             |used: &PaneUse| {
@@ -438,7 +438,7 @@ impl Render for AccountTip {
                             .child(used.again.clone()),
                     )
             };
-        ui::text(
+        ui::over_pages(ui::text(
             ui::menu()
                 .w(px(t.size.account_pop))
                 .px(px(t.space.s12))
@@ -446,7 +446,8 @@ impl Render for AccountTip {
                 .gap(px(t.size.account_use_gap))
                 .text_color(c.muted),
             &t.text.status,
-        )
+        ))
+        .debug_selector(|| "account-tip".into())
         .children(account.uses.iter().map(line))
         .children(account.scoped.iter().map(|said| div().child(said.clone())))
     }

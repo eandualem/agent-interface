@@ -71,6 +71,7 @@ deny = [
         "agent-interface-app",
         "agent-interface-bench",
     ], reason = "only tmux, roster and app, as development dependencies, and the development-only benchmark harness use the test fixtures; review checks the dependency kind, which cargo-deny cannot tell apart" },
+    { crate = "unicode-linebreak", deny-multiple-versions = true, reason = "the code view adds up the words cosmic-text shapes, so both must cut a line in the same places" },
 ]
 
 [sources]

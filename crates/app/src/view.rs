@@ -157,7 +157,7 @@ pub(crate) fn terminal_font(text_system: &TextSystem, family: &SharedString) -> 
 /// past it and no text reaches the card's border.
 const SIDE_INSET: f32 = 6.0;
 
-const MONOSPACE_FAMILIES: [&str; 6] = [
+pub(crate) const MONOSPACE_FAMILIES: [&str; 6] = [
     "Menlo",
     "DejaVu Sans Mono",
     "Noto Sans Mono",

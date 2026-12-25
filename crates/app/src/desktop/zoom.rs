@@ -8,6 +8,8 @@
 //! coordinate crossing the boundary, so the views, terminals and text stay
 //! sharp and in proportion without knowing about it. At 100% every value
 //! passes through unchanged.
+//!
+//! It also tells the active window while a Document's page has X's focus.
 
 use std::{
     ffi::OsString,
@@ -330,8 +332,16 @@ impl Platform for Zoomed {
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.on_displays_changed(callback)
     }
+    #[cfg(not(target_os = "linux"))]
     fn active_window(&self) -> Option<AnyWindowHandle> {
         self.0.active_window()
+    }
+    /// A pressed page takes X's focus from its window, which stays the one in use.
+    #[cfg(target_os = "linux")]
+    fn active_window(&self) -> Option<AnyWindowHandle> {
+        self.0
+            .active_window()
+            .or_else(super::views::artifact_web::window_of_focused_page)
     }
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
         self.0.window_stack()
