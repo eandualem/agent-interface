@@ -293,6 +293,28 @@ fn the_main_button_copies_the_command_before_it_checks_again(cx: &mut gpui::Test
     assert!(guide.shows(cannot));
 }
 
+/// Start stands above it then, not Check again.
+#[gpui::test]
+fn a_copied_command_is_not_spoken_of_while_the_start_needs_no_sandbox(
+    cx: &mut gpui::TestAppContext,
+) {
+    let check = lacks(json!("one"), "nothing");
+    let mut guide = Guide::open("sandbox-copied-without", Some(check), cx);
+    assert_eq!(guide.enter(), [""; 0], "it only copies");
+    for on in [false, true, false] {
+        guide.form.update(guide.cx, |form, cx| {
+            if form.without_sandbox != on {
+                form.switch_sandbox(cx);
+            }
+            assert_eq!(form.sandbox_button(cx).is_none(), on);
+        });
+        let copied = guide.shows("Copied. Run it in a terminal, then choose Check again.");
+        assert_eq!(copied, !on, "without a sandbox: {on}");
+        let cannot = guide.shows("This computer can't sandbox agents yet.");
+        assert_eq!(cannot, on, "without a sandbox: {on}");
+    }
+}
+
 #[gpui::test]
 fn every_missing_thing_is_shown_with_one_command_for_all_or_none(cx: &mut gpui::TestAppContext) {
     let mut check = lacks(json!("one && two"), "a_later_word");
