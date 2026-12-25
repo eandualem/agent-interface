@@ -17,6 +17,7 @@ use std::{cell::RefCell, rc::Rc};
 mod keys;
 mod path;
 mod sandbox;
+mod stopped;
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {
@@ -141,6 +142,13 @@ esac
         }
         let list = json!({ "profiles": profiles }).to_string();
         self.write(&format!("{action}.list"), &list);
+    }
+
+    /// Core starts its service, which then lists `profiles`.
+    fn starts(&self, profiles: &[Value]) {
+        let running = ("completed", "service_running", "none");
+        self.answers("start_service", 0, running, &json!({}));
+        self.lists_after("start_service", profiles);
     }
 
     /// What first run finds here now.
@@ -404,6 +412,7 @@ fn a_folder_that_could_not_be_made_is_read_before_the_profile_opens(cx: &mut Tes
 #[gpui::test]
 fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let data = json!({});
     machine.answers(
         "initialize",
@@ -456,6 +465,7 @@ fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &m
 #[gpui::test]
 fn enter_held_on_the_question_does_not_name_the_new_profile_too(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let failed = ("failed", "database_unavailable", "none");
     machine.answers("initialize", 1, failed, &json!({}));
     let (_view, _bound, cx) = alone(&machine, None, cx);
@@ -498,6 +508,7 @@ fn first_pane_runs_a_terminal(window: WindowHandle<Browser>, cx: &mut VisualTest
 fn the_way_out_of_a_new_profile_opens_a_terminal_only_once_setup_failed(cx: &mut TestAppContext) {
     for failed in [false, true] {
         let machine = Machine::fresh();
+        machine.lists(&[]);
         let answer = ("failed", "database_unavailable", "none");
         machine.answers("initialize", 1, answer, &json!({}));
         let (library, window, mut vcx) = first_run_on(&machine, cx);
