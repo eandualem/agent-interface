@@ -1,0 +1,32 @@
+{
+  "healthy": true,
+  "components": {
+    "home": {
+      "healthy": true
+    },
+    "journal": {
+      "healthy": true
+    },
+    "service": {
+      "healthy": true
+    }
+  },
+  "version": "0.5.0",
+  "started": "2026-12-24T08:00:00Z",
+  "tools_missing": [
+    {
+      "name": "git",
+      "needed": "2.47.0",
+      "found": "2.39.5",
+      "restart": false,
+      "message": "Agents on this machine would use /usr/bin/git, which is version 2.39.5. Install Git 2.47.0 or later on this machine. Then open a new terminal there and run `agent-interface service install`, so that the service finds it."
+    },
+    {
+      "name": "gh",
+      "needed": "2.102.0",
+      "found": null,
+      "restart": false,
+      "message": "Install the GitHub CLI 2.102.0 or later on this machine. Then open a new terminal there and run `agent-interface service install`, so that the service finds it."
+    }
+  ]
+}

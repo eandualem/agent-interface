@@ -1056,6 +1056,43 @@ pub struct Health {
     /// While the tmux server that runs on its machine and the tmux program there
     /// do not fit together: what it says of that, a whole sentence for the person.
     pub tmux_mismatch: Option<String>,
+    /// The tools an agent's GitHub access needs that a sandboxed agent on its
+    /// machine wouldn't find, whether or not GitHub is connected. Empty too
+    /// where it doesn't say.
+    pub tools_missing: Vec<ToolMissing>,
+}
+
+/// One of [`Health::tools_missing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolMissing {
+    /// Its program's name, such as `git`.
+    pub name: String,
+    /// The version found: none where there is no such tool, or it gives none
+    /// that can be read.
+    pub found: Option<String>,
+    /// Whether to start the service again is all that is next.
+    pub restart: bool,
+    /// What to do on its machine, in whole sentences for the person.
+    pub message: String,
+}
+
+impl ToolMissing {
+    /// None for an entry that says nothing, not of which tool, or of its
+    /// version what can't be read, which isn't the same as none found.
+    fn parse(tool: &serde_json::Value) -> Option<Self> {
+        let name = tool.get("name")?.as_str()?;
+        let message = tool.get("message")?.as_str()?;
+        let found = match tool.get("found") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(found) => Some(found.as_str()?.to_owned()),
+        };
+        (!message.trim().is_empty()).then(|| Self {
+            name: name.to_owned(),
+            found,
+            restart: tool.get("restart") == Some(&serde_json::Value::Bool(true)),
+            message: message.to_owned(),
+        })
+    }
 }
 
 impl Health {
@@ -1087,6 +1124,13 @@ impl Health {
             started: text("started"),
             cannot_confine: text("cannot_confine"),
             tmux_mismatch: text("tmux_mismatch"),
+            tools_missing: health
+                .get("tools_missing")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(ToolMissing::parse)
+                .collect(),
         })
     }
 }
