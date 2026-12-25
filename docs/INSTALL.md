@@ -251,9 +251,10 @@ WSL with `"$HOME/.local/lib/agent-interface/bin/agent-interface-desktop"`.
 Use **Interface size** at the bottom right during first run (or **Settings →
 Appearance → Interface size** afterwards) if WSL draws text too small on a
 high-resolution display. On the orchestrator screen, **Install** installs Claude Code or Codex inside
-WSL directly. After installing a tool yourself inside WSL, choose **Check again**
-under the tools so setup finds it; it is there while Claude Code or Codex
-shows as not installed, and when setup could not read the profile's tools.
+WSL directly. After installing a tool yourself inside WSL, choose **Check tools
+again** under the tools so setup finds it; it is there while Claude Code or Codex
+shows as not installed. When setup could not read the profile's tools, choose
+**Check again**.
 
 After setup, add a tab with Ctrl+Shift+T, choose **terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal
@@ -337,9 +338,11 @@ and the service doesn't start when it carries on, it says **Agents can't
 start yet**, with the same two choices and the reason under **Details**.
 
 Onboarding starts the orchestrator in Agent Interface Core's sandbox. When this
-computer can't sandbox it, the Orchestrator step says so and nothing is added:
-**How to fix it** lists the commands to run, **Details** has Agent Interface
-Core's reason, and **Try again** starts it once that is fixed. On Linux, see
+computer can't sandbox it, the Orchestrator step says what is missing and gives
+one command that adds it, for you to run in a terminal. An older Agent
+Interface Core can't say what is missing: **How to fix it** lists the commands
+to run, and **Details** has Agent Interface Core's reason. Fix it, then choose
+**Check again**, or **Try again** after a refused start. On Linux, see
 [Linux agent sandbox](#linux-agent-sandbox).
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command

@@ -253,16 +253,25 @@ extending an existing component to drawing a similar one in a view.
   tip in the place of the state, under the agent's name in its menu and on the card of
   what it is on, at the top of its Agent card's Overview, all three then **unknown**,
   and on its row in Plans under **STATE NOT KNOWN**, `plan_name` wide at most; none of
-  them offers Resume or a new start. A state marked **stale** stays, and has those
-  words with it while the machine is offline.
+  them offers Resume or a new start. Only the menu does, while Core itself lists the
+  agent as not known and its machine is connected: **Resume** and **Start new** then
+  stand last, after a rule, in `muted`, below Restart and Stop. For an agent on the
+  profile's own computer the menu's words are **Not known yet whether it runs**. Its
+  pane, when there is no session, says the same in `muted` in the place of an error, and
+  under it **It opens here once it runs. To start it, use its menu under Agents.**, with
+  **Detach** alone.
+  A state marked **stale** stays, and has those words with it while the machine is
+  offline.
   Only what needs a person is said in `attention_text` with a filled **Open
   again**, at once, and once: under the terminal, not over it too. What was typed
   and not sent is still said over it.
   The bar says **Can type** or **Watch only** only while there is a session.
 - **Message over a terminal** (`Appearance` in `view.rs`): words at the grid's
   foot, in the terminal's own colours, so they show in any theme. An error, as
-  typed input that was not sent, stands on the terminal's red. **Sending files to
-  the agent…** is work under way and stands on the terminal's ground, washed with a
+  typed input that was not sent, stands on the terminal's red, in whichever of its
+  ground and text reads better there; where neither has 4.5:1 it goes on from the
+  red, toward black or white, until it does or is there. **Sending files to the
+  agent…** is work under way and stands on the terminal's ground, washed with a
   little of its text; an error meanwhile is said in its place.
 - **Status row** (`status.rs`): under the panes only, a well (`well`,
   `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
@@ -342,7 +351,9 @@ its pane toward its text, and nearer, down to 5 %, where its words would not
 read on it. With soft words it is then darker than the window and Settings'
 page, and its edge and shadow set it off.
 
-The code view colours what a word is, with these tokens and no others:
+Code is coloured by what a word is, with these tokens and no others, in the
+code view and in a fenced block of Markdown that names its language. Changed
+lines are only in the code view:
 
 | In the code | Token |
 | --- | --- |
@@ -364,13 +375,14 @@ Every shipped theme is held to these contrasts by one test
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
 | Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
-| The same | The window and its wells; the accent's tint on the window (the workspace's tile) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | The window and its wells; the accent's tint on the window (the workspace's tile, and its slot at the foot) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `accent_text`, `ok` and `info` a chosen row too; labels also in a page's wells, on cards and rows and on a quiet button | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
-| Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
+| Code, every colour of it | The pane, both washes of changed lines, and a block of code on a pane or in a quick view | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
 | The terminal's cursor | The terminal's ground | 3:1 |
+| A message over the terminal that something went wrong | The terminal's red | 4.5:1, but for One Light |
 | `faint`, in rings and line numbers | The pane; changed lines; the window's foot | 3:1; 2.9:1; 2.4:1 |
 | `faint`, the words of a button that is off | A card and a menu | 2.4:1 |
 | That button's edge: `line_strong`, on a menu `menu_line` | A page and a menu; a card | 1.2:1; 1.1:1 |
@@ -383,11 +395,14 @@ is made weaker where code would not read on it, but never so weak that it no
 longer stands out from the line. The sign beside a line needs less because the
 line's ground says the same; where `ok` and `attention_text` are words they keep
 4.5:1. In the pane with the focus the terminal's text has 4.5:1 on its ground,
-and selected text on the selection; the other panes and a stopped agent's last
-output are dimmed on purpose and have no floor. The test also tells the states
-of a row from each other, the pinned tabs' block and the status row from the
-window, changed words from their line, and the colours of the code and of an
-agent's state.
+and selected text on the selection; the other panes' terminals and a stopped
+agent's last output are dimmed on purpose and have no floor. A view in a pane
+without the focus is dimmed to `pane_dim` too. Its `text`, `text_2`, `muted`,
+`accent_text` and `attention_text`, and the sign that an agent needs you, have
+for their floor what 0.85 gives in the weakest theme (`DIMMED` in the test); its
+other colours have none. The test also tells the states of a row from each other,
+the pinned tabs' block and the status row from the window, changed words from
+their line, and the colours of the code and of an agent's state.
 
 A program picks its text's colours itself, so the grid holds them to 4.5:1 as
 it draws (`view/readable.rs`): one that reads less on its own cell's ground
@@ -401,8 +416,9 @@ cursor, where the line under or through a text is held to the colour it is on.
 A pair under its floor stands in the test by name with the contrast it has.
 Three are Dark's and five are Light's, on purpose, and so is Nord's `attention`
 as a shape: it stays the red of Nord's palette and shows by its hue, with words
-beside it. No other theme has one. A new pair of colour and ground gets a row in
-the test.
+beside it. One Light's message on the terminal's red is white and has 3.67:1:
+dark words have 4.55:1 there and read worse. No other theme has one. A new pair
+of colour and ground gets a row in the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
@@ -459,7 +475,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `reader_column`, `reader_label`, `callout`, `notice`, `link` | A record reader's centred column (`reader_width`); an uppercase label; a tinted block (`Attention` for what the person should notice, such as a newer answer correcting this one, `Follows` for what follows an answer); a notice such as a correction with its action; accent text that acts |
 | `step_dot` with `Step` | Where a direction, work item or step stands, `plan_dot` wide: an `ok` check on a soft `ok` fill done, the turning arc around an `accent` dot while its agent works on it now, a still `accent` ring around that dot while it is the current one and its agent is not running (`Step::Current`), a `muted` ring next, a dashed ring in outline, `!` on `attention` while it waits on you, two `info` bars while it waits on other work, a dash dropped. Always beside its state in words |
 | `views::plan_tree` (`refresh`, `fleet`) | Plans, a quick view: refresh in the header; then the agents in groups named by how each is, in this order, empty ones left out: **NEEDS YOU**, **WORKING**, **WAITING**, **IDLE**, **STOPPED**, and **STATE NOT KNOWN** while the roster cannot say. A group is a `group_card` under its label, a hairline between its rows. A row is at least `plan_row` tall: the agent's symbol and name, the work it is on in `text` and under it, in `status` text, one word (`Now` only while the agent works, else `Next`; `Waits on you`; `Waits on` and whom) before its agent's own words for the step or the question; then how long a stopped agent has been so, **Decide** or **Resume** where that is what it needs, its work on a track (`plan_track` wide, left out below `quick_split`) whose Now line stands at the same place on every row, finished work left of it and the rest right, and a chevron. What an agent wrote wraps and is never cut. An agent opens in its place on the same card: its own explanation of the plan first, then one direction with how much of it is done, its work behind a rule that drops from the direction's mark, and the chosen item's steps behind a second rule; other and finished directions fold under them. The view adds no line about agents without a plan or with nothing under way, and has no swarm's agent |
-| `views::decisions::queue` (`card`, `documents`, `context`, `choices`, `option`) | A decision's card in Decisions, in the order the person needs to decide: who asks, about what and when on one line that folds the card (the first card comes open, the rest folded to the question and one line of the outline; a check in `ok` once it has an answer); the question in `card_title`; the agent's outline, whole; the Documents and Videos it gave as context, one under another, each a `file-text` or `film` icon and its title, in `info` where it opens and in `text_2` where the app can't open it, never behind a toggle; its background, open until **Hide context** (headings at the body's size, pictures and Videos where they stand among the rest, then what the answer unblocks and **Sources the agent had**); the options one under another in a `field` well, each a `decision_radio` mark, its label, the agent's own explanation and a **Recommended** `tag`, the chosen one on an accent wash; the note field across the card, one line while empty and growing with what is written. All of it is the agent's writing and is never cut; the interface adds only the two toggles and the tag. Under the queue, **Nothing is sent until you submit**, the shortcut and **Submit** |
+| `views::decisions::queue` (`card`, `documents`, `context`, `choices`, `option`), `views::decisions::head` | A decision's card in Decisions, in the order the person needs to decide: who asks, about what and when in a head that folds the card, on one line, or on an open card without room for that with what it is about whole on a line of its own under the name (the first card comes open, the rest folded to the question and one line of the outline; a check in `ok` once it has an answer); the question in `card_title`; the agent's outline, whole; the Documents and Videos it gave as context, one under another, each a `file-text` or `film` icon and its title, in `info` where it opens and in `text_2` where the app can't open it, never behind a toggle; its background, open until **Hide context** (headings at the body's size, pictures and Videos where they stand among the rest, then what the answer unblocks and **Sources the agent had**); the options one under another in a `field` well, each a `decision_radio` mark, its label, the agent's own explanation and a **Recommended** `tag`, the chosen one on an accent wash; the note field across the card, one line while empty and growing with what is written. All of it is the agent's writing and is never cut; the interface adds only the two toggles and the tag. Under the queue, **Nothing is sent until you submit**, the shortcut and **Submit** |
 | `views::decisions::pictures` (`image`, `frame`, `video`) | A picture in a decision, in the queue and in History. Its room is as wide as the text and three quarters as tall, `decision_picture` at most, from the first draw, whatever comes, so nothing under it moves. The picture stands at the foot of its room, right over what it shows, and at the text's left edge, whole, as large as the room lets it and never larger than a point for each of its pixels, with `slot` corners and a `rule` hairline around the picture alone. Until it is there the room is a quiet `field` ground with nothing on it; when it can't be shown the same ground says why on one line in `muted`, with **Try again** only where that can help and **Open its Document** where the app can't draw it. One known beforehand not to be drawn here has no room, only its text and that way to its Document. What it shows stands under it in the prose's own style. A press shows it over the window in the viewer conversations have. A Video's still has the same ground, corners and lines, in a room of the Video's own shape, `decision_picture` tall at most and never larger than the Video; the still lies in it whole, with its length in the corner on `over_picture`, and a round play mark (`decision_play`) on the same only where a press opens the Video. Without a still the ground holds a `film` icon and the length. Its title and what it shows stand under it; one no longer found says so beside its title and has no room. While the app can't open a Video (`decisions::opens`) it has no play mark and nothing about it answers the pointer |
 | `views::activity` (`agent_row`, `Line`, `Frame`, `legend`, `head`, `foot`) | Activity, a quick view with its own size (`activity_width` by `activity_height`): who worked, and when. The header names the colours beside the title (whole names give way when it narrows) and holds **Last hour**, **Today** and **7 days**; under it a clock whose labels stand at the hour they name, left out where they would run into another or into **now**. Only standing agents that worked or waited on the person in that time, or ran something in it, have a row, `activity_row` tall (one that only ran something has no line of its own, and keeps its row when the states could not be read): those that need the person, then those working, then by who worked last, whatever machine they are on. When nobody did, one line says so. A row is its symbol, its name and, under it, its CLI's mark, its model, the machine when that is another one, and an icon and a number for each kind of thing it ran, only those there are; then its line, bars `activity_line` tall, `accent` where it worked and `attention` where it waited on the person, with an `activity_strip` in `info` under it while agents it ran were working. There are no clock rules and no empty tracks: a space is time in which nothing happened. A pause shorter than `activity_pause` does not break a stretch, and working and waiting never join; a stretch too short to see is a sliver, never hidden under the next, and where there is no room left for one it joins the bar before it. A row that holds anything opens on a `surround`: its swarms by name on `activity_sub` lines, those running open to their agents (`activity_member`, over a faint band for how long the swarm has run), more than three finished ones folded into **N more**, then **Reviews**, **Browser** and **Runs**, `activity_bar` marks with a failed one in `attention`. An open line draws no bars, since the lines under it do. Only what opens answers to the pointer, and its words can be selected without opening it; a bar says when it was and how long, and what where its row does not, and one that joined others says that of each, what it was too; a running swarm's name says when it started, and an agent of it its role and exact model. The foot is there only to say what could not be read |
 | `views::accounts` (`machine_select`, `account_block`, `left_cell`, `meter`, `select`, `cli_section`, `agent_row`) | Usage, a quick view of one machine at a time. The header holds the machine as a quiet select, whose menu lists the profile's machines with their account and attention counts and names the profile, then Refresh, a small **Add account** and the **Accounts** / **Agents** segments. **Accounts**: column labels once (`usage_group`, `usage_left`, `usage_resets`), then per CLI a title with a **+** over a `group_card`; an account is one line per quota group, each with a figure and a `usage_meter` track for the session and the week (neutral, `accent` when low, `attention` when spent, faint when stale, dashed where there is no figure) and the reset as a date; it opens in place to its login, who used it this week and where it is kept, and its **⋯** menu holds Make default, Rename, Renew login and Remove, which is confirmed under the line it was asked from. Narrower than `accounts_narrow` the meters go and the figures and resets are written under the name. **Agents**: per CLI a title with what happens when an account runs out and the CLI's default account as selects, then one row per agent: symbol, name, a select only for what the agent has of its own (its rule, its account) or for a rule whose automatic move is under way, failed or can't be made, which says so before the rule, in `attention` when it failed or can't be made, and its share of the week (`usage_account`, `usage_used`); agents with no use this week on any of the CLI's accounts and nothing to show fold into one line. Everything else an agent's row could say (mode, what is left, where it moves) is its tooltip |
@@ -814,14 +830,23 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
-Errors are `meta` in `attention_text` under the button. An orchestrator this
-computer can't sandbox is one sentence there, with Try again as the button and
-How to fix it and Details as text actions under the sentence. One of them opens
-at a time, as `meta` on `field`: the commands to run, each with Copy, or the
-reason in the mono font. Where Agent Interface Core takes that choice, the switch
-Run without a sandbox comes last, always off at first, with what it allows under
-it; while it is on, the button says Start NAME without a sandbox. It holds for
-that one start. Changing any choice clears the refusal and the switch. When
+Errors are `meta` in `attention_text` under the button. What this computer lacks
+for the sandbox shows there as the step loads: one sentence, then on `field` the
+title and reason of each thing in Agent Interface Core's own words, its one
+command in the mono font with Copy, wrapped and never shortened, and what to do
+after it. The button is Check again, and Checking this computer… until the answer
+is there. When only the service has to restart, the
+button is Restart the service; where agents run, the sentence says so first and
+the button is Restart now, with Not now as a text action. Where Agent Interface
+Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
+help, it is one sentence with Check again as the button, or Try again after a
+refused start, and How to fix it and Details as text actions under the sentence.
+One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
+or the reason in the mono font. Where Agent Interface Core takes that choice, the
+switch Run without a sandbox comes last in all of these, always off at first,
+with what it allows under it; while it is on, the button says Start NAME without
+a sandbox. It holds for that one start. Changing any choice clears the refusal
+and the switch. When
 something needs the person, the same shape holds the screen for it: under
 "Install tmux to continue" (or Git, or both) one button, Install tmux (Try
 again after a failed install), with Check again and, where terminals still work, Continue

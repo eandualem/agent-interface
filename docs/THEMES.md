@@ -54,9 +54,9 @@ group and token names below:
   can contain up to 8 theme files, including the selected file, followed by the
   built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash`, `wash_strong`,
-  `layout_agent` and `layout_pane` opacities. `terminal.palette` lists all
-  16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
+  weights 100 to 900, and `pane_dim`, `off_dim`, `chrome_fade`, `wash`,
+  `wash_strong`, `layout_agent` and `layout_pane` opacities. `terminal.palette`
+  lists all 16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
 - The terminal text size and the interface size stay in Settings, so
@@ -149,6 +149,7 @@ built-in settings that a theme file cannot override.
 | `menu`, `menu_line` | A menu's ground and its edge. |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
+| `off_dim` | Opacity of what is off or busy, and of what is being dragged |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
 | `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, a bordered button under the pointer, and the Chat toggle open or hovered |
 | `well` | The shaded block the pinned tabs sit in |

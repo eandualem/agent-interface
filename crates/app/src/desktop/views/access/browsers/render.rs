@@ -821,7 +821,7 @@ impl Pane {
                             )
                             .debug_selector(move || id)
                             .font_family(t.font.mono.clone())
-                            .opacity(colors().pane_dim);
+                            .opacity(colors().off_dim);
                         }
                         let browser_id = browser_id.clone();
                         ui::menu_item(
@@ -978,7 +978,7 @@ impl Pane {
             } else {
                 ui::switch(key, on)
                     .cursor_default()
-                    .opacity(colors().pane_dim)
+                    .opacity(colors().off_dim)
             }
         };
         part(
@@ -1166,7 +1166,7 @@ impl Pane {
         head = head.children(machine).children(self.waits(&about, cx));
         if made && !new.renaming {
             let rename = if saving {
-                ui::text_action_if(false, "access-browser-rename", "Rename").opacity(c.pane_dim)
+                ui::text_action_if(false, "access-browser-rename", "Rename").opacity(c.off_dim)
             } else {
                 ui::text_action("access-browser-rename", "Rename")
                     .debug_selector(|| "access-browser-rename".into())
@@ -1362,7 +1362,7 @@ impl Pane {
                 // While the browser is being made there is nothing yet to
                 // cancel.
                 .child(if creating {
-                    ui::text_action_if(false, "access-browser-cancel", "Cancel").opacity(c.pane_dim)
+                    ui::text_action_if(false, "access-browser-cancel", "Cancel").opacity(c.off_dim)
                 } else if discarding {
                     ui::text_action_if(false, "access-browser-cancel", "Discarding…")
                 } else {
@@ -1408,7 +1408,7 @@ impl Pane {
                 on,
             );
             chips = chips.child(if saving {
-                chip.opacity(c.pane_dim).cursor_default()
+                chip.opacity(c.off_dim).cursor_default()
             } else {
                 chip.on_click(cx.listener(move |pane, _, _, cx| {
                     if pane.is_saving(cx) {
@@ -1501,7 +1501,7 @@ impl Pane {
         };
         let switch = ui::switch("access-browser-new-keep", new.keep_on_sites);
         let switch = if saving {
-            switch.opacity(c.pane_dim).cursor_default()
+            switch.opacity(c.off_dim).cursor_default()
         } else {
             switch.on_click(cx.listener(|pane, _, _, cx| {
                 if pane.is_saving(cx) {

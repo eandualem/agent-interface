@@ -84,7 +84,7 @@ impl Pane {
                 );
             })))
         } else {
-            switch.opacity(c.pane_dim).cursor_default()
+            switch.opacity(c.off_dim).cursor_default()
         };
         let refreshing = self.restart.is_refreshing(agent);
         let session = match access
