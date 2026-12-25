@@ -269,6 +269,10 @@ impl Page {
 thread_local! {
     static SANDBOX_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The page pressed last, with its [`Surface::focused`] and its window.
+    static PRESSED: std::cell::RefCell<
+        Option<(std::rc::Weak<NativeView>, Parked, gpui::AnyWindowHandle)>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 /// A page's view, and whether it is parked: a parked view is not live.
@@ -355,6 +359,11 @@ impl Drop for LinuxXErrorTrap {
 impl Drop for NativeView {
     fn drop(&mut self) {
         let _trap = LinuxXErrorTrap::new("document_teardown_x_error");
+        // X hands the focus of a destroyed window up to its parent, here the page's
+        // container, and once that is destroyed too, to nobody.
+        if has_focus(self) {
+            let _ = self.focus_parent();
+        }
         drop(self.0.take());
         if !self.1.get() {
             LIVE_VIEWS.with(|count| count.set(count.get() - 1));
@@ -449,8 +458,10 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
+    /// The page has no other owner: without it here, it is torn down at once. A
+    /// weak pointer to it is upgraded for one question or one call, never kept.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    view: Option<NativeView>,
+    view: Option<std::rc::Rc<NativeView>>,
     bounds: Option<Bounds<Pixels>>,
     /// The page zoom, including any difference between GPUI and GTK display scale.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -489,8 +500,9 @@ pub(super) struct Surface {
     policy: Option<&'static str>,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
-    /// Whether the page was given keyboard focus, by a press in it or by
-    /// [`Self::focus`], since focus last went back to its window.
+    /// Whether the page was given keyboard focus, by a press in it or, on
+    /// macOS, by [`Self::focus`], since focus last went back to its window or,
+    /// on Linux, to another page pressed.
     focused: Parked,
     /// Monotonic counter incremented on every WebView creation and `clear()`,
     /// isolating lazy figure polls, results, and card pictures across rebuilds.
@@ -509,10 +521,30 @@ impl Surface {
         if self.shown()
             && let Some(view) = &self.view
         {
+            // On Linux this moves GTK's focus alone: X gives the page no key
+            // until it is pressed.
+            #[cfg(target_os = "macos")]
             self.focused.set(true);
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus();
+        }
+    }
+
+    /// Whether the page has the keyboard by a press in it, and is still shown.
+    #[cfg(target_os = "linux")]
+    pub fn pressed(&self) -> bool {
+        self.focused.get() && self.shown()
+    }
+
+    /// Give a [pressed](Self::pressed) page X's focus again: its window came
+    /// back in front, and only the window was given the focus.
+    #[cfg(target_os = "linux")]
+    pub fn focus_again(&self) {
+        if let Some(view) = &self.view {
+            use wry::WebViewExtUnix;
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            let _ = view.focus_window();
         }
     }
 
@@ -590,22 +622,68 @@ impl Surface {
         let _ = index;
     }
 
+    /// Scroll the page by `key` as WebKit does once the page is pressed, by a
+    /// script of the reader's own: the page tells nothing back. One whose style
+    /// locks it stays, as does one that scrolls in an element of its own.
+    /// Returns whether it took `key`: not from a hidden page, nor from one
+    /// pressed, which has the keyboard.
+    #[cfg(target_os = "linux")]
+    pub fn scroll(&self, key: &gpui::Keystroke) -> bool {
+        if !self.shown() || self.focused.get() {
+            return false;
+        }
+        let mods = key.modifiers;
+        if mods.control || mods.alt || mods.platform || (mods.shift && key.key != "space") {
+            return false;
+        }
+        let by = match key.key.as_str() {
+            "up" => "-line",
+            "down" => "line",
+            "space" if mods.shift => "-page",
+            "pageup" => "-page",
+            "space" | "pagedown" => "page",
+            "home" => "-all",
+            "end" => "all",
+            _ => return false,
+        };
+        if let Some(view) = &self.view {
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            // The body's overflow is the page's while the root has none.
+            let _ = view.evaluate_script(&format!(
+                "(function(){{var body=document.body,flow=getComputedStyle(document.documentElement).overflowY;if(flow==='visible'&&body)flow=getComputedStyle(body).overflowY;if(flow==='hidden'||flow==='clip')return;var line=40,page=Math.max(innerHeight*0.8,innerHeight-line),all=1e7;scrollBy({{top:{by},behavior:'instant'}});}})()"
+            ));
+        }
+        true
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            #[cfg(target_os = "linux")]
+            take_keys(view);
             let _ = view.focus_parent();
         }
     }
 
-    /// Give focus back to the window only if the page may hold it: a hidden
-    /// page in an inactive window must not pull focus to that window.
+    /// Take the keyboard back from the page if it was pressed. On Linux a page
+    /// stays pressed while another window is in front, another program's too: its
+    /// own window gets X's focus from the page alone, never from that one.
     pub fn release_focus(&self) {
-        if self.focused.get() {
-            self.focus_parent();
+        if !self.focused.replace(false) {
+            return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(view) = &self.view
+            && !has_focus(view)
+        {
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            take_keys(view);
+            return;
+        }
+        self.focus_parent();
     }
 
     /// The content policy its page is served with, once one is painted.
@@ -1152,8 +1230,11 @@ impl Surface {
                     .with_download_started_handler(|_, _| false)
                     // The only bridge is a focus notification, never a command channel.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
-                    // A parked page's late notice must not take focus.
-                    .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
+                    // A parked page's late notice must not take focus. On Linux
+                    // the press itself set `focused`, and a notice counts only
+                    // while that stands: one may come once the keyboard went
+                    // elsewhere, or without a press.
+                    .with_ipc_handler({ let parked = self.parked.clone(); let focused = self.focused.clone(); move |request| { if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
@@ -1206,7 +1287,10 @@ impl Surface {
                 view.zoom(f64::from(zoom))
                     .map_err(|error| (generation, error.to_string()))?;
                 self.zoom = zoom;
-                self.view = Some(NativeView::new(view, self.parked.clone()));
+                let view = std::rc::Rc::new(NativeView::new(view, self.parked.clone()));
+                #[cfg(target_os = "linux")]
+                give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
+                self.view = Some(view);
                 created = true;
             }
             #[cfg(target_os = "macos")]
@@ -1506,6 +1590,88 @@ fn configure_linux(
     Ok(())
 }
 
+/// Whether the page in `view` gets the keys typed with the pointer over it. X
+/// gives a key to the innermost window under the pointer that selects keys, up
+/// to the one with the focus: a page whose windows do not leaves them to the app.
+#[cfg(target_os = "linux")]
+fn give_keys(view: &webkit2gtk::WebView, given: bool) {
+    use gtk::gdk::EventMask;
+    use gtk::prelude::WidgetExt;
+    // X knows the toplevel's window alone, until GTK's X input method asks for
+    // the view's own: GDK then makes that one too, with the keys noted for it.
+    let toplevel = view.toplevel().and_then(|top| top.window());
+    for window in toplevel.into_iter().chain(view.window()) {
+        let mut events = window.events();
+        events.set(
+            EventMask::KEY_PRESS_MASK | EventMask::KEY_RELEASE_MASK,
+            given,
+        );
+        if events != window.events() {
+            window.set_events(events);
+        }
+    }
+}
+
+/// Leave the keys to the app again.
+#[cfg(target_os = "linux")]
+fn take_keys(view: &NativeView) {
+    use wry::WebViewExtUnix;
+    give_keys(&view.webview(), false);
+}
+
+/// Leave the keys to the app until the page in `view` is pressed. The press
+/// itself counts, not the page's notice of it: a busy page sends that late.
+/// `focused` is set with it, so a page hidden in between gives them back. The
+/// page pressed before loses both here, since GPUI does not hear this press. X's
+/// focus is not touched: the press has just brought it to this page.
+#[cfg(target_os = "linux")]
+fn give_keys_once_pressed(
+    view: &std::rc::Rc<NativeView>,
+    focused: Parked,
+    window: gpui::AnyWindowHandle,
+) {
+    use gtk::prelude::WidgetExt;
+    use wry::WebViewExtUnix;
+    take_keys(view);
+    let pressed = std::rc::Rc::downgrade(view);
+    view.webview().connect_button_press_event(move |native, _| {
+        let before = PRESSED.replace(Some((pressed.clone(), focused.clone(), window)));
+        if let Some((before, its_focused, _)) = before
+            && !std::rc::Rc::ptr_eq(&its_focused, &focused)
+        {
+            its_focused.set(false);
+            if let Some(before) = before.upgrade() {
+                take_keys(&before);
+            }
+        }
+        focused.set(true);
+        give_keys(native, true);
+        gtk::glib::Propagation::Proceed
+    });
+}
+
+/// Whether the page in `view` has X's focus. X is asked, not GTK: that counts the
+/// focus as gone while a window manager holds a key grab, as for Alt+F4, though X
+/// leaves it at the page.
+#[cfg(target_os = "linux")]
+fn has_focus(view: &NativeView) -> bool {
+    use wry::WebViewExtUnix;
+    let _trap = LinuxXErrorTrap::new("document_update_x_error");
+    view.has_focus()
+}
+
+/// The window whose page has X's focus. The page holds it in a window of its own
+/// that GPUI does not know, so to GPUI no window is the active one. None while
+/// another program has the focus, whichever page was pressed last.
+#[cfg(target_os = "linux")]
+pub(in crate::desktop) fn window_of_focused_page() -> Option<gpui::AnyWindowHandle> {
+    PRESSED.with_borrow(|pressed| {
+        let (view, _, window) = pressed.as_ref()?;
+        let view = view.upgrade()?;
+        has_focus(&view).then_some(*window)
+    })
+}
+
 /// Runs at a page's start, before any listener of its own. WebKit closes an
 /// open dialog or popover on Escape but calls the key unused, so
 /// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
@@ -1523,10 +1689,10 @@ const DIALOG_KEEPS_ESCAPE: &str = "{
   }, true);
 }";
 
-/// Call `on_escape` for each plain Escape the page in `view` leaves unused. X
-/// gives a key to the window under the pointer, so a page also gets those meant
-/// for the app. WebKit passes one its page did not use to the view's parent,
-/// inside a call of its own: `on_escape` must not drop the view.
+/// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
+/// pressed page has the keyboard, and with it the key that leads back out of
+/// it. WebKit passes one its page did not use to the view's parent, inside a
+/// call of its own: `on_escape` must not drop the view.
 #[cfg(target_os = "linux")]
 fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
     use gtk::gdk::{ModifierType as M, keys::constants::Escape};

@@ -1884,8 +1884,12 @@ active window, so a report from a page in a window not in use never takes
 another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings takes the native keyboard
-back from the page as it opens (`focus_native`), and so does a press
-in the quick view after a press on a page (`release_native`).
+back from the page as it opens (`focus_native`), and as it asks about those edits,
+whatever wanted it closed, and as it is left (`release_native`). The last two
+happen by themselves too, once a setup is done: the window does not come forward
+for them. Every press the window hears takes it back as well, since one in a page
+reaches the page alone; it is heard on the window, as Settings and a quick view
+keep presses from the elements under them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
@@ -4641,17 +4645,38 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. X gives a key to the window under the pointer, so a page also
-gets an Escape meant for the app, pressed or not. WebKit passes a key its page
-did not use on to the view's parent widget, where `on_unused_escape` hears a
-plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+those shortcuts. Within the window that has the keyboard, X gives a key to the
+innermost window under the pointer that selects keys. A page's windows select
+them only from a press in the page until the app takes the keyboard back or
+another page is pressed (`give_keys`), so a page nobody pressed takes nothing
+typed for the app. On Linux alone the reader scrolls such a page itself, by a script
+of its own (`Surface::scroll`). The
+press is heard in GTK: the page's own notice comes late from a busy page, and
+its scripts can send one without a press. The notice, which chooses the page's
+pane, counts only while the page has the keys by a press. A window that comes
+back in front gets X's focus for itself, so its pressed page is given it again
+(`Browser::refocus_page`), as long as its pane is the chosen one and no question
+is open: the app also brings a window forward to focus something else in it.
+One page in the whole app is the pressed one: whoever presses a page in a second
+window and goes back to the first by the keyboard types for the app there.
+While a page has X's focus GPUI knows no active window: the platform wrapper then
+names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
+session, Close window and Settings act on it. X itself is asked which has it, as
+it is before the keyboard is taken back from a pressed page (`release_focus`):
+with another program in front, that page is no longer the pressed one and nothing
+else changes. A pressed page has Escape too. WebKit
+passes a key its page did not use on to the view's parent widget, where
+`on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
-own on Escape without preventing the key also leaves the document at the same
+own on Escape without preventing the key, or a dialog or popover inside a
+shadow root, which the script does not see, also leaves the document at the same
 press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
-until the pane is drawn again, and closing the document destroys it. Child placement uses
+until the pane is drawn again, and closing the document destroys it. A page destroyed
+while it has X's focus, as by Close pane or Detach, gives it to the window first: X
+would leave it with nobody. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale and for WebKitGTK's own scaling by the screen's text
 resolution over 96 dpi (`Xft.dpi` without `GDK_SCALE`, as on i3). Teardown, queued GTK event dispatch and the
