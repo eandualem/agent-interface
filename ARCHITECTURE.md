@@ -3301,7 +3301,7 @@ installer then installs Agent Interface Core from its signed release, as describ
 below; first run finds the `agent-interface` command and runs its own setup.
 
 The macOS bundle also carries tmux 3.8a, at `Contents/Helpers/tmux`, for a Mac
-that has none. Nothing runs it yet. `packaging/tmux/build.py` builds it on the
+that has none. Nothing runs it yet. `scripts/build_tmux.py` builds it on the
 Mac that builds the package, for that Mac's processor, from the archives that
 `packaging/tmux/sources.json` pins by SHA-256. It is one file, linked against
 the system's libraries alone, for the app's own minimum of macOS 11.0, and

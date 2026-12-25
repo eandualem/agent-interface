@@ -28,7 +28,7 @@ def run(*args, **kwargs):
 
 def built_tmux(folder):
     """Build the tmux a Mac without one gets from the app; `folder` also gets its licences."""
-    if subprocess.run(["python3", str(ROOT / "packaging/tmux/build.py"), str(folder)]).returncode:
+    if subprocess.run(["python3", str(ROOT / "scripts/build_tmux.py"), str(folder)]).returncode:
         raise SystemExit("The tmux for the package was not built.")
     return folder
 

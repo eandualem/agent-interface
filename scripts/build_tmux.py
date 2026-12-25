@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the tmux the app brings to a Mac without one: build.py OUT (Python is build-time only).
+"""Build the tmux the app brings to a Mac without one: build_tmux.py OUT (Python is build-time only).
 
 OUT/tmux is one file that needs nothing but macOS; OUT/licenses holds the text of all that is in
 it, OUT/build what it was made from. It is for the kind of Mac it is built on: no cross build.
@@ -18,7 +18,8 @@ import sys
 import time
 import urllib.request
 
-SOURCES = {each["name"]: each for each in json.loads((Path(__file__).parent / "sources.json").read_text())}
+ROOT = Path(__file__).resolve().parent.parent
+SOURCES = {each["name"]: each for each in json.loads((ROOT / "packaging/tmux/sources.json").read_text())}
 MINIMUM = "11.0"  # the app's own: LSMinimumSystemVersion in scripts/package.py
 IDENTIFIER = "io.github.eandualem.agent-interface.tmux"
 LG_PAGE = {"arm64": 14, "x86_64": 12}  # memory pages of 16 KB and 4 KB
