@@ -49,6 +49,7 @@ pub(super) fn fill_by_keys(folder: &std::path::Path, cx: &mut VisualTestContext)
 #[gpui::test]
 fn interface_size_never_lies_over_a_screen(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let (_view, _bound, cx) = alone(&machine, None, cx);
     let sizes = |cx: &mut VisualTestContext| cx.debug_bounds("interface-size").unwrap();
     // The smallest window, and one with room beside the column.
@@ -294,6 +295,7 @@ fn a_join_without_an_answer_is_tried_again_and_cancelled_with_keys(cx: &mut Test
 #[gpui::test]
 fn enter_on_the_last_interface_size_answers_nothing_else(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let (view, _bound, cx) = alone(&machine, None, cx);
     // The larger step is the screen's last stop.
     press("shift-tab", cx);

@@ -17,6 +17,7 @@ use std::{cell::RefCell, rc::Rc};
 mod keys;
 mod path;
 mod sandbox;
+mod stopped;
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {
@@ -141,6 +142,13 @@ esac
         }
         let list = json!({ "profiles": profiles }).to_string();
         self.write(&format!("{action}.list"), &list);
+    }
+
+    /// Core starts its service, which then lists `profiles`.
+    fn starts(&self, profiles: &[Value]) {
+        let running = ("completed", "service_running", "none");
+        self.answers("start_service", 0, running, &json!({}));
+        self.lists_after("start_service", profiles);
     }
 
     /// What first run finds here now.
@@ -405,6 +413,7 @@ fn a_folder_that_could_not_be_made_is_read_before_the_profile_opens(cx: &mut Tes
 #[gpui::test]
 fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let data = json!({});
     machine.answers(
         "initialize",
@@ -457,6 +466,7 @@ fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &m
 #[gpui::test]
 fn enter_held_on_the_question_does_not_name_the_new_profile_too(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let failed = ("failed", "database_unavailable", "none");
     machine.answers("initialize", 1, failed, &json!({}));
     let (_view, _bound, cx) = alone(&machine, None, cx);
@@ -499,6 +509,7 @@ fn first_pane_runs_a_terminal(window: WindowHandle<Browser>, cx: &mut VisualTest
 fn the_way_out_of_a_new_profile_opens_a_terminal_only_once_setup_failed(cx: &mut TestAppContext) {
     for failed in [false, true] {
         let machine = Machine::fresh();
+        machine.lists(&[]);
         let answer = ("failed", "database_unavailable", "none");
         machine.answers("initialize", 1, answer, &json!({}));
         let (library, window, mut vcx) = first_run_on(&machine, cx);
@@ -822,6 +833,27 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     assert_asked(cx);
     assert!(bound.borrow().is_empty());
     view.read_with(cx, |view, _| assert!(view.resume.is_none()));
+}
+
+/// The answer after a removal is not taken for the profile that is gone.
+#[gpui::test]
+fn a_new_profile_after_a_removal_does_not_go_on_with_the_removed_one(cx: &mut TestAppContext) {
+    for home in [true, false] {
+        let machine = Machine::fresh();
+        machine.lists(&[machine.team(Some(home))]);
+        let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+        machine.lists(&[]);
+        view.update(cx, |view, cx| view.profile_removed("profile-team", cx));
+        settle(cx);
+        assert_asked(cx);
+
+        click("first-new", cx);
+        let resumed = view.read_with(cx, |view, _| view.resume.clone());
+        assert_eq!(resumed, None, "home: {home}");
+        assert!(shows("profile-flow-continue", cx), "home: {home}");
+        assert!(shows("first-back", cx), "home: {home}");
+        assert!(machine.sent().is_empty(), "home: {home}");
+    }
 }
 
 /// Nothing still under way for a profile covers the question once it was removed.

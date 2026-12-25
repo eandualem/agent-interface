@@ -52,6 +52,7 @@ fn stopped(action: &str) -> [String; 1] {
 #[gpui::test]
 fn a_new_profile_is_set_up_with_a_tmux_that_came_since(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     machine.lacks_a_tmux();
     let made = ("completed", "initialized", "none");
     let data = json!({"profile": {"profile_id": "profile-team"}});
@@ -125,9 +126,7 @@ fn a_join_left_with_back_and_begun_anew_finds_a_tmux_that_came_since(cx: &mut Te
 fn the_service_of_a_joined_profile_is_started_with_a_tmux_that_came_since(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.lacks_a_tmux();
-    let running = ("completed", "service_running", "none");
-    machine.answers("start_service", 0, running, &json!({}));
-    machine.lists_after("start_service", &[machine.team(Some(false))]);
+    machine.starts(&[machine.team(Some(false))]);
     let (view, bound, cx) = alone(&machine, None, cx);
     assert_asked(cx);
 
