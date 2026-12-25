@@ -120,8 +120,13 @@ fn a_theme_of_the_first_kind_gets_its_block_and_terminal_colours_back() {
             let (well, first) = (design::to_hex(well), design::to_hex(first));
             wrong.push(format!("{parent}: the block is {well}, without it {first}"));
         }
-        if now.terminal != without.terminal {
-            wrong.push(format!("{parent}: the terminal has other colours"));
+        // Not its ground and text: a pair that reads stays, whoever left it.
+        let (terminal, first) = (now.terminal, without.terminal);
+        if terminal.palette != first.palette {
+            wrong.push(format!("{parent}: the terminal has another palette"));
+        }
+        if terminal.cursor != first.cursor {
+            wrong.push(format!("{parent}: the terminal has another cursor"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
