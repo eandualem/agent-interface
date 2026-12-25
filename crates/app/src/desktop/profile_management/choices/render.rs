@@ -1010,6 +1010,7 @@ impl Form {
             .children(self.sandbox_help(&name, refused, cx))
             .children(problem.map(|problem| {
                 div()
+                    .debug_selector(|| "setup-choice-problem".into())
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
             }))

@@ -4,7 +4,9 @@ use super::{
     sandbox::{lacks, ready},
     *,
 };
-use crate::desktop::{profile_management::flow::Flow, scenarios::select_all_chord};
+use crate::desktop::{
+    profile_management::flow::Flow, scenarios::select_all_chord, tests::FakeCore,
+};
 
 const BUTTON: &str = "setup-choice-submit";
 const HELP: &str = "sandbox-help";
@@ -31,20 +33,28 @@ struct Low<'a> {
     root: PathBuf,
     flow: Entity<Flow>,
     cx: &'a mut gpui::VisualTestContext,
-    _server: crate::desktop::tests::FakeCore,
+    _server: FakeCore,
     _dir: tempfile::TempDir,
 }
 
 impl<'a> Low<'a> {
     fn open(label: &str, check: Value, cx: &'a mut gpui::TestAppContext) -> Self {
+        let fixture = |root: &Path| {
+            let refused = sandbox_refused();
+            setup_guide_fixture(label, root, Some((3, &refused)), &["setup_agent_mode_v1"])
+        };
+        Self::over(fixture, check, cx)
+    }
+
+    /// As [`Self::open`], for the profile that `fixture` makes in a folder.
+    fn over(
+        fixture: impl FnOnce(&Path) -> (FakeCore, Profile, Connection, Client),
+        check: Value,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let (server, profile, connection, client) = setup_guide_fixture(
-            label,
-            &root,
-            Some((3, &sandbox_refused())),
-            &["setup_agent_mode_v1"],
-        );
+        let (server, profile, connection, client) = fixture(&root);
         std::fs::write(root.join("sandbox.json"), check.to_string()).unwrap();
         server.route(
             "GET",
@@ -119,9 +129,13 @@ impl<'a> Low<'a> {
 
     /// Turn the wheel until the step's top shows.
     fn scroll_to_the_top(&mut self) {
+        self.wheel(px(5000.));
+    }
+
+    fn wheel(&mut self, up: gpui::Pixels) {
         self.cx.simulate_event(gpui::ScrollWheelEvent {
             position: gpui::point(px(LOW.0 / 2.), px(LOW.1 / 2.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), up)),
             ..Default::default()
         });
         self.settle();
@@ -179,4 +193,52 @@ fn enter_without_a_name_shows_the_button(cx: &mut gpui::TestAppContext) {
     assert!(!low.in_window(BUTTON));
     low.enter();
     assert!(low.in_window(BUTTON));
+}
+
+/// The setups are read again after it, and only then the row about the start
+/// left open comes in, above the button.
+#[gpui::test]
+fn why_a_start_stopped_stays_in_sight_as_a_row_comes_in_above_it(cx: &mut gpui::TestAppContext) {
+    const ROW: &str = "An earlier start in this profile didn't finish. Finish or forget it before starting another.";
+    let mut low = Low::open("sight-left-open", ready(), cx);
+    let mut unanswered = sandbox_refused();
+    unanswered["code"] = json!("service_unavailable");
+    unanswered["message"] = json!("The service did not answer");
+    unanswered["retry"] = json!("same_request");
+    std::fs::write(low.root.join("setup_reply.json"), unanswered.to_string()).unwrap();
+    assert!(low.cx.debug_bounds(ROW).is_none());
+    low.enter();
+    assert!(low.place(ROW).bottom() < low.place(BUTTON).top());
+    assert!(low.in_window(BUTTON) && low.in_window("setup-choice-problem"));
+}
+
+#[gpui::test]
+fn what_a_click_at_the_edge_brings_comes_into_sight(cx: &mut gpui::TestAppContext) {
+    let mut check = lacks(json!(null), "nothing");
+    let mut low = Low::open("sight-clicked", check.clone(), cx);
+    let missing = check["missing"][0].clone();
+    check["missing"] = json!([missing, missing, missing]);
+    std::fs::write(low.root.join("sandbox.json"), check.to_string()).unwrap();
+    // The button is the last that shows.
+    let below = low.place(BUTTON).bottom() - px(LOW.1);
+    low.wheel(-below);
+    assert!(low.in_window(BUTTON) && !low.in_window(HELP));
+    let button = low.place(BUTTON).center();
+    low.cx.simulate_click(button, gpui::Modifiers::none());
+    low.settle();
+    low.assert_answered();
+}
+
+/// It takes the step's place, and gives the keys to the name as it ends.
+#[gpui::test]
+fn a_sign_in_that_is_cancelled_leaves_the_step_where_it_stood(cx: &mut gpui::TestAppContext) {
+    let fixture = |root: &Path| profile_without_accounts("sight-sign-in", root, false);
+    let mut low = Low::over(fixture, ready(), cx);
+    let stood = low.place(BUTTON);
+    low.enter();
+    assert!(low.cx.debug_bounds("sign-in-cancel-running").is_some());
+    low.cx.simulate_keystrokes("escape");
+    low.settle();
+    assert!(low.cx.debug_bounds("sign-in-cancel-running").is_none());
+    assert_eq!(low.place(BUTTON), stood);
 }
