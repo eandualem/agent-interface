@@ -919,12 +919,13 @@ impl Form {
             .flex()
             .flex_col()
             .children(start.map(|start| {
+                // Its second press on a double click would answer what it says next.
                 ui::setup_button("setup-choice-submit", start, ready, working).on_click(
-                    cx.listener(move |form, _, window, cx| {
+                    ui::fresh_click(cx.listener(move |form, _, window, cx| {
                         if ready {
                             form.go_on(&expected, window, cx)
                         }
-                    }),
+                    })),
                 )
             }))
             .children(status.map(|status| {

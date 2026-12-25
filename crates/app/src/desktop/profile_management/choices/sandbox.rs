@@ -73,6 +73,12 @@ impl Sandbox {
         }
     }
 
+    /// The command that adds what is missing, until it was copied.
+    fn to_copy(&self) -> Option<&str> {
+        let command = self.check.as_ref()?.command.as_deref()?;
+        (self.copied.as_deref() != Some(command)).then_some(command)
+    }
+
     /// A new start closes what the last refusal opened.
     pub(super) fn forget_help(&mut self) {
         self.help = None;
@@ -153,6 +159,7 @@ impl Form {
             return None;
         }
         Some(match self.sandbox_step(cx)? {
+            Step::Missing if self.sandbox.to_copy().is_some() => ("Copy the command", false),
             Step::Unserved | Step::Missing | Step::Unexplained => ("Check again", false),
             Step::Restart if self.sandbox.ask.is_some() => ("Restart now", false),
             Step::Restart => ("Restart the service", false),
@@ -164,7 +171,14 @@ impl Form {
         if self.finished || self.sandbox.working.is_some() {
             return;
         }
-        match self.sandbox_step(cx) {
+        let step = self.sandbox_step(cx);
+        if step == Some(Step::Missing)
+            && let Some(command) = self.sandbox.to_copy()
+        {
+            self.copy(command.to_owned().into(), cx);
+            return;
+        }
+        match step {
             Some(Step::Unserved | Step::Missing | Step::Unexplained) => self.check_sandbox(cx),
             Some(Step::Restart) => self.restart_service(cx),
             None => {}
@@ -525,12 +539,14 @@ impl Form {
             .child(
                 ui::text_action(id.clone(), if copied { "Copied" } else { "Copy" })
                     .debug_selector(move || id)
-                    .on_click(cx.listener(move |form, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
-                        form.sandbox.copied = Some(command.clone());
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |form, _, _, cx| form.copy(command.clone(), cx))),
             )
+    }
+
+    fn copy(&mut self, command: SharedString, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
+        self.sandbox.copied = Some(command);
+        cx.notify();
     }
 }
 

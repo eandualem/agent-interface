@@ -801,7 +801,8 @@ sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
 off the main thread by the app's module of that name. `choices/sandbox.rs` asks
 as the step loads, on Check again, after a start refused for want of a sandbox,
 and after a restart; only the latest answer counts. The app shows the answer's
-command and never runs it. The answer looks at the machine, while the running
+command and never runs it: the main button copies it, and only then asks again.
+The answer looks at the machine, while the running
 service looked only as it started, so the service is asked at the same time:
 `cannot_confine` in `GET /health` on the profile's socket is its own reason
 (`Connection::health`), left out where it can sandbox an agent. While it
