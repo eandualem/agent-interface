@@ -3686,12 +3686,11 @@ order, `install`:
    into place (restoring the previous bundle if the rename fails), renames a
    new symbolic link over `~/.local/bin/agent-interface`, syncs the
    directories, and sweeps stale `.agent-interface-core.*` staging folders;
-6. runs `agent-interface service install` if `agent-interface service status`
-   says that the login service is running, so that it points at the current
-   bundle, and `agent-interface service restart --if-running` otherwise, as on
-   Linux. A stopped login service stays stopped, and its entry as it is: the
-   paths in it still lead to the new version. Where `service install` fails, the
-   sentence also names it as the next step, since no login service may be left.
+6. runs `agent-interface service restart --if-running`, as on Linux. A login
+   service's entry stays as it is, running or stopped, with the `PATH` and the
+   database server it was made with: its paths lead to the launcher and the
+   program just put in place. One made without the bundle goes on running the
+   program it names.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in

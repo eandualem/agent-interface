@@ -445,7 +445,7 @@ fn execute(
             };
             Ok(Done {
                 output: format!("{}\n", release.version),
-                note: renew_service(&program, layout),
+                note: renew_service(&program),
             })
         }
     }
@@ -1484,15 +1484,8 @@ fn reports(program: &Path, release: &Version) -> Result<(), Failure> {
 /// Has the service that runs go on with `program`, the one now in place,
 /// whoever started it; one that is stopped stays so. Core is installed by now,
 /// so what goes wrong here is a sentence for the person, and no failure.
-fn renew_service(program: &Path, layout: Layout) -> Option<String> {
-    // On macOS the login service is defined anew, to run through the new bundle.
-    let anew = layout == Layout::Launcher && login_service_runs(program);
-    let arguments: &[&str] = if anew {
-        &["service", "install"]
-    } else {
-        &["service", "restart", "--if-running"]
-    };
-    let why = match ask(program, arguments, Stream::Errors, Duration::from_secs(120)) {
+fn renew_service(program: &Path) -> Option<String> {
+    let why = match restart_service(program) {
         Ok((Some(status), _)) if status.success() => return None,
         Ok((Some(status), said)) => match first_paragraph(&said) {
             words if words.is_empty() => format!("Core said nothing ({status})"),
@@ -1506,23 +1499,9 @@ fn renew_service(program: &Path, layout: Layout) -> Option<String> {
     } else {
         "."
     };
-    // Core may have left none defined, and only this defines it again.
-    let next = if anew {
-        " Run `agent-interface service install` next."
-    } else {
-        ""
-    };
     Some(format!(
-        "The new version of Agent Interface Core is installed, but its service needs a look: {why}{stop}{next}"
+        "The new version of Agent Interface Core is installed, but its service needs a look: {why}{stop}"
     ))
-}
-
-/// Whether Core's login service runs, as `program` says it.
-fn login_service_runs(program: &Path) -> bool {
-    let limit = Duration::from_secs(10);
-    ask(program, &["service", "status"], Stream::Output, limit).is_ok_and(|(status, said)| {
-        status.is_some_and(|status| status.success()) && said.trim() == "service: running"
-    })
 }
 
 /// The first paragraph of what a program `said`, on one line, without control
@@ -1539,30 +1518,21 @@ fn first_paragraph(said: &str) -> String {
     }
 }
 
-/// Which of a program's streams is read.
-enum Stream {
-    Output,
-    Errors,
-}
-
-/// Runs `program` with `arguments` for `limit` at most. Gives how it ended, or
-/// `None` when it was stopped, and the start of what it wrote to `stream`.
-fn ask(
-    program: &Path,
-    arguments: &[&str],
-    stream: Stream,
-    limit: Duration,
-) -> io::Result<(Option<std::process::ExitStatus>, String)> {
+/// Has `program` restart the service that runs, for 2 minutes at most. Gives
+/// how it ended, or `None` when it was stopped, and the start of what it wrote
+/// to stderr.
+fn restart_service(program: &Path) -> io::Result<(Option<std::process::ExitStatus>, String)> {
     // A file, which a helper left holding it open can't make us wait for.
     let mut said = tempfile::tempfile()?;
-    let mut command = std::process::Command::new(program);
-    command.args(arguments).stdin(Stdio::null());
-    match stream {
-        Stream::Output => command.stdout(said.try_clone()?).stderr(Stdio::null()),
-        // The installer reads the version from this command's output.
-        Stream::Errors => command.stdout(Stdio::null()).stderr(said.try_clone()?),
-    };
-    let status = finish(&mut spawn(&mut command)?, limit)?;
+    let mut child = spawn(
+        std::process::Command::new(program)
+            .args(["service", "restart", "--if-running"])
+            .stdin(Stdio::null())
+            // The installer reads the version from this command's output.
+            .stdout(Stdio::null())
+            .stderr(said.try_clone()?),
+    )?;
+    let status = finish(&mut child, Duration::from_secs(120))?;
     said.rewind()?;
     let mut start = Vec::new();
     said.take(OUTPUT).read_to_end(&mut start)?;
