@@ -1110,8 +1110,9 @@ Interface Core of its own release or newer.
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
 every service start, so later checks on the same connection compare only the
-profile and the machine; the machine ID fills the identity's installation and
-lifecycle fields used in profile-scoped view keys. A saved workspace binds by
+profile and the machine, and tell by it that another run answers; the machine
+ID fills the identity's installation and lifecycle fields used in
+profile-scoped view keys. A saved workspace binds by
 profile ID. A create checkpoint records the profile and machine IDs. The shell reply names
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
@@ -1119,8 +1120,18 @@ refresh must not present an old agent state as current. The core does not
 depend on Agent Interface Core. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes and quick views.
 
-The verified connection keeps the capabilities from that handshake until
-reconnect. A missing or malformed list enables none. Core 0.5.2 advertises
+The verified connection keeps the capabilities and `home` from that handshake for
+as long as that run of Core serves it (`roster::profiles::answers`). All its clones
+share them, so an app left open while Core is upgraded goes by the new one's answers
+in every window, on the same connection: no pane closes. `Connection::health_within`
+notices the new run by `started` in `GET /health`, new at each start, and asks
+`GET /api/profile` once, within the same wait. The roster's passes and setup's Check
+again call it. `started` is always read before the answers it stands for and noted only
+once they came, so a restart between the two, or a failed read, has them asked for
+again. Any verified reply of another run, a terminal's check too, replaces them as a
+whole, so a capability that is gone goes; a reply to an earlier question than the last
+one answered is left out. The machine's name stays as first read. A missing or malformed
+list enables none. Core 0.5.2 advertises
 `review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
 `development_access_v1` on the profile's home machine. A joined machine
 advertises none because it forwards requests to a potentially older home.
@@ -1600,7 +1611,9 @@ runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
 and the agent card read. Between the roster and the runs, a good pass asks
 `GET /health` anew for `tmux_mismatch`, for at most two seconds: a slow answer
 never holds back the roster, one that fails leaves what was said before, and
-the windows are woken only when that changes.
+the windows are woken only when that changes, or when another run of Core
+answers (`BoundRosterUpdate::core_run`): what it can do may differ, so
+`LiveAgents` raises its revision and each view is drawn anew.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
@@ -1625,10 +1638,10 @@ status to readers. Authored records and historical events never update this mode
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,
 Team, Policies, Skills and Activity reads to `roster::views::bound`.
-`connect()` records whether the connected Core lists `document_streams_v1` in
-`/api/profile` and keeps that answer until reconnect. Without it, and for any
-peer-shared revision (`origin` present), Document reads use the single-JSON
-route with its wire limit and digest validation; with it, non-share Documents
+The connection knows whether the Core that runs now lists `document_streams_v1`
+in `/api/profile`. Without it, and for any peer-shared revision (`origin`
+present), Document reads use the single-JSON route with its wire limit and
+digest validation; with it, non-share Documents
 stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
@@ -1815,8 +1828,8 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
-membership use indexed lookup. The connection captures `runtime_skills_v1`
-from `GET /api/profile` at the same handshake as `document_streams_v1`.
+membership use indexed lookup. The connection keeps `runtime_skills_v1`
+from `GET /api/profile` as it does `document_streams_v1`.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 mod sandbox;
+mod upgraded;
 
 /// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {

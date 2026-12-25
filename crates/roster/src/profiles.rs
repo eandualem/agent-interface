@@ -5,11 +5,12 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub mod access;
 pub mod agent_browser;
+mod answers;
 pub mod browsers;
 pub mod commands;
 pub mod conversations;
@@ -296,7 +297,9 @@ impl Profile {
     /// Runs on an I/O worker; does not discover or start a service.
     pub fn connect(&self) -> Result<Connection, Error> {
         let binding = self.binding.as_ref().ok_or(Error::NotReady)?;
-        supported(&binding.socket)?;
+        // Read before the answers it stands for: after a restart between the
+        // two they are asked for once too often, never too seldom.
+        let started = supported(&binding.socket)?;
         let mut connection = Connection {
             identity: Identity {
                 profile_id: self.item.profile_id.clone(),
@@ -307,9 +310,12 @@ impl Profile {
             tmux: binding.tmux.clone(),
             connection_key: ConnectionKey(Arc::new(())),
             profile_name: Arc::from(self.item.display_name.as_str()),
-            local_machine: served::LocalMachine::default(),
+            machine_name: None,
+            answers: Arc::default(),
         };
-        connection.local_machine = connection.handshake(Some(&binding.instance))?;
+        let said = connection.handshake(Some(&binding.instance))?;
+        connection.answers.note(started);
+        connection.machine_name = said.name.map(Arc::from);
         Ok(connection)
     }
 }
@@ -332,7 +338,8 @@ impl Hash for ConnectionKey {
     }
 }
 
-/// Immutable identity and endpoint snapshot for one connection's work.
+/// Immutable identity and endpoint snapshot for one connection's work. Only
+/// what Core says it can do follows a restart, for all clones at once.
 #[derive(Clone)]
 pub struct Connection {
     identity: Identity,
@@ -340,7 +347,8 @@ pub struct Connection {
     tmux: Tmux,
     connection_key: ConnectionKey,
     profile_name: Arc<str>,
-    local_machine: served::LocalMachine,
+    machine_name: Option<Arc<str>>,
+    answers: Arc<answers::Answers>,
 }
 
 /// How long an existing agent start, stop, or restart, or an access change
@@ -372,8 +380,9 @@ impl Connection {
         &self.identity
     }
 
-    /// Ask the service on this computer anew what it says of itself. Runs on
-    /// an I/O worker.
+    /// Ask the service on this computer anew what it says of itself. If it
+    /// started since, it is asked once what it can do now: a connection held
+    /// across a restart learns of that here. Runs on an I/O worker.
     pub fn health(&self) -> Result<Health, Error> {
         self.health_within(HEALTH)
     }
@@ -381,7 +390,24 @@ impl Connection {
     /// [`Self::health`], given up after `wait`: for one asked again and again,
     /// which must not hold up what comes after it.
     pub fn health_within(&self, wait: Duration) -> Result<Health, Error> {
-        Health::read(&self.socket, wait)
+        let asked = Instant::now();
+        let health = Health::read(&self.socket, wait)?;
+        if let Some(started) = &health.started
+            && !self.answers.covers(started)
+            // Without an answer the start is not noted, so the next call asks again.
+            && self
+                .handshake_within(None, wait.saturating_sub(asked.elapsed()))
+                .is_ok()
+        {
+            self.answers.note(Some(started.clone()));
+        }
+        Ok(health)
+    }
+
+    /// The run of Core whose answers this connection goes by, new at each of
+    /// its starts. Only to see that they may have changed, never an identity.
+    pub fn core_run(&self) -> String {
+        self.answers.said().instance.clone()
     }
 
     /// Display name from the profile entry used to establish this connection.
@@ -390,25 +416,28 @@ impl Connection {
         &self.profile_name
     }
 
-    /// Display name of the connected machine from `GET /api/profile`, when reported.
+    /// Display name of the connected machine from `GET /api/profile`, when
+    /// reported, as [`Profile::connect`] read it.
     pub fn machine_name(&self) -> Option<&str> {
-        self.local_machine.name.as_deref()
+        self.machine_name.as_deref()
     }
 
     /// Whether the connected Core listed `document_streams_v1` in
-    /// `GET /api/profile`'s `capabilities`. Set only in [`Profile::connect`]
-    /// from the reply whose `instance_id` matched, and never carried over to
-    /// another connection. A connection held across a Core restart keeps its
-    /// answer until it reconnects, and [`Self::verify`] leaves it unchanged.
+    /// `GET /api/profile`'s `capabilities`. Set in [`Profile::connect`] from
+    /// the reply whose `instance_id` matched, and shared by the clones alone,
+    /// never with another connection. One run of Core never changes it: only
+    /// the verified reply of another run does, for all of its answers at once,
+    /// whichever check brings it. [`Self::health`] asks for that reply after a
+    /// restart.
     pub fn document_streams_listed(&self) -> bool {
-        self.local_machine.document_streams_listed
+        self.answers.said().document_streams_listed
     }
 
     /// Whether the connected Core listed `review_runs_v1`, so that it keeps
     /// [`reviews`]; without it they are never asked for. Set and kept as
     /// [`Self::document_streams_listed`] is.
     pub fn reviews_listed(&self) -> bool {
-        self.local_machine.reviews_listed
+        self.answers.said().reviews_listed
     }
 
     /// Whether the connected Core listed `conversations_changed_v1`, so that
@@ -416,21 +445,21 @@ impl Connection {
     /// [`Self::document_streams_listed`] is. A joined machine's Core lists
     /// nothing and may announce changes all the same.
     pub fn conversations_changed_listed(&self) -> bool {
-        self.local_machine.conversations_changed_listed
+        self.answers.said().conversations_changed_listed
     }
 
     /// Whether the connected Core listed `runtime_extras_v1`, read and kept
     /// as [`Self::document_streams_listed`] is. Without it a record carries no
     /// [`access::AgentAccess::extras`] and none can be changed.
     pub fn runtime_extras_listed(&self) -> bool {
-        self.local_machine.runtime_extras_listed
+        self.answers.said().runtime_extras_listed
     }
 
     /// Whether the connected Core listed `setup_agent_mode_v1`, so that setup
     /// takes [`setup::Mode::Unsandboxed`]; without it that is never sent. Set
     /// and kept as [`Self::document_streams_listed`] is.
     pub fn setup_agent_mode_listed(&self) -> bool {
-        self.local_machine.setup_agent_mode_listed
+        self.answers.said().setup_agent_mode_listed
     }
 
     /// Whether the profile's Core keeps conversations about code, as the connected one
@@ -438,28 +467,31 @@ impl Connection {
     /// machine: only asking the home tells there. Set and kept as
     /// [`Self::document_streams_listed`] is.
     pub fn keeps_code_conversations(&self) -> Option<bool> {
-        self.local_machine.code_conversations
+        self.answers.said().code_conversations
     }
 
-    /// Whether Core advertised per-agent development access on connection.
+    /// Whether the connected Core lists per-agent development access. Set and
+    /// kept as [`Self::document_streams_listed`] is.
     pub fn development_access_listed(&self) -> bool {
-        self.local_machine.development_access_listed
+        self.answers.said().development_access_listed
     }
 
-    /// Whether Core advertised [`access::SwarmAccess`] on connection.
+    /// Whether the connected Core lists [`access::SwarmAccess`]. Set and kept
+    /// as [`Self::document_streams_listed`] is.
     pub fn swarm_access_listed(&self) -> bool {
-        self.local_machine.swarm_access_listed
+        self.answers.said().swarm_access_listed
     }
 
-    /// Whether Core advertised on connection that [`access::SwarmAccess`]
-    /// counts for the swarms that run already too, with how it stands in each
-    /// ([`access::swarm_states`]).
+    /// Whether the connected Core lists that [`access::SwarmAccess`] counts for
+    /// the swarms that run already too, with how it stands in each
+    /// ([`access::swarm_states`]). Set and kept as
+    /// [`Self::document_streams_listed`] is.
     pub fn swarm_access_running_listed(&self) -> bool {
-        self.local_machine.swarm_access_running_listed
+        self.answers.said().swarm_access_running_listed
     }
 
     pub(crate) fn runtime_skills_listed(&self) -> bool {
-        self.local_machine.runtime_skills_listed
+        self.answers.said().runtime_skills_listed
     }
 
     /// The tmux socket the service's entry names for this profile.
@@ -756,9 +788,22 @@ impl Connection {
     }
 
     fn handshake(&self, instance: Option<&str>) -> Result<served::LocalMachine, Error> {
-        let response = self.response("/api/profile", None, RESPONSE_LIMIT)?;
+        self.handshake_within(instance, Duration::from_secs(15))
+    }
+
+    /// Check who answers, within `wait`, and keep what a new run says it can
+    /// do. Gives this reply, whatever is kept.
+    fn handshake_within(
+        &self,
+        instance: Option<&str>,
+        wait: Duration,
+    ) -> Result<served::LocalMachine, Error> {
+        let asked = self.answers.ask();
+        let response = self.response_within("/api/profile", None, RESPONSE_LIMIT, wait)?;
         successful(&response)?;
-        served::verify(&response.body, &self.identity, instance)
+        let said = served::verify(&response.body, &self.identity, instance)?;
+        self.answers.keep(asked, &said);
+        Ok(said)
     }
 
     // Every request names the profile, including requests after a successful
@@ -993,6 +1038,8 @@ const HEALTH: Duration = Duration::from_secs(15);
 pub struct Health {
     /// Its version, as it reports it.
     pub version: Option<String>,
+    /// When it started, as it reports it: another one is another run.
+    pub started: Option<String>,
     /// Why it starts no agent in a sandbox on its machine, as it found when it
     /// started. That holds until it starts again.
     pub cannot_confine: Option<String>,
@@ -1027,6 +1074,7 @@ impl Health {
         let text = |name: &str| Some(health.get(name)?.as_str()?.to_owned());
         Ok(Self {
             version: text("version"),
+            started: text("started"),
             cannot_confine: text("cannot_confine"),
             tmux_mismatch: text("tmux_mismatch"),
         })
@@ -1034,9 +1082,10 @@ impl Health {
 }
 
 /// Refuse a service older than [`MINIMUM_CORE`], or one whose [`Health`] gives
-/// no version this app can read.
-fn supported(socket: &Path) -> Result<(), Error> {
-    let version = Health::read(socket, HEALTH)?
+/// no version this app can read. Gives when it started.
+fn supported(socket: &Path) -> Result<Option<String>, Error> {
+    let health = Health::read(socket, HEALTH)?;
+    let version = health
         .version
         .and_then(|version| semver::Version::parse(&version).ok())
         .ok_or(Error::VersionUnknown)?;
@@ -1045,7 +1094,7 @@ fn supported(socket: &Path) -> Result<(), Error> {
         tracing::debug!(event = "provider_version_outdated", %version, minimum = %MINIMUM_CORE, "Provider older than the supported minimum");
         return Err(ReportedVersion::new(&version).map_or(Error::VersionUnknown, Error::Outdated));
     }
-    Ok(())
+    Ok(health.started)
 }
 
 fn successful(response: &local::Response) -> Result<(), Error> {

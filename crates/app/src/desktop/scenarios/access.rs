@@ -46,7 +46,7 @@ fn all_consequences() -> serde_json::Map<String, Value> {
     map
 }
 
-fn access_record_from_fixture(agents_json: &Value, name: &str) -> Value {
+pub(super) fn access_record_from_fixture(agents_json: &Value, name: &str) -> Value {
     let mut record = agents_json["items"]
         .as_array()
         .expect("agents items")

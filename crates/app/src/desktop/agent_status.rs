@@ -225,6 +225,8 @@ struct Current {
     /// What Core says of the tmux on this computer, while its server and its
     /// program do not fit together.
     tmux_mismatch: Option<gpui::SharedString>,
+    /// The run of Core whose answers the views go by.
+    core_run: String,
     /// Monotonic revision bumped whenever observable state changes.
     revision: u64,
     /// Monotonic counter bumped on every applied roster observation, even when
@@ -262,6 +264,7 @@ impl Default for Current {
             not_answering: false,
             said: None,
             tmux_mismatch: None,
+            core_run: String::new(),
             revision: 1,
             observed_seq: 0,
         }
@@ -1559,15 +1562,17 @@ impl LiveAgents {
         if self.0.origin.as_ref() != Some(&update.identity) {
             return false;
         }
-        let runs = {
+        let (runs, restarted) = {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
+            let restarted = current.core_run != update.core_run;
+            current.core_run = update.core_run;
             let changed = current.runs != update.runs;
             if changed {
                 current.activity = activity(&update.runs);
                 current.runs = update.runs;
             }
-            changed
+            (changed, restarted)
         };
         let tmux = self.set_tmux_mismatch(update.tmux_mismatch.take());
         self.0.current.borrow_mut().not_answering =
@@ -1589,12 +1594,13 @@ impl LiveAgents {
         let said = self.not_answering_text();
         let reworded =
             std::mem::replace(&mut self.0.current.borrow_mut().said, said.clone()) != said;
-        if runs || reworded {
+        // What Core can do now may differ, and every view goes by it.
+        if runs || reworded || restarted {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
             current.revision = current.revision.wrapping_add(1);
         }
-        runs || roster || reworded || tmux
+        runs || roster || reworded || restarted || tmux
     }
 
     /// What the agents row says while Core is not answering.
@@ -1717,6 +1723,7 @@ mod tests {
             error: None,
             runs: Runs::default(),
             tmux_mismatch: None,
+            core_run: String::new(),
         }
     }
 
