@@ -141,11 +141,13 @@ pub(super) fn duration(seconds: f64) -> String {
 }
 fn radio(id: String, label: &str, on: bool) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
+    let selector = id.clone();
     ui::segment(
         SharedString::from(id),
         SharedString::from(label.to_owned()),
         on,
     )
+    .debug_selector(move || selector)
     .role(gpui::accesskit::Role::RadioButton)
     .aria_selected(on)
     .aria_label(label.to_owned())
