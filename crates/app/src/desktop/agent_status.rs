@@ -585,6 +585,25 @@ impl LiveAgents {
         })
     }
 
+    /// Whether the profile has no agent and this computer is its Home, where the
+    /// first one starts: by the newest read, as for [`Self::absent`]. An agent
+    /// that has stopped is still one.
+    pub fn none_registered(&self) -> bool {
+        let current = self.0.current.borrow();
+        let local = self.0.origin.as_ref();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.error.is_none()
+                && snapshot
+                    .observed_at
+                    .is_some_and(|read| read.elapsed() < TOLERANCE)
+                && snapshot.states.is_empty()
+                && snapshot.machines.iter().any(|machine| {
+                    machine.home == Some(true)
+                        && local.is_some_and(|local| local.installation_id == machine.id)
+                })
+        })
+    }
+
     /// How the agent `name` is, as far as anybody knows: one that the home lists
     /// as stopped before its machine has said so may run. Its state is then not
     /// known, and the status says why. A stale state stays, with the reason

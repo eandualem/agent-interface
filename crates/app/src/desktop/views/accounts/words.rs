@@ -967,9 +967,9 @@ pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
 }
 
-/// Why no agent can start in a CLI on this machine: Core's reason, or that
-/// the machine hasn't reported the CLI yet, which is all `runtime_unsupported`
-/// says.
+/// Why no agent can start in a CLI that the app finds on this machine: Core's
+/// reason, or that the machine hasn't reported the CLI yet, which is all
+/// `runtime_unsupported` says.
 pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
     let (cli, on) = (runtime_label(&pool.runtime), on_machine("", true));
     let caps = &pool.capabilities;
@@ -977,6 +977,9 @@ pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
         (None | Some("runtime_unsupported"), _) => {
             format!("{cli} hasn’t been checked on {on} yet. Check again in a minute.")
         }
+        (Some("not_installed"), _) => format!(
+            "{cli} is installed on {on}, but Agent Interface Core’s service doesn’t find it."
+        ),
         (Some("unsupported_version"), Some(minimum)) => {
             let installed = caps.installed_version.as_deref().unwrap_or("too old");
             format!("{cli} on {on} is {installed}. An agent needs {minimum} or later.")

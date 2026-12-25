@@ -416,7 +416,7 @@ fn show_in_browser(
             // What opens is in the window, under Settings: unsaved theme
             // edits keep Settings open, asking, and nothing opens.
             if browser.leave_settings(cx) {
-                browser.open_from_setup(open, None, window, cx);
+                browser.open_from_setup(open, None, None, window, cx);
             }
         });
     }
