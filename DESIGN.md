@@ -897,7 +897,7 @@ that wraps, its circle level with the first line, and is never cut. The list
 scrolls within the card, at most `sign_in_plans` high: three plans of two lines
 each stand whole, and **Continue**, **Cancel** and the line that says a plan
 can't be used stay in sight. While the question stands, the code field, the
-clipboard offer, **Enter code** and **Open the page again** are gone, and
+clipboard offer, **Enter code**, **Copy address** and **Open the page again** are gone, and
 nothing opens the browser. The three steps are gone too, since with them Cancel
 would be out of sight in New profile in a new window, and so is the box with the
 account's name, which gives its room to the plans: when an account is signed in

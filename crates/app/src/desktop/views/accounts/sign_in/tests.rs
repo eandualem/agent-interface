@@ -696,6 +696,114 @@ fn a_device_page_waits_for_the_active_dialog_to_copy_its_code(cx: &mut gpui::Tes
     harness.finish();
 }
 
+/// An address far longer than its line in the dialog.
+fn long_page() -> String {
+    format!(
+        "https://example.org/login?state={}",
+        "abcdef0123".repeat(40)
+    )
+}
+
+/// Click what is drawn as `selector`.
+fn click(harness: &mut BoundViewHarness, selector: &'static str) {
+    harness.draw();
+    let at = harness.visual.debug_bounds(selector);
+    let at = at.unwrap_or_else(|| panic!("{selector} is not in the dialog"));
+    harness
+        .visual
+        .simulate_click(at.center(), gpui::Modifiers::none());
+}
+
+fn clipboard(harness: &mut BoundViewHarness) -> Option<String> {
+    let item = harness.visual.read_from_clipboard();
+    item.and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn the_pages_address_is_copied_whole_and_never_taken_for_the_code(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let page = long_page();
+    let mut waiting = sign_in("s1", "waiting", "paste_into_app", Some(&page));
+    // An address can be this one's code.
+    waiting["code_format"] = "code_or_callback_url".into();
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(&waiting));
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s1"), FakeReply::ok(&waiting));
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx))
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).action().is_some());
+    beat(&mut harness);
+
+    // Asking for the page is no sign that one opened.
+    assert_eq!(harness.visual.opened_url().as_deref(), Some(page.as_str()));
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-at-0").is_some());
+    assert!(harness.visual.debug_bounds("sign-in-at-1").is_none());
+
+    click(&mut harness, "sign-in-copy-page");
+    assert!(clipboard(&mut harness).as_deref() == Some(page.as_str()));
+    beat(&mut harness);
+    assert!(harness.read(|_, cx| dialog.read(cx).picked.is_none()));
+
+    // The address the browser ends on is the code, and shows it got that far.
+    let ended_on = "https://example.org/callback?code=1";
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string(ended_on.into()));
+    beat(&mut harness);
+    assert!(harness.read(|_, cx| dialog.read(cx).picked.as_deref() == Some(ended_on)));
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-at-1").is_some());
+
+    // Being cancelled, it gives no address any more.
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.cancelling = true;
+            cx.notify();
+        })
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-copy-page").is_none());
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_copied_address_stays_until_the_device_code_is_copied_again(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let page = long_page();
+    let mut device = sign_in("device", "waiting", "enter_on_site", Some(&page));
+    device["user_code"] = "TEST-CODE".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/device"), FakeReply::ok(&device));
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |dialog, cx| {
+            dialog.take(serde_json::from_value(device).unwrap(), cx)
+        })
+    });
+    beat(&mut harness);
+    assert_eq!(clipboard(&mut harness).as_deref(), Some("TEST-CODE"));
+
+    click(&mut harness, "sign-in-copy-page");
+    beat(&mut harness);
+    assert!(clipboard(&mut harness).as_deref() == Some(page.as_str()));
+
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.copy_device_code(true, cx)));
+    beat(&mut harness);
+    assert_eq!(clipboard(&mut harness).as_deref(), Some("TEST-CODE"));
+    harness.finish();
+}
+
 #[gpui::test]
 fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     cx: &mut gpui::TestAppContext,
@@ -3866,6 +3974,7 @@ fn challenge_clears_on_real_end_and_preserves_dedup_across_unanswered_send(
         login.update(cx, |d, cx| {
             d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
             d.copied = Some("DEV-1".into());
+            d.copied_page = Some("https://example.org/login".into());
             d.send_code("ABC-123".into(), cx);
         })
     });
@@ -3943,7 +4052,7 @@ fn challenge_clears_on_real_end_and_preserves_dedup_across_unanswered_send(
     });
 
     let assert_cleared = |d: &super::Dialog| {
-        assert!(d.copied.is_none());
+        assert!(d.copied.is_none() && d.copied_page.is_none());
         assert!(d.clipboard.is_none());
         assert!(d.opened.is_none());
         assert!(d.picked.is_none());
@@ -4191,6 +4300,8 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
         let d = dialog.read(cx);
         !d.wants_code() && d.typing.is_none()
     }));
+    // The code is kept, so the first step stays done.
+    assert!(harness.visual.debug_bounds("sign-in-at-1").is_some());
     harness.core.route(
         "GET",
         &remote_path("/sign-ins/field"),
@@ -4211,6 +4322,69 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
     });
     harness.draw();
     assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none() && dialog.read(cx).wants_code()));
+    harness.finish();
+}
+
+/// While a code is on its way to another machine, no other can be given;
+/// the page was still reached.
+#[gpui::test]
+fn the_first_step_stays_done_while_a_code_is_sent_to_another_machine(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let mut action = sign_in(
+        "sent",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["runtime"] = "claude".into();
+    action["machine"] = PEER.into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/sent"),
+        FakeReply::ok(&action),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-at-0").is_some());
+
+    action["state"] = "code_received".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/sent/code"),
+        FakeReply::json(202, &action),
+    );
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            let field = d.typing.as_ref().expect("the code field").0.clone();
+            field.update(cx, |f, cx| {
+                f.set_value("example-code", cx);
+                cx.emit(super::NameEvent::Save);
+            });
+        })
+    });
+    // Drawn without running what the update left behind, the send among it.
+    harness.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(harness.read(|_, cx| dialog.read(cx).busy));
+    assert!(harness.visual.debug_bounds("sign-in-at-0").is_none());
+    assert!(harness.visual.debug_bounds("sign-in-at-1").is_some());
+
+    harness.wait_until(|_, cx| {
+        let action = dialog.read(cx).action();
+        action.is_some_and(|a| a.state == SignInState::CodeReceived)
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-at-2").is_some());
     harness.finish();
 }
 
