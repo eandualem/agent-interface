@@ -1591,6 +1591,101 @@ fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
 }
 
 #[gpui::test]
+fn a_tool_installed_as_a_script_is_updated_and_waited_for_too(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-tool-script", &root, None, &[]);
+    let both = |reason: &str, version: Option<&str>, modes: &[&str]| {
+        let pool = || {
+            let capabilities = json!({"sign_in": false, "managed_modes": modes, "reason": reason,
+                                      "installed_version": version, "minimum_version": "0.2.0"});
+            (json!(null), capabilities)
+        };
+        pools(pool(), pool())
+    };
+    const SCRIPT: &str = "native_executable_required";
+    server.route("GET", ACCOUNTS, both(SCRIPT, None, &[]));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    let codex = Some(("codex".to_owned(), "Codex".to_owned()));
+
+    // Whether an agent could run there without a sandbox makes no difference
+    // to a script, but does where the sandbox itself is missing.
+    const MISSING: &str = "confinement_unavailable";
+    let (none, open): (&[&str], &[&str]) = (&[], &["unsandboxed"]);
+    let version = Some("0.3.0");
+    for (reason, version, modes, updates, starts) in [
+        (SCRIPT, None, none, true, false),
+        (SCRIPT, version, none, true, false),
+        (SCRIPT, None, open, true, false),
+        (SCRIPT, version, open, true, false),
+        (MISSING, version, none, false, false),
+        (MISSING, version, open, false, true),
+    ] {
+        server.route("GET", ACCOUNTS, both(reason, version, modes));
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+        let row = format!("{reason} {version:?} {modes:?}");
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.runtime.as_deref(), Some("codex"), "{row}");
+            assert_eq!(
+                view.update_first(cx),
+                codex.clone().filter(|_| updates),
+                "{row}"
+            );
+            assert_eq!(view.can_start(cx), starts, "{row}");
+        });
+        let on = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        let why = format!(
+            "The Codex on {on} can’t run in the sandbox the way it was installed. \
+             Update Codex adds the official one beside it."
+        );
+        // debug_bounds wants a name that lives as long as the program.
+        let said = cx.debug_bounds(Box::leak(why.into_boxed_str())).is_some();
+        assert_eq!(said, updates, "{row}");
+    }
+
+    // The service still has the script after the update, or an old version
+    // first, until it has seen the new program.
+    server.route("GET", ACCOUNTS, both(SCRIPT, None, open));
+    form.update_in(cx, |view, _, cx| view.load(true, cx));
+    settle(cx);
+    form.update_in(cx, |view, window, cx| {
+        view.installer = |_| (install::Outcome::Done, "/usr/bin:/bin".into());
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        assert_eq!(view.installing.get("codex"), Some(&None));
+    });
+    settle(cx);
+    for still in [
+        both(SCRIPT, None, open),
+        both("unsupported_version", Some("0.1.0"), none),
+        both(SCRIPT, version, none),
+    ] {
+        server.route("GET", ACCOUNTS, still);
+        seconds_go_by(10, cx);
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), Some(Needs::Look));
+            assert!(!view.can_start(cx));
+        });
+    }
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!("b"))),
+    );
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
 fn an_installer_that_ends_leaves_the_tool_chosen_meanwhile(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1903,7 +1998,7 @@ fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppC
         ACCOUNTS,
         pools(
             without("confinement_unavailable"),
-            without("native_executable_required"),
+            without("confinement_unavailable"),
         ),
     );
     let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
