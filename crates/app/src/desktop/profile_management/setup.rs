@@ -878,6 +878,7 @@ impl Pane {
         if let Some(Served {
             request,
             answer: Some(Answer::Started(name)),
+            ..
         }) = &self.served
         {
             let profile_id = request.profile.item().profile_id.clone();
