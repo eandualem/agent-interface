@@ -864,8 +864,10 @@ A workspace without tabs offers the guide alone, by a button in its finder
 the newest roster read succeeded, is still fresh and lists nobody, and this
 computer is the profile's Home. `Browser::open_orchestrator` reads the profile
 again and opens `Flow::guide_for` over that workspace, for as long as it is on
-the profile; Skip for now then makes no tab. New profile or a guide that shows
-in any workspace of the window is gone to instead, never replaced.
+the profile; Skip for now then makes no tab. The agent's tab opens in that
+workspace too (`Flow::own`), while it is there and on the profile, else in the
+profile's first. New profile or a guide that shows in any workspace of the window
+is gone to instead, never replaced.
 
 Before any of this, and before the workspace window exists, `desktop::terms`
 asks for acceptance of the Terms of Service and Privacy Policy in a window of

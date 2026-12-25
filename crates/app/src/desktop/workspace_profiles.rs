@@ -439,11 +439,12 @@ impl Browser {
         self.workspace_profiles.reason(space).map(str::to_owned)
     }
 
-    /// Show a session setup left waiting, in that profile's workspace, or open
-    /// Usage › Accounts when setup asks to sign in.
+    /// Show a session setup left waiting, in that profile's workspace, `own`
+    /// before any other, or open Usage › Accounts when setup asks to sign in.
     pub(super) fn open_from_setup(
         &mut self,
         open: super::profile_management::Open,
+        own: Option<String>,
         label: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -501,6 +502,7 @@ impl Browser {
                         if browser.open_setup_agent(
                             &session,
                             &profile_id,
+                            own.as_deref(),
                             &label,
                             first_run,
                             window,
@@ -1473,7 +1475,7 @@ impl Browser {
                 }
                 Event::Open(open) => {
                     browser.first_open = true;
-                    browser.open_from_setup(open.clone(), Some(String::new()), window, cx);
+                    browser.open_from_setup(open.clone(), None, Some(String::new()), window, cx);
                 }
                 Event::Terminal => {
                     // Only genuine first run seeds a starting tab; skipping
@@ -1673,8 +1675,9 @@ impl Browser {
                     browser.bind_new_workspace(selected, &name, cx);
                 }
                 Event::Open(open) => {
-                    let label = flow.read(cx).workspace.clone();
-                    browser.open_from_setup(open.clone(), Some(label), window, cx);
+                    let flow = flow.read(cx);
+                    let (own, label) = (flow.own.clone(), flow.workspace.clone());
+                    browser.open_from_setup(open.clone(), own, Some(label), window, cx);
                 }
                 Event::Terminal => {
                     let empty = browser

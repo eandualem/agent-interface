@@ -141,7 +141,7 @@ pub(in crate::desktop) struct Flow {
     pub home: Option<String>,
     /// The workspace made for its profile, or the one that had it already,
     /// where it shows from then on.
-    own: Option<String>,
+    pub own: Option<String>,
     /// Its profile was there before: only the guide is shown, and leaving it
     /// changes nothing in the workspace.
     pub existing: bool,
