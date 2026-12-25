@@ -1236,6 +1236,10 @@ impl Browser {
             .cloned();
         if let Some(space) = &own {
             layout.navigate_mut(|model| model.choose_workspace(&space.id));
+            // The agent opens there: one that failed to connect tries again.
+            if self.workspace_profiles.failure(space).is_some() {
+                self.workspace_profiles.retry(space);
+            }
             cx.notify();
         }
         let Some(Ok(client)) = &self.profile_client else {

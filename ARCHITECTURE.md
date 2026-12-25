@@ -865,7 +865,8 @@ the newest roster read succeeded, is still fresh and lists nobody, and this
 computer is the profile's Home. The profile's page in Settings offers it too, by
 the roster that page reads while it is open, and leaves Settings for it
 (`StartOrchestrator`). `Browser::open_orchestrator` goes to the profile's
-workspace, the one shown before any other, reads the profile again and opens
+workspace, the one shown before any other, connects it again if that failed,
+reads the profile and opens
 `Flow::guide_for` over that workspace, for as long as it is on the profile. A
 profile without a workspace has the guide over the one shown, and gets its own
 with its agent. Skip for now then makes no tab. The agent's tab opens in that
