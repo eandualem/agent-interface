@@ -49,7 +49,8 @@ def links(env, opened, log, size):
         for name, page in (("3-terms-link", "/terms/"), ("4-privacy-link", "/privacy/")):
             ui.key("Tab")
             ui.still()
-            ui.shot(name + size)
+            # The ring goes as the pointer moves.
+            ui.shot(name + size, rest=False)
             opened.write_text("")
             ui.key("Return")
             pages = opened.read_text().split()
