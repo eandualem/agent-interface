@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Shoot Settings' Join page on a machine whose one profile nobody used: the
-offer to remove it, the second question, Core's refusal, the removal under way
-and its end.
+"""Shoot Settings' Join page on a machine whose one profile nobody used: an open
+terminal in the way, the offer to remove it, the second question, Core's refusal,
+the removal under way and its end.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 unused.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 HOME, XDG and tmux are private to this run, and every name and path is made up.
-The machine's service is a stand-in on Core's own socket: it refuses the first
-removal, and answers the second once that picture is taken. The window is wide
-while the script reads and clicks, and has the size asked for in the pictures.
+The machine's service is a stand-in on Core's own socket: it lists the
+terminal until that picture is taken, refuses the first removal, and answers the
+second once that picture is taken. The window is wide while the script reads and
+clicks, and has the size asked for in the pictures.
 """
 import http.server, sys, tempfile, threading
 from pathlib import Path
@@ -36,13 +37,15 @@ FOUND = ["it has an agent, or had one", "something waits in it, such as an open 
 REFUSED = dict(detail=dict(code="conflict", message="the profile is kept",
                            found=[dict(code="other", message=said) for said in FOUND]))
 REMOVED = dict(profile_id=DEFAULT_PROFILE, set_aside=f"/srv/example/set-aside/{DEFAULT_PROFILE}-removed")
-drawn, removals = threading.Event(), []
+HELD = {field: value for field, value in UNUSED.items() if field not in ("unused", "signed_in")}
+HELD["unused_but_for"] = ["terminal"]
+closed, drawn, removals = threading.Event(), threading.Event(), []
 
 
 class Service(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         listed = self.path == "/api/profiles"
-        send_json(self, 200 if listed else 404, dict(profiles=[UNUSED]) if listed else {})
+        send_json(self, 200 if listed else 404, dict(profiles=[UNUSED if closed.is_set() else HELD]) if listed else {})
 
     def do_DELETE(self):
         removals.append(self.path)
@@ -75,7 +78,10 @@ def main():
                     ui.resize(*WIDE)
 
                 ui.key("ctrl+comma", settle=3)
-                there = ui.click("Profiles", tries=30) and ui.click("Join", tries=20) and ui.wait("instead", tries=20)
+                there = ui.click("Profiles", tries=30) and ui.click("Join", tries=20) and ui.wait("again", tries=20)
+                shot("0-a-terminal-open")
+                closed.set()
+                there = there and ui.click("again") and ui.wait("instead", tries=20)
                 shot("1-the-offer")
                 if there and ui.click("instead"):
                     ui.wait("Keep")
