@@ -880,6 +880,9 @@ conflict (409 `conflict`), so the cause is never read off its answer: after a
 refusal on this computer (`Answer::Refused`) the page asks again and shows what is
 missing under Core's reason (`setup/sandbox.rs`). The form is kept behind that page:
 Try again brings it back, and its next start has a request ID of its own.
+Each connection the form makes reads the profile's entry anew first
+(`profile_management::connect_anew`), as Machines does: a restart, from the form or
+in a terminal, gives the service another `instance_id`.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from

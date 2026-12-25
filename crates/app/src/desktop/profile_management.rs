@@ -11,7 +11,7 @@ use crate::profiles::{
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Error as ProfileError, Item, Profile, State,
+    Connection, Error as ProfileError, Identity, Item, Profile, State,
     machines::{LeaveHistoryEntry, LeaveLookup, LeaveOutcome, LeaveResult, MachineEntry},
     operations::Status,
     runtime_catalog::Authentication,
@@ -62,6 +62,29 @@ fn connect_and_load<V, T>(
         });
     })
     .detach();
+}
+
+/// Connect to the service of the profile `profile_id` as it runs now. Each start of
+/// it is another instance, which a connection has to name, so the profile's entry is
+/// read anew; it has to be of the `expected` profile and machine still. Blocks; call
+/// off the UI thread.
+fn connect_anew(
+    client: &Client,
+    profile_id: &str,
+    expected: Option<&Identity>,
+) -> Result<Connection, ProfileError> {
+    let fresh = client
+        .show(profile_id, &|| true)
+        .map_err(|error| match error {
+            crate::profiles::Error::Profile(error) => error,
+            _ => ProfileError::Unavailable,
+        })?;
+    if let Some(expected) = expected
+        && fresh.expected_identity().ok().as_ref() != Some(expected)
+    {
+        return Err(ProfileError::BindingMismatch);
+    }
+    fresh.connect()
 }
 
 /// What each of a profile's machines goes by on its page, by ID: its name,

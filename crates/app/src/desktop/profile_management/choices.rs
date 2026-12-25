@@ -269,15 +269,24 @@ impl Form {
         form.read_machines(cx);
         form
     }
+    /// Connects to the profile's service as it runs now, off the UI thread: it may
+    /// have been restarted since the form opened, by its button or in a terminal.
+    fn connects(&self) -> impl FnOnce() -> Result<Connection, super::ProfileError> + Send + use<> {
+        let (client, profile) = (self.client.clone(), self.profile.clone());
+        move || {
+            let expected = profile.expected_identity().ok();
+            super::connect_anew(&client, &profile.item().profile_id, expected.as_ref())
+        }
+    }
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
     /// was before machines could be chosen.
     fn read_machines(&mut self, cx: &mut Context<Self>) {
-        let profile = self.profile.clone();
+        let connect = self.connects();
         // A later load, or Check again, makes this read's answer stale.
         let ticket = self.ticket.0.clone();
         let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect().ok()?;
+            let connection = connect().ok()?;
             let local = connection.identity().installation_id.clone();
             let machines = machine_choices(connection.machines().ok()?, &local);
             // No other machine now: applied too, so the row goes.
@@ -381,11 +390,10 @@ impl Form {
         self.tools_read += 1;
         let read_at = self.tools_read;
         let name = self.elsewhere_name().unwrap_or_default();
-        let profile = self.profile.clone();
+        let connect = self.connects();
         let asked = machine.clone();
         let work = cx.background_executor().spawn(async move {
-            profile
-                .connect()
+            connect()
                 .map_err(AddError::from)
                 .and_then(|connection| connection.machine_tools(&asked))
         });
@@ -595,12 +603,12 @@ impl Form {
         self.accounts_read += 1;
         self.accounts_due = self.guide && !again;
         let asked = self.accounts_read;
-        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let (held, connect) = (self.connection.clone(), self.connects());
         let machine = self.machine.clone();
         let work = cx.background_executor().spawn(async move {
             let connection = match held {
                 Some(connection) => connection,
-                None => profile.connect().ok()?,
+                None => connect().ok()?,
             };
             Some(match machine {
                 Some(machine) => super::read_machine_accounts(&connection, &machine, ids),
@@ -969,10 +977,10 @@ impl Form {
     /// Nothing waits for it, and nothing is said when it can't:
     /// [`Self::look_again`] sees the tool either way.
     fn ask_core_to_look(&self, cx: &mut Context<Self>) {
-        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let (held, connect) = (self.connection.clone(), self.connects());
         cx.background_executor()
             .spawn(async move {
-                let connection = held.or_else(|| profile.connect().ok())?;
+                let connection = held.or_else(|| connect().ok())?;
                 let machine = &connection.identity().installation_id;
                 connection.refresh_accounts(machine).ok()
             })
@@ -1182,6 +1190,7 @@ impl Form {
     fn served_request(&self, request_id: String, cx: &Context<Self>) -> Option<setup::Request> {
         let (start, create) = self.served_start(cx)?;
         Some(setup::Request {
+            client: self.client.clone(),
             profile: self.profile.clone(),
             connection: self.connection.clone(),
             start,

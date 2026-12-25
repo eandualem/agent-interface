@@ -297,6 +297,8 @@ pub(super) struct Again;
 /// its request ID makes a repeat after a lost reply get the first result.
 #[derive(Clone)]
 pub(super) struct Request {
+    /// Reads the profile's entry anew where no connection is given.
+    pub client: Client,
     pub profile: Profile,
     /// The profile's verified connection, when the caller has one; else it is
     /// made off the UI thread.
@@ -345,11 +347,14 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
             Answer::Stopped(stopped.into())
         }
     };
-    let connection = match request
-        .connection
-        .clone()
-        .map_or_else(|| request.profile.connect(), Ok)
-    {
+    let connection = match request.connection.clone().map_or_else(
+        || {
+            let expected = request.profile.expected_identity().ok();
+            let id = &request.profile.item().profile_id;
+            super::connect_anew(&request.client, id, expected.as_ref())
+        },
+        Ok,
+    ) {
         Ok(connection) => connection,
         Err(
             error @ (agent_interface_roster::profiles::Error::Outdated(_)

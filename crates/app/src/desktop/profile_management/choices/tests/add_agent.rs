@@ -73,6 +73,17 @@ impl<'a> Adds<'a> {
         if let Some(check) = &check {
             write("sandbox.json", check);
         }
+        // Each start of the service is an instance of its own, in its answer as
+        // in the entry that names it.
+        entry["instance_id"] = json!("instance-restarted");
+        write("restarted.json", &entry);
+        let (shown, identity) = (root.join("profile.json"), server.identity_json());
+        server.route_fn("GET", "/api/profile", move |_| {
+            let entry: Value = serde_json::from_slice(&std::fs::read(&shown).unwrap()).unwrap();
+            let mut identity = identity.clone();
+            identity["instance_id"] = entry["instance_id"].clone();
+            FakeReply::ok(identity)
+        });
         let (profile, library) = (server.profile_id().to_owned(), root.clone());
         let (page, cx) = cx.add_window_view(|_, cx| {
             Management::new(Some(client), Some(library), Some(profile), cx)
@@ -387,4 +398,46 @@ fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppCont
         adds.starts();
         assert_eq!(adds.sent(), 2, "{machine:?}");
     }
+}
+
+#[gpui::test]
+fn a_start_goes_to_the_service_restarted_since(cx: &mut gpui::TestAppContext) {
+    // From the form, and from the page of a start that was refused before.
+    for refused in [false, true] {
+        let mut adds = Adds::open(Some(ready()), true, cx);
+        if refused {
+            adds.starts();
+            assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+        }
+        adds.click("sandbox-mend");
+        assert!(adds.ran().contains(&"service restart".to_owned()));
+        if refused {
+            adds.click("setup-try-again");
+        }
+        adds.starts();
+        assert_eq!(adds.failure().as_deref(), Some(REFUSED), "not sent");
+        assert_eq!(adds.sent(), 1 + usize::from(refused));
+    }
+}
+
+#[gpui::test]
+fn a_start_goes_to_a_service_restarted_in_a_terminal(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(lacks()), false, cx);
+    adds.answers(&ready());
+    std::fs::copy(
+        adds.root.join("restarted.json"),
+        adds.root.join("profile.json"),
+    )
+    .unwrap();
+    adds.click("sandbox-mend");
+    assert!(!adds.shows("sandbox-help"));
+    // Another machine's tools come through it too.
+    adds.choose(Some(REMOTE));
+    adds.form().read_with(adds.cx, |form, _| {
+        assert!(form.catalog().is_some(), "the tools there weren't read");
+    });
+    adds.choose(None);
+    adds.starts();
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED), "not sent");
+    assert_eq!(adds.sent(), 1);
 }
