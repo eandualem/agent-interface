@@ -53,8 +53,10 @@ impl Form {
     /// The start was refused for want of a sandbox: ask again, and for what may
     /// be why.
     pub(super) fn start_refused(&mut self, cx: &mut Context<Self>) {
+        let start = self.start.as_ref();
+        let unusable = start.is_some_and(|(pane, _)| pane.read(cx).tool_unusable());
         if let Some((sandbox, _)) = &self.sandbox {
-            sandbox.update(cx, |sandbox, cx| sandbox.start_refused(cx));
+            sandbox.update(cx, |sandbox, cx| sandbox.start_refused(unusable, cx));
         }
     }
 
@@ -104,8 +106,14 @@ impl Form {
     }
 
     /// Whether the person may choose a start without a sandbox, where one is
-    /// missing: only where Core takes that choice, and where it would help.
+    /// missing: only where Core takes that choice, and where it would help. It
+    /// is no way round a tool in the sandbox's way, until a choice changed.
     pub(super) fn offers_unsandboxed(&self, cx: &gpui::App) -> bool {
+        let sandbox = self.sandbox.as_ref();
+        let unusable = sandbox.is_some_and(|(sandbox, _)| sandbox.read(cx).tool_unusable());
+        if unusable && !self.changed {
+            return false;
+        }
         let missing = match self.sandbox_step(cx) {
             Some(step) => step != Step::Unserved,
             None => self.shown_refusal(cx).is_some(),
@@ -192,7 +200,11 @@ impl Form {
             .0
             .update(cx, |sandbox, cx| match (step, refused) {
                 (Some(Step::Tools) | None, Some(reason)) => {
-                    let said = format!("This computer can't sandbox {name}, so it didn't start.");
+                    let said = if sandbox.tool_unusable() {
+                        format!("A tool that agents need in the sandbox is missing or can't be used as installed, so {name} didn't start.")
+                    } else {
+                        format!("This computer can't sandbox {name}, so it didn't start.")
+                    };
                     Some(sandbox.refused(said.into(), reason, cx))
                 }
                 (Some(_), _) => sandbox.help(without, cx),

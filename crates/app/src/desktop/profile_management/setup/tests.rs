@@ -28,6 +28,7 @@ fn event(s: &Snapshot) -> Event {
         ready_agent: None,
         launch_id: None,
         message: None,
+        tool_unusable: false,
     }
 }
 #[test]

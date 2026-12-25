@@ -974,6 +974,15 @@ shows the `message` of each entry without a `found` version, which may be the ca
 and needn't. The main button then restarts the service if every one has `restart`,
 else asks again once, and after that starts.
 A new start forgets the refusal, and a changed choice hides what it brought up.
+Setup's result can say more on such a refusal: `reason` `tool_unusable` beside the code
+`sandbox_unavailable` means that the machine can make a sandbox, but a tool that agents
+need there is missing or can't be used as installed. Any other value, or none, changes
+nothing. `Event::tool_unusable` carries it, and `SandboxHelp` holds it until the next
+start, over a restart too: the step then says so in a sentence of its own, without How
+to fix it, and offers no start without a sandbox until a choice changes. The setup
+journal never keeps it: an app from before the field can't read a record that has it,
+and one such record holds back every new start. So `setup::Pane` puts it back onto the
+result it reads there right after the run, and a request opened later shows none of it.
 Add agent's form asks the same as it opens and shows the help under Start
 (`Form::sandbox_place`) while this computer is chosen. There nothing missing holds
 Start: whether an agent starts is Core's to say, which can let OpenCode run

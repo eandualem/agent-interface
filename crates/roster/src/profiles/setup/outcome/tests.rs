@@ -65,3 +65,24 @@ fn malformed_noncanonical_and_foreign_records_fail_closed() {
         Err(Error::Unsupported)
     );
 }
+
+/// An app from before it couldn't read a record that holds it, and one such
+/// record holds back every new start.
+#[test]
+fn a_tool_in_the_sandboxs_way_is_never_saved() {
+    let prepared = prepared(guide());
+    let mut refused = ready();
+    refused["status"] = "action_required".into();
+    refused["code"] = "sandbox_unavailable".into();
+    refused["retry"] = "new_request".into();
+    refused["data"] = serde_json::json!({});
+    let plain = event(&prepared, Action::FirstAgent, &refused);
+    refused["reason"] = "tool_unusable".into();
+    let marked = event(&prepared, Action::FirstAgent, &refused);
+    let bytes = prepared.outcome_checkpoint(&plain).unwrap();
+    assert_eq!(prepared.outcome_checkpoint(&marked), Ok(bytes.clone()));
+    assert_eq!(
+        prepared.restore_outcome(Action::FirstAgent, &bytes),
+        Ok(plain)
+    );
+}
