@@ -674,6 +674,7 @@ impl Render for ProfilePicker {
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(message(&error)))
                     .child(
                         ui::button("profiles-refresh", "Check again", ui::Button::Secondary)
+                            .debug_selector(|| "profiles-refresh".into())
                             .on_click(cx.listener(|picker, _, _, cx| picker.refresh(cx))),
                     ),
             );
@@ -1238,6 +1239,9 @@ exit 2
         picker.read_with(cx, |view, _| {
             assert_eq!(view.catalog.error, Some(Error::CommandFailed));
         });
+        // Core answered and refused: its setup is no cure.
+        assert!(cx.debug_bounds("profiles-refresh").is_some());
+        assert!(cx.debug_bounds("profiles-set-up-core").is_none());
 
         // Empty name refuses Enter so no nameless plain workspace is created.
         cx.simulate_keystrokes("enter");

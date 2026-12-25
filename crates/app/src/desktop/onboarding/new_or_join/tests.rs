@@ -739,6 +739,42 @@ fn setup_from_settings_offers_git_again_after_terminals(cx: &mut TestAppContext)
     close_browser(window, cx);
 }
 
+/// Nothing failed where Core's service doesn't run, as after Continue with
+/// terminals: New workspace leads to its setup, as Settings does.
+#[gpui::test]
+fn new_workspace_leads_to_the_setup_of_a_core_that_does_not_run(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let core = vec![("agent-interface", machine.core.clone())];
+    let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+    let no_git = Probe::for_test("/usr/bin:/bin", core, tmux, Core::NotSetUp);
+    *probe::FOUND.lock().unwrap() = Some(no_git.clone());
+    let library = tempfile::tempdir().unwrap();
+    let source = Err("no standalone tmux source".into());
+    let directory = Some(library.path().to_owned());
+    let (window, mut vcx) = open_browser(directory, source, no_git.client(), cx);
+    let cx = &mut vcx;
+    wait_until(cx, window, |browser, _| {
+        !browser.loading && browser.layout.is_some()
+    });
+    window
+        .update(cx, |browser, window, cx| {
+            browser.begin_workspace(window, cx)
+        })
+        .unwrap();
+    wait_until(cx, window, |browser, _| browser.profile_picker.is_some());
+    settle(cx);
+    assert!(shows("profiles-refresh", cx));
+
+    click("profiles-set-up-core", cx);
+    wait_until(cx, window, |browser, cx| {
+        let setup = browser.onboarding.as_ref();
+        setup.is_some_and(|(view, _)| view.read(cx).needs_screen().is_some())
+    });
+    settle(cx);
+    assert!(shows("install-missing", cx) && !shows("profiles-refresh", cx));
+    close_browser(window, cx);
+}
+
 #[gpui::test]
 fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
