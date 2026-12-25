@@ -547,6 +547,7 @@ impl Terms {
                     root.child(
                         onboarding::corner(true).tab_group().tab_index(-1).child(
                             ui::stop_quiet(div().id("replay-opening"))
+                                .debug_selector(|| "replay-opening".into())
                                 .flex()
                                 .items_center()
                                 .gap(px(t.space.s10))
@@ -672,6 +673,11 @@ mod tests {
             self.settle();
         }
 
+        fn click(&mut self, at: gpui::Point<gpui::Pixels>) {
+            self.cx.simulate_click(at, gpui::Modifiers::none());
+            self.settle();
+        }
+
         /// What was chosen, while nothing was accepted.
         fn choice(&self) -> Option<Choice> {
             assert!(!self.opened.get(), "opened without an acceptance");
@@ -778,6 +784,54 @@ mod tests {
             let playing = keys.terms.read_with(&keys.cx, |view, _| view.playing());
             assert!(playing.unwrap_or(false), "{width}");
         }
+    }
+
+    /// What was clicked while or before the opening plays has no part in it.
+    #[gpui::test]
+    fn enter_only_skips_the_opening(cx: &mut gpui::TestAppContext) {
+        let mut keys = Keys::open(None, true, cx);
+        let clock = |keys: &Keys| {
+            let ms = |view: &Terms, _: &App| view.clock.as_ref().map(scene::Clock::ms);
+            keys.terms.read_with(&keys.cx, ms).unwrap().unwrap()
+        };
+        let set = |keys: &mut Keys, ms: f32| {
+            let set = |view: &mut Terms, _: &mut Window, cx: &mut Context<Terms>| {
+                let clock = scene::Clock::default();
+                clock.set(ms);
+                view.clock = Some(clock);
+                cx.notify();
+            };
+            keys.terms.update(&mut keys.cx, set).unwrap();
+            keys.settle();
+        };
+        let t = tokens();
+        let motion = &t.motion;
+
+        // Interface size lies over the scene.
+        set(&mut keys, 0.);
+        let row = keys.cx.debug_bounds("interface-size").unwrap();
+        let larger = gpui::point(
+            row.right() - px(tokens().size.revision_step / 2.),
+            row.center().y,
+        );
+        let before = super::super::zoom::percent();
+        keys.click(larger);
+        let after = super::super::zoom::percent();
+        assert!(after > before, "the click missed");
+        assert!(clock(&keys) < motion.scene_handoff_ms);
+        keys.press("enter", 1);
+        assert_eq!(super::super::zoom::percent(), after);
+        assert!(clock(&keys) >= motion.scene_handoff_ms);
+
+        // Accept has the keys as the opening starts anew.
+        set(&mut keys, motion.scene_ms);
+        keys.press("tab", 1);
+        let replay = keys.cx.debug_bounds("replay-opening").unwrap();
+        keys.click(replay.center());
+        assert!(clock(&keys) < motion.scene_handoff_ms);
+        keys.press("enter", 1);
+        assert!(keys.choice().is_none());
+        assert!(clock(&keys) >= motion.scene_handoff_ms);
     }
 
     #[gpui::test]
