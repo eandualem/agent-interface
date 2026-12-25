@@ -3974,6 +3974,7 @@ fn challenge_clears_on_real_end_and_preserves_dedup_across_unanswered_send(
         login.update(cx, |d, cx| {
             d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
             d.copied = Some("DEV-1".into());
+            d.copied_page = Some("https://example.org/login".into());
             d.send_code("ABC-123".into(), cx);
         })
     });
@@ -4051,7 +4052,7 @@ fn challenge_clears_on_real_end_and_preserves_dedup_across_unanswered_send(
     });
 
     let assert_cleared = |d: &super::Dialog| {
-        assert!(d.copied.is_none());
+        assert!(d.copied.is_none() && d.copied_page.is_none());
         assert!(d.clipboard.is_none());
         assert!(d.opened.is_none());
         assert!(d.picked.is_none());

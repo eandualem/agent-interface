@@ -167,7 +167,10 @@ pub(super) struct Spot {
 /// The Add an account and Finish in your browser dialog.
 pub(super) struct Dialog {
     pub(super) selection: std::cell::RefCell<selection::Selection>,
+    /// The device code copied, or left alone for the page's address.
     copied: Option<String>,
+    /// The page's address, while it is what was copied last.
+    copied_page: Option<String>,
     connection: Connection,
     /// Where the login is kept: picked first, never changed once the
     /// sign-in starts.
@@ -565,6 +568,7 @@ impl Dialog {
         Self {
             selection: Default::default(),
             copied: None,
+            copied_page: None,
             connection,
             place,
             machines: Vec::new(),
@@ -1067,6 +1071,7 @@ impl Dialog {
         let had_typing = self.typing.is_some();
         self.stop_typing(cx);
         let had_fields = self.copied.take().is_some()
+            | self.copied_page.take().is_some()
             | self.clipboard.take().is_some()
             | self.opened.take().is_some()
             | self.picked.take().is_some()
@@ -1400,8 +1405,22 @@ impl Dialog {
         {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_owned()));
             self.copied = Some(code.to_owned());
+            self.copied_page = None;
             cx.notify();
         }
+    }
+
+    /// Copy the page's whole address, for a browser the app can't open. The
+    /// device code counts as copied, or the next beat would put it in the
+    /// address's place.
+    fn copy_page(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.page().map(str::to_owned) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+        self.copied = self.device_code().map(str::to_owned);
+        self.copied_page = Some(url);
+        cx.notify();
     }
 
     fn page(&self) -> Option<&str> {
@@ -1583,7 +1602,7 @@ impl Dialog {
 
     /// Take a new clipboard text as the code to confirm, while the paste
     /// step is shown in the active window and nothing else is being done
-    /// with a code.
+    /// with a code. The page's own address is none.
     fn pick_up(&mut self, cx: &mut Context<Self>) {
         if !self.here()
             || !self.wants_code()
@@ -1606,7 +1625,7 @@ impl Dialog {
         self.picked = text
             .as_deref()
             .map(str::trim)
-            .filter(|code| CodeFormat::admits(format, code))
+            .filter(|code| CodeFormat::admits(format, code) && self.page() != Some(*code))
             .map(str::to_owned);
         self.clipboard = Some(text);
         cx.notify();
@@ -2790,8 +2809,9 @@ impl Dialog {
                     // They give their room to the plans.
                     && !asked
                     && (!action.state.ended() || action.state == SignInState::SignedIn))
-                    .then(|| self.steps(action, runtime)),
+                    .then(|| self.steps(action, runtime, cx)),
             )
+            .children(page.map(|page| self.address(page, cx)))
             .children(self.device_code().map(|code| {
                 div()
                     .id("sign-in-user-code")
@@ -2809,15 +2829,15 @@ impl Dialog {
                             cx.listener(|dialog, _, _, cx| dialog.copy_device_code(true, cx)),
                         ),
                     )
-                    .when(self.copied.as_deref() == Some(code), |el| {
-                        el.child(
-                            ui::text(div().text_color(c.ok), &t.text.meta).child(selection::text(
-                                self,
-                                "Copied to clipboard",
-                                cx,
-                            )),
-                        )
-                    })
+                    .when(
+                        self.copied.as_deref() == Some(code) && self.copied_page.is_none(),
+                        |el| {
+                            el.child(
+                                ui::text(div().text_color(c.ok), &t.text.meta)
+                                    .child(selection::text(self, "Copied to clipboard", cx)),
+                            )
+                        },
+                    )
             }))
             // The account's box gives its room to the plans too.
             .children((!asked).then(|| {
@@ -3005,10 +3025,59 @@ impl Dialog {
 }
 
 impl Dialog {
-    /// A sign-in's three steps, each marked done, current or ahead.
-    fn steps(&self, action: &SignIn, runtime: &str) -> gpui::Div {
+    /// The way to `page` where no browser opened it: its address, cut to one
+    /// line, and copied whole.
+    fn address(&self, page: &str, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let at = words::sign_in_step(action, self.opened.is_some());
+        ui::text(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2))
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(selection::text(
+            self,
+            "No page opened? Copy its address and open it in any browser.",
+            cx,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s14))
+                .child(ui::mono(page.to_owned()).min_w_0())
+                .child(
+                    ui::link(div().id("sign-in-copy-page"))
+                        .debug_selector(|| "sign-in-copy-page".into())
+                        .flex_none()
+                        .child("Copy address")
+                        .on_click(cx.listener(|dialog, _, _, cx| dialog.copy_page(cx))),
+                )
+                .when(self.copied_page.as_deref() == Some(page), |el| {
+                    el.child(div().flex_none().text_color(c.ok).child("Address copied"))
+                }),
+        )
+    }
+
+    /// Whether a code was brought back into the app, sent or not.
+    fn brought(&self, cx: &gpui::App) -> bool {
+        self.wants_code()
+            && (self.busy
+                || self.picked.is_some()
+                || self
+                    .typing
+                    .as_ref()
+                    .map_or(self.draft.is_some(), |(field, _)| {
+                        !field.read(cx).value().trim().is_empty()
+                    }))
+    }
+
+    /// A sign-in's three steps, each marked done, current or ahead.
+    fn steps(&self, action: &SignIn, runtime: &str, cx: &gpui::App) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let at = words::sign_in_step(action, self.brought(cx));
         let on = words::on_machine(&self.place.name, self.place.local);
         let mut steps = div().flex().flex_col().gap(px(t.space.s4));
         for (n, text) in words::sign_in_steps(action, runtime, &on)
