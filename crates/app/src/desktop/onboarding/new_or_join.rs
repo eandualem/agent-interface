@@ -2,7 +2,7 @@
 //! computer without a profile. Nothing is sent while it asks. A new one goes on
 //! with [`Flow`](super::Flow), a join with the page Settings has too.
 
-use super::{Core, NeedsChoice, Onboarding, Probe, Stage, corner};
+use super::{Core, NeedsChoice, Onboarding, Probe, Service, Stage, corner};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -96,6 +96,8 @@ impl Onboarding {
                 .is_some_and(|(flow, _)| flow.read(cx).profile_id() == Some(id));
         if ours && self.leaving.is_none() {
             (self.flow, self.pending_flow, self.resume) = (None, None, None);
+            // What failed was carrying on with it.
+            self.service = Service::Ready;
             self.asked = true;
             self.way = Some(Way::Asked);
             cx.notify();

@@ -774,6 +774,7 @@ impl Onboarding {
         self.repaired = true;
         self.service = Service::Starting;
         let mut request = self.setup_request.take();
+        let resuming = saved.is_some();
         let work = cx.background_executor().spawn(async move {
             let result = carry_on(&probe, &mut request, saved.as_deref(), joined);
             (result, request)
@@ -783,8 +784,9 @@ impl Onboarding {
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
                 // The person went on with terminals meanwhile: nothing it
-                // found is carried on with, or saved to be.
-                if view.leaving.is_some() {
+                // found is carried on with, or saved to be. Nor is a profile
+                // that Settings removed meanwhile.
+                if view.leaving.is_some() || (resuming && view.resume.is_none()) {
                     return;
                 }
                 match result {

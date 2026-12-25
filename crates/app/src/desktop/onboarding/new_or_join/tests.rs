@@ -665,7 +665,7 @@ fn a_profile_that_answers_after_first_run_was_left_brings_nothing_back(cx: &mut 
 fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.lists(&[machine.team(Some(true))]);
-    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    let (view, bound, cx) = alone(&machine, Some("profile-team"), cx);
     let guide = |view: &Entity<Onboarding>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let flow = view.flow.as_ref();
@@ -679,6 +679,94 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     settle(cx);
     assert_asked(cx);
     assert!(guide(&view, cx).is_none() && machine.sent().is_empty());
+
+    // So does the screen that says it couldn't be carried on with.
+    view.update(cx, |view, cx| {
+        (view.way, view.resume) = (None, Some("profile-team".into()));
+        view.service = Service::Failed("It doesn't answer.".into());
+        cx.notify();
+    });
+    settle(cx);
+    assert!(!shows("first-new", cx));
+    view.update(cx, |view, cx| view.profile_removed("profile-team", cx));
+    settle(cx);
+    assert_asked(cx);
+
+    // An answer about it that comes after that changes nothing.
+    machine.lists(&[machine.team(Some(false))]);
+    view.update(cx, |view, cx| {
+        (view.way, view.resume) = (None, Some("profile-team".into()));
+        (view.service, view.repaired) = (Service::Checking, false);
+        view.start_service(cx);
+        assert!(view.service == Service::Starting);
+        view.profile_removed("profile-team", cx);
+    });
+    settle(cx);
+    assert_asked(cx);
+    assert!(bound.borrow().is_empty());
+    view.read_with(cx, |view, _| assert!(view.resume.is_none()));
+}
+
+/// The workspace a removed profile left can't take the joined one: first run
+/// says so at once, and Try again puts it there.
+#[gpui::test]
+fn a_workspace_left_that_is_not_bound_is_said_and_tried_again(cx: &mut TestAppContext) {
+    for (why, said) in [
+        ("no server", "tmux server could not be found"),
+        ("a conflict", "changed meanwhile"),
+    ] {
+        let machine = Machine::fresh();
+        let left = |library: &std::path::Path, browser: &mut Browser| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            browser.unbound_workspace = Some(model.workspaces[0].id.clone());
+            if why == "a conflict" {
+                // Another window renamed it, which this one hasn't read.
+                model.workspaces[0].name = "Ours".into();
+                browser.source = Some(Ok(library.join("tmux")));
+                browser.library = None;
+                let mut store =
+                    agent_interface_store::Store::open_existing_writable(library).unwrap();
+                let mut base = store.load().unwrap();
+                let mut theirs = base.model().clone();
+                theirs.workspaces[0].name = "Theirs".into();
+                assert!(!store.save(&mut base, &theirs).unwrap().conflict);
+            }
+        };
+        let (library, window, mut vcx) = joined_over_a_library(&machine, left, cx);
+        let cx = &mut vcx;
+        let view = window.read_with(cx, |browser, _| {
+            browser.onboarding.as_ref().unwrap().0.clone()
+        });
+        let view = view.unwrap();
+        wait_until(
+            cx,
+            window,
+            |_, cx| matches!(&view.read(cx).service, Service::Failed(reason) if reason.contains(said)),
+        );
+        settle(cx);
+        assert_not_reached(&view, cx);
+        assert!(
+            reload_layout(library.path()).workspaces[0]
+                .profile_id
+                .is_none()
+        );
+
+        window
+            .update(cx, |browser, _, _| {
+                browser.source = Some(Ok(library.path().join("tmux")));
+            })
+            .unwrap();
+        try_again(&view, &machine, cx);
+        first_run_ends(window, cx);
+        let saved = reload_layout(library.path());
+        assert_eq!(saved.workspaces.len(), 1, "{why}");
+        assert_eq!(
+            saved.workspaces[0].profile_id.as_deref(),
+            Some("profile-team"),
+            "{why}"
+        );
+        close_browser(window, cx);
+    }
 }
 
 #[gpui::test]

@@ -304,8 +304,16 @@ impl Browser {
             "The joined profile's workspace was not saved"
         );
         self.discard_save(cx);
-        onboarding.update(cx, |view, cx| {
-            view.not_bound("Its workspace couldn\u{2019}t be saved.", cx)
-        });
+        self.first_bind_dropped("Its workspace couldn\u{2019}t be saved.", cx);
+    }
+
+    /// The joined profile got no workspace, and nothing repeats that by itself.
+    /// First run covers the window's own notice, so it says why.
+    pub(in crate::desktop) fn first_bind_dropped(&mut self, reason: &str, cx: &mut Context<Self>) {
+        if let Some((onboarding, _)) = &self.onboarding {
+            onboarding
+                .clone()
+                .update(cx, |view, cx| view.not_bound(reason, cx));
+        }
     }
 }
