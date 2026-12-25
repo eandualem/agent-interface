@@ -558,7 +558,11 @@ pub(super) fn measure_then<V: 'static>(
         },
         |_, _, _, _| {},
     )
+    // Without a place it would begin after the list's padding, and reach over
+    // its end by as much, which is then there to scroll to.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
