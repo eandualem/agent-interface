@@ -843,7 +843,10 @@ for the sandbox shows there as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one
 command in the mono font with Copy, wrapped and never shortened, each `&&` at the
 start of a line, and what to do after it. The button is Copy the command until the command was copied, there or
-with Copy, then Check again. Without a command it is Check again from the start.
+with Copy, then Check again. From the copy to the next check the sentence, in `text`, says Copied and
+what to do after it, since the end of `field` can be below the window's edge;
+not while Run without a sandbox is on, as the button starts the agent then.
+Without a command the button is Check again from the start.
 Until the answer is there it is Checking this computer…. When only the service
 has to restart, the button is Restart the service; where agents run, the sentence says so first and
 the button is Restart now, with Not now as a text action. Where Agent Interface
