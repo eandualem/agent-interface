@@ -87,6 +87,7 @@ def machine(out):
 
 def bare(out):
     """The machine without what the installer looks for and a new Ubuntu desktop may lack. It has wget.
+    A hosted machine brings Git, tmux and curl of its own: taking them away stands in for a plain Ubuntu.
     The guide's other packages stay: the system itself needs some of them, as its boot loader FreeType.
     git-man goes with Git: a hosted machine has a newer one than Ubuntu's, which then can't come back."""
     log = out / "bare.txt"
@@ -300,6 +301,12 @@ class Walk:
         print(f"--- {file.name}: {done}\n" + "\n".join(words), flush=True)
         return lines
 
+    def note(self, seen):
+        """A row in the table for what no picture says by itself."""
+        with self.table.open("a") as table:
+            table.write(f"| {self.count} | {now()} | - | {seen} |\n")
+        print(seen, flush=True)
+
     @staticmethod
     def line(lines, pattern):
         return next((line for line in lines if re.search(pattern, line["text"].strip())), None)
@@ -360,6 +367,10 @@ class Walk:
         lines = self.watch("start", f"{START}|{AGENT}|{SIGN_IN}", 240, 45, self.reached)
         if not (why := self.missed(lines)):
             return None
+        if self.line(lines, r"^Sign in to .* first\b"):
+            # Releases up to 0.5.6 offer this start once the service was restarted for the sandbox. A later
+            # one is to have the sign-in's button there at once, and this line is then a fault of its own.
+            self.note("SEEN: a start was offered with nobody signed in, and refused")
         # Refused: what the page offers then, with its own button, or its commands.
         lines, held = self.sandbox(lines)
         if held:
@@ -393,8 +404,7 @@ class Walk:
             return f"{line['text'].strip()} left nothing on the clipboard"
         # No option: what stops to ask gets a person's yes.
         code = shell(command, self.out / "copied-commands.txt", answer="y\n", terminal=(ME.pw_shell, "-ic"))
-        with self.table.open("a") as table:
-            table.write(f"| {self.count} | {now()} | copied-commands.txt | the command ended with {code} |\n")
+        self.note(f"the copied command ended with {code}: copied-commands.txt")
         if code and not go_on:
             return f"the command the page copies ended with {code}: copied-commands.txt"
         return None
@@ -440,6 +450,8 @@ class Walk:
     def missed(self, lines):
         """Nothing if the agent's terminal or a sign-in shows, else what the screen says instead."""
         if self.reached(lines):
+            if self.line(lines, UNDER_WAY):
+                self.note("the walk ends here: the sign-in goes on on its own page and needs an account, and the walk has none")
             return None
         if self.line(lines, SIGN_IN + "|" + STUCK[0][0]):
             return next(where for words, where in STUCK if self.line(lines, words))
