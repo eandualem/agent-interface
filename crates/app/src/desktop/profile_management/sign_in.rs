@@ -6,7 +6,10 @@
 //! send it elsewhere.
 
 use super::{Open, ui};
-use crate::desktop::design::{colors, tokens};
+use crate::{
+    desktop::design::{colors, tokens},
+    profiles::Client,
+};
 use agent_interface_roster::profiles::Profile;
 use gpui::{ClipboardItem, Context, EventEmitter, SharedString, Window, div, prelude::*, px};
 use std::{
@@ -68,14 +71,16 @@ enum Check {
 }
 
 pub(super) struct Pane {
+    client: Option<Client>,
     profile: Profile,
     state: State,
 }
 impl EventEmitter<Open> for Pane {}
 
 impl Pane {
-    pub(super) fn new(profile: Profile) -> Self {
+    pub(super) fn new(client: Option<Client>, profile: Profile) -> Self {
         Self {
+            client,
             profile,
             state: State::Idle,
         }
@@ -86,10 +91,10 @@ impl Pane {
             return;
         }
         self.state = State::Opening;
-        let profile = self.profile.clone();
+        let (client, profile) = (self.client.clone(), self.profile.clone());
         let work = cx
             .background_executor()
-            .spawn(async move { open_shell(&profile) });
+            .spawn(async move { open_shell(client.as_ref(), &profile) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -120,9 +125,13 @@ impl Pane {
 
 /// Start a new shell in the profile and check where it keeps its logins.
 /// Runs on an I/O worker.
-fn open_shell(profile: &Profile) -> Result<(String, Check), SharedString> {
+fn open_shell(client: Option<&Client>, profile: &Profile) -> Result<(String, Check), SharedString> {
     use agent_interface_roster::profiles::Error;
-    let connection = profile.connect().map_err(|error| match error {
+    let expected = profile.expected_identity().ok();
+    let connection = client.ok_or(Error::Unavailable).and_then(|client| {
+        super::connect_anew(client, &profile.item().profile_id, expected.as_ref())
+    });
+    let connection = connection.map_err(|error| match error {
         Error::Outdated(_) | Error::VersionUnknown => {
             crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
         }

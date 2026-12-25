@@ -432,7 +432,7 @@ impl Management {
             });
         })
         .detach();
-        let pane = cx.new(|_| sign_in::Pane::new(profile.clone()));
+        let pane = cx.new(|_| sign_in::Pane::new(self.client.clone(), profile.clone()));
         let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();

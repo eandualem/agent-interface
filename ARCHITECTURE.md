@@ -882,7 +882,7 @@ missing under Core's reason (`setup/sandbox.rs`). The form is kept behind that p
 Try again brings it back, and its next start has a request ID of its own. It then
 reads the profile's agents again, as Core keeps the agent of a start it refused.
 Each connection the form makes reads the profile's entry anew first
-(`profile_management::connect_anew`), as Machines does: a restart, from the form or
+(`profile_management::connect_anew`), as Machines and Open shell do: a restart, from the form or
 in a terminal, gives the service another `instance_id`.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
