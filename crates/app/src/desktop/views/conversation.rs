@@ -47,6 +47,9 @@ mod code;
 mod history;
 mod images;
 mod news;
+/// The large view of an image, shared with decisions.
+pub(super) use attachments::viewer as image_viewer;
+pub(super) use images::{FULL as FULL_IMAGE, Shown as ShownImage};
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
     Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,

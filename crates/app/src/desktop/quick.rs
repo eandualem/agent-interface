@@ -1087,6 +1087,7 @@ impl Browser {
     fn hide_quick(&mut self, cx: &mut Context<Self>) -> Option<Quick> {
         if let Some(shown) = self.quick.shown() {
             shown.read(cx).set_visible(false, true, cx);
+            shown.update(cx, |pane, cx| pane.release_pictures(cx));
         }
         let hidden = self.quick.open.take();
         // A press on its header, as on its close, ends with it: no release
@@ -1797,11 +1798,6 @@ impl Browser {
                     }
                     browser.save_keys_for_quick(window, cx);
                     browser.quick.keyed = true;
-                    // A page pressed before holds the native keyboard (X11
-                    // gives it to the page's own window): take it back.
-                    for (view, _) in browser.views.values() {
-                        view.read(cx).release_native();
-                    }
                     if let Some(focus) = &browser.navigation {
                         window.focus(focus, cx);
                     }

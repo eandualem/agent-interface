@@ -2309,7 +2309,10 @@ Interface Core keeps for you. A bar at the top of the Workspace pane switches be
 view's top level, returns the pane to the new-pane chooser. An opened document
 or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
 back to the list, then its title and writer, then its controls. Escape goes
-back to the list too, unless the document's page uses that key itself. In a pane
+back to the list too, unless the document's page uses that key itself. On Linux
+the page gets what you type once you press in it, until you press elsewhere;
+without a press, Space, Shift-Space, Page Up, Page Down, Home, End and the up and
+down arrows scroll it. In a pane
 narrower than 900 points the way back is its arrow alone and the writer is
 left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
@@ -2375,9 +2378,17 @@ keeps its question and one line of its outline, and a check once it has an
 answer. An open card shows, in order, what the agent wrote: its outline, the
 documents it linked to (choose one to open it in a pane), its background, and
 the options, each with what the agent says it sets in motion; the recommended
-one says so. Choose an option, write a note, or both; a note alone is your own
+one says so. The Videos it linked to stand among the documents. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
 A note takes text only: the card says so when you paste a picture into it.
+Pictures the agent put in the background show where it put them, with what they
+show under each. Choose one to see it over the whole window; Escape or another
+click closes it, and the keys go back to your note if you were writing one. You
+can answer while a picture is still being read. When one could not be read,
+**Try again** reads it once more; one that is no longer there says so and keeps
+its text; and one the app can't draw, such as an AVIF picture or one over 32 MiB,
+has **Open its Document** instead. A Video shows its picture with its length,
+then its title and what it is about.
 Under the background are the plan item your answer unblocks (choose it to open
 that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these

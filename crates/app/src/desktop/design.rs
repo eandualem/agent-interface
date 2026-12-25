@@ -337,7 +337,7 @@ group!(
         decision_mark: f32 = number, decision_option: f32 = number,
         decision_radio: f32 = number, decision_radio_dot: f32 = number,
         decision_note: f32 = number, decision_note_min: f32 = number,
-        decision_prose: f32 = number, decision_submit: f32 = number,
+        decision_prose: f32 = number, decision_picture: f32 = number, decision_play: f32 = number, decision_submit: f32 = number,
         decision_trace: f32 = number, decision_when: f32 = number,
         decision_find: f32 = number,
         inbox_list: f32 = number,

@@ -60,7 +60,7 @@ from its signed release, unless an earlier one is in the way or the release
 can't be downloaded; see [connecting Agent Interface Core](docs/INSTALL.md#connect-agent-interface-core).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 **2. Open Agent Interface.** Accept the
