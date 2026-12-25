@@ -177,10 +177,13 @@ impl SandboxHelp {
         (self.copied.as_deref() != Some(command)).then_some(command)
     }
 
-    /// A new start closes what the last refusal opened.
+    /// A new start closes what the last refusal opened, and what came of a
+    /// restart begun before it.
     pub fn forget_help(&mut self) {
         self.help = None;
         self.copied = None;
+        self.ask = None;
+        self.failed = false;
     }
 
     /// Ask Core what this computer lacks, and its service whether it can

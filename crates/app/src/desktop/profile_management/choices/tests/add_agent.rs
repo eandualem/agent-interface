@@ -331,6 +331,49 @@ fn after_a_refused_start_the_computer_is_asked_again(cx: &mut gpui::TestAppConte
     assert_eq!(adds.failure(), said);
 }
 
+/// The restart's button leaves `left` standing, and the person starts instead:
+/// once Core refuses that, the help begins anew.
+fn a_refused_start_forgets(left: &[&'static str], mut adds: Adds) {
+    adds.click("sandbox-mend");
+    for &left in left {
+        assert!(adds.shows(left), "no {left} before the start");
+    }
+    let sandbox = adds.form().read_with(adds.cx, |form, _| form.sandbox());
+    adds.starts();
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+    assert!(adds.shows("sandbox-restart"));
+    for &left in left {
+        assert!(!adds.shows(left), "{left} is of before the start");
+    }
+    let button = sandbox
+        .unwrap()
+        .read_with(adds.cx, |sandbox, _| sandbox.button());
+    assert_eq!(button, Some(("Restart the service", false)));
+}
+
+#[gpui::test]
+fn a_refused_start_forgets_the_question_before_a_restart(cx: &mut gpui::TestAppContext) {
+    let adds = Adds::open(Some(ready()), true, cx);
+    // Agents are counted in the profiles that Core lists.
+    let entry = std::fs::read(adds.root.join("profile.json")).unwrap();
+    let entry: Value = serde_json::from_slice(&entry).unwrap();
+    let listed = json!({"profiles": [entry]});
+    std::fs::write(adds.root.join("profiles.json"), listed.to_string()).unwrap();
+    let agents = json!({"items": [{"name": "helper", "state": "busy", "online": true}]});
+    adds.server
+        .route("GET", "/api/agents", FakeReply::ok(agents));
+    let question =
+        "1 agent is running on this computer. They keep running while the service restarts.";
+    a_refused_start_forgets(&["sandbox-restart-ask", question], adds);
+}
+
+#[gpui::test]
+fn a_refused_start_forgets_a_restart_that_failed(cx: &mut gpui::TestAppContext) {
+    let adds = Adds::open(Some(ready()), true, cx);
+    std::fs::write(adds.root.join("restart_fails"), "").unwrap();
+    a_refused_start_forgets(&["sandbox-restart-failed"], adds);
+}
+
 #[gpui::test]
 fn try_again_waits_only_while_the_service_restarts(cx: &mut gpui::TestAppContext) {
     let mut adds = Adds::open(Some(ready()), true, cx);

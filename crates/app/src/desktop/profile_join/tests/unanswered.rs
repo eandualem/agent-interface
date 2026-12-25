@@ -147,6 +147,76 @@ fn a_late_answer_to_the_join_hides_no_cancellation(cx: &mut gpui::TestAppContext
     assert!(last.1);
 }
 
+/// `meanwhile` comes while the cancellation runs, which Core then doesn't answer:
+/// the page says so at that answer, and asks again only after a pause.
+fn an_unanswered_cancellation_is_said_at_once(
+    meanwhile: impl FnOnce(&mut Pane, &mut Context<Pane>),
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [
+        approval_required_reply(),
+        not_yet("cancel_join_profile"),
+        not_yet("cancel_join_profile"),
+    ];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+    let left = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = left.clone();
+    let _leaves =
+        cx.update(|_, cx| cx.subscribe(&pane, move |_, _: &Back, _| count.set(count.get() + 1)));
+    join_by_code(&pane, cx);
+    // What the page shows at each change, and how many requests were sent by then.
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, sent) = (shown.clone(), capture.clone());
+    let _drawn = cx.update(|_, cx| {
+        cx.observe(&pane, move |pane, cx| {
+            let view = pane.read(cx);
+            let (_, line) = view.words().unwrap();
+            let note = view.note.as_ref().map(|note| note.to_string());
+            seen.borrow_mut()
+                .push((read_captured(&sent).len(), line.to_string(), note));
+        })
+    });
+    pane.update(cx, |view, cx| {
+        view.cancel(cx);
+        meanwhile(view, cx);
+    });
+    cx.run_until_parked();
+    // The join and one cancellation were sent: this is that one's answer.
+    let first = shown.borrow().iter().find(|(sent, ..)| *sent == 2).cloned();
+    let note = format!("{SAID} Back leaves this page; the join is given up in the background.");
+    let line = "Not cancelled yet. The app keeps trying.".to_owned();
+    assert_eq!(first, Some((2, line, Some(note))));
+    assert_eq!(read_captured(&capture).len(), 2, "asked again at once");
+
+    cx.executor().advance_clock(ASK_AGAIN);
+    cx.run_until_parked();
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2]["action"], "cancel_join_profile");
+    assert_eq!(left.get(), 0);
+    pane.update(cx, Pane::back);
+    cx.run_until_parked();
+    assert_eq!(left.get(), 1, "Back left at once");
+}
+
+#[gpui::test]
+fn back_during_a_cancellation_hides_no_missing_answer(cx: &mut gpui::TestAppContext) {
+    an_unanswered_cancellation_is_said_at_once(Pane::back, cx);
+}
+
+#[gpui::test]
+fn cancel_pressed_twice_hides_no_missing_answer(cx: &mut gpui::TestAppContext) {
+    an_unanswered_cancellation_is_said_at_once(Pane::cancel, cx);
+}
+
+#[gpui::test]
+fn a_change_during_a_cancellation_hides_no_missing_answer(cx: &mut gpui::TestAppContext) {
+    let change = |view: &mut Pane, cx: &mut Context<Pane>| view.apply(Update::Changed(None), cx);
+    an_unanswered_cancellation_is_said_at_once(change, cx);
+}
+
 /// An answer that can't be read is no word of Core's: it stands out.
 #[gpui::test]
 fn a_join_core_said_nothing_readable_about_stands_out(cx: &mut gpui::TestAppContext) {
