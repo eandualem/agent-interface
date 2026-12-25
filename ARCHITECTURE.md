@@ -175,11 +175,15 @@ opening the terminal. A home may also list such an agent as `unknown` with `onli
 false until its machine has reported it: that is read the same way. With `online`
 true the machine reported a session and cannot tell its state, so it is only unknown.
 `agent.state` in the stream has no `online`; it comes of a report, so the roster then
-has the agent online unless the state is `offline`.
+has the agent online unless the state is `offline`, and drops the source `default`.
 Plans, the card of what an agent is on, Team and an agent's menu ask
 `LiveAgents::known`, which gives such an agent the state unknown and the pane's
-words for why (`Silence::words`), so none of them calls it stopped or offers to
-start it. A state that Core marks as stale stays as it is, with those words beside it
+words for why (`Silence::words`), so none of them calls it stopped. Only the menu may
+offer to start it, where `LiveAgents::unheard` says so: the home itself lists the agent
+as `unknown` with `online` false, and its machine is connected (`Silences::connected`).
+That can last, and the home may list an agent of its own so too, for which there is no
+`Silence`: the menu, and its pane once tmux says that there is no such session, then say
+`silence::UNHEARD`. A state that Core marks as stale stays as it is, with those words beside it
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
 gives its state the same reading, but only while the roster has that registration under

@@ -398,6 +398,8 @@ pub(super) struct LiveTerminal {
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
+    /// Whether tmux said at its last open that there is no such session.
+    missing: bool,
     connecting: bool,
     windows: Vec<SessionWindow>,
     selected_window: Option<SessionWindow>,
@@ -413,6 +415,8 @@ pub(super) struct LiveTerminal {
     /// The name of the stopped agent this attachment shows. A bound pane
     /// starts it through its connection.
     agent: Option<String>,
+    /// Whether Core does not know yet if its agent, one of this machine, runs.
+    unheard: bool,
     /// Its agent's own restart, as the roster and one inspection tell it.
     restarts: Restarts,
     /// Whether `error` is its session's end, not an attach's error.
@@ -601,6 +605,19 @@ impl LiveTerminal {
                 self.launch_result = None;
                 self.launch_result_agent = None;
             }
+            self.retry = Retry::default();
+            self.sync_reconnect_task(cx);
+            self.redraw(cx);
+        }
+    }
+
+    /// Whether this pane is that of an agent of this machine of which Core does
+    /// not know yet if it runs ([`super::agent_status::LiveAgents::unheard`]).
+    pub fn set_unheard(&mut self, unheard: bool, cx: &mut Context<Self>) {
+        if self.unheard != unheard {
+            self.unheard = unheard;
+            // It may have its session by now: the wait since its last try was
+            // for what was known then.
             self.retry = Retry::default();
             self.sync_reconnect_task(cx);
             self.redraw(cx);
@@ -955,6 +972,7 @@ impl LiveTerminal {
             view: None,
             access: None,
             error: None,
+            missing: false,
             connecting: false,
             windows: Vec::new(),
             selected_window: selected.clone(),
@@ -965,6 +983,7 @@ impl LiveTerminal {
             environment,
             restoring: false,
             agent: None,
+            unheard: false,
             restarts: Restarts::default(),
             error_is_end: false,
             roster: None,
@@ -1598,6 +1617,7 @@ impl LiveTerminal {
                         terminal.retry = Retry::default();
                         terminal.failures = Failures::default();
                         terminal.error = None;
+                        terminal.missing = false;
                         terminal.error_is_end = false;
                         terminal.restarts.connected(switching);
                         terminal.restoring = false;
@@ -1691,6 +1711,7 @@ impl LiveTerminal {
                         } else {
                             terminal.restoring = false;
                             terminal.error = Some(error.message);
+                            terminal.missing = error.gone;
                             terminal.error_is_end = false;
                             terminal.restarts.attach_failed();
                             if error.gone {
@@ -1758,6 +1779,7 @@ impl LiveTerminal {
             access: None,
             view: Some(view),
             error: None,
+            missing: false,
             connecting: false,
             windows: Vec::new(),
             selected_window: None,
@@ -1768,6 +1790,7 @@ impl LiveTerminal {
             environment: None,
             restoring: false,
             agent: None,
+            unheard: false,
             restarts: Restarts::default(),
             error_is_end: false,
             roster: None,
@@ -1872,9 +1895,11 @@ impl Render for LiveTerminal {
         let explained = card.is_some() || renamed || restarting;
         let doubt = self.doubt(cx);
         let calm = !explained && self.calm(&doubt, cx);
+        let unheard = !explained && self.unheard && self.missing;
         // An agent that exited and was not seen since needs nobody either, but it
-        // may never come back, so the pane says why and leaves the way in.
-        let quiet = calm || (!explained && doubt.unknown);
+        // may never come back, so the pane says why and leaves the way in. Nor does
+        // one of which Core does not know yet whether it runs.
+        let quiet = calm || (!explained && doubt.unknown) || unheard;
         // One whose session never sent a screen has nothing to keep.
         let view = self.view.as_ref();
         let keeps_screen = calm && view.is_some_and(|view| view.read(cx).has_screen());
@@ -1889,8 +1914,13 @@ impl Render for LiveTerminal {
         };
         // A stopped agent's ended session is no error either, and a remote
         // pane says under its terminal why it ended, if it says so.
-        let quiet_end = drawn.quiet_end || card.is_some() || remote_pane;
-        let ended = drawn.ended.filter(|_| card.is_none() && !keeps_screen);
+        let quiet_end = drawn.quiet_end || card.is_some() || remote_pane || unheard;
+        let mut ended = drawn.ended.filter(|_| card.is_none() && !keeps_screen);
+        if let Some(ended) = ended.as_mut().filter(|_| unheard) {
+            ended.error = Some(super::silence::UNHEARD.into());
+            ended.message =
+                "It opens here once it runs. To start it, use its menu under Agents.".into();
+        }
         if let Some(view) = &self.view {
             let quiet_key = (view.entity_id(), quiet_end, card.is_some());
             if self.applied_quiet_end != Some(quiet_key) {
@@ -2002,9 +2032,15 @@ impl Render for LiveTerminal {
                         )
                         .when(!remote || quiet || view_ended || adds || tries, |el| {
                             let message = line(ended.message, c.muted);
-                            el.child(message.when(self.another_is_listed(), |el| {
-                                el.debug_selector(|| "name-is-anothers".into())
-                            }))
+                            el.child(
+                                message
+                                    .when(self.another_is_listed(), |el| {
+                                        el.debug_selector(|| "name-is-anothers".into())
+                                    })
+                                    .when(unheard, |el| {
+                                        el.debug_selector(|| "unheard-agent".into())
+                                    }),
+                            )
                         })
                         // Shown whole, wrapping, as the service wrote it.
                         .children(ended.reason.map(|reason| line(reason, c.muted))),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shoot what the app says of agents nobody knows about: one whose machine is
-out of reach, and one whose machine has not reported since the home restarted.
+out of reach, one whose machine has not reported since the home restarted, and
+one here that the home itself lists as not known.
 Plans, Team's tip, the agent's menu, the card beside its name and both Agent
 cards; and files on their way to an agent, over its terminal.
 
@@ -49,6 +50,7 @@ AGENTS = {
     "harbor": (BUILD, "busy", "push", "Run the whole suite on the release branch"),
     "atlas": (HERE, "idle", "push", "Compare the two layouts of the start page"),
     "beacon": (HERE, "offline", "push", "Check the links in the guide"),
+    "willow": (HERE, "unknown", "default", None),
     "docs-coder": (HERE, "busy", "push", None),
 }
 # A stopped agent keeps its row in the panel while it leads a swarm.
@@ -61,7 +63,7 @@ def agent(name):
     machine, state, source, _ = AGENTS[name]
     member = dict(role="swarm_member", tags=["swarm:docs"], superior="scout") if name == "docs-coder" else dict(role="main", tags=[])
     return dict(name=name, registration_id=registration(name), runtime="claude", model=None, state=state, state_source=source,
-                online=state != "offline", state_since=START - 7200, dir="/work/" + name, machine=machine, **member)
+                online=state not in ("offline", "unknown"), state_since=START - 7200, dir="/work/" + name, machine=machine, **member)
 
 
 def plan(name):
@@ -188,6 +190,12 @@ def draw(ui, env):
     menu = dict(max_x=W // 2, min_y=row["top"] if row else 0)
     shot(ui, "3-agent-menu", [("reach", menu), ("Restart", menu), ("Stop", menu)], [("Resume", menu), ("Start", menu)])
     ui.key("Escape")
+    # The home does not know of this one, on a machine that is there: it can be started.
+    # Its row is so low that the menu opens upward, over the rows above.
+    ui.click("willow", button=3, tries=30, **panel)
+    menu = dict(max_x=W // 2, min_y=H // 2)
+    shot(ui, "7-menu-not-known", [("known", menu), ("Stop", menu), ("Resume", menu), ("Start", menu)])
+    ui.key("Escape")
 
     # The quick views. Only the agent that did stop can be resumed.
     ui.click("Plans", **status)
@@ -200,6 +208,15 @@ def draw(ui, env):
     row = ui.hover("scout", tries=30, **view)
     line = dict(view, min_y=row["top"] - 12, max_y=row["top"] + row["height"] + 12) if row else view
     shot(ui, "2-team-tip", [("reach", view), ("Resume", view)], [("Resume", line)])
+    ui.key("Escape")
+
+    # The terminal of the one here that the home does not know of: there is no session.
+    name = "8-pane-not-known"
+    ui.click("willow", tries=30, **panel)
+    shot(ui, name, [("known", over), ("menu", over)], [("Resume", over), ("unavailable", over)])
+    words = ui.find("known", **over)
+    if words and redness(ui, words) > 0.02:
+        missed(name, "a calm colour")
 
 
 with tempfile.TemporaryDirectory(prefix="ai-silent-") as d:

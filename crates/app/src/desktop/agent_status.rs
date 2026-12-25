@@ -620,6 +620,26 @@ impl LiveAgents {
         self.get(name).state == AgentState::Offline && self.silence(name).is_none()
     }
 
+    /// Whether the home says itself that it does not know if the agent `name`
+    /// runs, though its machine is connected. That can last, so it may be started.
+    /// Not of one that is online, whose state alone cannot be read, nor of one
+    /// for which the home does not say whether it is.
+    pub fn unheard(&self, name: &str) -> bool {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none());
+        let Some(details) = snapshot
+            .filter(|snapshot| snapshot.states.get(name).is_some_and(|s| s == "unknown"))
+            .and_then(|snapshot| snapshot.details.get(name))
+            .filter(|details| details.online == Some(false))
+        else {
+            return false;
+        };
+        let local = self.0.origin.as_ref();
+        let local = local.map(|origin| origin.installation_id.as_str());
+        let away = matches!(current.silences.get(name), Some(Silence::Away { .. }));
+        !away && current.silences.connected(details.machine.as_ref(), local)
+    }
+
     /// The hosting machine from the current profile observation.
     pub fn machine(&self, name: &str) -> Option<agent_interface_roster::Machine> {
         let current = self.0.current.borrow();
@@ -1816,6 +1836,43 @@ mod tests {
         missed.unavailable();
         assert!(!agents.update(missed));
         assert!(agents.stopped("worker"));
+    }
+
+    /// The home may list an agent as not known until it has read it. What it pushes
+    /// comes of a report: the agent has stopped, or it runs in a state nobody knows.
+    #[test]
+    fn a_pushed_state_ends_that_nobody_knows_whether_an_agent_runs() {
+        use agent_interface_roster::profiles::Change;
+
+        let registration = "019a7b201f007a528b136c4d2e9f0a17";
+        let listed = |online: Option<bool>| {
+            let agents = serde_json::json!({"items": [{
+                "name": "worker", "registration_id": registration,
+                "state": "unknown", "state_source": "default", "online": online,
+                "machine": {"id": "installation", "name": "laptop"},
+            }]});
+            let mut snapshot = Snapshot::default();
+            snapshot.update(agents.to_string().as_bytes());
+            snapshot
+        };
+        let read = |snapshot| LiveAgents::for_identity(origin("profile", "lifecycle"), snapshot);
+        assert!(!read(listed(None)).unheard("worker"), "the home is older");
+        for (state, stopped) in [("offline", true), ("unknown", false)] {
+            let mut snapshot = listed(Some(false));
+            let agents = read(snapshot.clone());
+            assert!(agents.unheard("worker"));
+            assert!(snapshot.apply(&Change::State {
+                agent: "worker".into(),
+                registration_id: registration.into(),
+                state: state.into(),
+                reason: None,
+                since: None,
+                issue: None,
+            }));
+            agents.update(snapshot);
+            assert!(!agents.unheard("worker"), "{state}");
+            assert_eq!(agents.stopped("worker"), stopped, "{state}");
+        }
     }
 
     /// Core goes on listing the last state it heard. That it is old can also come
