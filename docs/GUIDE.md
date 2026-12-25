@@ -1004,6 +1004,9 @@ seen. **No report from its machine yet** means that Agent Interface Core has
 restarted and that machine has not reported the agent since, which can take a
 minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
+The pane of an agent on this machine says **Not known yet whether it runs** while there
+is no session and Agent Interface Core has not found out. It opens once the agent runs;
+to start the agent, use its menu under **AGENTS**.
 If Agent Interface Core fails five times in a row to
 open the terminal, the pane shows the reason and goes on trying; **Open again** tries
 at once. If it refuses the access, the pane shows the reason and waits for
@@ -1145,8 +1148,10 @@ or use its **⋯** button, for **Open remote terminal**, **Restart (new session)
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. When its machine is out of reach,
 or has not reported it since Agent Interface Core restarted, nobody knows whether it
-runs: its mark in the list is a question mark, and the menu says so and does not offer
-to start it. The Team view can group agents by **Machine**, and Jump shows each agent's
+runs: its mark in the list is a question mark, and the menu says so. It offers
+**Resume** and **Start new** then, last and in grey, only while Core itself lists the
+agent as unknown and its machine is connected. This holds for an agent on this machine
+too. The Team view can group agents by **Machine**, and Jump shows each agent's
 state and machine.
 
 An offline machine can still have a running agent. If the agent's menu

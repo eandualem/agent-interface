@@ -253,8 +253,15 @@ extending an existing component to drawing a similar one in a view.
   tip in the place of the state, under the agent's name in its menu and on the card of
   what it is on, at the top of its Agent card's Overview, all three then **unknown**,
   and on its row in Plans under **STATE NOT KNOWN**, `plan_name` wide at most; none of
-  them offers Resume or a new start. A state marked **stale** stays, and has those
-  words with it while the machine is offline.
+  them offers Resume or a new start. Only the menu does, while Core itself lists the
+  agent as not known and its machine is connected: **Resume** and **Start new** then
+  stand last, after a rule, in `muted`, below Restart and Stop. For an agent on the
+  profile's own computer the menu's words are **Not known yet whether it runs**. Its
+  pane, when there is no session, says the same in `muted` in the place of an error, and
+  under it **It opens here once it runs. To start it, use its menu under Agents.**, with
+  **Detach** alone.
+  A state marked **stale** stays, and has those words with it while the machine is
+  offline.
   Only what needs a person is said in `attention_text` with a filled **Open
   again**, at once, and once: under the terminal, not over it too. What was typed
   and not sent is still said over it.

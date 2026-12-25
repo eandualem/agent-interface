@@ -2,7 +2,7 @@
 //! session is gone, or its repaint stalls.
 
 use super::*;
-use crate::desktop::tests::{FakeCore, FakeReply, allow_external_wakes};
+use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, allow_external_wakes};
 use agent_interface_model::Attachment;
 use agent_interface_test_support::{TmuxServer, short_temp_dir};
 use gpui::TestAppContext;
@@ -257,6 +257,93 @@ fn a_session_that_is_gone_ends_its_pane(cx: &mut TestAppContext) {
             open(session, &socket, cx).ends(session, NO_TICK, cx);
         }
     }
+}
+
+/// Core may not have learned yet whether an agent of this machine runs. Its pane
+/// then says so without alarm, and how to start it. The trouble of one that runs
+/// stays as it is, and one that has stopped gets its card.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
+    cx: &mut TestAppContext,
+) {
+    use agent_interface_roster::{Snapshot, profiles::Change};
+
+    const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    let listed = |online: bool| {
+        let agents = serde_json::json!({ "items": [{
+            "name": "worker", "registration_id": REGISTRATION,
+            "state": "unknown", "state_source": "default", "online": online,
+            "machine": { "id": "machine-pane-unheard", "name": "laptop" },
+        }] });
+        let mut snapshot = Snapshot::default();
+        snapshot.update(agents.to_string().as_bytes());
+        snapshot
+    };
+    let (harness, mut vcx) = BrowserHarness::start(Some("pane-unheard"), false, listed(false), cx);
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                model.attach(Some(Attachment {
+                    remote_profile: None,
+                    session: "worker".into(),
+                    source_socket: None,
+                }))
+            });
+            cx.notify();
+        })
+        .unwrap();
+    // No tmux server listens at the socket of this Core.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let gone = |vcx: &mut gpui::VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let terminal = |browser: &crate::desktop::Browser, cx: &gpui::App| {
+            let mut terminals = browser.terminals.values().map(|pane| pane.read(cx));
+            terminals.any(|pane| pane.error.as_deref() == Some("Session unavailable"))
+        };
+        harness.window.read_with(vcx, terminal).unwrap()
+    };
+    while !gone(&mut vcx) {
+        assert!(
+            Instant::now() < deadline,
+            "the pane does not miss its session"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut shows = |snapshot: Option<Snapshot>| {
+        if let Some(snapshot) = snapshot {
+            harness.agents.as_ref().unwrap().update(snapshot);
+        }
+        vcx.refresh().unwrap();
+        [
+            "ended-without-alarm",
+            "unheard-agent",
+            "stopped-card",
+            "resume-agent",
+            "start-agent",
+        ]
+        .map(|name| vcx.debug_bounds(name).is_some())
+    };
+    let unheard = [true, true, false, false, false];
+    assert_eq!(shows(None), unheard);
+    assert_eq!(shows(Some(listed(true))), [false; 5], "it runs");
+    let mut stopped = listed(false);
+    assert_eq!(shows(Some(stopped.clone())), unheard);
+    assert!(stopped.apply(&Change::State {
+        agent: "worker".into(),
+        registration_id: REGISTRATION.into(),
+        state: "offline".into(),
+        reason: None,
+        since: None,
+        issue: None,
+    }));
+    assert_eq!(shows(Some(stopped)), [false, false, true, true, true]);
+    harness.close(&mut vcx);
 }
 
 /// The missing repaint is simulated: this is how a pane takes a stall, not a
