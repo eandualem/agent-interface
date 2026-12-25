@@ -358,6 +358,15 @@ impl Offer {
             && matches!(entry(&self.config), Ok(None))
     }
 
+    /// The record of this move, as an app that stopped in the middle left it.
+    #[cfg(test)]
+    pub fn leave_unfinished(&self) -> PathBuf {
+        let pending = self.config.with_file_name(PENDING);
+        fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        publish(&pending, &self.folders).unwrap();
+        pending
+    }
+
     /// Stop only this unfinished move. Neither source nor destination changes.
     pub fn cancel(&self) -> io::Result<()> {
         self.with_lock(|| {

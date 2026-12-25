@@ -689,6 +689,31 @@ mod tests {
             self.settle();
         }
 
+        /// Why the last answer couldn't be carried out has to show in the
+        /// smallest window as it comes, and to leave whoever scrolls away alone.
+        #[track_caller]
+        fn assert_problem_shown_once(&mut self) {
+            let problem = self
+                .terms
+                .read_with(&self.cx, |view, _| view.problem.clone());
+            let problem = problem.unwrap().expect("a problem");
+            // debug_bounds wants a name that lives as long as the program.
+            let problem: &'static str = Box::leak(problem.into_boxed_str());
+            let low = px(420.);
+            let shown = self.cx.debug_bounds(problem).unwrap();
+            assert!(shown.top() >= px(0.) && shown.bottom() <= low, "{shown:?}");
+            self.cx.simulate_event(gpui::ScrollWheelEvent {
+                position: gpui::point(px(320.), px(210.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+                ..Default::default()
+            });
+            self.settle();
+            let left = self.cx.debug_bounds(problem).unwrap();
+            assert!(left.bottom() > low, "all of the screen fits");
+            self.settle();
+            assert_eq!(self.cx.debug_bounds(problem), Some(left));
+        }
+
         /// What was chosen, while nothing was accepted.
         fn choice(&self) -> Option<Choice> {
             assert!(!self.opened.get(), "opened without an acceptance");
@@ -803,6 +828,39 @@ mod tests {
             let playing = keys.terms.read_with(&keys.cx, |view, _| view.playing());
             assert!(playing.unwrap_or(false), "{width}");
         }
+    }
+
+    #[gpui::test]
+    fn why_an_acceptance_failed_comes_into_sight(cx: &mut gpui::TestAppContext) {
+        // A file in the folder's place: not even root can save there.
+        std::fs::write(settings::path().unwrap().parent().unwrap(), "").unwrap();
+        let mut keys = Keys::open(None, false, cx);
+        keys.cx.simulate_resize(size(px(640.), px(420.)));
+        keys.settle();
+        keys.press("enter", 1);
+        save_ends(keys.terms, &mut keys.cx);
+        keys.settle();
+        keys.assert_problem_shown_once();
+    }
+
+    #[gpui::test]
+    fn why_a_move_was_not_cancelled_comes_into_sight(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let pending = earlier(root.path()).leave_unfinished();
+        let settings = root.path().join("config/agent-interface/settings.toml");
+        let offer = Offer::launch_from(None, None, Some(settings), Some(root.path().into()), None);
+        let offer = offer.unwrap().expect("an offer");
+        assert!(offer.resuming);
+        let mut keys = Keys::open(Some(offer), false, cx);
+        keys.cx.simulate_resize(size(px(640.), px(420.)));
+        keys.settle();
+        // Another window ended it meanwhile.
+        std::fs::remove_file(pending).unwrap();
+        keys.press("tab", 1);
+        keys.press("enter", 1);
+        save_ends(keys.terms, &mut keys.cx);
+        keys.settle();
+        keys.assert_problem_shown_once();
     }
 
     /// What was clicked while or before the opening plays has no part in it.
