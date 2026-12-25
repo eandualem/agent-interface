@@ -456,7 +456,8 @@ impl Snapshot {
     /// queue the push stream reported for one agent, or the owner's
     /// presence, as the next read would show it. False, changing nothing,
     /// for [`profiles::Change::Read`], a presence chosen before the one
-    /// held, or when no agent of that name has that registration. A state just reported is no longer stale.
+    /// held, or when no agent of that name has that registration. A state just
+    /// reported is no longer stale, nor one listed for want of a report.
     pub fn apply(&mut self, change: &profiles::Change) -> bool {
         use profiles::Change;
         if let Change::Presence(presence) = change {
@@ -527,9 +528,13 @@ impl Snapshot {
                 if let Some(issue) = issue {
                     details.current_issue = *issue;
                 }
-                if details.state_source.as_deref() == Some("stale") {
-                    details.state_source = None;
-                    details.evidence.clear();
+                match details.state_source.as_deref() {
+                    Some("stale") => {
+                        details.state_source = None;
+                        details.evidence.clear();
+                    }
+                    Some("default") => details.state_source = None,
+                    _ => {}
                 }
                 self.states.insert(agent.clone(), state.clone());
             }

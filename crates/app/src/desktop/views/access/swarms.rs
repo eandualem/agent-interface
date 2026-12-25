@@ -210,7 +210,7 @@ impl Pane {
                         let to = setting.clone().with_development_access(!on);
                         self.busy(switch.on_click(set(SWITCH.to_owned(), name, to, cx)))
                     } else {
-                        switch.opacity(c.pane_dim).cursor_default()
+                        switch.opacity(c.off_dim).cursor_default()
                     })),
             );
         for (index, grant) in setting.grants.iter().enumerate() {

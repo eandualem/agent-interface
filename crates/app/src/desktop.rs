@@ -475,6 +475,8 @@ struct AgentMenu {
     stale_reason: Option<String>,
     /// Why nothing is known of the agent, when that is so.
     silence: Option<String>,
+    /// Whether it may be started though nobody knows if it runs.
+    unheard: bool,
     machine: Option<String>,
     in_flight: bool,
     /// Stop was chosen and waits to be confirmed.

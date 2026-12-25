@@ -1210,11 +1210,7 @@ impl Pane {
         }
         // A thread that no longer carries anything reads as past.
         let dim = |el: Div| {
-            if connected {
-                el
-            } else {
-                el.opacity(c.pane_dim)
-            }
+            if connected { el } else { el.opacity(c.off_dim) }
         };
         let now = Local::now();
         let mut day: Option<Local> = None;

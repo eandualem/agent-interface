@@ -1068,7 +1068,7 @@ impl Flow {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .text_color(c.faint)
+                                .text_color(c.muted)
                                 .child("Profile name, such as Client work"),
                         )
                     }),
@@ -1105,7 +1105,7 @@ impl Flow {
                                     .h_full()
                                     .flex()
                                     .items_center()
-                                    .text_color(c.faint)
+                                    .text_color(c.muted)
                                     .child(hint),
                             )
                         }),
@@ -1270,7 +1270,7 @@ impl Flow {
                                             .h_full()
                                             .flex()
                                             .items_center()
-                                            .text_color(c.faint)
+                                            .text_color(c.muted)
                                             .child("Folder for its work, as a full path"),
                                     )
                                 }),

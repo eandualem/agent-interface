@@ -1032,3 +1032,14 @@ fn a_file_is_known_by_its_name_or_its_first_line() {
     assert_eq!(of("README.md", ""), Some(Language::Markdown));
     assert_eq!(of("LICENSE", "MIT"), None);
 }
+
+#[test]
+fn a_fence_names_its_language() {
+    let named = |info: &str| Language::named(info.as_bytes());
+    assert_eq!(named("rust"), Some(Language::Rust));
+    assert_eq!(named("rust,ignore"), Some(Language::Rust));
+    assert_eq!(named("{.python}"), Some(Language::Python));
+    assert_eq!(named("js title=a"), Some(Language::Script));
+    assert_eq!(named("what"), None);
+    assert_eq!(named(""), None);
+}

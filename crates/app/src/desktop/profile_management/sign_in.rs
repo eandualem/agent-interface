@@ -186,7 +186,7 @@ fn prefixed(name: &str, value: &str, command: &str) -> Option<String> {
 /// `value` as one word that sh, bash, zsh, fish and tcsh all read back
 /// unchanged: bare when every character is plain, else in single quotes when
 /// none is special inside them to any of those shells, else `None`.
-fn quote(value: &str) -> Option<String> {
+pub(super) fn quote(value: &str) -> Option<String> {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._+,:@%-_".contains(&byte);
     if !value.is_empty() && value.bytes().all(plain) {
         return Some(value.to_owned());
