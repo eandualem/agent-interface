@@ -524,8 +524,8 @@ impl Onboarding {
         self.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
     }
 
-    /// What takes the keys once nothing is over it any more; `None` while
-    /// the profile's screen has them.
+    /// What takes the keys as a screen comes, or once nothing is over it any
+    /// more; `None` while the profile's screen or the join's page has them.
     pub(super) fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
         if let (Stage::Way, Some(Way::Joining((pane, _)))) = (self.stage, &self.way) {
             return pane.read(cx).wants_keys(window, cx);
@@ -1463,11 +1463,8 @@ impl Onboarding {
             && next != self.stage
         {
             self.stage = next;
-            if let Some((flow, _)) = self.flow.as_ref().filter(|_| next == Stage::Profile) {
-                window.focus(&flow.read(cx).focus_handle(cx), cx);
-            }
-            if matches!(next, Stage::Way | Stage::Needs) {
-                window.focus(&self.focus, cx);
+            if let Some(focus) = self.wants_keys(window, cx) {
+                window.focus(&focus, cx);
             }
         }
         let by_keys = self.goes_by_keys(next);
