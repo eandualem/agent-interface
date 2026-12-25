@@ -8,6 +8,14 @@ fn past_first_run(
     machine: &Machine,
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
+    // Else the opening scene plays over setup and takes the first click.
+    let done = Settings {
+        intro_seen: true,
+        setup_done: true,
+        setup_core: true,
+        ..Settings::default()
+    };
+    done.apply();
     let probe = machine.probe();
     let client = probe.client();
     *probe::FOUND.lock().unwrap() = Some(probe);
