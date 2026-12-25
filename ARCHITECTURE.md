@@ -780,8 +780,9 @@ while the accounts can't be read (`Form::unread`), for the same two minutes.
 Where the reason is `unsupported_version` and the app knows the tool's official
 installer, it is `Needs::Update`: the main button and Enter run that installer, as
 Install does, and never by themselves. Core may go on naming the old version after
-it, so a tool just updated (`Form::updated`) is `Needs::Look` for those two minutes
-as well; one that nobody updated is said to be too old at once.
+it, so a tool just updated (`Form::updated`) is `Needs::Look` until it no longer
+does, or for those two minutes. One that nobody updated is said to be too old at
+once, and Check tools again doesn't begin the wait anew.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it

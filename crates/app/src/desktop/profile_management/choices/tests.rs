@@ -1559,8 +1559,16 @@ fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
     waits(cx);
     seconds_go_by(30, cx);
     too_old(cx);
+    // Checking again doesn't begin that wait anew.
+    let check_again = |cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+    };
+    check_again(cx);
+    too_old(cx);
 
     // It sees it a while later, and the tools can't be read meanwhile.
+    let tools = std::fs::read(root.join("runtimes.json")).unwrap();
     std::fs::write(root.join("runtimes.json"), "").unwrap();
     update(cx, |_| (install::Outcome::Done, PATH.into()));
     seconds_go_by(30, cx);
@@ -1568,6 +1576,12 @@ fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
     server.route("GET", ACCOUNTS, pools(usable(json!("a")), old()));
     seconds_go_by(10, cx);
     form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+
+    // An older one put back since is too old at once.
+    std::fs::write(root.join("runtimes.json"), tools).unwrap();
+    server.route("GET", ACCOUNTS, pools(old(), old()));
+    check_again(cx);
+    too_old(cx);
 }
 
 /// A guide whose tools are all installed, while Core still answers for the

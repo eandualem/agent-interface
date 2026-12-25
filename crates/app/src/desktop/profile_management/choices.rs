@@ -155,8 +155,8 @@ pub(super) struct Form {
     /// The tool last installed, until the accounts were read after it or were
     /// asked for often enough.
     unread: Option<String>,
-    /// The tool whose installer last ended well, until its accounts were asked
-    /// for often enough: Core may still name the version it had.
+    /// The tool last updated because it was too old, while Core still says that
+    /// it is and until it was asked often enough.
     updated: Option<String>,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
@@ -627,14 +627,15 @@ impl Form {
                 if held.is_some() || form.looks >= LOOKS {
                     form.unread = None;
                 }
-                if form.looks >= LOOKS {
-                    form.updated = None;
-                }
                 if !again || held.is_some() {
                     let refused = form
                         .refused_in(cx)
                         .filter(|id| form.needs(id) == Some(Needs::SignIn));
                     form.held = held.filter(|_| form.guide);
+                    let still_old = form.updated.as_deref().is_some_and(|id| form.too_old(id));
+                    if form.held.is_some() && !still_old {
+                        form.updated = None;
+                    }
                     form.accounts_arrived(asked, read, cx);
                     // Only an account that came since ends that refusal: one
                     // that was there all along would hide it unexplained.
@@ -642,6 +643,9 @@ impl Form {
                     if refused.is_some_and(|id| form.accounts.get(&id) == signed_in) {
                         form.started_in = None;
                     }
+                }
+                if form.looks >= LOOKS {
+                    form.updated = None;
                 }
                 form.look_again(asked, cx);
                 cx.notify();
@@ -737,14 +741,13 @@ impl Form {
             {
                 return Some(Needs::Look);
             }
-            let too_old = reason == Some("unsupported_version") && installable(id);
-            if too_old && self.looks < LOOKS && self.updated.as_deref() == Some(id) {
+            if self.looks < LOOKS && self.updated.as_deref() == Some(id) {
                 return Some(Needs::Look);
             }
             let why = start_blocked(pool);
             return Some(match reason {
                 Some("not_installed") => Needs::Missed(why),
-                _ if too_old => Needs::Update(why),
+                Some("unsupported_version") if installable(id) => Needs::Update(why),
                 _ => Needs::Other(why),
             });
         }
@@ -752,6 +755,18 @@ impl Form {
         // and is signed in in its terminal. So it does with accounts of which
         // none is the default: another one wouldn't become it either.
         (pool.items.is_empty() && pool.can_sign_in(true)).then_some(Needs::SignIn)
+    }
+
+    /// Whether Core says that the tool `id` is too old for an agent.
+    fn too_old(&self, id: &str) -> bool {
+        let pool = self
+            .held
+            .as_ref()
+            .and_then(|held| held.runtimes.iter().find(|p| p.runtime == id));
+        pool.is_some_and(|pool| {
+            pool.cannot_start()
+                && pool.capabilities.reason.as_deref() == Some("unsupported_version")
+        })
     }
 
     /// Whether an agent can start in the tool `id`, after a sign-in at most.
@@ -995,7 +1010,7 @@ impl Form {
                 if matches!(outcome, install::Outcome::Done) {
                     self.ask_core_to_look(cx);
                     self.unread = Some(runtime.clone());
-                    self.updated = Some(runtime.clone());
+                    self.updated = self.too_old(&runtime).then(|| runtime.clone());
                     self.looks = 0;
                 }
                 self.installing.remove(&runtime);
