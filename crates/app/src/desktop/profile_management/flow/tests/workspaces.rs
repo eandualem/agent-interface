@@ -2,7 +2,11 @@
 //! then the one made for its profile.
 
 use super::*;
-use crate::desktop::tests::{BrowserHarness, FakeCore};
+use crate::desktop::{
+    settings_profiles::Origin,
+    tests::{BrowserHarness, FakeCore, FakeReply},
+    workspace_profiles::Route,
+};
 
 /// New profile once it made its profile: the guide, in the second workspace.
 struct Guide {
@@ -386,7 +390,16 @@ fn press_start(
     cx: &mut gpui::VisualTestContext,
 ) -> Entity<Flow> {
     let button = start_button(cx).expect("no way to start the orchestrator");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    press_at(button.center(), harness, before, cx)
+}
+
+fn press_at(
+    button: gpui::Point<gpui::Pixels>,
+    harness: &BrowserHarness,
+    before: Option<&Entity<Flow>>,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<Flow> {
+    cx.simulate_click(button, gpui::Modifiers::none());
     harness.wait_until(cx, |browser| {
         let open = browser.profile_flow.as_ref();
         open.is_some_and(|(flow, _)| Some(flow) != before)
@@ -422,6 +435,36 @@ fn second_workspace(harness: &BrowserHarness, cx: &mut gpui::VisualTestContext) 
         })
         .unwrap();
     harness.wait_for_save(cx);
+}
+
+fn window_model(
+    harness: &BrowserHarness,
+    cx: &mut gpui::VisualTestContext,
+) -> agent_interface_model::Layout {
+    let model = harness.window.read_with(cx, |browser, _| {
+        browser.layout.as_ref().unwrap().model().clone()
+    });
+    model.unwrap()
+}
+
+/// The guide's agent is up: what the window has once its tab is there.
+fn agent_is_up(
+    flow: &Entity<Flow>,
+    harness: &BrowserHarness,
+    cx: &mut gpui::VisualTestContext,
+) -> agent_interface_model::Layout {
+    flow.update(cx, |flow, cx| {
+        let profile_id = flow.connected_profile().unwrap().to_owned();
+        cx.emit(Event::Open(Open::Agent {
+            profile_id,
+            name: "orchestrator".into(),
+        }));
+    });
+    harness.wait_until(cx, |browser| {
+        let model = browser.layout.as_ref().unwrap().model();
+        !browser.saving && model.workspaces.iter().any(|space| !space.tabs.is_empty())
+    });
+    window_model(harness, cx)
 }
 
 /// Skip for now ends where the person began: nothing was made meanwhile.
@@ -551,27 +594,10 @@ fn the_orchestrator_opens_in_the_workspace_it_was_started_from(cx: &mut gpui::Te
     listed(&harness, serde_json::json!([]), true);
     let flow = press_start(&harness, None, cx);
     leave_and_return(&flow, false, cx);
-    let model = |cx: &mut gpui::VisualTestContext| {
-        let model = harness.window.read_with(cx, |browser, _| {
-            browser.layout.as_ref().unwrap().model().clone()
-        });
-        model.unwrap()
-    };
-    let before = model(cx);
+    let before = window_model(&harness, cx);
     assert_eq!(before.selected, before.workspaces[1].id);
 
-    flow.update(cx, |flow, cx| {
-        let profile_id = flow.connected_profile().unwrap().to_owned();
-        cx.emit(Event::Open(Open::Agent {
-            profile_id,
-            name: "orchestrator".into(),
-        }));
-    });
-    harness.wait_until(cx, |browser| {
-        let model = browser.layout.as_ref().unwrap().model();
-        !browser.saving && model.workspaces.iter().any(|space| !space.tabs.is_empty())
-    });
-    let after = model(cx);
+    let after = agent_is_up(&flow, &harness, cx);
     let tabs = |space: usize| -> Vec<_> {
         let tabs = after.workspaces[space].tabs.iter();
         tabs.map(|tab| tab.name.clone()).collect()
@@ -580,5 +606,181 @@ fn the_orchestrator_opens_in_the_workspace_it_was_started_from(cx: &mut gpui::Te
     assert_eq!(after.selected, before.selected);
     assert_eq!(after.workspaces.len(), 2);
     assert!(tabs(0).is_empty());
+    harness.close(&mut vcx);
+}
+
+/// Open Settings › Profiles on the page of the window's profile, wait for its
+/// button and bring it into sight.
+fn start_button_in_settings(
+    harness: &BrowserHarness,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let server = harness.server.as_ref().unwrap();
+    let mut machine = server.identity_json()["machine"].clone();
+    machine["home"] = true.into();
+    machine["state"] = "online".into();
+    server.route(
+        "GET",
+        "/api/status/services",
+        FakeReply::ok(serde_json::json!({ "machines": [machine] })),
+    );
+    let profile = server.profile_id().to_owned();
+    let origin = cx.read(Origin::capture);
+    let settings = harness
+        .window
+        .update(cx, |browser, window, cx| {
+            let Some(Ok(client)) = browser.profile_client.clone() else {
+                panic!("the window has no client");
+            };
+            browser.open_settings(origin, window, cx);
+            let settings = browser.settings.as_ref().unwrap().0.clone();
+            let profiles = settings.update(cx, |settings, cx| {
+                settings.open_profiles_with_client(client, cx)
+            });
+            profiles.update(cx, |profiles, cx| {
+                profiles.open_for_test(Some(profile), window, cx);
+            });
+            settings
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let button = loop {
+        if let Some(button) = start_button(cx) {
+            break button;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no way to start the orchestrator in Settings"
+        );
+        std::thread::yield_now();
+    };
+    let card = settings.read_with(cx, |settings, _| settings.drawn().unwrap());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: card.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), card.center().y - button.center().y)),
+        ..Default::default()
+    });
+    let button = start_button(cx).unwrap();
+    assert!(card.contains(&button.center()), "{button:?} in {card:?}");
+    button.center()
+}
+
+/// The person is in another workspace, and the profile has two.
+#[gpui::test]
+fn settings_starts_the_orchestrator_in_the_profiles_first_workspace(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-settings", &root, cx);
+    let cx = &mut vcx;
+    second_workspace(&harness, cx);
+    harness
+        .window
+        .update(cx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            model.add_workspace("Elsewhere".into());
+            browser.save(cx);
+        })
+        .unwrap();
+    harness.wait_for_save(cx);
+
+    let button = start_button_in_settings(&harness, cx);
+    let flow = press_at(button, &harness, None, cx);
+    let model = harness.reload_model();
+    assert_eq!(model.workspaces.len(), 3, "a workspace was made");
+    harness
+        .window
+        .update(cx, |browser, window, cx| {
+            assert!(browser.settings.is_none());
+            let shown = &browser.layout.as_ref().unwrap().model().selected;
+            assert_eq!(shown, &model.workspaces[0].id);
+            let flow = flow.read(cx);
+            assert!(flow.screen == Screen::Guide && flow.shown.get());
+            assert!(flow.has_keys(window, cx));
+            // Its agent opens there too.
+            assert_eq!(flow.own.as_ref(), Some(shown));
+        })
+        .unwrap();
+    harness.close(&mut vcx);
+}
+
+/// No workspace is made for it before there is an agent to show in one.
+#[gpui::test]
+fn settings_starts_the_orchestrator_of_a_profile_without_a_workspace(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-settings-none", &root, cx);
+    let cx = &mut vcx;
+    harness
+        .window
+        .update(cx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            model.workspaces[0].profile_id = None;
+            browser.save(cx);
+        })
+        .unwrap();
+    harness.wait_for_save(cx);
+
+    let button = start_button_in_settings(&harness, cx);
+    let flow = press_at(button, &harness, None, cx);
+    let profile = harness.server.as_ref().unwrap().profile_id();
+    flow.read_with(cx, |flow, _| {
+        assert!(flow.screen == Screen::Guide && flow.shown.get());
+        assert_eq!(flow.connected_profile(), Some(profile));
+        assert!(flow.own.is_none());
+    });
+    let model = harness.reload_model();
+    assert!(model.workspaces.len() == 1 && model.workspaces[0].profile_id.is_none());
+
+    let after = agent_is_up(&flow, &harness, cx);
+    assert_eq!(after.workspaces.len(), 2);
+    let (left, made) = (&after.workspaces[0], &after.workspaces[1]);
+    assert_eq!(made.profile_id.as_deref(), Some(profile));
+    assert_eq!(after.selected, made.id);
+    assert_eq!(made.tabs.len(), 1);
+    assert_eq!(made.tabs[0].name, "orchestrator");
+    assert!(left.profile_id.is_none() && left.tabs.is_empty());
+    harness.close(&mut vcx);
+}
+
+/// A workspace that could not reach its profile waits to be asked again. The
+/// started agent opens there, so the button asks.
+#[gpui::test]
+fn settings_connects_the_workspace_it_starts_the_orchestrator_in(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-settings-failed", &root, cx);
+    let cx = &mut vcx;
+    let space = harness.reload_model().workspaces[0].clone();
+    let shown = root.join("show.json");
+    let served = std::fs::read(&shown).unwrap();
+    std::fs::write(&shown, "").unwrap();
+    harness
+        .window
+        .update(cx, |browser, _, cx| {
+            browser.workspace_profiles.retry(&space);
+            cx.notify();
+        })
+        .unwrap();
+    harness.wait_until(cx, |browser| {
+        browser.workspace_profiles.failure(&space).is_some()
+    });
+    // The service is up again.
+    std::fs::write(&shown, served).unwrap();
+
+    let button = start_button_in_settings(&harness, cx);
+    let flow = press_at(button, &harness, None, cx);
+    assert!(flow.read_with(cx, |flow, _| flow.shown.get()));
+    harness
+        .window
+        .read_with(cx, |browser, _| {
+            let route = browser.workspace_profiles.route(&space);
+            assert!(
+                matches!(route, Route::Bound(_)),
+                "the workspace is still unavailable"
+            );
+        })
+        .unwrap();
     harness.close(&mut vcx);
 }

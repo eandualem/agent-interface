@@ -1212,43 +1212,69 @@ impl Browser {
         self.attach_profile_flow(flow, window, cx);
     }
 
-    /// Show the guide that starts the first agent of the shown workspace's
-    /// profile, over that workspace.
-    pub(super) fn open_orchestrator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show the guide that starts the first agent of `profile`: over the
+    /// workspace shown when it is that profile's, else its first one, else over
+    /// the one shown, whatever that is on.
+    pub(super) fn open_orchestrator(
+        &mut self,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.onboarding.is_some() || self.go_to_profile_flow(cx) {
             return;
         }
-        let Some(origin) = self.selected_navigation_origin() else {
+        let Some(layout) = &mut self.layout else {
             return;
         };
-        let Some(space) = self.layout.as_ref().and_then(|l| l.model().workspace()) else {
+        let of = |space: &&Workspace| space.profile_id.as_deref() == Some(profile);
+        let model = layout.model();
+        let own = model
+            .workspace()
+            .filter(of)
+            .or_else(|| model.workspaces.iter().find(of))
+            .cloned();
+        if let Some(space) = &own {
+            layout.navigate_mut(|model| model.choose_workspace(&space.id));
+            // The agent opens there: one that failed to connect tries again.
+            if self.workspace_profiles.failure(space).is_some() {
+                self.workspace_profiles.retry(space);
+            }
+            cx.notify();
+        }
+        let Some(Ok(client)) = &self.profile_client else {
             return;
         };
-        let (Some(Ok(client)), Route::Bound(connection)) =
-            (&self.profile_client, self.workspace_profiles.route(space))
-        else {
-            return;
-        };
-        let (client, connection) = (client.clone(), connection.clone());
-        let (shown_by, directory) = (client.clone(), self.directory.clone());
-        let profile_id = connection.identity().profile_id.clone();
+        let connection =
+            own.as_ref()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    Route::Bound(connection) => Some(connection.clone()),
+                    _ => None,
+                });
+        let (client, shown_by) = (client.clone(), client.clone());
+        let (directory, profile_id) = (self.directory.clone(), profile.to_owned());
+        let place = self.orchestrator_place();
         let work = cx.background_executor().spawn(async move {
             let profile = client.show(&profile_id, &|| true).ok()?;
+            let connection = match connection {
+                Some(connection) => connection,
+                None => profile.connect().ok()?,
+            };
             let library =
                 crate::library::location::create_library_directory(directory.as_deref()).ok()?;
-            Some((profile, library))
+            Some((profile, connection, library))
         });
         cx.spawn_in(window, async move |this, cx| {
             let read = work.await;
             let _ = this.update_in(cx, |browser, window, cx| {
                 // The person went on meanwhile, or pressed twice.
                 if browser.onboarding.is_some()
-                    || !browser.selected_origin_is_current(Some(&origin))
+                    || browser.orchestrator_place() != place
                     || browser.go_to_profile_flow(cx)
                 {
                     return;
                 }
-                let Some((profile, library)) = read else {
+                let Some((profile, connection, library)) = read else {
                     browser.save_notice =
                         Some("The profile could not be reached. Try again.".into());
                     cx.notify();
@@ -1271,13 +1297,23 @@ impl Browser {
                     let profile_id = profile.item().profile_id.clone();
                     flow.guide_for(profile, connection, library, cx);
                     // The profile's own workspace: it goes once that is on another.
-                    flow.workspace_proposed(&profile_id, &home, layout.model());
+                    if own.is_some() {
+                        flow.workspace_proposed(&profile_id, &home, layout.model());
+                    }
                     flow
                 });
                 browser.attach_profile_flow(flow, window, cx);
             });
         })
         .detach();
+    }
+
+    /// The library and the workspace shown, by ID and profile, but not whether
+    /// that is connected: one just chosen may connect at any moment.
+    fn orchestrator_place(&self) -> Option<(u64, String, Option<String>)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let (id, profile) = (space.id.clone(), space.profile_id.clone());
+        Some((self.library_generation, id, profile))
     }
 
     /// Go to New profile or a guide open in this window, to go on with it as it
