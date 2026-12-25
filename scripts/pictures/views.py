@@ -4,7 +4,7 @@
 Usage: xvfb-run -a -s "-screen 0 1710x1076x24" dbus-run-session \
          python3 views.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
 VIEW: activity, interactions, access, skills, policies, plans, usage, team,
-reviews, connections, or all (each in turn in one app session). Shots go to
+reviews, connections, github, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
 HOME, XDG and tmux are private to this run. The provider is fake and refuses
@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews", "connections"]
+VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews", "connections", "github"]
 if len(sys.argv) < 4 or sys.argv[3] not in VIEWS + ["all"]:
     sys.exit(__doc__)
 ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -487,7 +487,15 @@ def find_node(nodes, id):
 
 # ---- the provider ----
 FAIL = dict(activity=("/api/agents/states", "/api/agents"), interactions=("/api/interactions/summary",), access=("/api/agents",), skills=("/api/skills",),
-            policies=("/api/policies",), plans=("/api/agent-plans",), usage=("/api/runtime-accounts",), team=("/api/agents",), reviews=("/api/reviews",))
+            policies=("/api/policies",), plans=("/api/agent-plans",), usage=("/api/runtime-accounts",), team=("/api/agents",), reviews=("/api/reviews",),
+            github=("/api/agents",))
+# What Core might say of the tools for GitHub: one line that a restart doesn't cure, one that it does.
+TOOLS = [dict(name="git", restart=False, message="Agents here can't use Git yet: the one at /opt/example/version-manager/installed-programs/"
+              "versions-kept-side-by-side/current/shims/bin/git starts another program. Put that program's own folder first in "
+              "your PATH, then run `agent-interface service install` in a new terminal."),
+         dict(name="gh", restart=True, message="The GitHub CLI came after the service had started. It is found once the service restarts.")]
+GITHUB = {"/api/github/identity": "github_identity/fixtures/github-identity-connected.json",
+          "/api/github/bot-setup": "github_setup/fixtures/github-bot-setup-connected.json"}
 
 
 def answer(path, q, served):
@@ -495,7 +503,9 @@ def answer(path, q, served):
     p = path.strip("/").split("/")
     empty = lambda view: MODE["empty"] and MODE["view"] == view
     if path == "/health":
-        return 200, dict(status="ok", version="0.5.2")
+        return 200, dict(status="ok", version="0.5.2", **(dict(tools_missing=TOOLS) if MODE["view"] == "github" else {}))
+    if path in GITHUB and MODE["view"] == "github":
+        return 200, json.loads((ROOT / "crates/roster/src/profiles" / GITHUB[path]).read_text())
     if path == "/api/profile":
         return 200, dict(served, display_name="Work", core_version="0.5.2", home=True, machine=dict(id=LOCAL, name=MNAME),
                          capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
@@ -676,7 +686,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.shot(f"{view}/{taken[view]:02}-{name}", **how)
 
             def label(view):
-                return "Usage" if view == "usage" else view.capitalize()
+                return "Access" if view == "github" else view.capitalize()
 
             def reopen(view, close=True):
                 """Close the view (Escape) and open it from the status row; wait for a fresh read of its main endpoint."""
@@ -937,11 +947,24 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 shot(v, "connect-form")
                 ui.key("Escape")
 
+            def github(v):  # the tools stand above the rest of its tab
+                restart = click("Restart", last=True)
+                if restart and ui.wait("Not", min_x=280):
+                    shot(v, "restart-asks")
+                    # Left of Not now: OCR misses words on a filled button. The app finds the stand-in for Core's program
+                    # first, which knows no such command.
+                    no = ui.find("Not", min_x=280)
+                    ui.click_at(no["left"] - 60, ui.middle(no)[1])
+                    if not ui.wait("Copy", min_x=280):
+                        print("missing the failed restart")
+                    shot(v, "restart-failed")
+
             ACTIONS = dict(activity=activity, interactions=interactions, access=access_view, skills=skills, policies=policies,
-                         plans=plans, usage=usage, team=team, reviews=reviews, connections=connections)
+                         plans=plans, usage=usage, team=team, reviews=reviews, connections=connections, github=github)
             # Before the default shot: a normal policy, not the base brief the empty view left open; and the
             # app's own sample data in place of the connections it cannot read.
-            PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"))
+            PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"),
+                        github=lambda v: click("GitHub"))
 
             def waiting(v):  # the sample's connected profile opens on the message that waits for review
                 if click("Harbor", tries=5):
@@ -967,8 +990,15 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.key("Escape")
                 MODE["waiting"] = False
 
+            def small(v):  # the smallest window: the lines whole, the button below its own
+                ui.resize(640, 420)
+                shot(v, "small")
+                ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=3)
+                shot(v, "small-lower")
+                ui.resize(W, H)
+
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting, usage=signing_in)
+            LAST = dict(connections=waiting, usage=signing_in, github=small)
 
             ui.shot("00-main")
             for v in CHOSEN:
@@ -978,8 +1008,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     continue
                 shot(v, "error")
                 # Interactions would keep the empty window until new messages are accepted, and
-                # Connections has only its error and its sample data here.
-                MODE.update(fail=False, empty=v not in ("interactions", "connections"))
+                # Connections has only its error and its sample data here. Access is empty in its own pictures.
+                MODE.update(fail=False, empty=v not in ("interactions", "connections", "github"))
                 if MODE["empty"]:
                     reopen(v)
                     shot(v, "empty")

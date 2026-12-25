@@ -50,6 +50,14 @@ impl Form {
         }
     }
 
+    /// The start was refused for want of a sandbox: ask again, and for what may
+    /// be why.
+    pub(super) fn start_refused(&mut self, cx: &mut Context<Self>) {
+        if let Some((sandbox, _)) = &self.sandbox {
+            sandbox.update(cx, |sandbox, cx| sandbox.start_refused(cx));
+        }
+    }
+
     /// Whether the service restarts now, by the button here. A start on another
     /// machine goes through it too.
     pub(super) fn restarting(&self, cx: &gpui::App) -> bool {
@@ -83,14 +91,16 @@ impl Form {
     }
 
     /// What has to happen before a sandboxed start, while no start is under
-    /// way or open.
+    /// way or open. What a refusal brought up goes with it once a choice
+    /// changed.
     fn sandbox_step(&self, cx: &gpui::App) -> Option<Step> {
         let open = self.start.as_ref().is_some_and(|(pane, _)| {
             let pane = pane.read(cx);
             pane.starting() || pane.saved_open().is_some()
         });
         let (sandbox, _) = self.sandbox.as_ref()?;
-        sandbox.read(cx).step().filter(|_| !open)
+        let step = sandbox.read(cx).step()?;
+        (!open && (step != Step::Tools || !self.changed)).then_some(step)
     }
 
     /// Whether the person may choose a start without a sandbox, where one is
@@ -174,15 +184,20 @@ impl Form {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let t = tokens();
-        let lacks = self.sandbox_step(cx).is_some();
+        let step = self.sandbox_step(cx);
         let without = self.mode(cx) == Mode::Unsandboxed;
-        let help = self.sandbox.as_ref()?.0.update(cx, |sandbox, cx| {
-            if lacks {
-                return sandbox.help(without, cx);
-            }
-            let said = format!("This computer can't sandbox {name}, so it didn't start.");
-            Some(sandbox.refused(said.into(), refused?, cx))
-        })?;
+        let help = self
+            .sandbox
+            .as_ref()?
+            .0
+            .update(cx, |sandbox, cx| match (step, refused) {
+                (Some(Step::Tools) | None, Some(reason)) => {
+                    let said = format!("This computer can't sandbox {name}, so it didn't start.");
+                    Some(sandbox.refused(said.into(), reason, cx))
+                }
+                (Some(_), _) => sandbox.help(without, cx),
+                (None, None) => None,
+            })?;
         let expected = self.ticket.0.clone();
         let without = self.offers_unsandboxed(cx).then(|| {
             div()

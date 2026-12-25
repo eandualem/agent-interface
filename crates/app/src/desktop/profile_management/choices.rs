@@ -1141,7 +1141,7 @@ impl Form {
                     form.refreshed = settled;
                     form.load(true, cx);
                     if form.sandbox_refused(cx).is_some() {
-                        form.check_sandbox(cx);
+                        form.start_refused(cx);
                     }
                 }
                 cx.notify()
@@ -1152,7 +1152,7 @@ impl Form {
         self.start = Some((pane, subscriptions));
         self.changed = false;
         if let Some((sandbox, _)) = &self.sandbox {
-            sandbox.update(cx, |sandbox, _| sandbox.forget_help());
+            sandbox.update(cx, |sandbox, _| sandbox.start_begins());
         }
         self.without_sandbox = false;
         self.error = None;
