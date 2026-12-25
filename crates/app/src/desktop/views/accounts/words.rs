@@ -683,17 +683,21 @@ pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
     }
 }
 
-/// Who the account is signed in as, when Core knows a name to show, else
-/// whether it is signed in. Nothing while neither is known: an account
-/// exists only once its login was verified, so no name is not no login.
-pub(super) fn login(account: &Account) -> Option<&str> {
+/// Who the account is signed in as, when Core knows a name to show.
+pub(in crate::desktop) fn signed_in_as(account: &Account) -> Option<&str> {
     let hint = account.hint.as_deref().map(str::trim);
     hint.filter(|hint| !hint.is_empty())
-        .or(match account.quota.state {
-            QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
-            QuotaState::SignedOut => Some("Signed out"),
-            QuotaState::Unknown => None,
-        })
+}
+
+/// [`signed_in_as`], else whether the account is signed in. Nothing while
+/// neither is known: an account exists only once its login was verified, so no
+/// name is not no login.
+pub(super) fn login(account: &Account) -> Option<&str> {
+    signed_in_as(account).or(match account.quota.state {
+        QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
+        QuotaState::SignedOut => Some("Signed out"),
+        QuotaState::Unknown => None,
+    })
 }
 
 /// When a signed-out account was last read: "last known Wed 16 Dec".
@@ -1651,7 +1655,9 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
         (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
-        (SignInState::Expired, _) => "The sign-in took too long. Start again to sign in.".into(),
+        (SignInState::Expired, _) => {
+            "The sign-in took too long. Close this, then sign in again.".into()
+        }
         (SignInState::Cancelled, _) => "Nothing was kept.".into(),
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
     }

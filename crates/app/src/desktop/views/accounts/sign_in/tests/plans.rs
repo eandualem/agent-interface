@@ -358,6 +358,8 @@ fn a_question_that_runs_out_is_gone_with_its_plans(cx: &mut gpui::TestAppContext
     beat(&mut harness);
     let text = shown(&mut harness, &login);
     assert!(text.contains("The sign-in expired"), "{text}");
+    // Close is the button it has.
+    assert!(text.contains("Close this, then sign in again."), "{text}");
     assert!(!text.contains(BUSINESS), "{text}");
     press(&mut harness, "enter");
     harness.click("sign-in-close");

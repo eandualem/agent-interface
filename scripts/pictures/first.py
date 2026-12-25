@@ -6,7 +6,8 @@ missing, and an older Core, which can't say what is missing, only its service's
 reason. Then a profile the service doesn't serve, and on a computer that can, a
 tool that Core hasn't seen yet, the same once its service is known to miss it, a
 start refused for want of an account, a tool that is too old, an earlier start left
-open, and a name and instructions left empty. Last the workspace that a skipped first run
+open, a name and instructions left empty, a tool to sign in to, and one signed in
+to with an address. Last the workspace that a skipped first run
 leaves, once its tab is closed, and its profile's page in Settings.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
@@ -37,12 +38,12 @@ RUNTIMES = dict(schema_version=1, items=[
     dict(id=id, display_name=name, available=True, setup_supported=True, models=[], efforts=[], authentication="unknown") for id, name in TOOLS])
 
 
-def accounts(signed_in=True, **capabilities):
-    """Each tool's accounts, one or none, and what Core can do with the tool."""
+def accounts(signed_in=True, hint=None, **capabilities):
+    """Each tool's accounts, one or none, signed in as `hint`, and what Core can do with the tool."""
     capabilities = dict(dict(sign_in=True, managed_modes=["sandboxed", "unsandboxed"]), **capabilities)
     return dict(schema_version=1, machine=DEFAULT_MACHINE, revision=1, config_revision=1, runtimes=[
         dict(runtime=id, default_account_id=id if signed_in else None, capabilities=capabilities,
-             items=[dict(id=id, runtime=id, label="Personal", is_default=True, quota=dict(state="healthy"))] if signed_in else [])
+             items=[dict(id=id, runtime=id, label="Personal", hint=hint, is_default=True, quota=dict(state="healthy"))] if signed_in else [])
         for id, _ in TOOLS])
 
 
@@ -174,6 +175,14 @@ def left_empty(ui, _):
     step(ui, "15-nothing-written", "Write")
 
 
+def not_signed_in(ui, _):
+    step(ui, "16-not-signed-in", "terminal")
+
+
+def signed_in_as(ui, _):
+    step(ui, "17-signed-in-as", "Start")
+
+
 def without_tabs(ui, _):
     # A first run that is skipped leaves one tab. Without it, and with no agent in
     # the profile, its workspace offers the orchestrator.
@@ -270,5 +279,7 @@ with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
         first_run(too_old, READY, [], cannot=None, held=TOO_OLD, word="Runs")
         first_run(left_open, READY, [], cannot=None, word="Start")
         first_run(left_empty, READY, [], cannot=None, word="Start")
+        first_run(not_signed_in, READY, [], cannot=None, held=accounts(False), word="Sign")
+        first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"), word="Start")
         first_run(without_tabs, READY, [])
         print("done")
