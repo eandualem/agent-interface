@@ -9,6 +9,15 @@ use std::{
 use agent_interface_roster::views::DocumentBody;
 use gpui::{Bounds, Pixels, Window};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::web_placing::Place;
+use super::web_placing::Placing;
+#[cfg(target_os = "linux")]
+pub(in crate::desktop) use super::web_placing::window_of_focused_page;
+#[cfg(target_os = "linux")]
+use super::web_placing::{LinuxXErrorTrap, any_live};
+pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
+
 /// One replacement or insertion applied to a Document's original HTML bytes
 /// when assembling a WebView reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,116 +277,18 @@ impl Page {
 #[cfg(target_os = "linux")]
 thread_local! {
     static SANDBOX_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The page pressed last, with its [`Surface::focused`] and its window.
-    static PRESSED: std::cell::RefCell<
-        Option<(std::rc::Weak<NativeView>, Parked, gpui::AnyWindowHandle)>,
-    > = const { std::cell::RefCell::new(None) };
-}
-
-/// A page's view, and whether it is parked: a parked view is not live.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-struct NativeView(Option<wry::WebView>, Parked);
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-impl NativeView {
-    fn new(view: wry::WebView, parked: Parked) -> Self {
-        #[cfg(target_os = "linux")]
-        LIVE_VIEWS.with(|count| count.set(count.get() + 1));
-        Self(Some(view), parked)
-    }
-
-    /// Hide or show it again for its parking.
-    fn park(&self, parked: bool) {
-        if self.1.get() != parked {
-            self.1.set(parked);
-            #[cfg(target_os = "linux")]
-            LIVE_VIEWS.with(|count| {
-                count.set(if parked {
-                    count.get() - 1
-                } else {
-                    count.get() + 1
-                })
-            });
-        }
-    }
-}
-
-/// Whether a surface's page is parked, which its focus notifications read.
-type Parked = std::rc::Rc<std::cell::Cell<bool>>;
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-impl std::ops::Deref for NativeView {
-    type Target = wry::WebView;
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().expect("view is present until teardown")
-    }
-}
-
-/// GDK may process queued property changes after GPUI closes a foreign X11
-/// parent. Immediate destruction, later main-loop dispatch and a late resize,
-/// show, hide or focus can then encounter BadWindow; none should terminate
-/// unrelated native windows.
-#[cfg(target_os = "linux")]
-struct LinuxXErrorTrap {
-    display: Option<gdkx11::X11Display>,
-    event: &'static str,
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxXErrorTrap {
-    fn new(event: &'static str) -> Self {
-        use gtk::prelude::Cast;
-        let display = gtk::gdk::Display::default()
-            .and_then(|display| display.downcast::<gdkx11::X11Display>().ok());
-        if let Some(display) = &display {
-            display.error_trap_push();
-        }
-        Self { display, event }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for LinuxXErrorTrap {
-    fn drop(&mut self) {
-        if let Some(display) = &self.display {
-            let error = display.error_trap_pop();
-            if error == 3 {
-                tracing::debug!(
-                    event = self.event,
-                    code = error,
-                    "document X window already closed"
-                );
-            } else if error != 0 {
-                tracing::warn!(event = self.event, code = error);
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for NativeView {
-    fn drop(&mut self) {
-        let _trap = LinuxXErrorTrap::new("document_teardown_x_error");
-        // X hands the focus of a destroyed window up to its parent, here the page's
-        // container, and once that is destroyed too, to nobody.
-        if has_focus(self) {
-            let _ = self.focus_parent();
-        }
-        drop(self.0.take());
-        if !self.1.get() {
-            LIVE_VIEWS.with(|count| count.set(count.get() - 1));
-        }
-    }
 }
 
 /// What a page tells its pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Notice {
     /// It was pressed, so it has the keyboard.
     Focus,
     /// WebView `generation` finished loading its page.
     Loaded(u64),
+    /// WebView `generation` asks for a video with this word, which authored
+    /// code may have said.
+    Open(u64, String),
 }
 
 /// The content policy a page is served with. A page with `scripts` may run
@@ -406,7 +317,8 @@ pub(super) fn canvas<V: 'static>(
     policy: &'static str,
     figure_script: Option<std::sync::Arc<str>>,
     cx: &mut gpui::Context<V>,
-    on_notice: impl Fn(Notice, &gpui::WeakEntity<V>, &mut gpui::AsyncApp) + 'static,
+    on_notice: impl Fn(Notice, gpui::AnyWindowHandle, &gpui::WeakEntity<V>, &mut gpui::AsyncApp)
+    + 'static,
     on_reveal: impl FnOnce(&mut V, u64, &mut gpui::Context<V>) + 'static,
     on_error: impl FnOnce(&mut V, u64, String, &mut gpui::Context<V>) + 'static,
 ) -> gpui::Canvas<()> {
@@ -419,11 +331,12 @@ pub(super) fn canvas<V: 'static>(
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
+            let handle = window.window_handle();
             let overlay = match (menu.take(), chat.take()) {
                 (Some(menu), Some(chat)) => Some(menu.union(&chat)),
                 (menu, chat) => menu.or(chat),
             };
-            surface.borrow_mut().set_menu(overlay);
+            surface.borrow_mut().placing.set_menu(overlay);
             let painted = surface.borrow_mut().paint(
                 bounds,
                 window,
@@ -432,7 +345,7 @@ pub(super) fn canvas<V: 'static>(
                 policy,
                 figure_script.as_deref(),
                 &theme,
-                move |notice| on_notice(notice, &focus_entity, &mut async_cx.borrow_mut()),
+                move |notice| on_notice(notice, handle, &focus_entity, &mut async_cx.borrow_mut()),
             );
             // `surface.borrow_mut()` is released before any deferred update.
             match painted {
@@ -458,116 +371,23 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
-    /// The page has no other owner: without it here, it is torn down at once. A
-    /// weak pointer to it is upgraded for one question or one call, never kept.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    view: Option<std::rc::Rc<NativeView>>,
-    bounds: Option<Bounds<Pixels>>,
+    /// Its view and where that stands.
+    pub placing: Placing,
     /// The page zoom, including any difference between GPUI and GTK display scale.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     zoom: f32,
     /// The theme script the page last ran.
     theme: Option<std::rc::Rc<str>>,
-    /// The bottom corners last rounded, left and right, and their radius.
-    #[cfg(target_os = "macos")]
-    rounded: Option<((bool, bool), f32)>,
-    /// Whether the view's layer clipped before it was first rounded, to put
-    /// back when its corners are square again.
-    #[cfg(target_os = "macos")]
-    clipped: Option<bool>,
-    occluded: bool,
-    /// What lies over part of the page, in the window, cut out of it.
-    over: Option<Bounds<Pixels>>,
-    /// The open bar menu's outer rectangle for this frame, united with `over`.
-    menu: Option<Bounds<Pixels>>,
-    /// The tooltip shown over the window, wherever it lies.
-    pub(super) tip: Option<Bounds<Pixels>>,
-    /// The page's size and the part of it cut out, from its top-left, as
-    /// last applied.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    hole: Option<(gpui::Size<Pixels>, Bounds<Pixels>)>,
-    /// Hidden because the cut needed could not be made (an X server without
-    /// XFixes 2 or input shapes, or one refusing it): the page would cover
-    /// what lies over it.
-    uncut: bool,
-    /// The last shape asked for failed, so the one the server holds is not
-    /// known: it is asked for again on each paint until one is made.
-    stale: bool,
-    /// Native coordinates per window coordinate, as last painted.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    scale: f32,
     /// The content policy its page is served with, once one is painted.
     policy: Option<&'static str>,
-    /// Hidden while its pane is not laid out; shown again when painted.
-    parked: Parked,
-    /// Whether the page was given keyboard focus, by a press in it or, on
-    /// macOS, by [`Self::focus`], since focus last went back to its window or,
-    /// on Linux, to another page pressed.
-    focused: Parked,
     /// Monotonic counter incremented on every WebView creation and `clear()`,
     /// isolating lazy figure polls, results, and card pictures across rebuilds.
     page_generation: u64,
-    /// Whether a live WebView was visible on the previous paint; cleared on
-    /// hide, park, occlusion, or `clear()` so reveal transitions are detected.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    was_shown: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
 
 impl Surface {
-    pub fn focus(&self) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if self.shown()
-            && let Some(view) = &self.view
-        {
-            // On Linux this moves GTK's focus alone: X gives the page no key
-            // until it is pressed.
-            #[cfg(target_os = "macos")]
-            self.focused.set(true);
-            #[cfg(target_os = "linux")]
-            let _trap = LinuxXErrorTrap::new("document_update_x_error");
-            let _ = view.focus();
-        }
-    }
-
-    /// Whether the page has the keyboard by a press in it, and is still shown.
-    #[cfg(target_os = "linux")]
-    pub fn pressed(&self) -> bool {
-        self.focused.get() && self.shown()
-    }
-
-    /// Give a [pressed](Self::pressed) page X's focus again: its window came
-    /// back in front, and only the window was given the focus.
-    #[cfg(target_os = "linux")]
-    pub fn focus_again(&self) {
-        if let Some(view) = &self.view {
-            use wry::WebViewExtUnix;
-            let _trap = LinuxXErrorTrap::new("document_update_x_error");
-            let _ = view.focus_window();
-        }
-    }
-
-    /// Whether the page is shown: not hidden under something, for a cut
-    /// that failed, nor parked. Note that this defaults true before any
-    /// WebView is created; use [`Self::has_live_view`] when a live WebView is
-    /// required.
-    pub fn shown(&self) -> bool {
-        !self.occluded && !self.uncut && !self.parked.get()
-    }
-
-    /// Whether a native WebView currently exists and is shown.
-    pub fn has_live_view(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.view.is_some() && self.shown()
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            false
-        }
-    }
-
     /// The current WebView page generation, incremented on every creation and
     /// [`Self::clear`].
     pub fn page_generation(&self) -> u64 {
@@ -583,10 +403,10 @@ impl Surface {
     ) -> Option<futures::channel::oneshot::Receiver<String>> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            if !self.has_live_view() || self.page_generation != expected_generation {
+            if !self.placing.has_live_view() || self.page_generation != expected_generation {
                 return None;
             }
-            let view = self.view.as_ref()?;
+            let view = self.placing.view()?;
             let (send, receive) = futures::channel::oneshot::channel();
             let send = std::sync::Mutex::new(Some(send));
             #[cfg(target_os = "linux")]
@@ -611,7 +431,7 @@ impl Surface {
     /// number and tells nothing back.
     pub fn show_heading(&self, index: usize) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if let Some(view) = &self.view {
+        if let Some(view) = self.placing.view() {
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.evaluate_script(&format!(
@@ -629,7 +449,7 @@ impl Surface {
     /// pressed, which has the keyboard.
     #[cfg(target_os = "linux")]
     pub fn scroll(&self, key: &gpui::Keystroke) -> bool {
-        if !self.shown() || self.focused.get() {
+        if !self.placing.shown() || self.placing.focused().get() {
             return false;
         }
         let mods = key.modifiers;
@@ -646,7 +466,7 @@ impl Surface {
             "end" => "all",
             _ => return false,
         };
-        if let Some(view) = &self.view {
+        if let Some(view) = self.placing.view() {
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             // The body's overflow is the page's while the root has none.
             let _ = view.evaluate_script(&format!(
@@ -656,247 +476,39 @@ impl Surface {
         true
     }
 
-    pub fn focus_parent(&self) {
-        self.focused.set(false);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if let Some(view) = &self.view {
-            #[cfg(target_os = "linux")]
-            let _trap = LinuxXErrorTrap::new("document_update_x_error");
-            #[cfg(target_os = "linux")]
-            take_keys(view);
-            let _ = view.focus_parent();
-        }
-    }
-
-    /// Take the keyboard back from the page if it was pressed. On Linux a page
-    /// stays pressed while another window is in front, another program's too: its
-    /// own window gets X's focus from the page alone, never from that one.
-    pub fn release_focus(&self) {
-        if !self.focused.replace(false) {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(view) = &self.view
-            && !has_focus(view)
-        {
-            let _trap = LinuxXErrorTrap::new("document_update_x_error");
-            take_keys(view);
-            return;
-        }
-        self.focus_parent();
-    }
-
     /// The content policy its page is served with, once one is painted.
     #[cfg(test)]
     pub fn policy(&self) -> Option<&'static str> {
         self.policy
     }
 
-    #[cfg(test)]
-    pub(super) fn menu(&self) -> Option<Bounds<Pixels>> {
-        self.menu
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_focused_for_test(&self, focused: bool) {
-        self.focused.set(focused);
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_focused_for_test(&self) -> bool {
-        self.focused.get()
+    /// Hide the page, keeping it with its scroll, and pause the videos and sounds
+    /// in it: put away, they would be heard with no controls anywhere. The
+    /// page's own code can still start them again.
+    pub fn park(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self.placing.away()
+            && !self.placing.parked().get()
+            && let Some(view) = self.placing.view()
+        {
+            const PAUSE: &str =
+                "document.querySelectorAll('video, audio').forEach((media) => media.pause())";
+            if let Err(error) = view.evaluate_script(PAUSE) {
+                tracing::warn!(event = "document_pause_failed", %error);
+            }
+        }
+        self.placing.park();
     }
 
     pub fn clear(&mut self) {
         self.page_generation = self.page_generation.wrapping_add(1);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            self.was_shown = false;
             self.failure = Default::default();
         }
-        self.release_focus();
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.view = None;
-        }
-        self.bounds = None;
+        self.placing.clear();
         self.theme = None;
         self.policy = None;
-        self.menu = None;
-        self.uncut = false;
-        self.stale = false;
-        self.parked.set(false);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.hole = None;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            self.rounded = None;
-            self.clipped = None;
-        }
-    }
-
-    /// Hide the page, keeping it with its scroll, while its pane is not laid
-    /// out; the next paint shows it again.
-    pub fn park(&mut self) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.was_shown = false;
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if !self.parked.get()
-            && let Some(view) = &self.view
-        {
-            self.release_focus();
-            #[cfg(target_os = "linux")]
-            let _trap = LinuxXErrorTrap::new("document_update_x_error");
-            let _ = view.set_visible(false);
-            view.park(true);
-        }
-    }
-
-    /// Hide the page while something is over it, or show it again. Returns
-    /// whether it is shown again, so its pane draws it: a page never made
-    /// while hidden is made only by a paint.
-    pub fn occlude(&mut self, occluded: bool) -> bool {
-        let shown = self.occluded && !occluded;
-        if self.occluded != occluded {
-            self.occluded = occluded;
-            if occluded {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                {
-                    self.was_shown = false;
-                }
-                self.release_focus();
-            }
-            // A hidden page is not cut: it gets the cut before it shows.
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            self.apply_hole();
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if !self.parked.get()
-                && let Some(view) = &self.view
-            {
-                #[cfg(target_os = "linux")]
-                let _trap = LinuxXErrorTrap::new("document_update_x_error");
-                let _ = view.set_visible(!occluded && !self.uncut);
-            }
-        }
-        shown
-    }
-
-    /// Cut what lies `over` part of the page, in the window, out of it, so
-    /// that it shows and takes the pointer there while the rest of the page
-    /// stays; `None` gives the whole page back.
-    pub fn cut(&mut self, over: Option<Bounds<Pixels>>) {
-        self.over = over;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        self.apply_hole();
-    }
-
-    /// Cut the `tip` shown over the window in this frame out of the page,
-    /// where it lies over it. Told as the window paints, after its panes.
-    pub fn cut_tip(&mut self, tip: Option<Bounds<Pixels>>) {
-        if self.tip != tip {
-            self.tip = tip;
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            self.apply_hole();
-        }
-    }
-
-    /// Record the open bar menu's rectangle for this frame, releasing page
-    /// focus when a menu opens so Escape and reader keys stay with it.
-    pub fn set_menu(&mut self, menu: Option<Bounds<Pixels>>) {
-        if self.menu.is_none() && menu.is_some() {
-            self.release_focus();
-        }
-        self.menu = menu;
-    }
-
-    /// The single window rectangle cut out of the page: `over`, `menu`, or
-    /// the rectangle spanning both.
-    pub(super) fn cut_bounds(&self) -> Option<Bounds<Pixels>> {
-        match (self.over, self.menu) {
-            (Some(over), Some(menu)) => Some(over.union(&menu)),
-            (over, menu) => over.or(menu),
-        }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn apply_hole(&mut self) {
-        // A hidden page is cut when shown again: moving a panel over hidden
-        // pages costs nothing a frame.
-        if self.occluded || self.parked.get() {
-            return;
-        }
-        let (Some(view), Some(page)) = (&self.view, self.bounds) else {
-            return;
-        };
-        let scale = self.scale;
-        // The cut is made against the rounded page's size: a page sized again
-        // needs it again, even with the hole where it was.
-        let native = |over: Bounds<Pixels>| {
-            Bounds::new(
-                gpui::point(over.origin.x * scale, over.origin.y * scale),
-                gpui::size(over.size.width * scale, over.size.height * scale),
-            )
-        };
-        let cut = hole_with_tip(page, self.cut_bounds().map(native), self.tip.map(native));
-        if self.hole == cut && !self.stale {
-            return;
-        }
-        let rect = cut.map(|(_, hole)| {
-            #[cfg(target_os = "macos")]
-            let rect = wry::Rect {
-                position: wry::dpi::LogicalPosition::new(
-                    f64::from(f32::from(hole.origin.x)),
-                    f64::from(f32::from(hole.origin.y)),
-                )
-                .into(),
-                size: wry::dpi::LogicalSize::new(
-                    f64::from(f32::from(hole.size.width)),
-                    f64::from(f32::from(hole.size.height)),
-                )
-                .into(),
-            };
-            #[cfg(target_os = "linux")]
-            let rect = wry::Rect {
-                position: wry::dpi::PhysicalPosition::new(
-                    f32::from(hole.origin.x).round() as i32,
-                    f32::from(hole.origin.y).round() as i32,
-                )
-                .into(),
-                size: wry::dpi::PhysicalSize::new(
-                    f32::from(hole.size.width).round() as u32,
-                    f32::from(hole.size.height).round() as u32,
-                )
-                .into(),
-            };
-            rect
-        });
-        #[cfg(target_os = "linux")]
-        let _trap = LinuxXErrorTrap::new("document_update_x_error");
-        let failed = view.set_hole(rect).err();
-        // Only a shape the server took is kept: a failed one is tried again
-        // on the next paint.
-        if failed.is_none() {
-            self.hole = cut;
-        }
-        self.stale = failed.is_some();
-        // A page that cannot be cut is hidden while something lies over it,
-        // as before pages were cut, and shown again once nothing does.
-        let uncut = failed.is_some() && cut.is_some();
-        if self.uncut != uncut {
-            if let Some(error) = failed.filter(|_| uncut) {
-                tracing::warn!(event = "document_cut_failed", %error);
-                self.release_focus();
-            }
-            if uncut {
-                self.was_shown = false;
-            }
-            self.uncut = uncut;
-            let _ = view.set_visible(!uncut);
-        }
     }
 
     /// Whether the page is scrolled from its top, sent when the page
@@ -905,7 +517,7 @@ impl Surface {
     pub fn scrolled(&self) -> Option<futures::channel::oneshot::Receiver<bool>> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            let view = self.view.as_ref()?;
+            let view = self.placing.view()?;
             let (send, receive) = futures::channel::oneshot::channel();
             let send = std::sync::Mutex::new(Some(send));
             #[cfg(target_os = "linux")]
@@ -937,10 +549,10 @@ impl Surface {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use super::pictures::{RATIO, WIDTH};
-            if !self.shown() {
+            if !self.placing.shown() {
                 return None;
             }
-            let view = self.view.as_ref()?;
+            let view = self.placing.view()?;
             let (send, receive) = futures::channel::oneshot::channel();
             let done = move |png| {
                 let _ = send.send(png);
@@ -988,7 +600,7 @@ impl Surface {
     /// loaded and each time it gets another theme.
     pub fn ground_last(&self) {
         #[cfg(target_os = "linux")]
-        if let Some(view) = &self.view {
+        if let Some(view) = self.placing.view() {
             use gtk::prelude::ObjectExt;
             use webkit2gtk::WebViewExt;
             use wry::WebViewExtUnix;
@@ -1057,7 +669,7 @@ impl Surface {
             self.policy = Some(policy);
         }
         #[cfg(target_os = "linux")]
-        if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
+        if let Some(error) = linux_sandbox_error() {
             return Err((self.page_generation, error));
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1068,88 +680,24 @@ impl Surface {
         let _ = cx;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            use wry::{Rect, WebViewBuilder};
+            use wry::WebViewBuilder;
             #[cfg(target_os = "macos")]
             use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
-            // The native view is laid over the card, so it would cover the
-            // card's rounded bottom corners and their outline. macOS rounds
-            // the view's own corners; Linux stops the view short of them.
-            let here = window.window_handle().window_id();
-            let corners = CARDS.with(|cards| {
-                let cards = cards.borrow();
-                let cards = cards.iter().filter(|((at, _), _)| *at == here);
-                bottom_corners(bounds, cards.map(|(_, card)| *card))
-            });
-            let radius = {
-                let t = crate::desktop::design::tokens();
-                t.radius.pane - t.size.hairline
-            };
-            #[cfg(target_os = "linux")]
-            let bounds = if corners != (false, false) {
-                let mut inset = bounds;
-                inset.size.height = (inset.size.height - gpui::px(radius)).max(gpui::px(0.));
-                inset
-            } else {
-                bounds
-            };
-            // The child view sits outside GPUI, so it takes native
-            // coordinates and zooms its page to the interface size.
-            #[cfg(target_os = "macos")]
-            let coordinate_scale = crate::desktop::zoom::factor();
-            #[cfg(target_os = "linux")]
-            let coordinate_scale = window.scale_factor();
-            let bounds = Bounds::new(
-                gpui::point(
-                    bounds.origin.x * coordinate_scale,
-                    bounds.origin.y * coordinate_scale,
-                ),
-                gpui::size(
-                    bounds.size.width * coordinate_scale,
-                    bounds.size.height * coordinate_scale,
-                ),
-            );
-            #[cfg(target_os = "macos")]
-            let rect = Rect {
-                position: wry::dpi::LogicalPosition::new(
-                    f64::from(f32::from(bounds.origin.x)),
-                    f64::from(f32::from(bounds.origin.y)),
-                )
-                .into(),
-                size: wry::dpi::LogicalSize::new(
-                    f64::from(f32::from(bounds.size.width)),
-                    f64::from(f32::from(bounds.size.height)),
-                )
-                .into(),
-            };
-            #[cfg(target_os = "linux")]
-            let rect = Rect {
-                position: wry::dpi::PhysicalPosition::new(
-                    f32::from(bounds.origin.x).round() as i32,
-                    f32::from(bounds.origin.y).round() as i32,
-                )
-                .into(),
-                size: wry::dpi::PhysicalSize::new(
-                    f32::from(bounds.size.width).round().max(1.) as u32,
-                    f32::from(bounds.size.height).round().max(1.) as u32,
-                )
-                .into(),
-            };
-            let was_shown = self.was_shown;
+            let place = Place::new(bounds, window);
+            let was_shown = self.placing.was_shown();
             let mut created = false;
-            if let Some(view) = &self.view {
+            if let Some(view) = self.placing.view() {
                 let zoom = page_zoom(window, view);
                 // Popping a trap can wait on the X server, so a frame that
                 // changes nothing here sets none.
                 #[cfg(target_os = "linux")]
-                let _trap = (self.bounds != Some(bounds)
+                let _trap = (self.placing.changes(&place)
                     || self.zoom != zoom
-                    || self.theme.as_ref() != Some(theme)
-                    || (self.parked.get() && !self.occluded))
-                    .then(|| LinuxXErrorTrap::new("document_update_x_error"));
-                if self.bounds != Some(bounds) {
-                    view.set_bounds(rect)
-                        .map_err(|error| (self.page_generation, error.to_string()))?;
-                }
+                    || self.theme.as_ref() != Some(theme))
+                .then(|| LinuxXErrorTrap::new("document_update_x_error"));
+                self.placing
+                    .move_to(&place)
+                    .map_err(|error| (self.page_generation, error))?;
                 if self.zoom != zoom {
                     view.zoom(f64::from(zoom))
                         .map_err(|error| (self.page_generation, error.to_string()))?;
@@ -1162,37 +710,15 @@ impl Surface {
                         .map_err(|error| (self.page_generation, error.to_string()))?;
                     self.ground_last();
                 }
-                // In place again: show a parked page, cut where it now
-                // stands before it is mapped.
-                if self.parked.get() && !self.occluded {
-                    view.park(false);
-                    self.bounds = Some(bounds);
-                    self.scale = coordinate_scale;
-                    self.apply_hole();
-                    if let Some(view) = &self.view {
-                        view.set_visible(!self.uncut)
-                            .map_err(|error| (self.page_generation, error.to_string()))?;
-                    }
-                }
-            } else if !self.occluded
-                && bounds.size.width > gpui::px(0.)
-                && bounds.size.height > gpui::px(0.)
-            {
+                self.placing
+                    .unpark(&place)
+                    .map_err(|error| (self.page_generation, error))?;
+            } else if self.placing.wants_view(&place) {
                 let body = page.clone();
                 let on_notice = std::rc::Rc::new(on_notice);
                 let on_loaded = on_notice.clone();
                 #[cfg(target_os = "linux")]
-                let on_key = {
-                    let handle = window.window_handle();
-                    let context = std::cell::RefCell::new(cx.to_async());
-                    move |key| {
-                        handle
-                            .update(&mut *context.borrow_mut(), |_, window, cx| {
-                                window.dispatch_keystroke(key, cx)
-                            })
-                            .unwrap_or(false)
-                    }
-                };
+                let on_key = linux_dispatch(window, cx);
                 #[cfg(target_os = "linux")]
                 let host = agent_interface_webview_host::XlibWindow::new(window)
                     .map_err(|error| (self.page_generation, error.to_string()))?;
@@ -1214,7 +740,7 @@ impl Surface {
                         move || on_error(web_process_terminated_message())
                     });
                 let builder = builder
-                    .with_bounds(rect).with_focused(false).with_incognito(true)
+                    .with_bounds(place.rect()).with_focused(false).with_incognito(true)
                     .with_background_color(background())
                     .with_custom_protocol("artifact".into(), move |_, request| {
                         let valid = request.uri().host() == Some("document") && request.uri().path() == "/index.html";
@@ -1228,13 +754,20 @@ impl Surface {
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                     .with_permission_handler(|_| wry::PermissionResponse::Deny)
                     .with_download_started_handler(|_, _| false)
-                    // The only bridge is a focus notification, never a command channel.
+                    // The page says two things, and authored code can say both: that it was
+                    // pressed, and which of its own videos to open. What the second may do is
+                    // for `Notice::Open`'s hearer to decide.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
                     // A parked page's late notice must not take focus. On Linux
                     // the press itself set `focused`, and a notice counts only
                     // while that stands: one may come once the keyboard went
                     // elsewhere, or without a press.
-                    .with_ipc_handler({ let parked = self.parked.clone(); let focused = self.focused.clone(); move |request| { if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } } } })
+                    .with_ipc_handler({ let (parked, focused) = (self.placing.parked(), self.placing.focused()); move |request| match request.body().as_str() {
+                        _ if parked.get() => {}
+                        "focus" => { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } }
+                        word if word.starts_with("open:") && word.len() <= 64 => on_notice(Notice::Open(generation, word.to_owned())),
+                        _ => {}
+                    } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
@@ -1254,7 +787,7 @@ impl Surface {
                 on_unused_escape(&view, {
                     let handle = window.window_handle();
                     let context = cx.to_async();
-                    let parked = self.parked.clone();
+                    let parked = self.placing.parked();
                     move || {
                         let parked = parked.clone();
                         // The app may close this view, so only after WebKit's
@@ -1278,6 +811,7 @@ impl Surface {
                 {
                     use wry::WebViewExtMacOS;
                     view.webview().refuse_drops();
+                    agent_interface_webview_host::refuse_picture_in_picture(&view.webview());
                 }
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.
@@ -1287,50 +821,12 @@ impl Surface {
                 view.zoom(f64::from(zoom))
                     .map_err(|error| (generation, error.to_string()))?;
                 self.zoom = zoom;
-                let view = std::rc::Rc::new(NativeView::new(view, self.parked.clone()));
-                #[cfg(target_os = "linux")]
-                give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
-                self.view = Some(view);
+                self.placing.put(view, window);
                 created = true;
             }
-            #[cfg(target_os = "macos")]
-            if let Some(view) = &self.view {
-                let rounded = (corners, radius * coordinate_scale);
-                // A view never rounded needs nothing for square corners; a
-                // rounded one is undone. Only a change the layer took is kept.
-                let square = |rounded: Option<((bool, bool), f32)>| {
-                    rounded.is_none_or(|(corners, _)| corners == (false, false))
-                };
-                if corners == (false, false) && square(self.rounded) {
-                    self.rounded = Some(rounded);
-                } else if self.rounded != Some(rounded) {
-                    use wry::WebViewExtMacOS;
-                    let webview = view.webview();
-                    let object: &objc2::runtime::AnyObject = &webview;
-                    let restore = self.clipped.unwrap_or(false);
-                    if let Some(before) = agent_interface_webview_host::round_bottom_corners(
-                        object,
-                        corners,
-                        f64::from(rounded.1),
-                        restore,
-                    ) {
-                        // Remember the clipping from before the first
-                        // rounding; squared again, the layer has it back.
-                        if corners == (false, false) {
-                            self.clipped = None;
-                        } else if square(self.rounded) {
-                            self.clipped = Some(before);
-                        }
-                        self.rounded = Some(rounded);
-                    }
-                }
-            }
-            self.bounds = Some(bounds);
-            self.scale = coordinate_scale;
             self.theme = Some(theme.clone());
-            self.apply_hole();
-            let now_shown = self.has_live_view();
-            self.was_shown = now_shown;
+            self.placing.settle(&place);
+            let now_shown = self.placing.has_live_view();
             Ok(
                 (figure_script.is_some() && !created && !was_shown && now_shown)
                     .then_some(self.page_generation),
@@ -1355,116 +851,15 @@ impl Surface {
     }
 }
 
-/// A pane card in a window: windows of one library show the same panes.
-type CardKey = (gpui::WindowId, String);
-
-thread_local! {
-    /// The inside of each pane card, by window and pane, as last laid out.
-    static CARDS: std::cell::RefCell<std::collections::HashMap<CardKey, Bounds<Pixels>>> =
-        Default::default();
-}
-
-/// Forget `window`'s pane cards before it lays them out again.
-pub(in crate::desktop) fn forget_cards(window: &Window) {
-    let here = window.window_handle().window_id();
-    CARDS.with(|cards| cards.borrow_mut().retain(|(at, _), _| *at != here));
-}
-
-/// Note the inside of pane `id`'s card in `window`, within its border, so a
-/// web view in it knows where the card's rounded corners are.
-pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pixels>) {
-    let key = (window.window_handle().window_id(), id.to_owned());
-    CARDS.with(|cards| {
-        cards.borrow_mut().insert(key, inside);
-    });
-}
-
-/// What [`page_hole`] cuts out of `page` for what lies `over` it and for the
-/// `tip` shown in the window: the one rectangle spanning both. One of them
-/// beside the page widens no cut.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn hole_with_tip(
-    page: Bounds<Pixels>,
-    over: Option<Bounds<Pixels>>,
-    tip: Option<Bounds<Pixels>>,
-) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
-    let over = (over.into_iter().chain(tip))
-        .filter(|over| page_hole(page, *over).is_some())
-        .reduce(|a, b| a.union(&b))?;
-    page_hole(page, over)
-}
-
-/// The rounded page's size and the part of it cut out by `over`, relative to
-/// the rounded page's top-left. Wry places the page at whole points (pixels on
-/// Linux), rounded; any edge of `over` that reaches the unrounded page's edge
-/// goes to the rounded page's edge so a full-page cover leaves no strip. All
-/// other edges stay where they are.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn page_hole(
-    page: Bounds<Pixels>,
-    over: Bounds<Pixels>,
-) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
-    if over.size.width <= gpui::px(0.) || over.size.height <= gpui::px(0.) {
-        return None;
-    }
-    let rounded = Bounds::new(
-        gpui::point(page.origin.x.round(), page.origin.y.round()),
-        gpui::size(page.size.width.round(), page.size.height.round()),
-    );
-    let tolerance = gpui::px(0.01);
-    let left = if over.left() <= page.left() + tolerance {
-        rounded.left()
-    } else {
-        over.left().max(rounded.left())
-    };
-    let top = if over.top() <= page.top() + tolerance {
-        rounded.top()
-    } else {
-        over.top().max(rounded.top())
-    };
-    let right = if over.right() >= page.right() - tolerance {
-        rounded.right()
-    } else {
-        over.right().min(rounded.right())
-    };
-    let bottom = if over.bottom() >= page.bottom() - tolerance {
-        rounded.bottom()
-    } else {
-        over.bottom().min(rounded.bottom())
-    };
-    (left < right && top < bottom).then(|| {
-        let hole = Bounds::new(
-            gpui::point(left - rounded.left(), top - rounded.top()),
-            gpui::size(right - left, bottom - top),
-        );
-        (rounded.size, hole)
-    })
-}
-
-/// Which bottom corners of a view at `bounds` meet a bottom corner of one of
-/// the pane `cards`' insides: left and right. A corner of anything smaller
-/// than a card, such as a scrolled area, is not rounded.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn bottom_corners(
-    bounds: Bounds<Pixels>,
-    cards: impl IntoIterator<Item = Bounds<Pixels>>,
-) -> (bool, bool) {
-    let meets = |a: Pixels, b: Pixels| (a - b).abs() < gpui::px(1.);
-    cards
-        .into_iter()
-        .fold((false, false), |(left, right), card| {
-            let bottom = meets(bounds.bottom(), card.bottom());
-            (
-                left || (bottom && meets(bounds.left(), card.left())),
-                right || (bottom && meets(bounds.right(), card.right())),
-            )
-        })
-}
-
 /// The web surface starts with the same reading background as native readers.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn background() -> wry::RGBA {
-    let color = crate::desktop::design::colors().surface;
+    rgba(crate::desktop::design::colors().surface)
+}
+
+/// `color`, opaque, as a web view takes it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn rgba(color: gpui::Rgba) -> wry::RGBA {
     (
         (color.r * 255.).round() as u8,
         (color.g * 255.).round() as u8,
@@ -1502,7 +897,7 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |_| {
         loop {
-            let delay = LIVE_VIEWS.with(|count| if count.get() == 0 { 250 } else { 16 });
+            let delay = if any_live() { 16 } else { 250 };
             executor
                 .timer(std::time::Duration::from_millis(delay))
                 .await;
@@ -1523,6 +918,29 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Why no page can be shown here, when WebKit's sandbox does not work.
+#[cfg(target_os = "linux")]
+pub(super) fn linux_sandbox_error() -> Option<String> {
+    SANDBOX_ERROR.with(|error| error.borrow().clone())
+}
+
+/// Gives `window` a key pressed in a page, and tells whether it had a use for it.
+#[cfg(target_os = "linux")]
+pub(super) fn linux_dispatch(
+    window: &Window,
+    cx: &gpui::App,
+) -> impl Fn(gpui::Keystroke) -> bool + use<> {
+    let handle = window.window_handle();
+    let context = std::cell::RefCell::new(cx.to_async());
+    move |key| {
+        handle
+            .update(&mut *context.borrow_mut(), |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn configure_linux(
     view: &wry::WebView,
@@ -1530,7 +948,7 @@ fn configure_linux(
     on_error: impl Fn(String) + 'static,
 ) -> Result<(), String> {
     use gtk::prelude::WidgetExt;
-    use webkit2gtk::{FileChooserRequestExt, SettingsExt, WebContextExt, WebViewExt};
+    use webkit2gtk::{FileChooserRequestExt, WebViewExt};
     use wry::WebViewExtUnix;
     let native = view.webview();
     let on_error = std::rc::Rc::new(on_error);
@@ -1547,24 +965,7 @@ fn configure_linux(
     native.connect_web_process_terminated(move |_, _| {
         on_error(web_process_terminated_message());
     });
-    let context = native.context().ok_or("WebKitGTK context is unavailable")?;
-    // The pinned Wry context enables this before constructing any WebView.
-    if !context.is_sandbox_enabled() {
-        return Err("WebKitGTK could not enable the document process sandbox".into());
-    }
-    let settings = WebViewExt::settings(&native).ok_or("WebKitGTK settings are unavailable")?;
-    // CSP does not cover WebRTC sockets. Disable them natively, before load_url.
-    settings.set_enable_webrtc(false);
-    if settings.enables_webrtc() {
-        return Err("WebKitGTK could not disable document peer connections".into());
-    }
-    settings.set_enable_fullscreen(false);
-    settings.set_enable_dns_prefetching(false);
-    settings.set_enable_hyperlink_auditing(false);
-    settings.set_allow_file_access_from_file_urls(false);
-    settings.set_allow_universal_access_from_file_urls(false);
-    settings.set_javascript_can_access_clipboard(false);
-    settings.set_javascript_can_open_windows_automatically(false);
+    restrict_linux(&native)?;
     // Native key events may invoke configured app shortcuts. This is separate
     // from the page IPC, which accepts focus notifications only. Ordinary page
     // typing, text selection and copy/paste stay with WebKit.
@@ -1582,12 +983,37 @@ fn configure_linux(
         request.cancel();
         true
     });
+    Ok(())
+}
+
+/// Close `native` to all but what it is served, before it loads anything.
+#[cfg(target_os = "linux")]
+pub(super) fn restrict_linux(native: &webkit2gtk::WebView) -> Result<(), String> {
+    use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt};
+    let context = native.context().ok_or("WebKitGTK context is unavailable")?;
+    // The pinned Wry context enables this before constructing any WebView.
+    if !context.is_sandbox_enabled() {
+        return Err("WebKitGTK could not enable the document process sandbox".into());
+    }
+    let settings = WebViewExt::settings(native).ok_or("WebKitGTK settings are unavailable")?;
+    // CSP does not cover WebRTC sockets. Disable them natively, before load_url.
+    settings.set_enable_webrtc(false);
+    if settings.enables_webrtc() {
+        return Err("WebKitGTK could not disable document peer connections".into());
+    }
+    settings.set_enable_fullscreen(false);
+    settings.set_enable_dns_prefetching(false);
+    settings.set_enable_hyperlink_auditing(false);
+    settings.set_allow_file_access_from_file_urls(false);
+    settings.set_allow_universal_access_from_file_urls(false);
+    settings.set_javascript_can_access_clipboard(false);
+    settings.set_javascript_can_open_windows_automatically(false);
     // WebKit's software path works in Xvfb and WSL without a GPU. The main
     // application's native terminal renderer retains its existing GPU policy.
     if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some_and(|value| value == "1") {
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
-    show_what_is_drawn(&native);
+    show_what_is_drawn(native);
     Ok(())
 }
 
@@ -1611,88 +1037,6 @@ fn show_what_is_drawn(native: &webkit2gtk::WebView) {
         }
         Some(false.to_value())
     });
-}
-
-/// Whether the page in `view` gets the keys typed with the pointer over it. X
-/// gives a key to the innermost window under the pointer that selects keys, up
-/// to the one with the focus: a page whose windows do not leaves them to the app.
-#[cfg(target_os = "linux")]
-fn give_keys(view: &webkit2gtk::WebView, given: bool) {
-    use gtk::gdk::EventMask;
-    use gtk::prelude::WidgetExt;
-    // X knows the toplevel's window alone, until GTK's X input method asks for
-    // the view's own: GDK then makes that one too, with the keys noted for it.
-    let toplevel = view.toplevel().and_then(|top| top.window());
-    for window in toplevel.into_iter().chain(view.window()) {
-        let mut events = window.events();
-        events.set(
-            EventMask::KEY_PRESS_MASK | EventMask::KEY_RELEASE_MASK,
-            given,
-        );
-        if events != window.events() {
-            window.set_events(events);
-        }
-    }
-}
-
-/// Leave the keys to the app again.
-#[cfg(target_os = "linux")]
-fn take_keys(view: &NativeView) {
-    use wry::WebViewExtUnix;
-    give_keys(&view.webview(), false);
-}
-
-/// Leave the keys to the app until the page in `view` is pressed. The press
-/// itself counts, not the page's notice of it: a busy page sends that late.
-/// `focused` is set with it, so a page hidden in between gives them back. The
-/// page pressed before loses both here, since GPUI does not hear this press. X's
-/// focus is not touched: the press has just brought it to this page.
-#[cfg(target_os = "linux")]
-fn give_keys_once_pressed(
-    view: &std::rc::Rc<NativeView>,
-    focused: Parked,
-    window: gpui::AnyWindowHandle,
-) {
-    use gtk::prelude::WidgetExt;
-    use wry::WebViewExtUnix;
-    take_keys(view);
-    let pressed = std::rc::Rc::downgrade(view);
-    view.webview().connect_button_press_event(move |native, _| {
-        let before = PRESSED.replace(Some((pressed.clone(), focused.clone(), window)));
-        if let Some((before, its_focused, _)) = before
-            && !std::rc::Rc::ptr_eq(&its_focused, &focused)
-        {
-            its_focused.set(false);
-            if let Some(before) = before.upgrade() {
-                take_keys(&before);
-            }
-        }
-        focused.set(true);
-        give_keys(native, true);
-        gtk::glib::Propagation::Proceed
-    });
-}
-
-/// Whether the page in `view` has X's focus. X is asked, not GTK: that counts the
-/// focus as gone while a window manager holds a key grab, as for Alt+F4, though X
-/// leaves it at the page.
-#[cfg(target_os = "linux")]
-fn has_focus(view: &NativeView) -> bool {
-    use wry::WebViewExtUnix;
-    let _trap = LinuxXErrorTrap::new("document_update_x_error");
-    view.has_focus()
-}
-
-/// The window whose page has X's focus. The page holds it in a window of its own
-/// that GPUI does not know, so to GPUI no window is the active one. None while
-/// another program has the focus, whichever page was pressed last.
-#[cfg(target_os = "linux")]
-pub(in crate::desktop) fn window_of_focused_page() -> Option<gpui::AnyWindowHandle> {
-    PRESSED.with_borrow(|pressed| {
-        let (view, _, window) = pressed.as_ref()?;
-        let view = view.upgrade()?;
-        has_focus(&view).then_some(*window)
-    })
 }
 
 /// Runs at a page's start, before any listener of its own. WebKit closes an
@@ -1817,7 +1161,7 @@ fn linux_png(page: &gtk::cairo::Surface, shown: i32, width: i32, ratio: f64) -> 
 }
 
 #[cfg(target_os = "linux")]
-fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystroke> {
+pub(super) fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystroke> {
     use gtk::gdk::{Keymap, ModifierType as M, keys::Key};
     let state = event.state();
     let keyval = gtk::gdk::Display::default()
@@ -1878,7 +1222,7 @@ fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystroke> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn page_zoom(window: &Window, view: &wry::WebView) -> f32 {
+pub(super) fn page_zoom(window: &Window, view: &wry::WebView) -> f32 {
     #[cfg(target_os = "linux")]
     {
         use gtk::prelude::WidgetExt;
@@ -2010,7 +1354,7 @@ mod tests {
                 // Clearing advances page_generation, resets the failure slot for
                 // a reopened view, and isolates late callbacks from the prior view.
                 let before_gen = surface.page_generation();
-                assert!(!surface.has_live_view());
+                assert!(!surface.placing.has_live_view());
                 assert!(surface.eval_figure_with_callback(before_gen, "0").is_none());
                 surface.clear();
                 assert_ne!(surface.page_generation(), before_gen);
@@ -2131,81 +1475,5 @@ mod tests {
             }],
         );
         assert!(bad_oob.render_bytes().is_err());
-    }
-
-    #[test]
-    fn cut_bounds_unites_over_and_menu_into_one_rectangle() {
-        use gpui::{point, px, size};
-
-        let mut surface = Surface::default();
-        assert_eq!(surface.cut_bounds(), None);
-        let over = Bounds::new(point(px(10.), px(20.)), size(px(100.), px(80.)));
-        let menu = Bounds::new(point(px(200.), px(40.)), size(px(120.), px(160.)));
-        surface.over = Some(over);
-        assert_eq!(surface.cut_bounds(), Some(over));
-        surface.set_menu(Some(menu));
-        assert_eq!(surface.cut_bounds(), Some(over.union(&menu)));
-        surface.set_menu(None);
-        assert_eq!(surface.cut_bounds(), Some(over));
-        surface.over = None;
-        assert_eq!(surface.cut_bounds(), None);
-    }
-
-    #[test]
-    fn a_tip_is_cut_out_of_the_page_it_reaches_and_of_no_other() {
-        use gpui::{point, px, size};
-
-        let hole = |x, y, w, h| {
-            let hole = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-            Some((size(px(600.), px(800.)), hole))
-        };
-        let page = Bounds::new(point(px(700.), px(60.)), size(px(600.), px(800.)));
-        let menu = Bounds::new(point(px(1200.), px(60.)), size(px(80.), px(100.)));
-        // From a pane's header at the left, over the page's top left corner.
-        let reaching = Bounds::new(point(px(660.), px(40.)), size(px(240.), px(70.)));
-        let beside = Bounds::new(point(px(100.), px(400.)), size(px(240.), px(70.)));
-        assert_eq!(hole_with_tip(page, None, None), None);
-        assert_eq!(
-            hole_with_tip(page, None, Some(reaching)),
-            hole(0., 0., 200., 50.)
-        );
-        assert_eq!(hole_with_tip(page, None, Some(beside)), None);
-        assert_eq!(
-            hole_with_tip(page, Some(menu), Some(beside)),
-            hole(500., 0., 80., 100.)
-        );
-        assert_eq!(
-            hole_with_tip(page, Some(menu), Some(reaching)),
-            hole(0., 0., 580., 100.)
-        );
-        // Every page is told of a quick view, also of one over another pane.
-        assert_eq!(
-            hole_with_tip(page, Some(beside), Some(reaching)),
-            hole(0., 0., 200., 50.)
-        );
-    }
-
-    #[test]
-    fn page_hole_reaches_rounded_edges_and_keeps_inner_menu_fraction() {
-        use gpui::{point, px, size};
-
-        let page = Bounds::new(point(px(1.25), px(56.25)), size(px(517.5), px(841.25)));
-        let rounded_size = size(px(518.), px(841.));
-        assert_eq!(
-            page_hole(page, page),
-            Some((
-                rounded_size,
-                Bounds::new(point(px(0.), px(0.)), rounded_size)
-            ))
-        );
-
-        let menu = Bounds::new(point(px(100.25), px(80.5)), size(px(180.75), px(220.25)));
-        assert_eq!(
-            page_hole(page, menu),
-            Some((
-                rounded_size,
-                Bounds::new(point(px(99.25), px(24.5)), size(px(180.75), px(220.25))),
-            ))
-        );
     }
 }

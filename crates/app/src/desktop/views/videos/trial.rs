@@ -1,5 +1,5 @@
 //! A window with the Videos list alone, for its benchmark and pictures
-//! (`examples/videos-list.rs`), until the list has its place in a pane.
+//! (`examples/videos-list.rs`).
 
 use std::{
     sync::Arc,
@@ -12,6 +12,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
+use super::super::reports::{Reach, bar_frame};
 use super::{Next, Videos, listing::Menu};
 use crate::desktop::{
     design::{colors, tokens},
@@ -82,15 +83,21 @@ pub enum Step {
 pub(super) struct Stage(pub(super) Entity<Videos>);
 
 impl Render for Stage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        let controls = self
+            .0
+            .update(cx, |videos, cx| videos.header_controls(window, cx));
         div()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(c.surface)
             .text_color(c.text)
             .font_family(t.font.ui.clone())
             .text_size(t.text.row.size())
-            .child(self.0.clone())
+            .child(bar_frame(div().child(controls), Reach::Column, None))
+            .child(div().flex_1().min_h_0().child(self.0.clone()))
     }
 }
 

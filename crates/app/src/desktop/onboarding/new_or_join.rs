@@ -266,14 +266,11 @@ impl Onboarding {
     }
 
     /// Whether the screen shown is one of those the keyboard goes through:
-    /// the question, the join's page, or a joined profile not opened yet.
+    /// the question, the join's page, or one that needs the person.
     pub(super) fn goes_by_keys(&self, next: Option<Stage>) -> bool {
-        let shown = match next {
-            Some(Stage::Way) => true,
-            Some(Stage::Needs) => self.is_unreached(),
-            _ => false,
-        };
-        shown && self.stage != Stage::Scene && self.leaving.is_none()
+        matches!(next, Some(Stage::Way | Stage::Needs))
+            && self.stage != Stage::Scene
+            && self.leaving.is_none()
     }
 
     /// Tab goes through the screen. A key still held from the one before is
@@ -290,7 +287,7 @@ impl Onboarding {
     }
 
     /// Enter presses the main button while nothing else has the keys. The
-    /// join's page has its own.
+    /// join's page has its own. While a check runs it asks for no second one.
     pub(super) fn main_key(
         &mut self,
         event: &KeyDownEvent,
@@ -303,10 +300,18 @@ impl Onboarding {
         {
             return;
         }
-        match self.way {
-            Some(Way::Asked) => self.new_profile(cx),
-            None if self.is_unreached() => self.apply_choice(NeedsChoice::RetryService, cx),
-            _ => return,
+        // What needs the person shows over the question, which waits for it.
+        if let Some(screen) = self.needs_screen() {
+            match self.main_choice(&screen) {
+                Some(NeedsChoice::CheckMissingAgain | NeedsChoice::RetryService)
+                    if self.checking => {}
+                Some(choice) => self.apply_choice(choice, cx),
+                None => {}
+            }
+        } else if matches!(self.way, Some(Way::Asked)) {
+            self.new_profile(cx);
+        } else {
+            return;
         }
         cx.stop_propagation();
     }

@@ -50,6 +50,11 @@ class SweepTests(unittest.TestCase):
         self.assertEqual({path.name for path in self.debug.iterdir()}, {"build", "examples"})
         self.assertEqual({path.name for path in (self.debug / "build").iterdir()}, {"foo", "bar"})
 
+    def test_leaves_what_no_cargo_made(self):
+        kept = {self.write("build/foo/notes.txt"), self.write("build/foo/local/file")}
+        sweep.sweep(self.debug, set())
+        self.assertEqual({path for path in self.debug.rglob("*") if path.is_file()}, kept)
+
     def test_finds_the_unit_of_a_program_copied_out_of_its_folder(self):
         for folder in ("", "examples/"):
             program = self.write(f"{folder}agent-interface", b"current")
