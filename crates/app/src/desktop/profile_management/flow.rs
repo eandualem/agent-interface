@@ -2698,7 +2698,9 @@ exit 2
     }
 
     fn settle(cx: &mut gpui::VisualTestContext) {
-        cx.refresh().unwrap();
+        // The context's own refresh waits for the next update. Where nothing else
+        // is to be done that is a look at the window, which finds the old frame.
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
 
