@@ -6,6 +6,8 @@
 //! amounts are measured from the built-in themes, which never pass through
 //! the rules.
 
+mod other_kind;
+
 use std::collections::{HashMap, HashSet};
 
 use gpui::Rgba;
@@ -16,6 +18,7 @@ use crate::desktop::{
     design,
     reads::{contrast, distance, luminance, step_that_reads},
 };
+pub(super) use other_kind::{Chosen, built_in};
 
 const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
@@ -24,6 +27,8 @@ const FIELD: &str = "color.field";
 const WASH_STRONG: &str = "color.wash_strong";
 const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
+const CURSOR: &str = "terminal.cursor";
+const PALETTE: &str = "terminal.palette";
 /// The contrast words need on what they stand on.
 const READS: f32 = 4.5;
 /// The contrast that leaves half a terminal's pair as it is beside the half a
@@ -81,6 +86,32 @@ const SHAPES: Grounds = &[
     ("color.removed_wash", 2.9),
 ];
 
+/// What the discs, dots and bars of the accent and of attention are drawn on.
+const STATES: Grounds = &[(SURFACE, 3.0), ("color.chrome", 3.0)];
+/// What a finished state is written on, and the window, where it is a dot.
+const DONE: Grounds = &[
+    (SURFACE, READS),
+    ("color.raised", READS),
+    ("color.panel", READS),
+    (FIELD, READS),
+    ("color.chrome", 3.0),
+];
+/// What links and types stand on: a panel, and the code view.
+const INFO: Grounds = &[
+    (SURFACE, READS),
+    ("color.panel", READS),
+    ("color.added_wash", READS),
+    ("color.removed_wash", READS),
+];
+/// A document's ground behind words of code. No token.
+const INLINE: &str = "the ground of code in a line";
+const FUNCTIONS: Grounds = &[
+    (SURFACE, READS),
+    (INLINE, READS),
+    ("color.added_wash", READS),
+    ("color.removed_wash", READS),
+];
+
 /// The code drawn on words put in or taken out, and the contrast it needs
 /// there: less than on the line around them, as they are short.
 const CHANGED_CODE: &[(&str, f32)] = &[
@@ -109,34 +140,6 @@ const ON_MENU: &[(&str, f32, f32)] = &[
     ("color.accent_text", READS, 3.0),
     ("color.attention_text", READS, 3.0),
 ];
-
-/// Words drawn on the window too, though they are made to read on the pane
-/// (see `ACCENTED`), and the contrast they need there.
-const ON_WINDOW: &[&str] = &[MUTED, "color.accent_text", "color.attention_text"];
-const WINDOW_READS: f32 = 3.5;
-
-/// The grounds that text stands on.
-const GROUNDS: &[&str] = &[
-    "color.ground",
-    "color.chrome",
-    "color.panel",
-    "color.outgoing_surface",
-    FIELD,
-    "color.hover",
-    "color.selected",
-    "color.raised",
-    "color.raised_hover",
-    "color.menu",
-];
-
-/// A colour a theme's file set.
-#[derive(Clone)]
-pub(super) struct Chosen {
-    /// Whether that theme was light by its own colours.
-    light: bool,
-    /// The colour, where a theme of the other kind has another (see `fill`).
-    given_up: Option<Rgba>,
-}
 
 /// How one colour is made.
 pub(super) struct Rule {
@@ -169,6 +172,9 @@ enum How {
     /// and toward the text in a dark one, less where its words need it (see
     /// `menu`).
     Menu,
+    /// Dark's or Light's own: no other colour makes this one. Only in the place
+    /// of one a theme of the other kind chose (see `other_kind`).
+    BuiltIn,
     /// The window behind the panes: a light theme's ground, when that stands
     /// apart from its surface, otherwise a step from the surface.
     Window,
@@ -202,6 +208,8 @@ const fn words(on: Grounds, rule: Rule) -> Rule {
 const RULES: &[Rule] = &[
     step("color.ground", -0.05, 0.12),
     rule("color.chrome", How::Window),
+    words(STATES, rule("color.accent", How::BuiltIn)),
+    words(STATES, rule("color.attention", How::BuiltIn)),
     step("color.panel", -0.02, 0.02),
     step("color.outgoing_surface", 0.03, 0.05),
     step("color.outgoing_border", 0.1, 0.14),
@@ -227,9 +235,14 @@ const RULES: &[Rule] = &[
     words(WARNED, like("color.attention_text", "color.attention")),
     rule("color.menu", How::Menu),
     rule("color.on_attention", How::On("color.attention")),
+    words(DONE, rule("color.ok", How::BuiltIn)),
+    words(&[(SURFACE, 3.0)], rule("color.green", How::BuiltIn)),
     like("color.added_wash", "color.ok"),
     like("color.removed_wash", "color.attention"),
     words(SHAPES, step("color.faint", 0.44, 0.5)),
+    words(INFO, rule("color.info", How::BuiltIn)),
+    words(CODE, rule("color.violet", How::BuiltIn)),
+    words(FUNCTIONS, rule("color.code", How::BuiltIn)),
     words(CODE, like("color.code_string", "color.green")),
     words(
         CODE,
@@ -249,13 +262,14 @@ const RULES: &[Rule] = &[
     rule("color.well", How::Like("color.ground", TEXT)),
     like(TERMINAL_GROUND, SURFACE),
     like(TERMINAL_TEXT, TEXT),
-    like("terminal.cursor", "color.accent"),
+    like(CURSOR, "color.accent"),
 ];
 
 impl Rule {
     fn sources(&self, light: bool) -> Vec<&'static str> {
         let mut sources = match self.how {
             How::Step(..) => vec![SURFACE, TEXT],
+            How::BuiltIn => vec![],
             How::Like(dark, bright) => vec![if light { bright } else { dark }],
             How::Behind(source, line) => {
                 let code = CHANGED_CODE.iter().map(|&(name, _)| name);
@@ -309,6 +323,7 @@ impl Rule {
                 Toward::White(by) => mix(surface, gpui::rgb(0xffffff), by),
             },
             How::Like(dark, bright) => like(if light { bright } else { dark })?,
+            How::BuiltIn => colour(design::base(light), self.name)?,
             How::Behind(source, line) => behind(table, like(source)?, colour(table, line)?)?,
             How::Between(one, other) => mix(colour(table, one)?, colour(table, other)?, 0.5),
             How::On(fill) => {
@@ -348,16 +363,20 @@ impl Rule {
         let tinted = |tint, under| Some(over(written(table, tint)?, colour(table, under)?));
         let near = |name| Some(contrast(colour(table, name)?, surface) <= FAR);
         let (panel, field) = (near("color.panel")?, near(FIELD)?);
+        // Only names have to read on a window however far it is.
+        let window = near("color.chrome")? || self.on == NAMES;
         self.on
             .iter()
             .filter(|(ground, _)| match *ground {
-                TINTED_GROUP | WARNED_GROUP => panel,
+                TINTED_GROUP | WARNED_GROUP | "color.panel" => panel,
                 FIELD => field,
+                "color.chrome" => window,
                 _ => true,
             })
             .map(|&(ground, least)| {
                 let ground = match ground {
                     FOOT => foot(table)?,
+                    INLINE => mix(surface, colour(table, TEXT)?, 0.05),
                     TINTED_CARD => tinted("color.accent_soft", "color.raised")?,
                     TINTED_GROUP => tinted("color.accent_soft", "color.panel")?,
                     WARNED_GROUP => tinted("color.attention_soft", "color.panel")?,
@@ -366,35 +385,6 @@ impl Rule {
                 Some((ground, least))
             })
             .collect()
-    }
-
-    /// What a kept colour is given up for: the one made anew, where the kept
-    /// one does not show on all it stands on or is a ground that hides the
-    /// text. Never for words that show less than the kept ones and less than
-    /// they need on any of their grounds, or on the window (see `ON_WINDOW`).
-    fn instead(&self, table: &Table) -> Option<Rgba> {
-        let (kept, mut grounds) = (colour(table, self.name)?, self.grounds(table)?);
-        let shows = |&(ground, least): &(Rgba, f32)| contrast(kept, ground) >= least;
-        if grounds.iter().all(shows) && !self.hides_text(table) {
-            return None;
-        }
-        if ON_WINDOW.contains(&self.name) {
-            let window = [colour(table, "color.chrome")?, foot(table)?];
-            grounds.extend(window.map(|ground| (ground, WINDOW_READS)));
-        }
-        let made = self.make(table)?;
-        let no_worse = |&(ground, least): &(Rgba, f32)| {
-            contrast(made, ground) >= least.min(contrast(kept, ground))
-        };
-        grounds.iter().all(no_worse).then_some(made)
-    }
-
-    /// Whether it is a ground on which the text does not read.
-    fn hides_text(&self, table: &Table) -> bool {
-        GROUNDS.contains(&self.name)
-            && colour(table, self.name)
-                .zip(colour(table, TEXT))
-                .is_some_and(|(ground, text)| contrast(text, ground) < READS)
     }
 
     /// `words` as they read on everything they stand on: the first step
@@ -479,17 +469,15 @@ fn menu(table: &Table) -> Option<Rgba> {
 /// The rules a theme over `parent` leaves open. `set` holds the colours the
 /// parent's files set: one of those was chosen and is kept, unless it is just
 /// what its rule makes of the parent's own colours, or words on a fill that
-/// are the parent's surface or text, however they read there. `fill` makes a
-/// few of the kept ones anew.
+/// are the parent's surface or text, however they read there.
 pub(super) fn open(parent: &Table, set: &HashMap<String, Chosen>) -> Vec<&'static Rule> {
     RULES
         .iter()
         .filter(|rule| {
             let hex = |name| written(parent, name).map(design::to_hex);
             let now = hex(rule.name);
-            set.get(rule.name)
-                .is_none_or(|chosen| chosen.given_up.is_some())
-                || rule.make(parent).map(design::to_hex) == now
+            !set.contains_key(rule.name)
+                || !matches!(rule.how, How::BuiltIn) && rule.make(parent).map(design::to_hex) == now
                 || matches!(rule.how, How::On(_)) && (hex(SURFACE) == now || hex(TEXT) == now)
         })
         .collect()
@@ -498,16 +486,15 @@ pub(super) fn open(parent: &Table, set: &HashMap<String, Chosen>) -> Vec<&'stati
 /// Make the `open` colours a theme did not set (`own` holds those it did)
 /// wherever one they are made from changed. Where only what they are drawn on
 /// did, they move if they no longer show there. A label is for its fill alone:
-/// where this theme sets the fill, one a parent chose stays only while it reads
-/// there. A terminal's ground and text are a pair: where a file chose one, the
-/// other changes only if it reads with it, and a pair this theme changed reads
-/// in the end unless files chose both.
+/// where the two are not together in the parent, one a file chose stays only
+/// while it reads there. A terminal's ground and text are a pair: where a file
+/// chose one, the other changes only if it reads with it, and a pair this theme
+/// changed reads in the end unless files chose both.
 ///
-/// `set` holds the colours the theme's parents chose; this theme's join them.
-/// One set by a theme of the other kind is given up and made anew where it does
-/// not do here (see `Rule::instead`), words and grounds alike: a light pane and
-/// a dark window have no word that reads on both. A theme over this one starts
-/// from the colour that was set and judges it anew.
+/// `set` holds what the theme's parents chose; this theme's join them. What one
+/// of the other kind chose is given up where it does not do here, and made anew
+/// (see `other_kind`). A theme over this one starts from what was set and judges
+/// it anew; it counts as changed where that ends otherwise than in the parent.
 pub(super) fn fill(
     table: &mut Table,
     open: &[&Rule],
@@ -515,32 +502,28 @@ pub(super) fn fill(
     own: &HashSet<String>,
 ) {
     let light = is_light(table, SURFACE, TEXT);
+    let labels: Vec<_> = RULES
+        .iter()
+        .filter_map(|rule| match rule.how {
+            How::On(fill) => Some((rule, fill, written(table, rule.name), written(table, fill))),
+            _ => None,
+        })
+        .collect();
+    let back = other_kind::put_back(table, set, own);
     let mut open = open.to_vec();
-    for (name, chosen) in set.iter_mut() {
-        if !own.contains(name)
-            && let Some(colour) = chosen.given_up.take()
-        {
-            put(table, name, colour);
-            open.retain(|rule| rule.name != name);
-        }
-    }
+    open.retain(|rule| !back.contains_key(rule.name));
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
     let chosen = |name: &str| own.contains(name) || !open.iter().any(|rule| rule.name == name);
+    if !chosen(CURSOR) {
+        // It follows the accent from here on, whoever set it.
+        set.remove(CURSOR);
+    }
     for rule in RULES {
         let any = |names: &[&str]| names.iter().any(|name| changed.contains(name));
         let made = if own.contains(rule.name) {
             None
         } else if chosen(rule.name) {
-            match set.get_mut(rule.name) {
-                Some(chosen) if chosen.light != light => {
-                    let made = rule.instead(table);
-                    if made.is_some() {
-                        chosen.given_up = written(table, rule.name);
-                    }
-                    made
-                }
-                _ => None,
-            }
+            other_kind::instead(rule, table, set, own)
         } else if any(&rule.sources(light)) {
             rule.make(table)
         } else if any(&rule.limits()) {
@@ -561,16 +544,35 @@ pub(super) fn fill(
             put(table, rule.name, made);
             changed.insert(rule.name);
         }
+        // Given up again for the same, it is what the parent had.
+        if let Some(parents) = back.get(rule.name) {
+            if value(table, rule.name) == *parents {
+                changed.remove(rule.name);
+            } else {
+                changed.insert(rule.name);
+            }
+        }
     }
-    for rule in RULES {
-        if let How::On(fill) = rule.how
-            && own.contains(fill)
+    for (rule, fill, label_was, fill_was) in labels {
+        let moved = written(table, fill) != fill_was || written(table, rule.name) != label_was;
+        // Chosen by one kind and both back, they are together as that kind has them.
+        let together = set
+            .get(fill)
+            .zip(set.get(rule.name))
+            .is_some_and(|(fill, label)| !fill.is_given_up() && fill.light == label.light);
+        if (own.contains(fill) || moved && !together)
             && !own.contains(rule.name)
             && let Some(label) = written(table, rule.name)
-            && let Some(fill) = colour(table, fill)
-            && contrast(over(label, fill), fill) < READS
+            && let Some(ground) = colour(table, fill)
+            && contrast(over(label, ground), ground) < READS
             && let Some(made) = rule.make(table)
         {
+            // The one it was chosen for may come back with it.
+            if !own.contains(fill)
+                && let Some(chosen) = set.get_mut(rule.name)
+            {
+                chosen.give_up(value(table, rule.name));
+            }
             put(table, rule.name, made);
         }
     }
@@ -587,11 +589,27 @@ pub(super) fn fill(
             (false, false) => pair(table, TERMINAL_GROUND, TERMINAL_TEXT, TEXT, READS),
         }
     }
-    let chosen = Chosen {
-        light,
-        given_up: None,
-    };
-    set.extend(own.iter().map(|name| (name.clone(), chosen.clone())));
+    // Only now is the terminal's kind known, which is not always the pane's.
+    let terminal = is_light(table, TERMINAL_GROUND, TERMINAL_TEXT);
+    if !own.contains(CURSOR) {
+        other_kind::settle_cursor(table, set, own);
+    }
+    if !own.contains(PALETTE) {
+        match set.get_mut(PALETTE) {
+            Some(chosen) if chosen.light == terminal => {}
+            chosen => {
+                if let Some(chosen) = chosen {
+                    chosen.give_up(value(table, PALETTE));
+                }
+                palette(table, terminal);
+            }
+        }
+    }
+    set.extend(own.iter().map(|name| {
+        let of_terminal = name.starts_with("terminal.");
+        let light = if of_terminal { terminal } else { light };
+        (name.clone(), Chosen::by(light))
+    }));
 }
 
 /// Keep one half of the terminal's pair. Where the `other` has less than
@@ -636,7 +654,9 @@ fn kept_half(table: &Table, name: &str) -> Option<Rgba> {
 /// found stand out where they are drawn: on changed lines, tints and the
 /// window, whose grounds may be made here and unknown to the theme's author.
 pub(super) fn read_import(table: &mut Table) {
-    let drawn = |rule: &&Rule| [CODE, ACCENTED, SHAPES].contains(&rule.on);
+    let drawn = |rule: &&Rule| {
+        [CODE, ACCENTED, SHAPES].contains(&rule.on) && !matches!(rule.how, How::BuiltIn)
+    };
     for rule in RULES.iter().filter(drawn) {
         if let Some(words) = colour(table, rule.name).and_then(|words| rule.read(table, words)) {
             put(table, rule.name, words);
@@ -644,14 +664,11 @@ pub(super) fn read_import(table: &mut Table) {
     }
 }
 
-/// Give a theme whose files set no terminal palette the one of Dark or Light
-/// that fits its terminal, whose ground may follow a surface of the other kind.
-pub(super) fn palette(table: &mut Table) {
-    let light = is_light(table, TERMINAL_GROUND, TERMINAL_TEXT);
-    if let Some(fitting) = design::base(light)["terminal"].get("palette")
-        && let Some(Value::Table(terminal)) = table.get_mut("terminal")
-    {
-        terminal.insert("palette".into(), fitting.clone());
+/// The 16 colours of Light or Dark, for a terminal nobody chose any for, whose
+/// ground may follow a surface of the other kind, or none that fit it.
+fn palette(table: &mut Table, light: bool) {
+    if let Some(fitting) = design::base(light)["terminal"].get("palette") {
+        put_value(table, PALETTE, fitting.clone());
     }
 }
 
@@ -684,10 +701,14 @@ fn number(table: &Table, name: &str) -> Option<f32> {
 }
 
 fn put(table: &mut Table, name: &str, colour: Rgba) {
+    put_value(table, name, Value::String(design::to_hex(colour)));
+}
+
+fn put_value(table: &mut Table, name: &str, value: Value) {
     if let Some((group, name)) = name.split_once('.')
         && let Some(Value::Table(group)) = table.get_mut(group)
     {
-        group.insert(name.into(), Value::String(design::to_hex(colour)));
+        group.insert(name.into(), value);
     }
 }
 
@@ -709,6 +730,12 @@ fn colour(table: &Table, name: &str) -> Option<Rgba> {
 fn written(table: &Table, name: &str) -> Option<Rgba> {
     let (group, name) = name.split_once('.')?;
     table.get(group)?.get(name)?.as_str().and_then(design::hex)
+}
+
+/// What a theme's table holds at a dotted name.
+fn value(table: &Table, name: &str) -> Option<Value> {
+    let (group, name) = name.split_once('.')?;
+    table.get(group)?.get(name).cloned()
 }
 
 #[cfg(test)]
@@ -835,11 +862,7 @@ mod tests {
     fn a_see_through_label_a_parent_chose_counts_as_it_lies_on_its_fill() {
         const FILL: &str = "color.accent";
         const LABEL: &str = "color.on_accent";
-        let label = Chosen {
-            light: false,
-            given_up: None,
-        };
-        let mut set = HashMap::from([(LABEL.to_owned(), label)]);
+        let mut set = HashMap::from([(LABEL.to_owned(), Chosen::by(false))]);
         let mut table = design::base(false).clone();
         put(&mut table, LABEL, design::hex("#00000080").unwrap());
         let open = open(&table, &set);
