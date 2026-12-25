@@ -283,6 +283,27 @@ fn a_restart_asks_first_where_agents_run_and_says_when_it_failed(cx: &mut gpui::
     tab.h.finish();
 }
 
+/// Its lines are forgotten with the visit, and a service that is down gives none.
+#[gpui::test]
+fn a_restart_that_failed_is_said_to_a_tab_shown_again_meanwhile(cx: &mut gpui::TestAppContext) {
+    let mut tab = Tab::open(cx, "tools-failed-away");
+    tab.serve_both();
+    tab.read();
+    std::fs::write(tab.dir.path().join("restart_fails"), "").unwrap();
+    press_in(&mut tab.h.visual, RESTART);
+    tab.h.github(|github, _| github.stale());
+    let away = FakeReply::raw(503, "");
+    tab.h.core.route("GET", "/health", away);
+    tab.settle();
+    assert_eq!(tab.restarts(), 1);
+    assert!(tab.says(FAILED) && tab.h.drawn(COPY) && !tab.h.drawn(LINE));
+    // It answers again, and nothing is left to do.
+    tab.serve(&json!([]));
+    tab.read();
+    assert!(!tab.says(FAILED));
+    tab.h.finish();
+}
+
 /// A slow read from before the question ends while the service restarts. What
 /// is under way runs in an order by chance, so it is tried until that order
 /// came a few times.
