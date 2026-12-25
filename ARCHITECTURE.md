@@ -834,7 +834,11 @@ graphical password prompt; without a package manager or that prompt, the
 screen says so. For tmux on macOS the button first tries the app's own again, and
 turns to Homebrew only if there is still none to use. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
-line. First run checks again when an install ends and every few seconds while a
+line. Apple's installer opens behind the app, so first run brings it forward:
+it looks for that program every 200 ms for five seconds, asks macOS to activate
+it as an agent's Chrome is, and stops once it is the active app. Another click
+brings one that is still open forward instead of starting it again.
+First run checks again when an install ends and every few seconds while a
 system installer it opened is running. GitHub CLI is not checked: nothing in
 the app depends on it.
 

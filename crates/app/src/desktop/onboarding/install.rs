@@ -28,6 +28,11 @@ const SETUP_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How often one setup request is sent when what came of it isn't known.
 const SENDS: usize = 3;
 
+/// Apple's installer for the command line tools, which `xcode-select` opens.
+#[cfg(target_os = "macos")]
+const APPLES_INSTALLER: &str =
+    "/System/Library/CoreServices/Install Command Line Developer Tools.app";
+
 /// How a fix ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -61,6 +66,10 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
     if cfg!(target_os = "macos") {
         if name == "git" {
             // Apple's own installer for the command line tools, which include Git.
+            // One that is open already only has to come forward.
+            if apples_installer().is_some() {
+                return Outcome::Opened;
+            }
             return match run(Command::new("/usr/bin/xcode-select").arg("--install"), path_env) {
                 Ok(()) => Outcome::Opened,
                 Err(_) => Outcome::Failed(
@@ -94,6 +103,47 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
     let mut command = Command::new(prompt);
     command.arg(manager).args(arguments).arg(name);
     finished(run(&mut command, path_env))
+}
+
+/// The process of Apple's installer while it runs, and whether it is the
+/// active app. Right after a click in our window both may still say they are.
+#[cfg(target_os = "macos")]
+fn apples_installer() -> Option<(u32, bool)> {
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+    let running = NSWorkspace::sharedWorkspace().runningApplications();
+    let installer = running.to_vec().into_iter().find(|app| {
+        app.bundleURL()
+            .and_then(|url| url.path())
+            .is_some_and(|path| path.to_string() == APPLES_INSTALLER)
+    })?;
+    let pid = u32::try_from(installer.processIdentifier()).ok()?;
+    let ours = NSRunningApplication::currentApplication().isActive();
+    Some((pid, installer.isActive() && !ours))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apples_installer() -> Option<(u32, bool)> {
+    None
+}
+
+/// Whether the installer that opened is the active app. If it runs and is
+/// not, it is asked to come forward. Called on the main thread.
+#[cfg(target_os = "macos")]
+pub fn in_front() -> bool {
+    match apples_installer() {
+        Some((_, true)) => true,
+        Some((pid, false)) => {
+            crate::agent_browser::bring_forward(pid);
+            false
+        }
+        None => false,
+    }
+}
+
+/// No other system's installer opens a window of its own.
+#[cfg(not(target_os = "macos"))]
+pub fn in_front() -> bool {
+    true
 }
 
 /// The app's own tmux, tried again, or Homebrew's where that can't be used.
