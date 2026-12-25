@@ -113,7 +113,7 @@ fn line_numbers_show_on_changed_lines() {
 }
 
 #[test]
-fn a_theme_of_the_first_kind_gets_its_block_and_terminal_colours_back() {
+fn a_theme_of_the_first_kind_gets_what_follows_from_its_colours_back() {
     // Over one of the other kind it has what it would have without that one.
     let mut wrong = Vec::new();
     for (parent, _) in BUNDLED {
@@ -121,11 +121,20 @@ fn a_theme_of_the_first_kind_gets_its_block_and_terminal_colours_back() {
         save("middle", &over_parent(parent, other)).unwrap();
         let theme = |parent: &str| resolve_text("mine", &over_parent(parent, own)).unwrap();
         let (now, without) = (theme("middle"), theme(parent));
-        // The block the pinned tabs lie in.
-        let (well, first) = (now.colors.well, without.colors.well);
-        if well != first {
-            let (well, first) = (design::to_hex(well), design::to_hex(first));
-            wrong.push(format!("{parent}: the block is {well}, without it {first}"));
+        let made = |c: &design::Colors| {
+            [
+                ("well", c.well),
+                ("accent_soft", c.accent_soft),
+                ("focus", c.focus),
+                ("focus_halo", c.focus_halo),
+                ("attention_soft", c.attention_soft),
+            ]
+        };
+        for ((name, now), (_, first)) in made(&now.colors).into_iter().zip(made(&without.colors)) {
+            if now != first {
+                let (now, first) = (design::to_hex(now), design::to_hex(first));
+                wrong.push(format!("{parent}: {name} is {now}, without it {first}"));
+            }
         }
         // Not its ground and text: a pair that reads stays, whoever left it.
         let (terminal, first) = (now.terminal, without.terminal);
@@ -200,4 +209,183 @@ fn a_themes_own_window_never_gets_a_block_that_hides_its_names() {
             .map(|(now, before)| format!("names have {now:.2}, on the parent's {before:.2}"))
             .collect()
     });
+}
+
+#[test]
+fn the_cursor_shows_in_a_terminal_that_keeps_the_first_kind() {
+    // Over Light nobody chose the cursor: it follows the accent, which a dark
+    // pane gets from Dark. This terminal is light all the same. A file that
+    // sets Light's own cursor leaves it following too.
+    let set = r##"{ "extends": "light", "terminal": { "cursor": "#a35a16" } }"##;
+    save("cursor", set).unwrap();
+    for parent in ["dark", "light", "cursor"] {
+        let [[surface, text], [ground, words]] = panes(parent);
+        let theme = serde_json::json!({
+            "extends": parent,
+            "color": { "surface": surface, "text": text },
+            "terminal": { "background": ground, "text": words },
+        });
+        let terminal = resolve_text("mine", &theme.to_string()).unwrap().terminal;
+        let ratio = contrast(terminal.cursor, terminal.background);
+        assert!(ratio >= 3.0, "{parent}: {ratio:.2}");
+        // The first kind over it has its own cursor again.
+        save("middle", &theme.to_string()).unwrap();
+        let first = resolve_text("mine", &over_parent("middle", [ground, words])).unwrap();
+        let own = resolve(parent).unwrap().terminal.cursor;
+        assert_eq!(first.terminal.cursor, own, "{parent}");
+    }
+}
+
+#[test]
+fn a_window_far_from_the_pane_takes_no_hue_away() {
+    // No accent shows on a light or dark pane and on a middle grey at once.
+    let order = |c: gpui::Rgba| [c.r > c.g, c.g > c.b, c.b > c.r];
+    for chrome in ["#555555", "#9a9a9a"] {
+        none_over_the_bundled(|parent, _| {
+            let [[surface, text], _] = panes(parent);
+            let theme = serde_json::json!({ "extends": parent, "color": {
+                "surface": surface, "text": text, "chrome": chrome } });
+            let theme = resolve_text("mine", &theme.to_string()).unwrap();
+            let (now, chosen) = (theme.colors, resolve(parent).unwrap().colors);
+            [
+                ("accent", now.accent, chosen.accent),
+                ("attention", now.attention, chosen.attention),
+            ]
+            .into_iter()
+            .filter(|(_, now, chosen)| order(*now) != order(*chosen))
+            .map(|(name, now, _)| format!("{name} is {} on {chrome}", design::to_hex(now)))
+            .collect()
+        });
+    }
+}
+
+#[test]
+fn what_follows_from_an_accent_stays_with_the_one_a_theme_sets() {
+    let themes = [
+        (
+            "first",
+            r##"{ "color": { "accent": "#e8d44d", "on_accent": "#101010", "focus": "#e8d44d",
+                "attention": "#ff9090", "attention_soft": "#ff909060" } }"##,
+        ),
+        (
+            "middle",
+            r##"{ "extends": "first", "color": { "surface": "#fafafa", "text": "#222222" } }"##,
+        ),
+        (
+            "last",
+            r##"{ "extends": "middle", "color": { "accent": "#1a1a8a", "attention": "#8a1a1a" } }"##,
+        ),
+    ];
+    for (id, theme) in themes {
+        save(id, theme).unwrap();
+    }
+    let last = resolve("last").unwrap().colors;
+    // Its own accent in its focus, and words on it that read.
+    assert_eq!((last.focus.r, last.focus.b), (last.accent.r, last.accent.b));
+    assert!(contrast(last.on_accent, last.accent) >= 4.5);
+    // One that sets nothing over it is the same.
+    let nothing = resolve_text("mine", r##"{ "extends": "last" }"##).unwrap();
+    assert_eq!(nothing.colors, last);
+    // A label for it of one kind reads on what the other makes of the accent.
+    for (id, theme) in [
+        ("label", r##"{ "color": { "on_accent": "#fefefe" } }"##),
+        (
+            "navy",
+            r##"{ "extends": "label", "color": { "surface": "#fafafa", "text": "#222222",
+                "accent": "#1a1a8a" } }"##,
+        ),
+    ] {
+        save(id, theme).unwrap();
+    }
+    let back = over_parent("navy", ["#2e3440", "#eeeeee"]);
+    let back = resolve_text("mine", &back).unwrap().colors;
+    assert!(contrast(back.on_accent, back.accent) >= 4.5);
+}
+
+#[test]
+fn the_cursor_shows_in_a_terminal_that_a_theme_turned_alone() {
+    // The pane and the accent stay as they were, the cursor followed them. In
+    // the last two that was a cursor Light's file set, through a dark theme.
+    let first = r##"{ "extends": "light", "terminal": { "cursor": "#a35a16" } }"##;
+    let dark = r##"{ "extends": "first", "color": { "surface": "#101010", "text": "#eeeeee" } }"##;
+    let pale = r##"{ "extends": "dark-one", "color": { "accent": "#ffe0a0" } }"##;
+    for (id, theme) in [("first", first), ("dark-one", dark), ("pale", pale)] {
+        save(id, theme).unwrap();
+    }
+    let (light, dark) = (["#fafafa", "#222222"], ["#101010", "#eeeeee"]);
+    for (parent, turned, own) in [
+        ("dark", light, dark),
+        ("light", dark, light),
+        ("dark-one", light, dark),
+        ("pale", light, dark),
+    ] {
+        let over = |parent: &str, [ground, words]: [&str; 2]| {
+            serde_json::json!({ "extends": parent,
+                "terminal": { "background": ground, "text": words } })
+            .to_string()
+        };
+        save("turned", &over(parent, turned)).unwrap();
+        let terminal = resolve("turned").unwrap().terminal;
+        let ratio = contrast(terminal.cursor, terminal.background);
+        assert!(ratio >= 3.0, "{parent}: {ratio:.2}");
+        // Turned back, it is the accent again.
+        let back = resolve_text("mine", &over("turned", own)).unwrap().terminal;
+        assert_eq!(
+            back.cursor,
+            resolve(parent).unwrap().terminal.cursor,
+            "{parent}"
+        );
+    }
+}
+
+#[test]
+fn a_label_chosen_weak_is_back_with_its_fill() {
+    let first = r##"{ "color": { "accent": "#ffb86c", "on_accent": "#ffffff",
+        "attention": "#ffb0a0", "on_attention": "#ffffff" } }"##;
+    save("first", first).unwrap();
+    save("middle", &over_parent("first", ["#fafafa", "#222222"])).unwrap();
+    let back = over_parent("middle", ["#151619", "#eeeeee"]);
+    let (back, first) = (
+        resolve_text("mine", &back).unwrap().colors,
+        resolve("first").unwrap().colors,
+    );
+    assert_eq!(back.on_accent, first.on_accent);
+    assert_eq!(back.on_attention, first.on_attention);
+}
+
+#[test]
+fn a_label_reads_on_an_attention_that_a_theme_of_the_other_kind_set() {
+    // One Dark's label is dark, for its red. The last theme keeps the green.
+    let middle = r##"{ "extends": "one-dark", "color": { "surface": "#fafafa",
+        "text": "#222222", "attention": "#2e7d32" } }"##;
+    save("middle", middle).unwrap();
+    let last = over_parent("middle", ["#101010", "#eeeeee"]);
+    let c = resolve_text("mine", &last).unwrap().colors;
+    assert!(contrast(c.on_attention, c.attention) >= 4.5);
+}
+
+#[test]
+fn a_theme_that_sets_nothing_is_the_one_it_extends() {
+    save(
+        "first",
+        r##"{ "extends": "light", "terminal": { "cursor": "#a35a16" } }"##,
+    )
+    .unwrap();
+    for theme in [
+        // A label that is its surface, on an accent it gives up.
+        r##"{ "extends": "dracula", "color": { "surface": "#fafafa", "text": "#222222",
+            "on_accent": "#fafafa" } }"##,
+        // A cursor that is its accent, in a terminal that stays light.
+        r##"{ "extends": "first", "color": { "surface": "#101010", "text": "#eeeeee" },
+            "terminal": { "background": "#fafafa", "text": "#222222" } }"##,
+        // A cursor that follows the theme's own accent into such a terminal.
+        r##"{ "extends": "first", "color": { "surface": "#101010", "text": "#eeeeee",
+            "accent": "#ffe0a0" }, "terminal": { "background": "#fafafa", "text": "#222222" } }"##,
+    ] {
+        save("parent", theme).unwrap();
+        let parent = resolve("parent").unwrap();
+        let same = resolve_text("mine", r##"{ "extends": "parent" }"##).unwrap();
+        assert_eq!(same.colors, parent.colors, "{theme}");
+        assert_eq!(same.terminal, parent.terminal, "{theme}");
+    }
 }

@@ -367,6 +367,9 @@ fn a_themes_own_window_never_gets_words_that_read_worse_than_its_parents() {
                     p.attention_text,
                     3.5,
                 ),
+                ("color.accent", c.accent, p.accent, 3.0),
+                ("color.attention", c.attention, p.attention, 3.0),
+                ("color.ok", c.ok, p.ok, 3.0),
             ] {
                 // Only words the parent chose can be better than those made.
                 if !over.set.contains_key(name) || open.iter().any(|rule| rule.name == name) {
