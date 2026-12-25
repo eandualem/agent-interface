@@ -12,8 +12,8 @@ use super::views;
 use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
     OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design, drafts,
-    earlier_folders, icons, layout_edit, notes, onboarding, pro, settings, settings_window,
-    shortcuts, terms, views::code, workspace_profiles, zoom,
+    earlier_folders, icons, layout_edit, notes, onboarding, own_tmux, pro, settings,
+    settings_window, shortcuts, terms, views::code, workspace_profiles, zoom,
 };
 
 /// Open the native workspace window and connect its saved, existing sessions.
@@ -199,6 +199,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     *logging.borrow_mut() = crate::diagnostics::start(preferences.logging);
                     configure_menu(cx);
                 }
+                own_tmux::bring(cx);
                 let first = directory.is_none() && onboarding::first_run(&preferences);
                 let core_upgrade =
                     directory.is_none() && onboarding::needs_core_setup(&preferences);

@@ -169,15 +169,20 @@ impl Environment {
         OsString::from_vec(command)
     }
 
-    fn run(&self, socket: &Path, args: &[OsString]) -> io::Result<std::process::Output> {
-        // Search the captured PATH first, then the standard macOS locations a
-        // Finder launch's PATH omits. The command keeps its captured environment.
-        let path = self
-            .variables
-            .get(OsStr::new("PATH"))
-            .cloned()
-            .unwrap_or_default();
-        let mut command = Command::new(crate::connection::tmux_binary_on(&path)?);
+    /// The tmux of the captured PATH, else at the usual places.
+    fn tmux(&self) -> io::Result<PathBuf> {
+        let path = self.variables.get(OsStr::new("PATH"));
+        crate::own::choose(path.map_or(OsStr::new(""), OsString::as_os_str))
+    }
+
+    /// Run `tmux` with the captured environment.
+    fn run(
+        &self,
+        tmux: &Path,
+        socket: &Path,
+        args: &[OsString],
+    ) -> io::Result<std::process::Output> {
+        let mut command = Command::new(tmux);
         command.env_clear();
         for (name, value) in &self.variables {
             if COMMAND_ENV.iter().any(|allowed| name == allowed)
@@ -257,6 +262,9 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
+    // Before the lock: a tmux may take long to say its version, and other
+    // windows give up on the lock after ten seconds.
+    let tmux = environment.tmux()?;
     let mut lock_path = socket.as_os_str().to_owned();
     lock_path.push(".viewer-lock");
     let lock = OpenOptions::new()
@@ -300,6 +308,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         ));
     }
     let listed = environment.run(
+        &tmux,
         socket,
         &[
             "list-sessions".into(),
@@ -344,6 +353,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
             }
         }
         let created = environment.run(
+            &tmux,
             socket,
             &[
                 "-f".into(),
@@ -366,6 +376,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
             ("set-window-option", "remain-on-exit", "on"),
         ] {
             require_success(environment.run(
+                &tmux,
                 socket,
                 &[
                     command.into(),

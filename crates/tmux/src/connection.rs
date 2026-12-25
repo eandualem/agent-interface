@@ -327,38 +327,11 @@ fn parse_windows(bytes: &[u8], source: &str) -> io::Result<Vec<SessionWindow>> {
     Ok(windows)
 }
 
-/// The tmux executable. Finder launches do not normally inherit the shell's
-/// Homebrew PATH, so honour PATH first, then the two standard macOS
-/// installation locations.
+/// The tmux executable: the person's own from PATH or Homebrew's places, else
+/// the one the app brought. With several it may ask each for its version, so
+/// call on a worker, and not under a lock others wait for.
 pub fn tmux_binary() -> io::Result<std::path::PathBuf> {
-    tmux_binary_on(&std::env::var_os("PATH").unwrap_or_default())
-}
-
-/// The tmux executable on `path`, else at the standard macOS locations.
-pub(crate) fn tmux_binary_on(path: &std::ffi::OsStr) -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let candidates = std::env::split_paths(path).map(|directory| directory.join("tmux"));
-    let fallbacks = if cfg!(target_os = "macos") {
-        vec![
-            "/opt/homebrew/bin/tmux".into(),
-            "/usr/local/bin/tmux".into(),
-        ]
-    } else {
-        Vec::new()
-    };
-    candidates
-        .chain(fallbacks)
-        .find(|path| {
-            path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "tmux is not installed or is not on PATH",
-            )
-        })
+    crate::own::choose(&std::env::var_os("PATH").unwrap_or_default())
 }
 
 pub(crate) fn command(socket: &Path) -> io::Result<Command> {

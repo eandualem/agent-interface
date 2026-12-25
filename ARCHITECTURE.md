@@ -283,6 +283,36 @@ terminal. A 503 with the code `unavailable` may mean that the machine knows no s
 views, or that the open took too long. It is final for a view that its pane has not
 shown yet, and counts like a 500 after that. An expired view stays ended.
 
+### The app's own tmux
+
+`crates/tmux/src/own.rs` has the choice of the tmux program and the way the
+app's own gets to its place. `tmux_binary` looks on `PATH`, then on macOS in
+`/opt/homebrew/bin` and `/usr/local/bin`, then at
+`~/.local/lib/agent-interface-tools/tmux`, and takes the first of 3.4 or newer.
+If none is, it takes the first it found, and whoever uses that one says what is
+wrong with it. A single candidate is taken without a question. With several,
+each is asked with `-V` and has 15 seconds, since macOS checks a file at its
+first start. A good answer holds as long as the file keeps its path, inode and
+modification time. Any other answer, or none, is asked for again after 30
+seconds, because a version manager's shim stays the same file while the tmux
+behind it changes. Whoever creates or recovers a shell asks before taking a lock
+file that other windows wait for. Opening a library does not ask in advance, so
+its first content waits for no tmux; only one without a record whose shells may
+still run asks, and then under the lock.
+
+At each start, once the Terms are accepted, a worker calls `bring` with the
+tmux of the running bundle. A person whose own tmux is new enough keeps it, and
+nothing is written. Otherwise, under a lock on the folder, the app writes its
+file beside the place, runs it, and renames it there; it never writes into the
+present file. The bytes are written anew, since a copy by the system would take
+the mark of a download along. A present one of another version is kept as
+`tmux-VERSION`, because a running server only talks to a client close to its
+own version. A present one that gives no answer in time stops all of it until
+the next start: its version is unknown, and a server may still need it. A link
+in the place counts as no tmux and is replaced. What fails leaves the present
+file as it was; so far it is only logged. A build without `Helpers/tmux`, such
+as `cargo run` or a Linux package, brings nothing.
+
 ## Crate boundaries
 
 | Crate | Responsibility |
@@ -661,7 +691,7 @@ window gets no frames. A script's cursor and a running review's pulse still
 redraw the view that shows them.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
-`tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the
+[`tmux_binary` resolver](#the-apps-own-tmux) and version check: one older than 3.4 counts as missing, and the
 screen says which version it found. Git and the Agent Interface Core CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
@@ -3301,7 +3331,8 @@ installer then installs Agent Interface Core from its signed release, as describ
 below; first run finds the `agent-interface` command and runs its own setup.
 
 The macOS bundle also carries tmux 3.8a, at `Contents/Helpers/tmux`, for a Mac
-that has none. Nothing runs it yet. `scripts/build_tmux.py` builds it on the
+that has none; [the app's own tmux](#the-apps-own-tmux) says how it gets to
+its place. `scripts/build_tmux.py` builds it on the
 Mac that builds the package, for that Mac's processor, from the archives that
 `packaging/tmux/sources.json` pins by SHA-256. It is one file, linked against
 the system's libraries alone, for the app's own minimum of macOS 11.0, and

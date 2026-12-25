@@ -2,7 +2,8 @@
 
 Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
-source). Terminal sessions require tmux 3.4 or newer. Agents and
+source). Terminal sessions require tmux 3.4 or newer. On a Mac without one, the
+app puts its own in place, at `~/.local/lib/agent-interface-tools/tmux`. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Interface Core; a workspace without a profile holds terminals.
 
