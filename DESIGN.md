@@ -863,10 +863,12 @@ missing or didn't work, such as Install Git, work by keyboard alone
 order they stand, Interface size last, and stay on the screen; what they land
 on scrolls into view and has a `focus_ring` border in `focus`, on an accent
 button in `on_accent`, as `focus` is the accent too. Return presses what has
-the keys, else the main button. While a check runs it asks for no second one,
-but Install still takes it. Esc is Back where there is one, and never gives a
-running join up. A key still held from the screen before does nothing, a held
-Space included where a button has the keys.
+the keys, else the main button. Pressed for the main button, before Tab has
+reached one, it asks for no second check while one runs, but still installs. On
+a button that has the keys it does what a click does, also then. Esc is Back
+where there is one, and never gives a running join up. A key still held from
+the screen before does nothing, a held Space included where a button has the
+keys.
 
 Terms works the same way, the two links in its sentence included: Return opens
 the page there and accepts nothing. Return is Accept only where Accept shows:
