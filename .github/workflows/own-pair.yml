@@ -1,0 +1,39 @@
+# For a check branch alone; it never lands. The released app and Core on a Mac with Apple's older Git alone, by the
+# install command of the README, with nothing of ours beside them.
+name: own pair
+on:
+  push:
+    branches: ["check/own-*"]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    defaults:
+      run:
+        # The one that may take pictures and click here.
+        shell: /bin/bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - name: The small program that looks
+        run: swiftc -O check/look.swift -o "$RUNNER_TEMP/look" && "$RUNNER_TEMP/look" metal
+      - name: The trial
+        timeout-minutes: 80
+        run: /bin/bash check/pair-a.sh "$RUNNER_TEMP/look" trial for-core 2>&1 | tee trial.txt
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: for-core
+          path: for-core/
+          retention-days: 7
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: own-pair
+          path: |
+            trial.txt
+            trial/
+          retention-days: 7
