@@ -4,7 +4,6 @@ use super::{
     components as ui,
     design::{colors, tokens},
 };
-use crate::desktop::components::Scrolling as _;
 use crate::profiles::{
     Client,
     controller::{self, Controller, Phase, Snapshot},
@@ -1494,7 +1493,6 @@ impl Render for Management {
             return div()
                 .id("profile-management-setup")
                 .size_full()
-                .scrolls_when(false)
                 .child(setup.clone());
         }
         let (t, c) = (tokens(), colors());
