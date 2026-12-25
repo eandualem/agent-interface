@@ -1,4 +1,5 @@
-use super::{sandbox::Help, *};
+use super::*;
+use crate::desktop::sandbox_help::Help;
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -383,6 +384,7 @@ fn fake_runtimes_cli(
     }
     let script = r#"#!/bin/sh
 printf '%s %s\n' "$1" "$2" >> calls
+printf '%s' "$PATH" > "path-$1"
 if [ "$*" = "sandbox check --json" ] && [ -f sandbox.json ]; then
     /bin/cat sandbox.json
     exit 0
@@ -1661,6 +1663,12 @@ fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppC
     });
 }
 
+/// Open `help` under what holds the start.
+fn open_help(form: &Form, help: Help, cx: &mut Context<Form>) {
+    let (sandbox, _) = form.sandbox.as_ref().unwrap();
+    sandbox.update(cx, |sandbox, _| sandbox.help = Some(help));
+}
+
 /// The refusal of a machine that can't sandbox any agent, as Core words it.
 fn sandbox_refused() -> Value {
     json!({
@@ -1709,7 +1717,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
             assert!(view.can_start(cx));
             let ticket = view.ticket.0.clone();
             view.submit(&ticket, cx);
-            assert_eq!(view.sandbox.help, None);
+            assert_eq!(view.sandbox.as_ref().unwrap().0.read(cx).help, None);
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1719,7 +1727,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
                 refused["message"].as_str()
             );
             assert!(!view.changed);
-            view.sandbox.help = Some(Help::Fix);
+            open_help(view, Help::Fix, cx);
             // This Core doesn't list the choice: not offered, nor ever sent.
             assert!(!view.offers_unsandboxed(cx));
             view.without_sandbox = true;
@@ -1931,7 +1939,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.sandbox.help = Some(Help::Fix);
+            open_help(form, Help::Fix, cx);
         });
     }
 
@@ -1942,7 +1950,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.sandbox.help = Some(Help::Details);
+            open_help(form, Help::Details, cx);
         });
     }
 }

@@ -838,7 +838,9 @@ follows only once it is closed, cancelled or forgotten under Earlier setups.
 
 What the computer lacks for the sandbox is Core's to say: `agent-interface
 sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
-off the main thread by the app's module of that name. `choices/sandbox.rs` asks
+off the main thread by the app's module of that name. `desktop/sandbox_help.rs`
+asks, holds the answers and draws the help, for any page that needs it; the
+guide's `choices/sandbox.rs` ties the main button to it. It is asked
 as the step loads, on Check again, after a start refused for want of a sandbox,
 and after a restart; only the latest answer counts. The app shows the answer's
 command and never runs it: the main button copies it, and only then asks again.

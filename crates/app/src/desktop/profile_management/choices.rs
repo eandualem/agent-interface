@@ -10,6 +10,7 @@ use crate::{
             install::{self, home_relative},
             probe,
         },
+        sandbox_help::SandboxHelp,
         views::{FirstSignIn, SignInEnded, start_blocked},
     },
     profiles::{Client, journal, setup_controller::Controller},
@@ -162,7 +163,8 @@ pub(super) struct Form {
     /// new choices rather than the same request.
     changed: bool,
     /// What this computer lacks for the sandbox, and what was done about it.
-    sandbox: sandbox::Sandbox,
+    /// Only a guide has it.
+    sandbox: Option<(Entity<SandboxHelp>, [Subscription; 2])>,
     /// The person switched on Run without a sandbox. It holds for one
     /// request, and only as [`Self::mode`] reads it.
     without_sandbox: bool,
@@ -250,7 +252,7 @@ impl Form {
             start: None,
             refreshed: None,
             changed: false,
-            sandbox: Default::default(),
+            sandbox: None,
             without_sandbox: false,
             picked: false,
             focus: cx.focus_handle(),
@@ -536,7 +538,7 @@ impl Form {
         self.connection = connection;
         // Read again as a guide's: its start is saved before it runs.
         self.load(false, cx);
-        self.check_sandbox(cx);
+        self.begin_sandbox(cx);
         self.name = cx.new(|cx| NameField::bare(GUIDE, window, cx));
         self._fields.push(
             cx.subscribe(&self.name, |form: &mut Self, _, event: &NameEvent, cx| {
@@ -871,11 +873,20 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let path_env = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.client = form.client.with_path(path_env.into());
+                form.use_path(path_env, cx);
                 form.load(true, cx);
             });
         })
         .detach();
+    }
+
+    /// Run Core with this PATH from now on.
+    fn use_path(&mut self, path_env: String, cx: &mut Context<Self>) {
+        self.client = self.client.with_path(path_env.into());
+        if let Some((sandbox, _)) = &self.sandbox {
+            let client = self.client.clone();
+            sandbox.update(cx, |sandbox, _| sandbox.set_client(client));
+        }
     }
 
     /// Install or update a tool with its official installer, using the PATH a
@@ -911,7 +922,7 @@ impl Form {
         path_env: String,
         cx: &mut Context<Self>,
     ) {
-        self.client = self.client.with_path(path_env.into());
+        self.use_path(path_env, cx);
         match outcome {
             install::Outcome::Failed(reason) => {
                 self.installing.insert(runtime, Some(reason));
@@ -994,7 +1005,9 @@ impl Form {
         self.refreshed = None;
         self.start = Some((pane, subscriptions));
         self.changed = false;
-        self.sandbox.forget_help();
+        if let Some((sandbox, _)) = &self.sandbox {
+            sandbox.update(cx, |sandbox, _| sandbox.forget_help());
+        }
         self.without_sandbox = false;
         self.error = None;
         cx.notify();
