@@ -770,14 +770,20 @@ just installed is reported late. After an install that ended well the form asks
 Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
 guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
 and the main button say that it is being checked. After two minutes Core's
-reason stands there like any other.
+reason stands there like any other. A tool just installed is `Needs::Look` too
+while the accounts can't be read (`Form::unread`), for the same two minutes.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it
 ends; behind another workspace it opens no page and leaves the clipboard and
 the keyboard alone (`Flow::shown`). In every other case Start stays, because an
 agent without an account signs in in its terminal: after a read that failed,
-or in a tool the app can't sign in to.
+unless a tool just installed still waits for it, or in a tool the app can't
+sign in to. A start that setup refuses with
+`account_required` reads the accounts again like every stopped start. While the
+button then offers the sign-in, setup's sentence stands under it. It goes once
+the tool is signed in to and isn't shown under another tool, but no other edit
+takes it away (`Form::shown_failure`). The person starts the agent.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
@@ -803,10 +809,13 @@ follows only once it is closed, cancelled or forgotten under Earlier setups.
 
 What the computer lacks for the sandbox is Core's to say: `agent-interface
 sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
-off the main thread by the app's module of that name. `choices/sandbox.rs` asks
+off the main thread by the app's module of that name. `desktop/sandbox_help.rs`
+asks, holds the answers and draws the help, for any page that needs it; the
+guide's `choices/sandbox.rs` ties the main button to it. It is asked
 as the step loads, on Check again, after a start refused for want of a sandbox,
 and after a restart; only the latest answer counts. The app shows the answer's
-command and never runs it. The answer looks at the machine, while the running
+command and never runs it: the main button copies it, and only then asks again.
+The answer looks at the machine, while the running
 service looked only as it started, so the service is asked at the same time:
 `cannot_confine` in `GET /health` on the profile's socket is its own reason
 (`Connection::health`), left out where it can sandbox an agent. While it
@@ -814,9 +823,12 @@ gives one on a computer that is ready, the main button runs `agent-interface
 service restart` instead of a start, after asking where `Client::agents_running`
 finds agents on this computer in any profile, or can't tell. Where Core has no
 such command, or a restart changed nothing, nothing starts either: the step shows
-that reason, and the main button asks again. The main button waits for both
-answers, 15 seconds at most, because a start can fail for want of a sandbox
-without saying so. What can't be read claims nothing: without either answer the
+that reason, and the main button asks again. A profile that service doesn't
+serve has no answer there: `profiles show` then gives its reason, which holds the
+start before all of these, with a sandbox or without, as setup's refusal
+wouldn't name it. The main button waits for these answers, 15 seconds at most
+and 8 more for that reason, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without any answer the
 start goes ahead.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost

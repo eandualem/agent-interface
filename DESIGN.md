@@ -841,17 +841,24 @@ and Orchestrator with Cancel or Skip for now.
 Errors are `meta` in `attention_text` under the button. What this computer lacks
 for the sandbox shows there as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one
-command in the mono font with Copy, wrapped and never shortened, and what to do
-after it. The button is Check again, and Checking this computer… until the answer
-is there. When only the service has to restart, the
-button is Restart the service; where agents run, the sentence says so first and
+command in the mono font with Copy, wrapped and never shortened, each `&&` at the
+start of a line, and what to do after it. The button is Copy the command until the command was copied, there or
+with Copy, then Check again. From the copy to the next check the sentence, in `text`, says Copied and
+what to do after it, since the end of `field` can be below the window's edge;
+not while Run without a sandbox is on, as the button starts the agent then.
+Without a command the button is Check again from the start.
+Until the answer is there it is Checking this computer…. When only the service
+has to restart, the button is Restart the service; where agents run, the sentence says so first and
 the button is Restart now, with Not now as a text action. Where Agent Interface
 Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
 help, it is one sentence with Check again as the button, or Try again after a
 refused start, and How to fix it and Details as text actions under the sentence.
 One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
-or the reason in the mono font. Where Agent Interface Core takes that choice, the
-switch Run without a sandbox comes last in all of these, always off at first,
+or the reason in the mono font. Where Agent Interface Core isn't running the
+profile, one sentence says that and its reason stands on `field` in its own words,
+in place of all of these, with Check again as the button. Where Agent Interface Core
+takes that choice, the switch Run without a sandbox comes last in all but that
+one, always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
 and the switch. When
@@ -897,7 +904,7 @@ that wraps, its circle level with the first line, and is never cut. The list
 scrolls within the card, at most `sign_in_plans` high: three plans of two lines
 each stand whole, and **Continue**, **Cancel** and the line that says a plan
 can't be used stay in sight. While the question stands, the code field, the
-clipboard offer, **Enter code** and **Open the page again** are gone, and
+clipboard offer, **Enter code**, **Copy address** and **Open the page again** are gone, and
 nothing opens the browser. The three steps are gone too, since with them Cancel
 would be out of sight in New profile in a new window, and so is the box with the
 account's name, which gives its room to the plans: when an account is signed in

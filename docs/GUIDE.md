@@ -46,8 +46,8 @@ in a tool on this computer, for example because it is too old, the step says
 why under the tools. Put that right, then choose **Check tools again**.
 
 The agent starts in a sandbox. If this computer can't make one yet, the step
-says what is missing and why, with one command that adds it. Choose **Copy**, run
-the command in a terminal, then choose **Check again**. Agent Interface never
+says what is missing and why, with one command that adds it. Choose **Copy the
+command**, run it in a terminal, then choose **Check again**. Agent Interface never
 runs it for you. If the step then offers **Restart the service**, choose it: only
 then does Agent Interface Core notice the change. It asks first when agents are
 running. If the step says to restart the computer, do that and open Agent
@@ -724,7 +724,8 @@ menu to apply both, or undo the mode change.
 Only use **Add account** for a new login: the button in the header, or the
 **+** beside a CLI's name on **Accounts**, which starts with that CLI already
 chosen. Where supported, choose which machine keeps the login, then the CLI. The app opens the provider's
-sign-in page in your browser. The new account is named after its CLI:
+sign-in page in your browser. If no page opens, choose **Copy address** and open
+it in any browser. The new account is named after its CLI:
 use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
 it came from. Under a CLI's accounts, Usage notes what limits it on that

@@ -620,11 +620,7 @@ impl Form {
             .child(text)
         };
         let busy = self.busy(cx);
-        let failure = self
-            .start
-            .as_ref()
-            .filter(|_| self.sandbox_refused(cx).is_none())
-            .and_then(|(pane, _)| pane.read(cx).failure());
+        let failure = self.shown_failure(cx);
         let refused = self.shown_refusal(cx);
         let sandbox = self.sandbox_button(cx);
         let typed = self.name.read(cx).value().to_owned();
@@ -919,12 +915,13 @@ impl Form {
             .flex()
             .flex_col()
             .children(start.map(|start| {
+                // Its second press on a double click would answer what it says next.
                 ui::setup_button("setup-choice-submit", start, ready, working).on_click(
-                    cx.listener(move |form, _, window, cx| {
+                    ui::fresh_click(cx.listener(move |form, _, window, cx| {
                         if ready {
                             form.go_on(&expected, window, cx)
                         }
-                    }),
+                    })),
                 )
             }))
             .children(status.map(|status| {

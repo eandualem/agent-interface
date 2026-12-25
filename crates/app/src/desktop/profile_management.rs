@@ -33,6 +33,7 @@ mod machines;
 pub(super) mod secrets;
 mod setup;
 mod sign_in;
+pub(super) use sign_in::quote;
 mod terminals;
 
 const PAGE_SIZE: usize = 16;

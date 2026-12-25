@@ -1,4 +1,5 @@
-use super::{sandbox::Help, *};
+use super::*;
+use crate::desktop::sandbox_help::Help;
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -383,6 +384,7 @@ fn fake_runtimes_cli(
     }
     let script = r#"#!/bin/sh
 printf '%s %s\n' "$1" "$2" >> calls
+printf '%s' "$PATH" > "path-$1"
 if [ "$*" = "sandbox check --json" ] && [ -f sandbox.json ]; then
     /bin/cat sandbox.json
     exit 0
@@ -1571,6 +1573,59 @@ fn core_is_asked_once_to_look_at_its_tools_after_an_install(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn a_tool_just_installed_waits_for_accounts_that_cannot_be_read_at_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-installed-unread", &root, None, &[]);
+    let failed = || crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed());
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.can_start(cx), "nothing was installed");
+    });
+    let installed = |form: &Entity<Form>, cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| {
+            let path = "/usr/bin:/bin".to_owned();
+            view.installed("claude".into(), install::Outcome::Done, path, cx);
+        });
+        settle(cx);
+    };
+
+    installed(&form, cx);
+    let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert!(!view.can_start(cx), "before its accounts were read");
+            assert_eq!(view.waits_for(Needs::Look, cx), claude);
+        });
+        seconds_go_by(30, cx);
+    }
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!(null)), usable(json!(null))),
+    );
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), claude, "without a press");
+    });
+
+    // Never read, they hold the start back for two minutes and no longer.
+    server.route("GET", ACCOUNTS, failed());
+    installed(&form, cx);
+    seconds_go_by(110, cx);
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+    seconds_go_by(30, cx);
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+    let since = server.request_cursor();
+    seconds_go_by(60, cx);
+    assert_eq!(server.request_cursor(), since, "it asks no more");
+}
+
+#[gpui::test]
 fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1590,7 +1645,8 @@ fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui
         let Some(Needs::Other(why)) = view.needed() else {
             panic!("{:?}", view.needed());
         };
-        assert!(why.contains("installed on this machine"), "{why}");
+        // A Mac is called "this Mac" here.
+        assert!(why.contains("isn’t installed on this "), "{why}");
         assert!(!view.can_start(cx));
     });
     assert!(cx.debug_bounds("recheck-tools").is_some());
@@ -1660,6 +1716,110 @@ fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppC
     });
 }
 
+#[gpui::test]
+fn a_start_refused_for_want_of_an_account_is_over_once_signed_in(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("account_required");
+    refused["message"] = json!("Sign in to Claude Code first, then try again");
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-account-required", &root, Some((3, &refused)), &[]);
+    let none = || usable(json!(null));
+    server.route("GET", ACCOUNTS, pools(none(), usable(json!("a"))));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert!(view.can_start(cx));
+    });
+
+    // The account is gone by the time the agent starts.
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let mut signed_in = codex_sign_in("signed_in", json!("a"));
+    signed_in["runtime"] = json!("claude");
+    form.update_in(cx, |view, _, cx| {
+        let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+        assert_eq!(view.sign_in_first(cx), claude);
+    });
+    let refusal = form.update_in(cx, |view, _, cx| view.shown_failure(cx));
+
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::ok(signed_in),
+    );
+    server.route("GET", ACCOUNTS, pools(none(), usable(json!("a"))));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.can_start(cx));
+        assert_eq!(view.shown_failure(cx), None, "it is signed in");
+    });
+    // Why nothing started, without a next step that isn't the button's.
+    assert_eq!(
+        refusal.as_deref(),
+        Some("Sign in to Claude Code first, then try again.")
+    );
+    let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();
+    assert_eq!(sent.lines().count(), 1, "it doesn't start by itself");
+}
+
+#[gpui::test]
+fn a_refusal_for_want_of_an_account_outlasts_an_edit(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("account_required");
+    refused["message"] = json!("Sign in to Claude Code first, then try again");
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-account-edited", &root, Some((3, &refused)), &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    // Whether there is an account can't be read by then: no sign-in is offered.
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed);
+    let rename = |view: &mut Form, name: &str, cx: &mut Context<Form>| {
+        view.name.update(cx, |field, cx| field.set_value(name, cx));
+    };
+    for (early, name) in [(true, "lead"), (false, "chief")] {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.runtime.as_deref(), Some("claude"));
+            let ticket = view.ticket.0.clone();
+            view.submit(&ticket, cx);
+            assert!(view.busy(cx));
+            if early {
+                rename(view, name, cx);
+            }
+        });
+        settle(cx);
+        if !early {
+            form.update_in(cx, |view, _, cx| rename(view, name, cx));
+        }
+        form.update_in(cx, |view, _, cx| {
+            assert!(view.changed && !view.busy(cx));
+            assert_eq!(view.sign_in_first(cx), None);
+            assert!(view.shown_failure(cx).is_some(), "edited early: {early}");
+        });
+    }
+
+    // It says nothing of another tool, and still holds for this one.
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert_eq!(view.shown_failure(cx), None);
+        view.step_tool(1, cx);
+        assert!(view.shown_failure(cx).is_some());
+    });
+}
+
+/// Open `help` under what holds the start.
+fn open_help(form: &Form, help: Help, cx: &mut Context<Form>) {
+    let (sandbox, _) = form.sandbox.as_ref().unwrap();
+    sandbox.update(cx, |sandbox, _| sandbox.help = Some(help));
+}
+
 /// The refusal of a machine that can't sandbox any agent, as Core words it.
 fn sandbox_refused() -> Value {
     json!({
@@ -1708,7 +1868,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
             assert!(view.can_start(cx));
             let ticket = view.ticket.0.clone();
             view.submit(&ticket, cx);
-            assert_eq!(view.sandbox.help, None);
+            assert_eq!(view.sandbox.as_ref().unwrap().0.read(cx).help, None);
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1718,7 +1878,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
                 refused["message"].as_str()
             );
             assert!(!view.changed);
-            view.sandbox.help = Some(Help::Fix);
+            open_help(view, Help::Fix, cx);
             // This Core doesn't list the choice: not offered, nor ever sent.
             assert!(!view.offers_unsandboxed(cx));
             view.without_sandbox = true;
@@ -1930,7 +2090,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.sandbox.help = Some(Help::Fix);
+            open_help(form, Help::Fix, cx);
         });
     }
 
@@ -1941,7 +2101,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.sandbox.help = Some(Help::Details);
+            open_help(form, Help::Details, cx);
         });
     }
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Shoot the orchestrator step of a first run on a computer that can't sandbox an
-agent yet: three things missing with one long command for all, one that Core knows
-no command for, the restart offered once nothing is missing, and an older Core,
-which can't say what is missing, only its service's reason.
+agent yet: three things missing with one long command for all, before and after it
+is copied, one that Core knows no command for, the restart offered once nothing is
+missing, and an older Core, which can't say what is missing, only its service's
+reason. Then a profile the service doesn't serve, and on a computer that can, a
+tool that Core hasn't seen yet and a start refused for want of an account.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -10,8 +12,9 @@ HOME, XDG and tmux are private to this run; Core is a stand-in, and nothing it
 names is ever run. In a low window each picture has a second one, NAME-end, of
 the same step scrolled to its end.
 """
-import http.server, json, sys, tempfile
+import http.server, json, sys, tempfile, time
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 if len(sys.argv) < 4 or sys.argv[3] != "-":
@@ -29,9 +32,24 @@ NOTHING = dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[],
 TOOLS = [("claude", "Claude Code"), ("codex", "Codex")]
 RUNTIMES = dict(schema_version=1, items=[
     dict(id=id, display_name=name, available=True, setup_supported=True, models=[], efforts=[], authentication="unknown") for id, name in TOOLS])
-ACCOUNTS = dict(schema_version=1, machine=DEFAULT_MACHINE, revision=1, config_revision=1, runtimes=[
-    dict(runtime=id, default_account_id=id, capabilities=dict(sign_in=True, managed_modes=["sandboxed", "unsandboxed"]),
-         items=[dict(id=id, runtime=id, label="Personal", is_default=True, quota=dict(state="healthy"))]) for id, _ in TOOLS])
+
+
+def accounts(signed_in=True, **capabilities):
+    """Each tool's accounts, one or none, and what Core can do with the tool."""
+    capabilities = dict(dict(sign_in=True, managed_modes=["sandboxed", "unsandboxed"]), **capabilities)
+    return dict(schema_version=1, machine=DEFAULT_MACHINE, revision=1, config_revision=1, runtimes=[
+        dict(runtime=id, default_account_id=id if signed_in else None, capabilities=capabilities,
+             items=[dict(id=id, runtime=id, label="Personal", is_default=True, quota=dict(state="healthy"))] if signed_in else [])
+        for id, _ in TOOLS])
+
+
+UNSEEN = accounts(False, sign_in=False, managed_modes=[], reason="not_installed")
+# How the service lists a profile it could not open, and how setup refuses a start.
+NOT_SERVED = dict(state="failed", profile_id=DEFAULT_PROFILE, display_name=None, accounts=None, code="settings_unreadable",
+                  reason="The profile's settings could not be read: example.toml, line 12, isn't a setting this version knows.")
+REFUSED = dict(schema_version=4, request_id="__REQ_ID__", seq=1, type="result", action="first_agent", status="action_required",
+               code="account_required", message="Sign in to Claude Code first, then try again", completed_steps=[], retry="new_request",
+               data=dict(agent_name="orchestrator", ready="not_started", launch_id=None, greeting_delivery_id=None, evidence=""))
 # What Core 0.5.5 found as its service started on Ubuntu 24.04's first kernel.
 CANNOT = ("the sandbox probe failed: agent-interface confine: the sandbox could not be applied: cannot create the required "
           "Landlock ruleset (ABI 6 or later, Linux 6.12): partially incompatible access-rights: "
@@ -58,10 +76,13 @@ UNKNOWN = dict(ready=False, command=None, then="nothing", missing=[
 READY = dict(ready=True, missing=[], command=None, then="nothing")
 
 
-def step(ui, name, word):
+def step(ui, name, word, *, moving=False):
     """Save the step as `name`, and its end apart where the window is too low for all
-    of it. `word` is of what the picture is for."""
-    ui.still()
+    of it. `word` is of what the picture is for. A `moving` step is never still."""
+    if moving:
+        time.sleep(5)
+    else:
+        ui.still()
     if H < 800:
         ui.scroll(W // 2, H // 2, up=True, times=40)
         ui.shot(name)
@@ -71,26 +92,47 @@ def step(ui, name, word):
     ui.shot(name)
 
 
-def newer(ui, answers):
+def newer(ui, core):
     step(ui, "1-three-missing", "Copy")
-    # Enter is the main button: Check again.
-    answers(UNKNOWN)
+    # Enter is the main button: it copies the command, then checks again.
     ui.key("Return")
-    step(ui, "2-no-command", "knows")
-    answers(READY)
+    step(ui, "2-copied", "Copied")
+    core.answers(UNKNOWN)
     ui.key("Return")
-    step(ui, "3-restart", "restarts")
+    step(ui, "3-no-command", "knows")
+    core.answers(READY)
+    ui.key("Return")
+    step(ui, "4-restart", "restarts")
 
 
 def older(ui, _):
-    step(ui, "4-older-core", "Details")
+    step(ui, "5-older-core", "Details")
     ui.click("fix")
-    step(ui, "5-older-core-help", "doctor")
+    step(ui, "6-older-core-help", "doctor")
 
 
-def first_run(draw, check, capabilities):
+def not_served(ui, core):
+    core.replies["/health"] = None
+    core.unserved.write_text(json.dumps(NOT_SERVED))
+    ui.key("Return")
+    step(ui, "7-not-served", "running")
+
+
+def unseen(ui, _):
+    step(ui, "8-checking-a-tool", "Checking", moving=True)
+
+
+def refused(ui, core):
+    # The account is gone by the time the agent starts.
+    core.replies["/api/runtime-accounts"] = accounts(False)
+    ui.key("Return")
+    step(ui, "9-account-required", "first")
+
+
+def first_run(draw, check, capabilities, *, cannot=CANNOT, held=accounts(), word="sandbox"):
     """`draw` over a first run that made its profile and carries on at the orchestrator,
-    with a Core that answers `check`, or doesn't know the question."""
+    with a Core that answers `check`, or doesn't know the question, whose service says it
+    `cannot` make a sandbox and has the accounts `held`. `word` shows once the step is there."""
     with tempfile.TemporaryDirectory(prefix="ai-first-") as d:
         root = Path(d)
         env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
@@ -101,17 +143,22 @@ def first_run(draw, check, capabilities):
         if check:
             answers(check)
         (root / "runtimes.json").write_text(json.dumps(RUNTIMES))
+        unserved, refusal = root / "unserved.json", root / "refusal.json"
+        refusal.write_text(json.dumps(REFUSED) + "\n")
         core = root / ".local/bin/agent-interface"
-        core.write_text(core.read_text().removesuffix("exit 2\n") + f"""case "$*" in
+        core.write_text(f"""#!/bin/sh
+[ "$1 $2" = "profiles show" ] && [ -f '{unserved}' ] && cat '{unserved}' && exit 0
+""" + core.read_text().removesuffix("exit 2\n") + f"""case "$*" in
 "sandbox check --json") [ -f '{answer}' ] && cat '{answer}' && exit 0;;
 "runtimes --json") cat '{root}/runtimes.json'; exit 0;;
+"setup --file "*) id=$(sed -n 's/.*"request_id": *"\\([^"]*\\)".*/\\1/p' "$3"); sed "s/__REQ_ID__/$id/" '{refusal}'; exit 3;;
 esac
 exit 2
 """)
         replies = {
-            "/health": dict(healthy=True, version="0.5.5", cannot_confine=CANNOT),
+            "/health": dict(healthy=True, version="0.5.5", **(dict(cannot_confine=cannot) if cannot else {})),
             "/api/profile": dict(served, capabilities=capabilities),
-            "/api/runtime-accounts": ACCOUNTS,
+            "/api/runtime-accounts": held,
         }
 
         class Provider(http.server.BaseHTTPRequestHandler):
@@ -119,7 +166,8 @@ exit 2
                 path = self.path.partition("?")[0]
                 if path.startswith("/api/conversations") or path == "/api/stream":
                     return send_json(self, 404, {})
-                send_json(self, 200, replies.get(path, NOTHING))
+                reply = replies.get(path, NOTHING)
+                send_json(self, 503 if reply is None else 200, reply or {})
 
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -134,8 +182,8 @@ exit 2
         try:
             # First run opens over the person's own library only, here this run's.
             with open_window(ROOT, env, None, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
-                ui.wait("sandbox", tries=90)
-                draw(ui, answers)
+                ui.wait(word, tries=90)
+                draw(ui, SimpleNamespace(answers=answers, replies=replies, unserved=unserved))
         finally:
             server.shutdown()
             server.server_close()
@@ -146,4 +194,7 @@ with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
     with window_manager(env, OUT):
         first_run(newer, THREE, ["setup_agent_mode_v1"])
         first_run(older, None, [])
+        first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
+        first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
+        first_run(refused, READY, [], cannot=None, word="Start")
         print("done")
