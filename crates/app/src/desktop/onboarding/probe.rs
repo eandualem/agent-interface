@@ -1,6 +1,8 @@
 //! What first-run setup checks on this computer: the tools a terminal finds
-//! and whether Agent Interface Core answers. Read-only; `install` holds the fixes.
+//! and whether Agent Interface Core answers. It only looks, but for the app's own
+//! tmux, which it puts in place where there is none; `install` holds the fixes.
 
+use super::super::own_tmux::{self, Placed};
 use agent_interface_roster::profiles::{Item, State};
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
@@ -68,6 +70,8 @@ pub struct Probe {
     pub tmux: Option<PathBuf>,
     /// Why the tmux that terminals find can't be used.
     pub tmux_refused: Option<String>,
+    /// Why the app's own tmux can't be used either, in sentences.
+    pub tmux_failed: Option<String>,
     pub core: Core,
     /// A profile this computer only joined, served or not, where it has no
     /// other and Core says so.
@@ -83,7 +87,9 @@ pub struct Probe {
 pub(in crate::desktop) static FOUND: std::sync::Mutex<Option<Probe>> = std::sync::Mutex::new(None);
 
 impl Probe {
-    /// Look everything up. Blocks for up to a few seconds; call off the UI thread.
+    /// Look everything up, and put the app's tmux in place where there is none.
+    /// Blocks for a few seconds, or about a minute where a tmux hangs; call off
+    /// the UI thread.
     pub fn run() -> Self {
         // What a test says is on the computer, asked anew each time.
         #[cfg(test)]
@@ -112,15 +118,22 @@ impl Probe {
         if let Some(cli) = cli {
             found.push(("agent-interface", cli));
         }
-        let (tmux, tmux_refused) = match agent_interface_tmux::connection::tmux_binary() {
-            Ok(path) => usable_tmux(path),
-            Err(_) => (None, None),
-        };
+        let (mut tmux, mut tmux_refused, mut tmux_failed) = (None, None, None);
+        match own_tmux::place() {
+            Placed::Usable(path) => tmux = Some(path),
+            Placed::Failed(reason) => tmux_failed = Some(reason),
+            Placed::Nothing => {
+                if let Ok(path) = agent_interface_tmux::connection::tmux_binary() {
+                    (tmux, tmux_refused) = usable_tmux(path);
+                }
+            }
+        }
         let mut probe = Self {
             found,
             path_env,
             tmux,
             tmux_refused,
+            tmux_failed,
             core: Core::NotSetUp,
             joined: None,
             #[cfg(test)]
@@ -177,6 +190,7 @@ impl Probe {
             found,
             tmux,
             tmux_refused: None,
+            tmux_failed: None,
             core,
             joined: None,
             core_dir: None,

@@ -540,7 +540,9 @@ else
     fi
     printf 'Or run: "%s/%s"\n' "$destination" "$executable"
 fi
-if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ]; then
+# An app that brings its own tmux puts it in place itself.
+if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ] &&
+    [ ! -x "$destination/Contents/Helpers/tmux" ]; then
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 

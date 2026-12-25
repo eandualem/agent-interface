@@ -23,8 +23,9 @@ pub(super) enum Heard {
 }
 
 pub(super) struct News {
-    /// Whether Core said, as it was connected to, that it announces changes.
-    listed: bool,
+    /// Asked each time whether Core says that it announces changes: one started
+    /// since may answer otherwise.
+    connection: Connection,
     /// Whether the stream is open.
     open: bool,
     /// Whether it announced one since it opened. A joined machine's Core
@@ -52,14 +53,14 @@ impl News {
     }
 
     fn new(connection: Connection, cx: &mut Context<Self>) -> Self {
-        let listed = connection.conversations_changed_listed();
+        let followed = connection.clone();
         let (live, mut heard) = follow_stream(
             "conversation stream",
             "conversation_stream",
             REOPEN,
             move |following, sender| {
                 let mut opened = false;
-                let ended = connection.watch_conversations_with_cancel(following, &mut |change| {
+                let ended = followed.watch_conversations_with_cancel(following, &mut |change| {
                     opened = true;
                     let _ = sender.unbounded_send(Heard::Changed(change));
                 });
@@ -77,7 +78,7 @@ impl News {
             }
         });
         Self {
-            listed,
+            connection,
             open: false,
             announced: false,
             live,
@@ -99,6 +100,6 @@ impl News {
 
     /// Whether a change now is sure to be announced.
     pub fn sure(&self) -> bool {
-        self.open && (self.listed || self.announced)
+        self.open && (self.connection.conversations_changed_listed() || self.announced)
     }
 }

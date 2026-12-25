@@ -264,6 +264,8 @@ pub(super) fn show(bytes: &[u8]) -> Result<Profile, Error> {
 /// Local machine metadata observed during `/api/profile` verification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LocalMachine {
+    /// The run of the service that said all of this.
+    pub instance: String,
     pub name: Option<String>,
     /// Whether it said that it is the profile's home. Only a plain `true` does.
     pub home: bool,
@@ -339,6 +341,7 @@ pub(super) fn verify(
     let listed = |token: &str| capabilities.iter().any(|cap| cap == token);
     let home = reply.home == Some(true);
     Ok(LocalMachine {
+        instance: reply.instance_id,
         name,
         home,
         document_streams_listed: listed("document_streams_v1"),

@@ -477,3 +477,29 @@ fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContex
         .collect();
     assert_eq!(expected, [None, Some("own".into()), None]);
 }
+
+/// Core and the pane look at the same tmux: one reason is enough.
+#[gpui::test]
+fn an_agents_pane_gives_cores_reason_alone_for_a_tmux_that_does_not_fit(cx: &mut TestAppContext) {
+    let (harness, mut vcx) = without_a_session("pane-tmux", cx);
+    let agents = harness.agents.clone().unwrap();
+    let own = "This terminal runs on tmux 3.5.";
+    let said = "The tmux server here is of another version.";
+    let pane = harness.window.read_with(&vcx, |browser, _| {
+        browser.terminals.values().next().unwrap().clone()
+    });
+    let pane = pane.unwrap();
+    let mut says = |core: Option<&str>| {
+        pane.update(&mut vcx, |pane, _| {
+            pane.error = Some(own.into());
+            pane.mismatched = true;
+        });
+        agents.set_tmux_mismatch(core.map(str::to_owned));
+        read(&harness, &mut vcx, listed("pane-tmux", false));
+        vcx.run_until_parked();
+        pane.read_with(&vcx, |pane, _| pane.says().unwrap().to_owned())
+    };
+    assert_eq!(says(Some(said)), said);
+    assert_eq!(says(None), own);
+    harness.close(&mut vcx);
+}

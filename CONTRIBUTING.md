@@ -299,11 +299,14 @@ python3 scripts/package.py
 The script builds for the host architecture, explicitly using Cargo's release
 profile and Ghostty `ReleaseFast` with the portable `baseline` CPU target. It
 produces an archive and adjacent SHA-256 file under `dist/`. macOS archives
-contain an ad-hoc-signed `.app`; Linux archives contain the binary and notices.
+contain an ad-hoc-signed `.app` with a tmux built from pinned sources; Linux
+archives contain the binary and notices.
 No compiler or Python runtime is included or required by the installed app.
-The script needs network access for hash-pinned native notices and upstream
-Rust licence texts. Linux packaging also needs `strip` and `readelf` from
-`binutils`. `cargo-about` is a build-only MIT/Apache-2.0 tool.
+The script needs network access for hash-pinned native notices, upstream
+Rust licence texts and, on macOS, the sources of tmux and its libraries. Linux
+packaging also needs `strip` and `readelf` from `binutils`. `cargo-about` is a
+build-only MIT/Apache-2.0 tool. On a Mac, `python3 scripts/check_package.py
+dist/ARCHIVE` checks the finished archive.
 
 The manual **Native packages** workflow runs this script for Apple silicon,
 Intel macOS, and ARM64/x86-64 Ubuntu 24.04. It builds without uploading by default.

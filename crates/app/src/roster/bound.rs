@@ -50,6 +50,9 @@ pub struct BoundRosterUpdate {
     /// What Core last said of the tmux on this computer, in its own words, while
     /// the server that runs there and its program do not fit together.
     pub tmux_mismatch: Option<String>,
+    /// The run of Core whose answers the connection goes by. After another one
+    /// started, what a window offers may differ.
+    pub core_run: String,
 }
 
 /// An independent cache and polling worker for one immutable connection.
@@ -108,6 +111,7 @@ impl BoundRosterSource {
                 error: None,
                 runs: Runs::default(),
                 tmux_mismatch: None,
+                core_run: connection.core_run(),
             },
             pending: false,
             applied: None,
@@ -192,15 +196,19 @@ impl BoundRosterSource {
                     if should_wake {
                         (lock(&wake))();
                     }
-                    // Without an answer, what was said before stands.
-                    if listed.is_some()
-                        && live()
-                        && let Ok(health) = connection.health_within(HEALTH)
-                    {
+                    if listed.is_some() && live() {
+                        let health = connection.health_within(HEALTH);
+                        // A terminal's check may have heard of the new run first.
+                        let core_run = connection.core_run();
                         let should_wake = {
                             let mut shown = lock(&worker_state);
-                            let news = shown.update.tmux_mismatch != health.tmux_mismatch;
-                            shown.update.tmux_mismatch = health.tmux_mismatch;
+                            let mut news = shown.update.core_run != core_run;
+                            shown.update.core_run = core_run;
+                            // Without an answer, what was said before stands.
+                            if let Ok(health) = health {
+                                news |= shown.update.tmux_mismatch != health.tmux_mismatch;
+                                shown.update.tmux_mismatch = health.tmux_mismatch;
+                            }
                             news && shown.mark_pending()
                         };
                         if should_wake {

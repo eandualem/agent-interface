@@ -394,7 +394,11 @@ impl FakeCore {
             upgraded_sockets: Arc::clone(&upgraded_sockets),
             checks_registration: capabilities.contains(&"terminal_registration_v1"),
             identity_body: identity.to_string(),
-            health_body: json!({"version": MINIMUM_CORE.to_string()}).to_string(),
+            health_body: json!({
+                "version": MINIMUM_CORE.to_string(),
+                "started": "2026-12-24T23:36:30.917857248Z",
+            })
+            .to_string(),
         };
 
         let server = std::thread::Builder::new()

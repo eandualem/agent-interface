@@ -283,6 +283,65 @@ terminal. A 503 with the code `unavailable` may mean that the machine knows no s
 views, or that the open took too long. It is final for a view that its pane has not
 shown yet, and counts like a 500 after that. An expired view stays ended.
 
+### The app's own tmux
+
+`crates/tmux/src/own.rs` has the choice of the tmux program and the way the
+app's own gets to its place. `tmux_binary` looks on `PATH`, then on macOS in the
+folders of Homebrew, MacPorts and Nix, which an app opened from the Dock does not
+have on its `PATH`, then at `~/.local/lib/agent-interface-tools/tmux`, and takes
+the first of 3.4 or newer. If none is, it takes the first it found, and whoever
+uses that one says what is wrong with it. A person's own tmux, if it is the only
+one here, is taken without a question. Otherwise each is asked with `-V` and has
+15 seconds, since macOS checks a file at its first start. A good answer holds as long as the file keeps its path, inode and
+modification time. Any other answer, or none, is asked for again after 30
+seconds, because a version manager's shim stays the same file while the tmux
+behind it changes. Whoever creates or recovers a shell asks before taking a lock
+file that other windows wait for. Opening a library does not ask in advance, so
+its first content waits for no tmux; only one without a record whose shells may
+still run asks, and then under the lock.
+
+At each start, once the Terms are accepted, a worker calls `bring` with the
+tmux of the running bundle. A person whose own tmux is new enough keeps it, and
+nothing is written. Otherwise, under a lock on the folder, the app writes its
+file beside the place, runs it, and renames it there; it never writes into the
+present file. The bytes are written anew, since a copy by the system would take
+the mark of a download along. A present one of another version is kept as
+`tmux-VERSION`, because a running server only talks to a client close to its
+own version. A present one that gives no answer in time stops all of it until
+the next start: its version is unknown, and a server may still need it. A link
+in the place counts as no tmux and is replaced. What fails leaves the present
+file as it was and is logged; [first run](#first-run-setup) also puts it on its
+screen. A build without `Helpers/tmux`, such as `cargo run` or a Linux package,
+brings nothing.
+
+`tmux_binary` is for starting a server. One that runs already gets its tmux from
+`crates/tmux/src/server.rs`, because an update of tmux leaves the server as it
+was, and a client gets into a server only close to its own version. Without the
+folder `agent-interface-tools` it is that of `tmux_binary`, without a question.
+With it, the newest tmux here asks the server for its version, for up to three
+seconds, and the tmux of exactly that version is used. Else it is the next older
+one, if the server answers it, or the next newer one: a server drops an older
+tmux unheard or fits it, which shows at once, while a newer one is always
+answered and may still not get in. All of the person's own, the app's and the
+kept ones count. The choice is remembered for
+as long as the socket keeps its device, inode and modification time and the
+chosen file is the same. A socket nobody listens on has no server.
+
+Where a tmux and a server lie on different sides of tmux 3.6, one of two things
+happens. A server older than the client answers every command and even lists the
+control client, but that never says a byte, so `connect` takes a client for
+attached only once it is listed and has said something. If the client is still
+silent after three seconds, though listed, the same tmux asks for the
+server's version. A server newer than the client drops each command unheard. Both
+rule out that tmux when the versions differ, with all that are further from the
+server's version on the same side. Once none is left, that is an error of its own
+(`server::mismatched`). The next opening says it at once, and only a new or
+changed file is tried. A client that ended by itself or was never listed, or a
+server too busy to answer, is not remembered. The error passes unchanged through session discovery and the start of
+a shell. Once it is known, no shell is started on such a server; the first pane
+after the app's start can still start one. A local agent's pane shows
+Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
+
 ## Crate boundaries
 
 | Crate | Responsibility |
@@ -430,7 +489,8 @@ command-line modes, keep their environment.
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
 into the window records. It checks the server and session identity on both
-replies and verifies the new control client after attachment. Bounded tmux
+replies and verifies the new control client after attachment, as
+[above](#the-apps-own-tmux). Bounded tmux
 command captures drain stdout and stderr via event-driven OS polling (`poll` on
 Unix) instead of a sleep loop.
 
@@ -662,8 +722,14 @@ window gets no frames. A script's cursor and a running review's pulse still
 redraw the view that shows them.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
-`tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the
-screen says which version it found. Git and the Agent Interface Core CLI are looked up after the user's
+[`tmux_binary` resolver](#the-apps-own-tmux) and version check: one older than 3.4 counts as missing, and the
+screen says which version it found. A package with a tmux of its own puts that in
+place first (`place` in `desktop/own_tmux.rs`). The folder's lock makes this wait
+for the `bring` of the app's start, so on a Mac without tmux nothing is said about
+it. What counts is whether there is a tmux to use afterwards, not what `bring`
+said, since it does not run a file again that is there already. If there is none,
+the screen gives the reason before anybody clicks, and its button is Try again.
+Git and the Agent Interface Core CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
 shells can supply PATH too. Standard installation directories, including
@@ -735,6 +801,14 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
+An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
+does not look where the app puts its tmux, so its setup stops with
+`runtime_missing`. If its message is about tmux and terminals use the app's, first
+run asks that Core for its `--version`, and says that it is too old instead of
+repeating that there is no tmux. This holds for `initialize` and for the
+`start_service` below, where the sentence stands in the screen's line, not under
+Details. Terminals go on in both cases.
+
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
 is unavailable, first run sends setup's `start_service`, which starts this
@@ -757,7 +831,8 @@ Interface Core isn't installed" offers Continue with terminals and Check again. 
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
-screen says so. Installs run off the UI thread with a fifteen-minute deadline,
+screen says so. For tmux on macOS the button first tries the app's own again, and
+turns to Homebrew only if there is still none to use. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
 line. First run checks again when an install ends and every few seconds while a
 system installer it opened is running. GitHub CLI is not checked: nothing in
@@ -812,6 +887,16 @@ service a terminal's PATH, for one that starts at login and one that doesn't, an
 the app runs neither. What was copied there is kept apart from the sandbox's
 command, which the main button follows. A tool just installed is `Needs::Look` too
 while the accounts can't be read (`Form::unread`), for the same two minutes.
+Where the reason is `unsupported_version`, or `native_executable_required` for a
+tool that is a script, which never runs in the sandbox whatever `managed_modes`
+lists, and the app knows the tool's official installer, it is `Needs::Update`:
+the main button and Enter run that installer, as Install does, and never by
+themselves. Core may go on naming the old version after it, so a tool just updated
+(`Form::updated`) is `Needs::Look` until neither reason is given, or for those two
+minutes. One that nobody updated is said to be too old at once, and Check tools
+again doesn't begin the wait anew. An installer that ends chooses its tool
+(`Form::wanted`), unless the person chose another one, signed in or pressed Start
+meanwhile.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it
@@ -920,9 +1005,14 @@ for now. An explicit library directory skips first run.
 A workspace without tabs offers the guide alone, by a button in its finder
 (`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
 the newest roster read succeeded, is still fresh and lists nobody, and this
-computer is the profile's Home. `Browser::open_orchestrator` reads the profile
-again and opens `Flow::guide_for` over that workspace, for as long as it is on
-the profile; Skip for now then makes no tab. The agent's tab opens in that
+computer is the profile's Home. The profile's page in Settings offers it too, by
+the roster that page reads while it is open, and leaves Settings for it
+(`StartOrchestrator`). `Browser::open_orchestrator` goes to the profile's
+workspace, the one shown before any other, connects it again if that failed,
+reads the profile and opens
+`Flow::guide_for` over that workspace, for as long as it is on the profile. A
+profile without a workspace has the guide over the one shown, and gets its own
+with its agent. Skip for now then makes no tab. The agent's tab opens in that
 workspace too (`Flow::own`), while it is there and on the profile, else in the
 profile's first. New profile or a guide that shows in any workspace of the window
 is gone to instead, never replaced.
@@ -1163,8 +1253,9 @@ Interface Core of its own release or newer.
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
 every service start, so later checks on the same connection compare only the
-profile and the machine; the machine ID fills the identity's installation and
-lifecycle fields used in profile-scoped view keys. A saved workspace binds by
+profile and the machine, and tell by it that another run answers; the machine
+ID fills the identity's installation and lifecycle fields used in
+profile-scoped view keys. A saved workspace binds by
 profile ID. A create checkpoint records the profile and machine IDs. The shell reply names
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
@@ -1172,8 +1263,18 @@ refresh must not present an old agent state as current. The core does not
 depend on Agent Interface Core. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes and quick views.
 
-The verified connection keeps the capabilities from that handshake until
-reconnect. A missing or malformed list enables none. Core 0.5.2 advertises
+The verified connection keeps the capabilities and `home` from that handshake for
+as long as that run of Core serves it (`roster::profiles::answers`). All its clones
+share them, so an app left open while Core is upgraded goes by the new one's answers
+in every window, on the same connection: no pane closes. `Connection::health_within`
+notices the new run by `started` in `GET /health`, new at each start, and asks
+`GET /api/profile` once, within the same wait. The roster's passes and setup's Check
+again call it. `started` is always read before the answers it stands for and noted only
+once they came, so a restart between the two, or a failed read, has them asked for
+again. Any verified reply of another run, a terminal's check too, replaces them as a
+whole, so a capability that is gone goes; a reply to an earlier question than the last
+one answered is left out. The machine's name stays as first read. A missing or malformed
+list enables none. Core 0.5.2 advertises
 `review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
 `development_access_v1` on the profile's home machine. A joined machine
 advertises none because it forwards requests to a potentially older home.
@@ -1653,7 +1754,9 @@ runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
 and the agent card read. Between the roster and the runs, a good pass asks
 `GET /health` anew for `tmux_mismatch`, for at most two seconds: a slow answer
 never holds back the roster, one that fails leaves what was said before, and
-the windows are woken only when that changes.
+the windows are woken only when that changes, or when another run of Core
+answers (`BoundRosterUpdate::core_run`): what it can do may differ, so
+`LiveAgents` raises its revision and each view is drawn anew.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
@@ -1678,10 +1781,10 @@ status to readers. Authored records and historical events never update this mode
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,
 Team, Policies, Skills and Activity reads to `roster::views::bound`.
-`connect()` records whether the connected Core lists `document_streams_v1` in
-`/api/profile` and keeps that answer until reconnect. Without it, and for any
-peer-shared revision (`origin` present), Document reads use the single-JSON
-route with its wire limit and digest validation; with it, non-share Documents
+The connection knows whether the Core that runs now lists `document_streams_v1`
+in `/api/profile`. Without it, and for any peer-shared revision (`origin`
+present), Document reads use the single-JSON route with its wire limit and
+digest validation; with it, non-share Documents
 stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
@@ -1868,8 +1971,8 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
-membership use indexed lookup. The connection captures `runtime_skills_v1`
-from `GET /api/profile` at the same handshake as `document_streams_v1`.
+membership use indexed lookup. The connection keeps `runtime_skills_v1`
+from `GET /api/profile` as it does `document_streams_v1`.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from
@@ -3320,6 +3423,21 @@ build-time advisory exception are described below.
   Core Graphics. They are the versions GPUI's macOS backend uses, so they add
   no second copies.
 
+The tmux inside the macOS package is C code outside Cargo's graph, so
+`packaging/tmux/sources.json` pins it and its libraries, all linked statically:
+
+- **tmux 3.8a:** the terminal multiplexer. ISC, with BSD-licensed stand-ins for
+  functions a system may lack.
+- **libevent 2.1.13:** its event loop. BSD-3-Clause; built without OpenSSL.
+- **utf8proc 2.12.0:** the width of wide characters and emoji. MIT, with data
+  under the Unicode licence.
+- **jemalloc 5.4.0:** memory for the whole process. BSD-2-Clause. On macOS 26
+  tmux could crash, as the system's allocator returned memory that was not zero
+  (tmux issue 5385), and tmux recommends jemalloc there.
+  jemalloc takes the system allocator's place in `zone.o`, which nothing refers
+  to, so the build has the linker take in the whole archive and stops if that
+  part is missing.
+
 `deny.toml` ignores eight advisories, each for an unmaintained crate with no
 known vulnerability: `proc-macro-error` (RUSTSEC-2024-0370, through GTK, above),
 `paste` (RUSTSEC-2024-0436, through GPUI's `metal` and `image`), `rustybuzz`
@@ -3373,9 +3491,23 @@ packages embedded UI assets, the app icon from `packaging/icon/`, dependency
 notices and source/build metadata.
 macOS receives an ad-hoc-signed `Agent Interface.app` bundle; Linux receives a glibc
 binary linked to the system desktop libraries. Neither package includes a
-language runtime, build toolchain, tmux server or application daemon. The
+language runtime, build toolchain or application daemon. The
 installer then installs Agent Interface Core from its signed release, as described
 below; first run finds the `agent-interface` command and runs its own setup.
+
+The macOS bundle also carries tmux 3.8a, at `Contents/Helpers/tmux`, for a Mac
+that has none; [the app's own tmux](#the-apps-own-tmux) says how it gets to
+its place. `scripts/build_tmux.py` builds it on the
+Mac that builds the package, for that Mac's processor, from the archives that
+`packaging/tmux/sources.json` pins by SHA-256. It is one file, linked against
+the system's libraries alone, for the app's own minimum of macOS 11.0, and
+signed ad hoc under an identifier that stays the same between builds. The build
+stops if one of these does not hold, if another memory page size than the
+processor's was chosen, or if the file names the folder it was built in. The
+parts inside it are listed under [Dependencies](#dependencies-and-licences).
+`scripts/check_package.py` unpacks the finished archive and checks that this
+tmux runs, that both signatures hold and that every part's licence is there.
+The Linux packages have no tmux.
 
 Archive transfers use curl's progress bar; quiet commands emit elapsed-time
 updates from a shell helper that is stopped and reaped when the command
@@ -3480,7 +3612,8 @@ notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
 simdutf and Highway against the hashes in `packaging/native-licenses.json`.
 Ghostty's licence comes from the prepared source, the X11 color table notice
 from `packaging/extra-notices.txt` and the Zig and musl notices from the
-installed Zig toolchain. The package retains Lucide's ISC notice and SQLite's
+installed Zig toolchain. The notices of tmux and its libraries come from the
+sources it was built from. The package retains Lucide's ISC notice and SQLite's
 public-domain dedication.
 The manual package workflow (`.github/workflows/packages.yml`) leaves
 `upload_artifacts` off by default; when enabled, it uploads archives with
@@ -6877,7 +7010,8 @@ readiness does not authorize account access or open an ambient terminal.
 Fresh setup admission validates existing durable setup records and inserts the
 new intent under one journal lock. An open request blocks every other first-agent
 request of the same profile, whatever agent it adds, since it may still make the
-profile's first agent; an orchestrator's Start waits while one is open. A request closes
+profile's first agent; an orchestrator's Start waits while one is open, and the step
+says so beside Earlier setups. A request closes
 on confirmed readiness, safe cancellation, a cancellation answered
 `request_expired` (the request never runs now; what came of it before stays
 unknown and listed), or a result whose retry policy says this same request can

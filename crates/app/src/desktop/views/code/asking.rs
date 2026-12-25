@@ -35,8 +35,8 @@ use crate::desktop::{
 };
 
 pub(super) struct Asking {
-    /// The Core that keeps the conversations, and the agents there. `None` where
-    /// nobody can be asked.
+    /// The Core to ask through, and the agents there: [`Self::core`] says
+    /// whether it keeps the conversations.
     core: Option<(Connection, LiveAgents)>,
     chats: RetainedConversations,
     /// The one about the open worktree.
@@ -67,6 +67,17 @@ impl Default for Asking {
     }
 }
 
+impl Asking {
+    /// The Core that keeps the conversations, and the agents there. `None` where
+    /// nobody can be asked: without one, and while it says that it keeps no
+    /// conversations about code, which one started since may answer otherwise.
+    /// On a joined machine only asking its home tells.
+    fn core(&self) -> Option<&(Connection, LiveAgents)> {
+        let core = self.core.as_ref()?;
+        (core.0.keeps_code_conversations() != Some(false)).then_some(core)
+    }
+}
+
 /// How somebody asks.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum By {
@@ -90,15 +101,13 @@ fn changed_from<'a>(changes: &'a WorktreeChanges, path: &str) -> Option<&'a Chan
 }
 
 impl Code {
-    /// Have agents asked through this Core, unless it says that it keeps no
-    /// conversations about code. On a joined machine only asking its home tells.
+    /// Have agents asked through this Core, while it keeps conversations about
+    /// code.
     pub(in crate::desktop::views) fn asking_through(
         mut self,
         connection: Option<Connection>,
         agents: LiveAgents,
     ) -> Self {
-        let keeps_them = |core: &Connection| core.keeps_code_conversations() != Some(false);
-        let connection = connection.filter(keeps_them);
         self.asking.core = connection.map(|connection| (connection, agents));
         self
     }
@@ -141,7 +150,7 @@ impl Code {
     /// it: without such a Core, once its folder is gone, or if the folder's name is no
     /// text.
     fn askable(&self, cx: &App) -> Option<Worktree> {
-        self.asking.core.as_ref()?;
+        self.asking.core()?;
         let open = self.open.as_ref().filter(|_| !self.is_folder_gone(cx))?;
         let branch = self.known_worktree(cx)?.branch.as_deref();
         let (repository, worktree) = self.opened(cx)?;
@@ -243,7 +252,7 @@ impl Code {
         }
         let worktree = self.askable(cx)?;
         let is_main = self.known_worktree(cx)?.is_main;
-        let (connection, agents) = self.asking.core.clone()?;
+        let (connection, agents) = self.asking.core().cloned()?;
         let open = self.open.as_ref()?;
         let (key, common, top) = (key(open), open.common.clone(), open.top.clone());
         let (visible, pane) = (self.visible.clone(), self.pane.clone());

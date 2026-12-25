@@ -1,6 +1,7 @@
 //! A profile's page in Settings. Provider receipts never activate a workspace.
 
 use super::{
+    agent_status::{self, LiveAgents},
     components as ui,
     design::{colors, tokens},
 };
@@ -247,6 +248,8 @@ pub(super) struct ShowConnections(pub String, pub String);
 /// Show Usage for a profile, by ID and name.
 #[derive(Clone)]
 pub(super) struct ShowUsage(pub String, pub String, pub super::views::UsageTab);
+/// Show the guide that starts the first agent of the profile with this ID.
+pub(super) struct StartOrchestrator(pub String);
 const LEAVE_HISTORY_POLL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,6 +300,9 @@ pub(super) struct Management {
     /// pages in the same box, and one of them may show now.
     scroll_to: Option<gpui::Point<gpui::Pixels>>,
     choices: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
+    /// The profile's agents, read while this page is open, and its redraw once
+    /// they changed.
+    agents: Option<(LiveAgents, gpui::Subscription)>,
     /// A shell in a profile on the Rust service, with Git's commands to run there.
     sign_in: Option<(gpui::Entity<sign_in::Pane>, gpui::Subscription)>,
     /// The secrets of a profile on the Rust service.
@@ -320,6 +326,7 @@ pub(super) struct Management {
 impl EventEmitter<Back> for Management {}
 impl EventEmitter<ShowConnections> for Management {}
 impl EventEmitter<ShowUsage> for Management {}
+impl EventEmitter<StartOrchestrator> for Management {}
 impl EventEmitter<Open> for Management {}
 impl Management {
     pub fn new(
@@ -339,6 +346,7 @@ impl Management {
             place: gpui::Point::default(),
             scroll_to: None,
             choices: None,
+            agents: None,
             sign_in: None,
             secrets: None,
             machines: None,
@@ -399,6 +407,7 @@ impl Management {
     fn served_panes(&mut self, cx: &mut Context<Self>) {
         self.peer_identity = None;
         self.copied_peer_id = false;
+        self.agents = None;
         let Page::Detail(profile) = &self.page else {
             return;
         };
@@ -432,6 +441,16 @@ impl Management {
                         id,
                         _inbox: inbox,
                         _observing: observing,
+                    });
+                    pane.agents = agent_status::start_bound(connection, cx).map(|agents| {
+                        let (read, mut drawn) = (agents.clone(), agents.revision());
+                        let observing = cx.observe_global::<agent_status::Sources>(move |_, cx| {
+                            let now = read.revision();
+                            if std::mem::replace(&mut drawn, now) != now {
+                                cx.notify();
+                            }
+                        });
+                        (agents, observing)
                     });
                     cx.notify();
                 }
@@ -1628,6 +1647,10 @@ impl Render for Management {
                 }
                 if ready {
                     let expected = ticket.clone();
+                    let agents = self.agents.as_ref();
+                    let start = agents
+                        .is_some_and(|(agents, _)| agents.none_registered())
+                        .then(|| item.profile_id.clone());
                     body = body.child(
                         div()
                             .flex()
@@ -1635,11 +1658,29 @@ impl Render for Management {
                             .justify_between()
                             .child(ui::group_title("Agents", ""))
                             .child(
-                                ui::button("new-agent-setup", "Add agent", ui::Button::Secondary)
-                                    .debug_selector(|| "new-agent-setup".into())
-                                    .on_click(cx.listener(move |pane, _, window, cx| {
-                                        pane.choices(&expected, window, cx)
-                                    })),
+                                div()
+                                    .flex()
+                                    .gap(px(t.space.s8))
+                                    .children(start.map(|id| {
+                                        ui::start_orchestrator(ui::Button::Secondary).on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.emit(StartOrchestrator(id.clone()))
+                                            }),
+                                        )
+                                    }))
+                                    .child(
+                                        ui::button(
+                                            "new-agent-setup",
+                                            "Add agent",
+                                            ui::Button::Secondary,
+                                        )
+                                        .debug_selector(|| "new-agent-setup".into())
+                                        .on_click(
+                                            cx.listener(move |pane, _, window, cx| {
+                                                pane.choices(&expected, window, cx)
+                                            }),
+                                        ),
+                                    ),
                             ),
                     );
                     if let Some((form, _)) = &self.choices {

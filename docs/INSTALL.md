@@ -4,7 +4,8 @@ You do not need to install Rust or Zig yourself. The online installer installs
 Agent Interface and then tries to install Agent Interface Core from its signed
 release (`--archive` installs the app alone; see
 [Connect Agent Interface Core](#connect-agent-interface-core)). Terminal sessions require
-**tmux 3.4 or newer**.
+**tmux 3.4 or newer**. On macOS the app brings its own and puts it in place where you
+have none.
 
 The archives, installation and data paths use `agent-interface`; the desktop
 executable is `agent-interface-desktop` (`agent-interface` is Agent Interface
@@ -25,11 +26,8 @@ the Windows Start entry, asking for your Linux password through sudo when needed
 On other systems, install the prerequisites before running the installer. On Linux
 it looks for the libraries the app links before it downloads anything, and names
 the command that adds missing ones; it checks the packaged executable before
-finishing. On macOS, if you use Homebrew, run:
-
-```sh
-brew install tmux
-```
+finishing. On macOS there is no tmux to install first: the app puts its own at
+`~/.local/lib/agent-interface-tools/tmux`, and uses yours instead if it is new enough.
 
 On Linux, the desktop must provide system fonts, fontconfig, FreeType, XCB, xkbcommon,
 xkbcommon-x11, a usable Vulkan or EGL/OpenGL driver, and WebKitGTK 4.1 (with GTK 3 and libsoup 3): the app links
@@ -132,8 +130,8 @@ open "$HOME/Applications/Agent Interface.app"
 ```
 
 The app uses the normal Dock and application menu.
-Homebrew's standard Apple silicon and Intel tmux locations are recognized even
-when Finder has a different `PATH` from your terminal.
+A tmux from Homebrew, MacPorts or Nix is found in its usual place even when Finder
+has a different `PATH` from your terminal.
 
 The app is ad-hoc signed, without an Apple Developer certificate or notarization.
 If macOS blocks the first launch, try opening the app, then use **System Settings
@@ -318,9 +316,10 @@ and finishes installing the app.
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Interface Core, then
 continues with onboarding. Onboarding offers to install Git or tmux when one
-is missing (on macOS, Git counts as missing until the command line tools are
-installed, and **Install Git** opens Apple's installer for them); after you
-install one yourself in a terminal, choose **Check again**. It then
+is missing. On macOS the app's own tmux needs no step: only if it can't be put in
+place does onboarding say why, with **Try again**. Git counts as missing there until
+the command line tools are installed, and **Install Git** opens Apple's installer for
+them. After you install one yourself in a terminal, choose **Check again**. It then
 asks you to name your first profile, with your Git name and
 email if you want to add them, and sets Agent Interface Core up with that profile.
 On a computer that already has a profile, onboarding goes on with that one,
@@ -466,6 +465,14 @@ the Trash, then remove its download cache:
 
 ```sh
 rm -rf "$HOME/Applications/.agent-interface-download"
+```
+
+The app's own tmux lies in `~/.local/lib/agent-interface-tools`. Agent Interface Core
+uses that folder too, and a terminal that still runs may need it. Remove it only once
+Agent Interface Core is gone as well and no terminal runs any more:
+
+```sh
+rm -rf "$HOME/.local/lib/agent-interface-tools"
 ```
 
 On Linux, quit the app and remove these installation files:

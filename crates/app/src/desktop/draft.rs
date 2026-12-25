@@ -286,7 +286,13 @@ impl Browser {
                     cx,
                 );
             }
-            NewPaneEvent::StartOrchestrator => self.open_orchestrator(window, cx),
+            NewPaneEvent::StartOrchestrator => {
+                let layout = self.layout.as_ref();
+                let space = layout.and_then(|layout| layout.model().workspace());
+                if let Some(profile) = space.and_then(|space| space.profile_id.clone()) {
+                    self.open_orchestrator(&profile, window, cx);
+                }
+            }
             NewPaneEvent::Connections(selection) if self.has_connections() => {
                 self.draft = None;
                 self.open_connections_choice(selection, None, window, cx);

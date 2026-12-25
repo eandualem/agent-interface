@@ -523,7 +523,7 @@ impl Form {
                         .any(|r| r.id == id && eligible(r, false))
                     {
                         choose_tool(&mut form.runtime, &mut form.model, &id);
-                        form.picked = true;
+                        form.pick();
                         cx.notify();
                     }
                 })),
@@ -646,6 +646,11 @@ impl Form {
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
         let mut body = div().w_full().flex().flex_col().gap(px(t.space.s16));
+        let hint = if name.is_empty() {
+            (!busy).then_some(("Give your orchestrator a name.", false))
+        } else {
+            (!valid).then_some(("Use letters, numbers, - _ or .", true))
+        };
         // Its name, with the agent's mark.
         body = body.child(
             div()
@@ -657,13 +662,11 @@ impl Form {
                         .child(ui::icon("bot", t.size.icon_large, c.muted))
                         .child(div().flex_1().min_w_0().child(self.name.clone())),
                 )
-                .when(!name.is_empty() && !valid, |el| {
-                    el.child(
-                        div()
-                            .pt(px(t.space.s6))
-                            .child(note("Use letters, numbers, - _ or .".into(), true)),
-                    )
-                }),
+                .children(hint.map(|(words, attention)| {
+                    div()
+                        .pt(px(t.space.s6))
+                        .child(note(words.into(), attention).debug_selector(|| words.into()))
+                })),
         );
         // The tool it runs in.
         let ticket = self.ticket.0.clone();
@@ -726,7 +729,7 @@ impl Form {
                                 if choose_tool(&mut form.runtime, &mut form.model, &id) {
                                     form.change();
                                 }
-                                form.picked = true;
+                                form.pick();
                                 cx.notify();
                             } else {
                                 form.install(id.clone(), cx);
@@ -746,8 +749,13 @@ impl Form {
             }
         };
         let needed = self.needed();
+        let quiet = |words: String| {
+            note(words.clone().into(), false)
+                .pt(px(t.space.s6))
+                .debug_selector(move || words)
+        };
         let why = match &needed {
-            Some(Needs::Missed(why) | Needs::Other(why)) => {
+            Some(Needs::Missed(why) | Needs::Update(why) | Needs::Other(why)) => {
                 let words = why.clone();
                 Some(
                     note(why.clone().into(), true)
@@ -758,7 +766,14 @@ impl Form {
             Some(Needs::Look) => {
                 Some(note("This can take a minute.".into(), false).pt(px(t.space.s6)))
             }
-            _ => None,
+            // Whether the person is signed in there isn't known.
+            Some(Needs::SignIn) => Some(quiet(
+                "Agents use their own sign-in, not the one from your terminal.".into(),
+            )),
+            None => self
+                .signed_in_as()
+                .filter(|_| self.updating().is_none())
+                .map(|name| quiet(format!("Signed in as {name}."))),
         };
         let missed = match (&needed, self.runtime(), &self.sandbox) {
             (Some(Needs::Missed(_)), Some(tool), Some((help, _))) => {
@@ -778,22 +793,32 @@ impl Form {
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
+            && !busy
         {
+            // This step's own start, stopped and still open, holds nothing.
+            let own = self
+                .start
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).saved_open().is_some());
+            let words = if *pending == 1 {
+                "An earlier start in this profile didn't finish. Finish or forget it before starting another.".to_owned()
+            } else {
+                format!(
+                    "{pending} earlier starts in this profile didn't finish. Finish or forget them before starting another."
+                )
+            };
             body = body.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(t.space.s8))
-                    .child(note(
-                        if *pending == 1 {
-                            "An earlier start in this profile didn't finish.".into()
-                        } else {
-                            format!("{pending} earlier starts in this profile didn't finish.")
-                                .into()
-                        },
-                        false,
-                    ))
+                    .child(
+                        note(words.clone().into(), !own)
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || words),
+                    )
                     .child(
                         ui::text_action("recover-pending-setup", "Earlier setups")
                             .on_click(cx.listener(|form, _, _, cx| form.recover(cx))),
@@ -817,7 +842,7 @@ impl Form {
                 if runtime.available {
                     matches!(
                         self.needs(&runtime.id),
-                        Some(Needs::Missed(_) | Needs::Other(_))
+                        Some(Needs::Missed(_) | Needs::Update(_) | Needs::Other(_))
                     )
                 } else {
                     probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
@@ -891,15 +916,26 @@ impl Form {
                 cx.notify();
             })),
         );
+        if self.custom_brief && !busy && self.brief.read(cx).value().trim().is_empty() {
+            let words =
+                "Write your instructions under More options, or choose Coordinating agent again.";
+            body = body.child(note(words.into(), false).debug_selector(|| words.into()));
+        }
         if self.more {
             body = body.child(self.more_options(cx));
         }
         // Start, and what it is doing.
         let tool = self.runtime().is_some();
+        let updating = self.updating();
+        let update = self.update_first(cx);
         let sign_in = self.sign_in_first(cx);
         let looking = self.waits_for(Needs::Look, cx);
         let ready = if let Some((_, working)) = sandbox {
             !working
+        } else if updating.is_some() {
+            false
+        } else if update.is_some() {
+            !self.accounts_due
         } else if sign_in.is_some() {
             self.connection.is_some() && !self.accounts_due
         } else {
@@ -916,6 +952,10 @@ impl Form {
         };
         let start = if let Some((label, _)) = sandbox {
             Some(label.to_owned())
+        } else if let Some(tool) = &updating {
+            Some(format!("Updating {tool}…"))
+        } else if let Some((_, tool)) = &update {
+            Some(format!("Update {tool}"))
         } else if let Some((_, tool)) = &sign_in {
             Some(format!("Sign in to {tool}"))
         } else if let Some((_, tool)) = &looking {
@@ -944,7 +984,8 @@ impl Form {
             })
             .or(install_failed)
             .or(self.error.map(str::to_owned));
-        let working = busy || sandbox.map_or(looking.is_some(), |(_, working)| working);
+        let waiting = updating.is_some() || looking.is_some();
+        let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
             .w_full()

@@ -59,7 +59,7 @@ pub(super) fn carry_on(
         shown.is_ok_and(|profile| profile.item().home == Some(false))
     };
     let open = |kept: &mut Kept| -> Result<Carried, Stopped> {
-        let bind = reach(&client, kept, saved).map_err(|reason| (reason, true))?;
+        let bind = reach(probe, &client, kept, saved).map_err(|reason| (reason, true))?;
         Ok(Carried::Joined(Box::new(bind)))
     };
     let Some(id) = saved.filter(|&id| !joined && !elsewhere(id)) else {
@@ -80,13 +80,18 @@ pub(super) fn carry_on(
 
 /// Wait until the joined profile answers here, then connect to it. Without its
 /// ID it is the one this computer isn't the home of.
-fn reach(client: &Client, kept: &mut Kept, id: Option<&str>) -> Result<FirstBind, String> {
+fn reach(
+    probe: &Probe,
+    client: &Client,
+    kept: &mut Kept,
+    id: Option<&str>,
+) -> Result<FirstBind, String> {
     let deadline = Instant::now() + SERVICE_WAIT;
     let mut started = false;
     loop {
         let reason = match client.list(&|| true) {
             Err(_) if !started => {
-                start_service(client, kept)?;
+                start_service(probe, client, kept)?;
                 started = true;
                 continue;
             }

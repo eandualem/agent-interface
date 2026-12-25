@@ -26,7 +26,14 @@ def run(*args, **kwargs):
     subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
-def notices(destination, target, native, env):
+def built_tmux(folder):
+    """Build the tmux a Mac without one gets from the app; `folder` also gets its licences."""
+    if subprocess.run(["python3", str(ROOT / "scripts/build_tmux.py"), str(folder)]).returncode:
+        raise SystemExit("The tmux for the package was not built.")
+    return folder
+
+
+def notices(destination, target, native, env, tmux):
     """Harvest the product graph, plus native code outside Cargo's graph."""
     if output("cargo-about", "--version") != "cargo-about 0.9.2":
         raise SystemExit("Packaging requires cargo-about 0.9.2 (see CONTRIBUTING.md).")
@@ -80,6 +87,8 @@ def notices(destination, target, native, env):
     sqlite = next(p for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
     amalgamation = Path(sqlite["manifest_path"]).parent / "sqlite3/sqlite3.c"
     chunks += ["SQLite public-domain dedication", re.search(r"/\*\n\*\* 2001 September 15.*?\*/", amalgamation.read_text(), re.DOTALL).group()]
+    if tmux:
+        chunks += [part.read_text() for part in sorted((tmux / "licenses").iterdir())]
     (destination / "NATIVE-LICENSES.txt").write_text("\n\n".join(chunks) + "\n")
     rust_notice = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copyfile(rust_notice, destination / "RUST-STANDARD-LIBRARY.html")
@@ -114,11 +123,12 @@ def main():
         bin_dir.mkdir(parents=True)
         resources.mkdir(parents=True, exist_ok=True)
 
+        tmux = built_tmux(stage / "tmux") if mac else None
         notices_error = []
 
         def run_notices():
             try:
-                notices(resources, target, native, env)
+                notices(resources, target, native, env, tmux)
             except BaseException as exc:
                 notices_error.append(exc)
 
@@ -150,6 +160,7 @@ def main():
         shutil.copyfile(binary, executable)
         executable.chmod(0o755)
         run("strip", "-x" if mac else "--strip-unneeded", str(executable))
+        programs = [executable]
         shutil.copyfile(ROOT / ("packaging/icon/AppIcon.icns" if mac else "packaging/icon/agent-interface.png"),
                         resources / ("AppIcon.icns" if mac else "agent-interface.png"))
         (resources / "INSTALLER").write_text(APP_ID + "\n")
@@ -166,8 +177,14 @@ def main():
                                "CFBundleExecutable": "agent-interface-desktop", "CFBundleIconFile": "AppIcon", "CFBundlePackageType": "APPL",
                                "CFBundleShortVersionString": version, "CFBundleVersion": version,
                                "LSMinimumSystemVersion": "11.0", "NSHighResolutionCapable": True}, stream)
+            helper = bundle / "Contents/Helpers/tmux"
+            helper.parent.mkdir()
+            shutil.copyfile(tmux / "tmux", helper)
+            helper.chmod(0o755)
+            programs.append(helper)
+            # The helper has its signature from its own build; the app's covers it.
             run("codesign", "--force", "--sign", "-", str(bundle))
-            run("codesign", "--verify", "--strict", str(bundle))
+            run("codesign", "--verify", "--strict", "--deep", str(bundle))
             dependencies = output("otool", "-L", str(executable))
             if any(not line.strip().startswith(("/System/Library/", "/usr/lib/")) for line in dependencies.splitlines()[1:]):
                 raise SystemExit("App links a non-system library:\n" + dependencies)
@@ -182,7 +199,7 @@ def main():
                 info = tar.gettarinfo(str(path), arcname=str(path.relative_to(stage)))
                 info.uid = info.gid = 0
                 info.uname = info.gname = ""
-                info.mode = 0o755 if path.is_dir() or path == executable else 0o644
+                info.mode = 0o755 if path.is_dir() or path in programs else 0o644
                 if path.is_file():
                     with path.open("rb") as stream:
                         tar.addfile(info, stream)

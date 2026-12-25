@@ -683,17 +683,21 @@ pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
     }
 }
 
-/// Who the account is signed in as, when Core knows a name to show, else
-/// whether it is signed in. Nothing while neither is known: an account
-/// exists only once its login was verified, so no name is not no login.
-pub(super) fn login(account: &Account) -> Option<&str> {
+/// Who the account is signed in as, when Core knows a name to show.
+pub(in crate::desktop) fn signed_in_as(account: &Account) -> Option<&str> {
     let hint = account.hint.as_deref().map(str::trim);
     hint.filter(|hint| !hint.is_empty())
-        .or(match account.quota.state {
-            QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
-            QuotaState::SignedOut => Some("Signed out"),
-            QuotaState::Unknown => None,
-        })
+}
+
+/// [`signed_in_as`], else whether the account is signed in. Nothing while
+/// neither is known: an account exists only once its login was verified, so no
+/// name is not no login.
+pub(super) fn login(account: &Account) -> Option<&str> {
+    signed_in_as(account).or(match account.quota.state {
+        QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
+        QuotaState::SignedOut => Some("Signed out"),
+        QuotaState::Unknown => None,
+    })
 }
 
 /// When a signed-out account was last read: "last known Wed 16 Dec".
@@ -969,8 +973,9 @@ pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
 
 /// Why no agent can start in a CLI that the app finds on this machine: Core's
 /// reason, or that the machine hasn't reported the CLI yet, which is all
-/// `runtime_unsupported` says.
-pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
+/// `runtime_unsupported` says. The app `updates` the CLI where its official
+/// installer puts that right.
+pub(in crate::desktop) fn start_blocked(pool: &Pool, updates: bool) -> String {
     let (cli, on) = (runtime_label(&pool.runtime), on_machine("", true));
     let caps = &pool.capabilities;
     match (caps.reason.as_deref(), caps.minimum_version.as_deref()) {
@@ -984,6 +989,9 @@ pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
             let installed = caps.installed_version.as_deref().unwrap_or("too old");
             format!("{cli} on {on} is {installed}. An agent needs {minimum} or later.")
         }
+        (Some("native_executable_required"), _) if updates => format!(
+            "The {cli} on {on} can’t run in the sandbox the way it was installed. Update {cli} adds the official one beside it."
+        ),
         (Some(code), _) => reason_words(code, pool, &on),
     }
 }
@@ -1647,7 +1655,9 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
         (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
-        (SignInState::Expired, _) => "The sign-in took too long. Start again to sign in.".into(),
+        (SignInState::Expired, _) => {
+            "The sign-in took too long. Close this, then sign in again.".into()
+        }
         (SignInState::Cancelled, _) => "Nothing was kept.".into(),
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
     }

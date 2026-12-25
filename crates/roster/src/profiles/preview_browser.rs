@@ -61,7 +61,7 @@ impl Connection {
     /// Whether the connected Core listed `preview_browsers_v1`. Set and kept
     /// as [`Self::document_streams_listed`] is.
     pub fn preview_browsers_listed(&self) -> bool {
-        self.local_machine.preview_browsers_listed
+        self.answers.said().preview_browsers_listed
     }
 
     /// Read `agent`'s preview browser, open or not. A refusal carries Core's

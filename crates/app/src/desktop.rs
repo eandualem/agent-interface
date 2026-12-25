@@ -42,6 +42,7 @@ mod model_name;
 mod navigation_origin;
 mod onboarding;
 mod own_browsers;
+mod own_tmux;
 mod pane_cards;
 mod pane_drag;
 mod pane_motion;

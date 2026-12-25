@@ -4,9 +4,11 @@ agent yet: three things missing with one long command for all, before and after 
 is copied, one that Core knows no command for, the restart offered once nothing is
 missing, and an older Core, which can't say what is missing, only its service's
 reason. Then a profile the service doesn't serve, and on a computer that can, a
-tool that Core hasn't seen yet, the same once its service is known to miss it, and a
-start refused for want of an account. Last the workspace that a skipped first run
-leaves, once its tab is closed.
+tool that Core hasn't seen yet, the same once its service is known to miss it, a
+start refused for want of an account, a tool that is too old, an earlier start left
+open, a name and instructions left empty, a tool to sign in to, and one signed in
+to with an address. Last the workspace that a skipped first run
+leaves, once its tab is closed, and its profile's page in Settings.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -36,16 +38,17 @@ RUNTIMES = dict(schema_version=1, items=[
     dict(id=id, display_name=name, available=True, setup_supported=True, models=[], efforts=[], authentication="unknown") for id, name in TOOLS])
 
 
-def accounts(signed_in=True, **capabilities):
-    """Each tool's accounts, one or none, and what Core can do with the tool."""
+def accounts(signed_in=True, hint=None, **capabilities):
+    """Each tool's accounts, one or none, signed in as `hint`, and what Core can do with the tool."""
     capabilities = dict(dict(sign_in=True, managed_modes=["sandboxed", "unsandboxed"]), **capabilities)
     return dict(schema_version=1, machine=DEFAULT_MACHINE, revision=1, config_revision=1, runtimes=[
         dict(runtime=id, default_account_id=id if signed_in else None, capabilities=capabilities,
-             items=[dict(id=id, runtime=id, label="Personal", is_default=True, quota=dict(state="healthy"))] if signed_in else [])
+             items=[dict(id=id, runtime=id, label="Personal", hint=hint, is_default=True, quota=dict(state="healthy"))] if signed_in else [])
         for id, _ in TOOLS])
 
 
 UNSEEN = accounts(False, sign_in=False, managed_modes=[], reason="not_installed")
+TOO_OLD = accounts(sign_in=False, managed_modes=[], reason="unsupported_version", installed_version="0.1.0", minimum_version="0.2.0")
 # How the service lists a profile it could not open, and how setup refuses a start.
 NOT_SERVED = dict(state="failed", profile_id=DEFAULT_PROFILE, display_name=None, accounts=None, code="settings_unreadable",
                   reason="The profile's settings could not be read: example.toml, line 12, isn't a setting this version knows.")
@@ -134,6 +137,52 @@ def refused(ui, core):
     step(ui, "9-account-required", "first")
 
 
+def too_old(ui, _):
+    # Its button is never pressed: it runs the real installer.
+    step(ui, "13-tool-too-old", "later")
+
+
+def left_open(ui, core):
+    # The service doesn't answer the start, which stays open: once Earlier setups was
+    # looked at, it is one of those. A low window is made larger to click there.
+    core.refusal.write_text(json.dumps(dict(REFUSED, code="service_unavailable", message="The service did not answer",
+                                            retry="same_request")) + "\n")
+    if H < 800:
+        ui.resize(1000, 900)
+    ui.key("Return")
+    ui.still()
+    ui.click("setups")
+    ui.still()
+    ui.key("Escape")
+    if H < 800:
+        ui.resize(W, H)
+    step(ui, "14-earlier-start-open", "forget")
+
+
+def left_empty(ui, _):
+    if H < 800:
+        ui.resize(1000, 900)
+    # The name has the keys as the step arrives.
+    ui.key("ctrl+a")
+    ui.key("BackSpace")
+    # Own instructions are chosen, and More options closed over them.
+    ui.click("options")
+    ui.click("own")
+    ui.scroll(W // 2, H // 2, up=True, times=40)
+    ui.click("options")
+    if H < 800:
+        ui.resize(W, H)
+    step(ui, "15-nothing-written", "Write")
+
+
+def not_signed_in(ui, _):
+    step(ui, "16-not-signed-in", "terminal")
+
+
+def signed_in_as(ui, _):
+    step(ui, "17-signed-in-as", "Start")
+
+
 def without_tabs(ui, _):
     # A first run that is skipped leaves one tab. Without it, and with no agent in
     # the profile, its workspace offers the orchestrator.
@@ -142,6 +191,20 @@ def without_tabs(ui, _):
     ui.still()
     ui.key("ctrl+shift+w")
     step(ui, "11-workspace-without-tabs", "orchestrator")
+    # So does the profile's page in Settings, near its end. A low window is also a
+    # narrow one, where the pages of Settings are icons without a name to click.
+    low = H < 800
+    if low:
+        ui.resize(1000, 900)
+    ui.key("ctrl+comma")
+    ui.click("Profiles")
+    ui.click("Work", min_y=150)
+    if low:
+        ui.resize(W, H)
+    ui.scroll(W // 2, H // 2, times=60)
+    ui.still()
+    ui.wait("orchestrator", min_y=H // 4)
+    ui.shot("12-profile-in-settings")
 
 
 def first_run(draw, check, capabilities, *, cannot=CANNOT, held=accounts(), word="sandbox"):
@@ -199,7 +262,7 @@ exit 2
             # First run opens over the person's own library only, here this run's.
             with open_window(ROOT, env, None, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
                 ui.wait(word, tries=90)
-                draw(ui, SimpleNamespace(answers=answers, replies=replies, unserved=unserved))
+                draw(ui, SimpleNamespace(answers=answers, replies=replies, unserved=unserved, refusal=refusal))
         finally:
             server.shutdown()
             server.server_close()
@@ -214,5 +277,10 @@ if __name__ == "__main__":
             first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
             first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
             first_run(refused, READY, [], cannot=None, word="Start")
+            first_run(too_old, READY, [], cannot=None, held=TOO_OLD, word="Runs")
+            first_run(left_open, READY, [], cannot=None, word="Start")
+            first_run(left_empty, READY, [], cannot=None, word="Start")
+            first_run(not_signed_in, READY, [], cannot=None, held=accounts(False), word="Sign")
+            first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"), word="Start")
             first_run(without_tabs, READY, [])
             print("done")

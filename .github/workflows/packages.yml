@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -49,6 +49,9 @@ jobs:
         run: python3 -B -m unittest discover -s scripts/tests -v
       - name: Package optimized native app
         run: python3 scripts/package.py
+      - name: Check the finished Mac package
+        if: runner.os == 'macOS'
+        run: python3 scripts/check_package.py dist/*.tar.gz
       - name: Upload archives and checksums for inspection
         if: inputs.upload_artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
