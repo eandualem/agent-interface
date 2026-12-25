@@ -7,6 +7,7 @@ fn service(name: &str) -> Value {
         "unsandboxed" => include_str!("fixtures/setup-first-agent-unsandboxed.json"),
         "cancel" => include_str!("fixtures/setup-cancel-first-agent.json"),
         "sandbox_unavailable" => include_str!("fixtures/setup-event-sandbox-unavailable.json"),
+        "tool_unusable" => include_str!("fixtures/setup-event-tool-unusable.json"),
         "account_required" => include_str!("fixtures/setup-event-account-required.json"),
         _ => unreachable!("{name}"),
     })
@@ -135,25 +136,30 @@ fn a_machine_that_cannot_sandbox_the_tool_is_read_as_setups_refusal() {
 
 #[test]
 fn a_tool_in_the_sandboxs_way_is_known_by_its_reason_and_its_code_alone() {
-    const UNUSABLE: &str = "tool_unusable";
-    const CODE: &str = "sandbox_unavailable";
-    for (code, reason, marked) in [
-        (CODE, json!(UNUSABLE), true),
-        (CODE, json!(null), false),
-        (CODE, json!("a_later_word"), false),
-        (CODE, json!(3), false),
-        ("account_required", json!(UNUSABLE), false),
-    ] {
-        let mut refused = service(CODE);
+    let read = |mut refused: Value| {
         refused["request_id"] = ID.into();
-        refused["code"] = code.into();
-        refused["reason"] = reason.clone();
         let mut stream = prepared(guide()).stream(Action::FirstAgent);
         stream.push(format!("{refused}\n").as_bytes()).unwrap();
         let event = stream.finish().unwrap();
-        assert_eq!(event.code.as_deref(), Some(code));
-        assert_eq!(event.tool_unusable, marked, "{code}: {reason}");
+        assert_eq!(event.code.as_deref(), refused["code"].as_str());
+        assert_eq!(event.message.as_deref(), refused["message"].as_str());
+        event.tool_unusable
+    };
+    let answer = service("tool_unusable");
+    assert!(read(answer.clone()));
+
+    for reason in [json!(null), json!("a_later_word"), json!(3)] {
+        let mut other = answer.clone();
+        other["reason"] = reason.clone();
+        assert!(!read(other), "{reason}");
     }
+    // An older service gives none.
+    let mut without = answer.clone();
+    without.as_object_mut().unwrap().remove("reason").unwrap();
+    assert!(!read(without));
+    let mut other = answer;
+    other["code"] = "account_required".into();
+    assert!(!read(other));
 }
 
 #[test]

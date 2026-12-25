@@ -141,14 +141,10 @@ impl<'a> Guide<'a> {
         std::fs::write(self.root.join("setup_reply.json"), refused.to_string()).unwrap();
     }
 
-    /// Every start is refused as on a computer whose service found no Git, with
-    /// `reason` beside it.
-    fn refuses_for(&self, reason: Value) {
-        // Put together until Core's own answer with a reason is recorded here.
-        let mut refused = sandbox_refused();
-        refused["message"] = json!(NO_GIT);
-        refused["reason"] = reason;
-        std::fs::write(self.root.join("setup_reply.json"), refused.to_string()).unwrap();
+    /// Every start is refused with `answer`.
+    fn refuses_as(&self, mut answer: Value) {
+        answer["request_id"] = json!("__REQ_ID__");
+        std::fs::write(self.root.join("setup_reply.json"), answer.to_string()).unwrap();
     }
 
     /// Whether Run without a sandbox is there.
@@ -860,20 +856,30 @@ fn a_refused_start_without_such_a_tool_is_tried_again(cx: &mut gpui::TestAppCont
     assert_eq!(guide.button(), None);
 }
 
-/// Core's word for a tool that stands in the sandbox's way.
-const UNUSABLE: &str = "tool_unusable";
+/// Core's own refusal for a tool that stands in the sandbox's way: a GitHub
+/// CLI behind a launcher.
+fn unusable() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/setup/fixtures/setup-event-tool-unusable.json"
+    ))
+    .unwrap()
+}
 
-/// Said of a start refused with that word, and of one without it.
+/// What that refusal says.
+static LAUNCHER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| unusable()["message"].as_str().unwrap().into());
+
+/// Said of a start refused for that reason, and of one without it.
 const IN_THE_WAY: &str = "A tool that agents need in the sandbox is missing or can't be used as installed, so orchestrator didn't start.";
 const CANNOT: &str = "This computer can't sandbox orchestrator, so it didn't start.";
 
 #[gpui::test]
 fn a_tool_in_the_sandboxs_way_leaves_cores_words_and_try_again(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-tool-unusable", Some(ready()), cx);
-    guide.refuses_for(json!(UNUSABLE));
+    guide.refuses_as(unusable());
     for _ in 0..2 {
         assert_eq!(guide.enter(), START);
-        assert!(guide.shows(NO_GIT));
+        assert!(guide.shows(&LAUNCHER));
         assert!(guide.shows(IN_THE_WAY) && !guide.shows(CANNOT));
         assert!(!guide.shows("sandbox-fix"));
         assert!(!guide.offers());
@@ -888,7 +894,7 @@ fn a_tool_in_the_sandboxs_way_leaves_cores_words_and_try_again(cx: &mut gpui::Te
     assert_eq!(saved.len(), 2);
     for key in saved {
         let refused = controller.read(&key).unwrap().first_result.unwrap();
-        assert_eq!(refused.message.as_deref(), Some(NO_GIT));
+        assert_eq!(refused.message.as_deref(), Some(LAUNCHER.as_str()));
         assert!(!refused.tool_unusable);
     }
 }
@@ -899,10 +905,10 @@ fn a_tool_in_the_sandboxs_way_has_its_step_and_no_start_without_a_sandbox(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut guide = Guide::open("sandbox-tool-unusable-step", Some(ready()), cx);
-    guide.refuses_for(json!(UNUSABLE));
-    guide.tools(json!([unfound("git", false, FIRST)]));
+    guide.refuses_as(unusable());
+    guide.tools(json!([unfound("gh", false, FIRST)]));
     assert_eq!(guide.enter(), START);
-    assert!(guide.shows(NO_GIT) && guide.shows(FIRST));
+    assert!(guide.shows(&LAUNCHER) && guide.shows(FIRST));
     assert_eq!(guide.button(), Some("Check again"));
     assert!(!guide.offers());
     assert!(guide.shows(IN_THE_WAY));
@@ -910,7 +916,7 @@ fn a_tool_in_the_sandboxs_way_has_its_step_and_no_start_without_a_sandbox(
     assert_eq!(guide.button(), None);
     assert!(!guide.offers());
 
-    guide.tools(json!([unfound("git", true, FIRST)]));
+    guide.tools(json!([unfound("gh", true, FIRST)]));
     assert_eq!(guide.enter(), START);
     assert_eq!(guide.button(), Some("Restart the service"));
     assert!(!guide.offers());
@@ -924,7 +930,7 @@ fn a_tool_in_the_sandboxs_way_has_its_step_and_no_start_without_a_sandbox(
 #[gpui::test]
 fn what_is_found_after_a_tool_in_the_sandboxs_way_is_mended_as_ever(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-tool-unusable-found", Some(ready()), cx);
-    guide.refuses_for(json!(UNUSABLE));
+    guide.refuses_as(unusable());
     std::fs::write(guide.root.join("cannot_confine"), BEHIND).unwrap();
     assert_eq!(guide.enter(), START);
     assert!(guide.shows("sandbox-restart"));
@@ -949,9 +955,11 @@ fn what_is_found_after_a_tool_in_the_sandboxs_way_is_mended_as_ever(cx: &mut gpu
 fn a_refusal_for_a_reason_the_app_does_not_know_is_like_one_without(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-reason-unknown", Some(ready()), cx);
     for reason in [json!(null), json!("a_later_word"), json!(3)] {
-        guide.refuses_for(reason);
+        let mut refused = unusable();
+        refused["reason"] = reason;
+        guide.refuses_as(refused);
         assert_eq!(guide.enter(), START);
-        assert!(guide.shows(CANNOT) && guide.shows(NO_GIT));
+        assert!(guide.shows(CANNOT) && guide.shows(&LAUNCHER));
         assert!(guide.shows("sandbox-fix"));
         assert!(guide.offers());
     }
