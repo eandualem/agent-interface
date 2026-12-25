@@ -66,6 +66,8 @@ pub(super) enum NewPaneEvent {
     Connections(Option<Selection>),
     /// The workspace pane, opening this document or sheet in its section.
     OpenLink(Link),
+    /// The guide that starts the first agent of this workspace's profile.
+    StartOrchestrator,
     /// Escape with nothing typed: a draft's finder drops its tab or pane.
     Dismiss,
 }

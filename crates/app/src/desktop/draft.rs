@@ -286,6 +286,7 @@ impl Browser {
                     cx,
                 );
             }
+            NewPaneEvent::StartOrchestrator => self.open_orchestrator(window, cx),
             NewPaneEvent::Connections(selection) if self.has_connections() => {
                 self.draft = None;
                 self.open_connections_choice(selection, None, window, cx);
