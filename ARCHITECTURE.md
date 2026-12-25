@@ -793,9 +793,16 @@ read arrives.
 Start waits for that read, which the guide makes anew whenever it reads its
 tools (`Form::needs`). An empty `capabilities.managed_modes` means that no
 agent can start in the tool: Core's `reason` stands under the cards, and
-another tool is chosen while the person hasn't picked one. When the tool has
-no account and `capabilities.sign_in` says the app can add one, the main
-button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
+another tool is chosen while the person hasn't picked one. A tool the
+catalogue has while Core says that it isn't installed, or hasn't looked yet, is
+`Needs::Look`: a machine reports its tools to Core about once a minute, so one
+just installed is reported late. After an install that ended well the form asks
+Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
+guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
+and the main button say that it is being checked. After two minutes Core's
+reason stands there like any other.
+When the tool has no account and `capabilities.sign_in` says the app can add
+one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it
 ends; behind another workspace it opens no page and leaves the clipboard and
 the keyboard alone (`Flow::shown`). In every other case Start stays, because an
@@ -4840,6 +4847,13 @@ policy and without changing global sysctls or granting userns to writable app
 paths. Its child profile restricts capabilities. This optional system setup
 requires sudo; refusal or failure does not block installing native views. `LIBGL_ALWAYS_SOFTWARE=1` selects
 WebKitGTK's nonaccelerated drawing policy for headless/software environments.
+WebKitGTK also draws that way by itself where GTK gets no GL context. With GTK's X
+input method (`xim`) the view then has a window of X's own, for which GDK does not flush
+what was drawn, and letters typed into the page stayed unseen; so the app flushes after
+each draw (`show_what_is_drawn`). This was seen on a screen without GLX but with EGL and
+Vulkan whole, not on a machine whose GLX fails in another way. GTK takes `xim` by itself
+only for its own languages, such as Korean, where nothing names another input method
+(`GTK_IM_MODULE`, the desktop's setting); ibus' module installed there did not change it.
 
 ### Profile Connections
 
@@ -6730,7 +6744,8 @@ New profile runs as two screens across its workspace's content area: name, then
 its orchestrator. It shows in one workspace only: the one it was opened from,
 and once it has connected to its profile the one made for that, which it knows
 by its ID from before the save that makes it (`Flow::workspace_proposed`), for
-as long as that is on this profile: Change profile keeps the ID. Another
+as long as that is on this profile: Change profile keeps the ID. If that save
+is discarded, it goes on where it was opened from. Another
 workspace on the same profile shows its own content. If the workspace it was
 opened from is deleted before that, in this window or another, it goes on in
 the one shown then, with what was typed. Once the profile's own workspace is

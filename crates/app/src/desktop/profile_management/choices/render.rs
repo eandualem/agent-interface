@@ -733,6 +733,9 @@ impl Form {
         let needed = self.needed();
         let why = match &needed {
             Some(Needs::Other(why)) => Some(note(why.clone().into(), true).pt(px(t.space.s6))),
+            Some(Needs::Look) => {
+                Some(note("This can take a minute.".into(), false).pt(px(t.space.s6)))
+            }
             _ => None,
         };
         body = body.child(
@@ -862,6 +865,7 @@ impl Form {
         // Start, and what it is doing.
         let tool = self.runtime().is_some();
         let sign_in = self.sign_in_first(cx);
+        let looking = self.waits_for(Needs::Look, cx);
         let ready = if let Some((_, working)) = sandbox {
             !working
         } else if sign_in.is_some() {
@@ -882,6 +886,8 @@ impl Form {
             Some(label.to_owned())
         } else if let Some((_, tool)) = &sign_in {
             Some(format!("Sign in to {tool}"))
+        } else if let Some((_, tool)) = &looking {
+            Some(format!("Checking {tool}…"))
         } else if self.mode(cx) == Mode::Unsandboxed {
             Some(format!("Start {name} without a sandbox"))
         } else {
@@ -906,7 +912,7 @@ impl Form {
             })
             .or(install_failed)
             .or(self.error.map(str::to_owned));
-        let working = busy || sandbox.is_some_and(|(_, working)| working);
+        let working = busy || sandbox.map_or(looking.is_some(), |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
             .w_full()

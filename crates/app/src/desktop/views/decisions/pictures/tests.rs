@@ -3,7 +3,7 @@ use std::io::Cursor;
 use gpui::{Modifiers, px, size};
 use serde_json::{Value, json};
 
-use super::Held;
+use super::{Held, Source};
 use crate::desktop::views::{
     Section, ViewEvent,
     test_core::{BoundViewHarness, FakeCore, FakeReply},
@@ -53,9 +53,13 @@ fn asked(h: &BoundViewHarness) -> usize {
     requests.iter().filter(|r| r.path == BYTES).count()
 }
 
-/// Wait until the only picture held is as `held` says, and draw it.
+/// Wait until the image is as `held` says, and draw it. The still of the
+/// Video beside it is read on its own and may be so before.
 fn wait_held(h: &mut BoundViewHarness, held: fn(&Held) -> bool) {
-    h.wait_until(|pane, _| pane.reports.waiting.pictures.held.values().any(held));
+    h.wait_until(|pane, _| {
+        let mut pictures = pane.reports.waiting.pictures.held.iter();
+        pictures.any(|(source, now)| matches!(source, Source::Document { .. }) && held(now))
+    });
     h.draw();
 }
 

@@ -32,7 +32,9 @@ and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Lin
 First run with Agent Interface Core sets up your first profile under the name you
 give it, or carries on with the profile this computer already has, and then
 starts its first agent, the orchestrator, in Claude Code, Codex or
-Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
+Antigravity CLI. After an install the step says **Checking…** for up to two
+minutes, until Agent Interface Core has seen the tool; there is nothing to do
+meanwhile. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
