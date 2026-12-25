@@ -226,15 +226,16 @@ def draw(ui, env):
 
     # The home says that tmux here does not fit together: that agent cannot be started.
     # Another agent's terminal is beside the menu, so that its words are the menu's.
+    # Both agents have a tab of their name by now, higher in the panel than their rows.
+    agents = dict(panel, min_y=H // 2)
     misfit.set()
     ui.wait("tmux", tries=30, **panel)
-    ui.click("harbor", tries=30, **panel)
+    ui.click("harbor", tries=30, **agents)
     ui.wait("suite", tries=30, **over)
-    # Its row, not the tab that its pane has by now: that one stands higher.
-    ui.click("willow", button=3, tries=30, last=True, **panel)
+    ui.click("willow", button=3, tries=30, **agents)
     shot(ui, "9-menu-tmux", [("known", menu), ("Stop", menu)], [("Resume", menu), ("Start", menu)])
     ui.key("Escape")
-    ui.click("willow", tries=30, **panel)
+    ui.click("willow", tries=30, **agents)
     ui.hover_at(5, 5)
     sentence = [(word, panel) for word in ("tmux", "version", "again")]
     shot(ui, "10-pane-tmux", [*sentence, ("known", over), ("opens", over)], [("menu", over), ("unavailable", over)])
