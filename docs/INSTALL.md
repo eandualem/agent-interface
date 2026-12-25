@@ -341,7 +341,9 @@ one command that adds it, for you to run in a terminal. An older Agent
 Interface Core can't say what is missing: **How to fix it** lists the commands
 to run, and **Details** has Agent Interface Core's reason. Fix it, then choose
 **Check again**, or **Try again** after a refused start. On Linux, see
-[Linux agent sandbox](#linux-agent-sandbox).
+[Linux agent sandbox](#linux-agent-sandbox). When Agent Interface Core isn't running
+the profile, the step shows its reason instead, and **Check again** goes on once
+the profile runs.
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command
 and connects to each over the private Unix socket the service reports. The
