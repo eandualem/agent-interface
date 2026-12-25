@@ -953,6 +953,23 @@ mod tests {
         harness.finish();
     }
 
+    /// The tip would lie over the menu that the same button opened.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_agents_open_menu_has_no_tip_over_it(cx: &mut gpui::TestAppContext) {
+        const TIP: &str = "Open its card, start, restart, stop";
+        let mut harness = open_team("team-menu-tip", |_| {}, cx);
+        harness.rest_on("team--coord-more");
+        assert!(harness.visual.debug_bounds(TIP).is_some(), "menu closed");
+
+        harness.click("team--coord-more");
+        harness.rest_on("team--coord-more");
+        let entry = harness.visual.debug_bounds("team--coord-stop");
+        assert!(entry.is_some(), "the menu is open");
+        assert!(harness.visual.debug_bounds(TIP).is_none(), "menu open");
+        harness.finish();
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_double_click_on_stop_only_asks(cx: &mut gpui::TestAppContext) {

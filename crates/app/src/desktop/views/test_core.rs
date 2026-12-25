@@ -347,6 +347,19 @@ impl BoundViewHarness {
         self.draw();
     }
 
+    /// Rest the pointer on the middle of the element drawn under `selector`
+    /// until a tip is due, then draw.
+    #[cfg(debug_assertions)]
+    pub fn rest_on(&mut self, selector: &'static str) {
+        let at = self.visual.debug_bounds(selector).expect(selector).center();
+        self.visual
+            .simulate_mouse_move(at, None, gpui::Modifiers::none());
+        self.visual
+            .executor()
+            .advance_clock(Duration::from_millis(500));
+        self.draw();
+    }
+
     /// How many POST requests arrived at or after `since`.
     #[cfg(debug_assertions)]
     pub fn posts(&self, since: usize) -> usize {

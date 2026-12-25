@@ -6124,6 +6124,47 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
     );
 }
 
+/// The tip would lie over the menu that the same button opened.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_accounts_open_menu_has_no_tip_over_it(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use gpui::{px, size};
+
+    const TIP: &str = "Account actions";
+    let machine = "machine-usage-menu-tip";
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let path = format!("/api/runtime-accounts?machine={machine}");
+    let mut harness = BoundViewHarness::open(
+        "usage-menu-tip",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &path, FakeReply::ok(&fixture)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
+    harness.visual.simulate_resize(size(px(1100.), px(500.)));
+    harness.draw();
+    harness.update(|_, window, cx| window.simulate_next_frame(cx));
+    harness.draw();
+
+    harness.rest_on("account-more-b");
+    assert!(harness.visual.debug_bounds(TIP).is_some(), "menu closed");
+
+    harness.click("account-more-b");
+    harness.rest_on("account-more-b");
+    let entry = harness.visual.debug_bounds("account-remove");
+    assert!(entry.is_some(), "the menu is open");
+    assert!(harness.visual.debug_bounds(TIP).is_none(), "menu open");
+    harness.finish();
+}
+
 /// Remove, chosen from the menu of an account many agents use, is confirmed
 /// right under its row, and a 409 from Core is said there too, inside the
 /// visible viewport rather than in the top strip; the top strip takes it if
