@@ -5981,8 +5981,12 @@ folder, in Core's own words where the root is invalid, or says where a root is m
 ID with what was typed. In Settings the page also reads this machine's own `GET /api/profiles`
 (`Machine::profiles`) and, where the one profile is `unused` and on the machine
 user's accounts, offers to remove it (`profile_join/unused.rs`,
-`DELETE /api/profiles/{id}`, up to two minutes). A missing or odd `unused` reads
-as used, after one more look, and a list that can't be read offers nothing, so an
+`DELETE /api/profiles/{id}`, up to two minutes). Where only something
+that passes by itself stands in the way, the entry has `unused_but_for` instead, a
+list of `terminal` and `busy`: the page says which, a terminal before busy, and
+reads the list again only when asked (Look again). An entry with
+neither reads as used, after one more look, and so does one where they are odd or a
+code is unknown; a list that can't be read offers nothing, so an
 older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
 gone, and any other answer is settled by the list, in a read that may take as long
 as the removal: a profile being removed is listed as failed until its folder is set

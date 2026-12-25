@@ -2,8 +2,8 @@
 //! its state, with the owner-only socket as the credential.
 
 use super::{
-    Accounts, AddError, Binding, Error, Failure, Identity, Item, Profile, State, Tmux, valid_id,
-    validate_item,
+    Accounts, AddError, Binding, Error, Failure, Identity, Item, Profile, State, Tmux,
+    unused::InTheWay, valid_id, validate_item,
 };
 use base64::Engine as _;
 use serde::Deserialize;
@@ -54,6 +54,8 @@ enum Entry {
         home: Option<bool>,
         #[serde(default, deserialize_with = "flag")]
         unused: Option<bool>,
+        #[serde(default, deserialize_with = "in_the_way")]
+        unused_but_for: Vec<InTheWay>,
         #[serde(default, deserialize_with = "names")]
         signed_in: Vec<String>,
     },
@@ -125,10 +127,25 @@ fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String
         .collect())
 }
 
+/// What alone stands in the way. A code this app doesn't know may be use, and a
+/// value of another form says nothing, so either leaves nothing of it.
+fn in_the_way<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<InTheWay>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let codes = value.as_array().into_iter().flatten();
+    let known = codes.map(|code| match code.as_str() {
+        Some("terminal") => Some(InTheWay::Terminal),
+        Some("busy") => Some(InTheWay::Busy),
+        _ => None,
+    });
+    Ok(known.collect::<Option<_>>().unwrap_or_default())
+}
+
 impl Entry {
     fn profile(self) -> Result<Option<Profile>, Error> {
         let mut locked = false;
-        let mut free = (false, Vec::new());
+        let mut free = (false, Vec::new(), Vec::new());
         let (profile_id, display_name, binding, reason, failure, accounts, home) = match self {
             Self::Unknown => return Ok(None),
             Self::Inactive {
@@ -170,10 +187,11 @@ impl Entry {
                 accounts,
                 home,
                 unused,
+                unused_but_for,
                 signed_in,
                 ..
             } => {
-                free = (unused == Some(true), signed_in);
+                free = (unused == Some(true), unused_but_for, signed_in);
                 if protocol_version != 2 {
                     return Err(Error::Unsupported);
                 }
@@ -219,7 +237,8 @@ impl Entry {
             accounts: accounts.unwrap_or_default(),
             home,
             unused: free.0,
-            signed_in: free.1,
+            in_the_way: free.1,
+            signed_in: free.2,
         };
         validate_item(&item)?;
         Ok(Some(Profile { item, binding }))

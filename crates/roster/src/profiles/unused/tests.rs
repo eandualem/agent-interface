@@ -79,6 +79,41 @@ fn only_a_plain_true_says_that_nobody_used_a_profile() {
 }
 
 #[test]
+fn only_known_codes_say_what_stands_in_the_way() {
+    use InTheWay::{Busy, Terminal};
+    let cases = [
+        (json!(["terminal"]), vec![Terminal]),
+        (json!(["busy"]), vec![Busy]),
+        (json!(["terminal", "busy"]), vec![Terminal, Busy]),
+        // One this app doesn't know may be use, whatever stands beside it.
+        (json!(["not_available"]), vec![]),
+        (json!(["terminal", "not_available"]), vec![]),
+        (json!([]), vec![]),
+        // Another form than a list of codes.
+        (json!(null), vec![]),
+        (json!("terminal"), vec![]),
+        (json!({"terminal": true}), vec![]),
+        (json!(["terminal", 1]), vec![]),
+        (json!([{"terminal": null}]), vec![]),
+    ];
+    let mut replies: Vec<_> = cases
+        .iter()
+        .map(|(codes, _)| (200, listed(json!({"unused_but_for": codes}))))
+        .collect();
+    // An older service, or a used profile.
+    replies.push((200, listed(json!({}))));
+    let (_dir, machine, server) = service(replies);
+    let next = || machine.profiles().unwrap().remove(0);
+    for (codes, expected) in cases {
+        let item = next();
+        assert_eq!(item.in_the_way, expected, "{codes}");
+        assert!(!item.unused, "{codes}");
+    }
+    assert!(next().in_the_way.is_empty());
+    server.join().unwrap();
+}
+
+#[test]
 fn a_list_that_cannot_be_read_says_nothing() {
     let (dir, machine, server) = service(vec![
         (404, "{}".into()),

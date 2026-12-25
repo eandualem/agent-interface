@@ -137,6 +137,15 @@ fn unused(more: Value) -> Value {
     entry
 }
 
+/// The same, where Core doesn't call it unused, with `more` beside the rest.
+fn silent(more: Value) -> Value {
+    let mut entry = unused(more);
+    let fields = entry.as_object_mut().unwrap();
+    fields.remove("unused");
+    fields.remove("signed_in");
+    entry
+}
+
 fn removed(id: &str) -> Removal {
     let body = json!({"profile_id": id, "set_aside": ASIDE});
     (200, body, Some(Vec::new()))
@@ -184,17 +193,12 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn only_a_machines_one_unused_profile_is_offered_to_go(cx: &mut gpui::TestAppContext) {
-    let silent = || {
-        let mut entry = unused(json!({}));
-        entry.as_object_mut().unwrap().remove("unused");
-        entry
-    };
     let other = json!({"profile_id": "1a2b3c4d5e6f"});
     for (profiles, offered, reads) in [
         (Some(vec![unused(json!({}))]), true, 1),
         (Some(vec![unused(json!({"unused": false}))]), false, 2),
         // In doubt, as when Core's look took too long: asked once more.
-        (Some(vec![silent()]), false, 2),
+        (Some(vec![silent(json!({}))]), false, 2),
         (Some(vec![unused(json!({"accounts": "own"}))]), false, 1),
         (Some(vec![unused(json!({"home": false}))]), false, 1),
         (Some(vec![unused(json!({})), unused(other)]), false, 1),
@@ -210,6 +214,72 @@ fn only_a_machines_one_unused_profile_is_offered_to_go(cx: &mut gpui::TestAppCon
         assert_eq!((seen, asked), (offered, reads));
         // The page itself is as ever.
         assert!(shows("join-folder", cx));
+    }
+}
+
+#[gpui::test]
+fn what_alone_stands_in_the_way_is_said(cx: &mut gpui::TestAppContext) {
+    const TERMINAL: &str = "join-held-terminal";
+    const BUSY: &str = "join-held-busy";
+    let other = json!({"profile_id": "1a2b3c4d5e6f"});
+    let held = |codes: Value| silent(json!({"unused_but_for": codes}));
+    let with = |field: &str, value: Value| {
+        let mut entry = held(json!(["terminal"]));
+        entry[field] = value;
+        entry
+    };
+    for (profiles, said, reads) in [
+        (vec![held(json!(["terminal"]))], Some(TERMINAL), 1),
+        (vec![held(json!(["busy"]))], Some(BUSY), 1),
+        // What the person can do something about.
+        (vec![held(json!(["busy", "terminal"]))], Some(TERMINAL), 1),
+        // Used, as far as this app can tell: as where nothing is said.
+        (vec![held(json!(["terminal", "not_available"]))], None, 2),
+        (vec![held(json!([]))], None, 2),
+        (vec![held(json!("terminal"))], None, 2),
+        // Where there would be no offer either.
+        (vec![with("accounts", json!("own"))], None, 1),
+        (vec![with("home", json!(false))], None, 1),
+        (vec![held(json!(["terminal"])), unused(other)], None, 1),
+    ] {
+        let case = json!(profiles).to_string();
+        let service = Service::listing(Some(profiles));
+        let setup = tempfile::tempdir().unwrap();
+        let (_pane, _, cx) = page(&service, &setup, &[], cx);
+        let seen = [TERMINAL, BUSY].map(|selector| shows(selector, cx));
+        assert_eq!(
+            seen,
+            [TERMINAL, BUSY].map(|one| said == Some(one)),
+            "{case}"
+        );
+        assert_eq!(shows("join-look-again", cx), said.is_some(), "{case}");
+        assert!(!shows("join-unused", cx), "{case}");
+        assert_eq!(service.asked("GET /api/profiles"), reads, "{case}");
+    }
+}
+
+#[gpui::test]
+fn looking_again_goes_by_what_the_service_says_then(cx: &mut gpui::TestAppContext) {
+    let held = || silent(json!({"unused_but_for": ["terminal"]}));
+    let shown = |cx: &mut VisualTestContext| {
+        ["join-held-terminal", "join-look-again", "join-unused"].map(|part| shows(part, cx))
+    };
+    for (then, expected) in [
+        (unused(json!({})), [false, false, true]),
+        (held(), [true, true, false]),
+        (silent(json!({})), [false, false, false]),
+    ] {
+        let service = Service::listing(Some(vec![held()]));
+        let setup = tempfile::tempdir().unwrap();
+        let (_pane, _, cx) = page(&service, &setup, &[], cx);
+        assert_eq!(shown(cx), [true, true, false]);
+        service.state.lock().unwrap().profiles = Some(vec![then.clone()]);
+        // Not by itself.
+        settle(cx);
+        assert_eq!(service.asked("GET /api/profiles"), 1);
+        click("join-look-again", cx);
+        assert_eq!(shown(cx), expected, "{then}");
+        assert!(service.asked("GET /api/profiles") > 1);
     }
 }
 
