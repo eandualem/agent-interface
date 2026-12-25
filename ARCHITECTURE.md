@@ -5855,10 +5855,11 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
-stale, no silence), and any line whose agent it no longer lists. Only a read that was asked
-for after the action's answer counts, since an earlier one can show how the agent was
-before. Every read is looked at, also one that changes nothing, and a start that has its
-answer asks for one at once (`LiveAgents::read_now`).
+stale, no silence), and any line whose agent it no longer lists under that name, so also
+that of a stopped agent that was renamed. Only a read that was asked for after the action's
+answer counts, since an earlier one can show how the agent was before. Every read is looked
+at, also one that changes nothing, and a start that has its answer asks for one at once
+(`LiveAgents::read_now`).
 
 ### Runtime accounts
 

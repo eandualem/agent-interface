@@ -623,7 +623,8 @@ Above the rows, one line for each agent you started, stopped or restarted there
 says how that went, until you close it with its **x** or do something else with
 that agent. What a start or **Resume** left also goes by itself once the agent
 runs, however it was started; what **Stop** or a restart left stays. Any line
-goes when its agent is no longer registered.
+goes when its agent is no longer registered under that name, so also when you
+rename a stopped agent.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
