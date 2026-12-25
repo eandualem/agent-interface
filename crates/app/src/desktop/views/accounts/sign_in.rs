@@ -2409,7 +2409,7 @@ impl Dialog {
                         }),
                     );
                 list = list.child(match choice.unavailable {
-                    Some(_) => row.opacity(c.pane_dim),
+                    Some(_) => row.opacity(c.off_dim),
                     None => row.cursor_pointer().on_click(
                         cx.listener(move |dialog, _, _, cx| dialog.choose(runtime.clone(), cx)),
                     ),
@@ -2617,7 +2617,7 @@ impl Dialog {
             }),
         );
         let only = match why_not {
-            Some(_) => only.opacity(c.pane_dim),
+            Some(_) => only.opacity(c.off_dim),
             None => only
                 .cursor_pointer()
                 .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Only, cx))),

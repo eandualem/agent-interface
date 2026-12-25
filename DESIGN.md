@@ -268,8 +268,10 @@ extending an existing component to drawing a similar one in a view.
   The bar says **Can type** or **Watch only** only while there is a session.
 - **Message over a terminal** (`Appearance` in `view.rs`): words at the grid's
   foot, in the terminal's own colours, so they show in any theme. An error, as
-  typed input that was not sent, stands on the terminal's red. **Sending files to
-  the agent…** is work under way and stands on the terminal's ground, washed with a
+  typed input that was not sent, stands on the terminal's red, in whichever of its
+  ground and text reads better there; where neither has 4.5:1 it goes on from the
+  red, toward black or white, until it does or is there. **Sending files to the
+  agent…** is work under way and stands on the terminal's ground, washed with a
   little of its text; an error meanwhile is said in its place.
 - **Status row** (`status.rs`): under the panes only, a well (`well`,
   `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
@@ -380,6 +382,7 @@ Every shipped theme is held to these contrasts by one test
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
 | The terminal's cursor | The terminal's ground | 3:1 |
+| A message over the terminal that something went wrong | The terminal's red | 4.5:1, but for One Light |
 | `faint`, in rings and line numbers | The pane; changed lines; the window's foot | 3:1; 2.9:1; 2.4:1 |
 | `faint`, the words of a button that is off | A card and a menu | 2.4:1 |
 | That button's edge: `line_strong`, on a menu `menu_line` | A page and a menu; a card | 1.2:1; 1.1:1 |
@@ -393,12 +396,13 @@ longer stands out from the line. The sign beside a line needs less because the
 line's ground says the same; where `ok` and `attention_text` are words they keep
 4.5:1. In the pane with the focus the terminal's text has 4.5:1 on its ground,
 and selected text on the selection; the other panes' terminals and a stopped
-agent's last output are dimmed on purpose and have no floor. A view's words in a
-pane without the focus are dimmed to `pane_dim` too. What the weakest theme has
-there today is their floor (`DIMMED` in the test), so that none gets worse; it
-is not a goal. The test also tells the states of a row from each other, the
-pinned tabs' block and the status row from the window, changed words from their
-line, and the colours of the code and of an agent's state.
+agent's last output are dimmed on purpose and have no floor. A view in a pane
+without the focus is dimmed to `pane_dim` too. Its `text`, `text_2`, `muted`,
+`accent_text` and `attention_text`, and the sign that an agent needs you, have
+for their floor what 0.85 gives in the weakest theme (`DIMMED` in the test); its
+other colours have none. The test also tells the states of a row from each other,
+the pinned tabs' block and the status row from the window, changed words from
+their line, and the colours of the code and of an agent's state.
 
 A program picks its text's colours itself, so the grid holds them to 4.5:1 as
 it draws (`view/readable.rs`): one that reads less on its own cell's ground
@@ -412,8 +416,9 @@ cursor, where the line under or through a text is held to the colour it is on.
 A pair under its floor stands in the test by name with the contrast it has.
 Three are Dark's and five are Light's, on purpose, and so is Nord's `attention`
 as a shape: it stays the red of Nord's palette and shows by its hue, with words
-beside it. No other theme has one. A new pair of colour and ground gets a row in
-the test.
+beside it. One Light's message on the terminal's red is white and has 3.67:1:
+dark words have 4.55:1 there and read worse. No other theme has one. A new pair
+of colour and ground gets a row in the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
