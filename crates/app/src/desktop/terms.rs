@@ -830,15 +830,49 @@ mod tests {
             cx.notify();
         };
         keys.terms.update(&mut keys.cx, choose).unwrap();
-        // Accept, then Change folder choice.
-        keys.press("tab", 2);
+        // Accept, the two links, then Change folder choice.
+        keys.press("tab", 4);
         keys.press("enter", 1);
         assert!(keys.choice().is_none());
-        // Accept, Change folder choice, then Quit, which ends no test.
+        // Quit comes after it, and ends no test.
         keys.terms.update(&mut keys.cx, choose).unwrap();
-        keys.press("tab", 3);
+        keys.press("tab", 5);
         keys.press("enter", 1);
         assert!(keys.choice() == Some(Choice::NotNow));
+    }
+
+    #[gpui::test]
+    fn the_links_are_opened_with_keys_and_accept_nothing(cx: &mut gpui::TestAppContext) {
+        let mut keys = Keys::open(None, false, cx);
+        // They come after Accept.
+        keys.press("tab", 1);
+        for page in [TERMS_URL, PRIVACY_URL] {
+            keys.press("tab", 1);
+            keys.press("enter", 1);
+            assert_eq!(keys.cx.opened_url().as_deref(), Some(page));
+            assert!(keys.choice().is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_is_opened_by_a_click_anywhere_on_it(cx: &mut gpui::TestAppContext) {
+        let mut keys = Keys::open(None, false, cx);
+        for right in [false, true] {
+            for (link, page) in [
+                ("terms-of-service", TERMS_URL),
+                ("privacy-policy", PRIVACY_URL),
+            ] {
+                let place = keys.cx.debug_bounds(link).expect(link);
+                let x = if right {
+                    place.right() - px(1.)
+                } else {
+                    place.left() + px(1.)
+                };
+                keys.click(gpui::point(x, place.center().y));
+                assert_eq!(keys.cx.opened_url().as_deref(), Some(page), "{right}");
+                assert!(keys.choice().is_none());
+            }
+        }
     }
 
     #[gpui::test]
@@ -855,8 +889,8 @@ mod tests {
             };
             keys.terms.update(&mut keys.cx, over).unwrap();
             keys.settle();
-            // Accept, Quit, Replay the opening.
-            keys.press("tab", 3);
+            // Accept, the two links, Quit, Replay the opening.
+            keys.press("tab", 5);
             assert!(keys.choice().is_none());
             keys.press("enter", 1);
             let playing = keys.terms.read_with(&keys.cx, |view, _| view.playing());
