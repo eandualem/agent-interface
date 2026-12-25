@@ -119,6 +119,8 @@ def older(ui, _):
 
 
 def not_served(ui, core):
+    # Return does nothing while the check that comes first is under way.
+    ui.still()
     core.replies["/health"] = None
     core.unserved.write_text(json.dumps(NOT_SERVED))
     ui.key("Return")
