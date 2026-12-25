@@ -467,13 +467,23 @@ impl Terms {
             .as_ref()
             .filter(|_| self.playing())
             .map(|clock| scene::Scene::at(clock.ms()));
+        let sizes = self.earlier.is_none() && !self.saving;
+        // Over the scene the corner is clear at any width.
+        let inside = sizes && scene.is_none() && !onboarding::corner_is_clear(window);
+        let card = card.into_any_element();
+        let card = if inside {
+            onboarding::over_interface_size(card)
+        } else {
+            card
+        };
         let stage = onboarding::opening_content(
             "terms",
             height,
             caption,
             scene,
-            Some((title.into(), line.into(), card.into_any_element())),
+            Some((title.into(), line.into(), card)),
             false,
+            None,
         );
         let content = div()
             .relative()
@@ -521,7 +531,7 @@ impl Terms {
                     )
                 },
             )
-            .when(self.earlier.is_none() && !self.saving, |root| {
+            .when(sizes && !inside, |root| {
                 root.child(onboarding::interface_size())
             });
         super::window_controls::frame(content, "Agent Interface", window, cx).bg(ui::window_fill())

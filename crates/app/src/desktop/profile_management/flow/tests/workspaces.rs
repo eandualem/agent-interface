@@ -328,6 +328,33 @@ fn new_profile_goes_on_once_another_window_deleted_its_workspace(cx: &mut gpui::
     );
 }
 
+/// Settings removed the profile it made: its screens go, and the workspace
+/// keeps its tabs without a profile.
+#[gpui::test]
+fn the_guide_goes_with_its_profile_once_that_is_removed(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::workspace_profiles::profile_removed;
+    let mut guide = Guide::open("flow-removed", cx);
+    let profile = guide.server.profile_id().to_owned();
+    gpui::TestAppContext::update(&guide.vcx, |cx| profile_removed("another", cx));
+    guide.saved();
+    assert_eq!(guide.here(), (true, true));
+    gpui::TestAppContext::update(&guide.vcx, |cx| profile_removed(&profile, cx));
+    guide.saved();
+    let open = guide
+        .harness
+        .window
+        .read_with(&guide.vcx, |browser, _| browser.profile_flow.is_some());
+    assert!(!open.unwrap());
+    let spaces = guide.harness.reload_model().workspaces;
+    assert_eq!(spaces.len(), 2);
+    assert!(
+        spaces
+            .iter()
+            .all(|s| s.profile_id.as_deref() != Some(&profile))
+    );
+    guide.close();
+}
+
 /// A window on one profile, whose only workspace has no tab.
 fn without_tabs(
     label: &str,

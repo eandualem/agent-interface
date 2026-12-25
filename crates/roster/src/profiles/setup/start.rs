@@ -6,7 +6,7 @@ use crate::profiles::{
     valid_id,
 };
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// How long a start may take to answer: as long as the service's own CLI waits.
 const STARTING: Duration = Duration::from_secs(135);
@@ -304,9 +304,9 @@ impl Connection {
         crate::decode_machines(&response.body).ok_or(Error::Invalid)
     }
 
-    /// The names of the profile's agents, `GET /api/agents`. Runs on an I/O
-    /// worker.
-    pub fn agent_names(&self) -> Result<Vec<String>, Error> {
+    /// The machine of each of the profile's agents by the agent's name, by its full
+    /// ID where it is known: `GET /api/agents`. Runs on an I/O worker.
+    pub fn agent_machines(&self) -> Result<BTreeMap<String, Option<String>>, Error> {
         let response = self.response("/api/agents", None, crate::RESPONSE_LIMIT)?;
         successful(&response)?;
         let mut snapshot = crate::Snapshot::default();
@@ -314,7 +314,10 @@ impl Connection {
         if snapshot.error.is_some() {
             return Err(Error::Invalid);
         }
-        Ok(snapshot.states.into_keys().collect())
+        let agents = snapshot.details.into_iter();
+        Ok(agents
+            .map(|(name, agent)| (name, agent.machine.map(|machine| machine.id)))
+            .collect())
     }
 
     /// What can run on the profile's machine `machine`, by its full ID:
@@ -434,8 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn start_first_agent_machines_agent_names_and_machine_tools_handle_refusals_and_older_services()
-    {
+    fn start_first_agent_machines_agents_and_machine_tools_handle_refusals_and_older_services() {
         let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
         let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
         let catalog_row = json!({
@@ -480,10 +482,10 @@ mod tests {
                 200,
                 json!({"machines": [{"id": "m1", "name": "Laptop", "home": true, "state": "online"}]}),
             ),
-            // 5. agent_names -> keys from /api/agents
+            // 5. agent_machines -> each agent of /api/agents, with its machine if named
             (
                 200,
-                json!({"items": [{"name": "alpha", "state": "idle"}, {"name": "beta", "state": "busy"}]}),
+                json!({"items": [{"name": "alpha", "state": "idle"}, {"name": "beta", "state": "busy", "machine": {"id": "m1", "name": "Laptop"}}]}),
             ),
             // 6. machine_tools -> no_such_route -> NotListed(None)
             (
@@ -535,9 +537,13 @@ mod tests {
         assert_eq!(machines.len(), 1);
         assert_eq!(machines[0].id, "m1");
 
-        let mut names = connection.agent_names().unwrap();
-        names.sort();
-        assert_eq!(names, vec!["alpha", "beta"]);
+        assert_eq!(
+            connection.agent_machines().unwrap(),
+            BTreeMap::from([
+                ("alpha".to_owned(), None),
+                ("beta".to_owned(), Some("m1".to_owned())),
+            ])
+        );
 
         assert_eq!(
             connection.machine_tools("bad-id!").unwrap_err(),

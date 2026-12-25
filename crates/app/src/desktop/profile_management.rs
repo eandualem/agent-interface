@@ -5,14 +5,13 @@ use super::{
     components as ui,
     design::{colors, tokens},
 };
-use crate::desktop::components::Scrolling as _;
 use crate::profiles::{
     Client,
     controller::{self, Controller, Phase, Snapshot},
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Error as ProfileError, Item, Profile, State,
+    Connection, Error as ProfileError, Identity, Item, Profile, State,
     machines::{LeaveHistoryEntry, LeaveLookup, LeaveOutcome, LeaveResult, MachineEntry},
     operations::Status,
     runtime_catalog::Authentication,
@@ -63,6 +62,29 @@ fn connect_and_load<V, T>(
         });
     })
     .detach();
+}
+
+/// Connect to the service of the profile `profile_id` as it runs now. Each start of
+/// it is another instance, which a connection has to name, so the profile's entry is
+/// read anew; it has to be of the `expected` profile and machine still. Blocks; call
+/// off the UI thread.
+fn connect_anew(
+    client: &Client,
+    profile_id: &str,
+    expected: Option<&Identity>,
+) -> Result<Connection, ProfileError> {
+    let fresh = client
+        .show(profile_id, &|| true)
+        .map_err(|error| match error {
+            crate::profiles::Error::Profile(error) => error,
+            _ => ProfileError::Unavailable,
+        })?;
+    if let Some(expected) = expected
+        && fresh.expected_identity().ok().as_ref() != Some(expected)
+    {
+        return Err(ProfileError::BindingMismatch);
+    }
+    fresh.connect()
 }
 
 /// What each of a profile's machines goes by on its page, by ID: its name,
@@ -270,6 +292,13 @@ pub(super) struct Management {
     profile_id: Option<String>,
     directory: Option<PathBuf>,
     setup: Option<(gpui::Entity<setup::Pane>, gpui::Subscription)>,
+    /// What scrolls the page, which is Settings', and where the page was in it when
+    /// `setup` took its place.
+    scroll: gpui::ScrollHandle,
+    place: gpui::Point<gpui::Pixels>,
+    /// Where to scroll to as this is drawn next, and not before: Settings has other
+    /// pages in the same box, and one of them may show now.
+    scroll_to: Option<gpui::Point<gpui::Pixels>>,
     choices: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
     /// The profile's agents, read while this page is open, and its redraw once
     /// they changed.
@@ -313,6 +342,9 @@ impl Management {
             profile_id: profile.clone(),
             directory: None,
             setup: None,
+            scroll: gpui::ScrollHandle::new(),
+            place: gpui::Point::default(),
+            scroll_to: None,
             choices: None,
             agents: None,
             sign_in: None,
@@ -425,7 +457,7 @@ impl Management {
             });
         })
         .detach();
-        let pane = cx.new(|_| sign_in::Pane::new(profile.clone()));
+        let pane = cx.new(|_| sign_in::Pane::new(self.client.clone(), profile.clone()));
         let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
@@ -520,21 +552,38 @@ impl Management {
         self.ticket.begin();
         let profile = self.profile_id.clone();
         let setup = cx.new(|cx| setup::Pane::new(client, directory, profile, cx));
-        self.attach_setup(setup, window, cx);
+        self.attach_setup(setup, None, window, cx);
     }
+    /// Shown in what scrolls by `scroll`.
+    pub(super) fn in_scroll(mut self, scroll: gpui::ScrollHandle) -> Self {
+        self.scroll = scroll;
+        self
+    }
+    /// Show `setup`. The `form` it was started from comes back, as it was
+    /// filled in, when the person tries again.
     fn attach_setup(
         &mut self,
         setup: gpui::Entity<setup::Pane>,
+        mut form: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&setup.read(cx).focus.clone(), cx);
         cx.subscribe(&setup, |_, _, open: &Open, cx| cx.emit(open.clone()))
             .detach();
-        cx.subscribe(&setup, |pane, _, _: &setup::Again, cx| {
-            pane.setup = None;
-            cx.notify();
-        })
+        cx.subscribe_in(
+            &setup,
+            window,
+            move |pane, _, _: &setup::Again, window, cx| {
+                pane.leave_setup();
+                pane.choices = form.take();
+                if let Some((form, _)) = &pane.choices {
+                    form.update(cx, |form, cx| form.reopen(cx));
+                    window.focus(&form.read(cx).focus.clone(), cx);
+                }
+                cx.notify();
+            },
+        )
         .detach();
         let subscription = cx.subscribe_in(&setup, window, |pane, setup, _: &Back, window, cx| {
             if !pane
@@ -544,12 +593,18 @@ impl Management {
             {
                 return;
             }
-            pane.setup = None;
+            pane.leave_setup();
             window.focus(&pane.focus, cx);
             cx.notify();
         });
         self.setup = Some((setup, subscription));
+        self.place = self.scroll.offset();
         cx.notify();
+    }
+    /// The page is back, where it was.
+    fn leave_setup(&mut self) {
+        self.setup = None;
+        self.scroll_to = Some(self.place);
     }
     fn choices(&mut self, expected: &Arc<AtomicBool>, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy
@@ -575,6 +630,7 @@ impl Management {
         self.ticket.begin();
         let form =
             cx.new(|cx| choices::Form::new(client, directory, profile, "Cancel", window, cx));
+        form.update(cx, |form, cx| form.begin_sandbox(cx));
         window.focus(&form.read(cx).focus.clone(), cx);
         let subscription = cx.subscribe_in(
             &form,
@@ -601,12 +657,18 @@ impl Management {
                         let Some(request) = form.update(cx, |form, _| form.take_served()) else {
                             return;
                         };
-                        Some(cx.new(|cx| setup::Pane::served(request, "Back", cx)))
+                        let sandbox = form.read(cx).sandbox();
+                        Some(cx.new(|cx| {
+                            let mut pane = setup::Pane::served(request, "Back", cx);
+                            pane.keep_sandbox(sandbox, cx);
+                            pane
+                        }))
                     }
                 };
-                pane.choices = None;
+                let form = pane.choices.take();
                 if let Some(setup) = setup {
-                    pane.attach_setup(setup, window, cx);
+                    let form = form.filter(|_| matches!(event, choices::Event::Submit));
+                    pane.attach_setup(setup, form, window, cx);
                 } else {
                     window.focus(&pane.focus, cx);
                 }
@@ -1443,11 +1505,13 @@ fn message(error: controller::Error) -> &'static str {
 
 impl Render for Management {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(place) = self.scroll_to.take() {
+            self.scroll.set_offset(place);
+        }
         if let Some((setup, _)) = &self.setup {
             return div()
                 .id("profile-management-setup")
                 .size_full()
-                .scrolls_when(false)
                 .child(setup.clone());
         }
         let (t, c) = (tokens(), colors());
@@ -1610,6 +1674,7 @@ impl Render for Management {
                                             "Add agent",
                                             ui::Button::Secondary,
                                         )
+                                        .debug_selector(|| "new-agent-setup".into())
                                         .on_click(
                                             cx.listener(move |pane, _, window, cx| {
                                                 pane.choices(&expected, window, cx)
@@ -1805,7 +1870,6 @@ impl Render for Management {
         div()
             .id("profile-management-body")
             .size_full()
-            .scrolls_y()
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {

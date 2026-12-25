@@ -461,6 +461,8 @@ impl Browser {
         self.first_open = false;
         self.first_open_saving = false;
         self.first_bind = None;
+        self.removed_profile = None;
+        self.unbound_workspace = None;
         self.library_generation += 1;
         self.pending_profile = None;
         self.bind_after_save = None;
@@ -1392,6 +1394,7 @@ impl Browser {
                             browser.discard_save(cx);
                             browser.first_open_saved(false, cx);
                         }
+                        browser.first_bind_unsaved(cx);
                     }
                 }
                 // A hidden window draws the save when it shows.
@@ -1446,6 +1449,7 @@ impl Browser {
         // fail the same way and leave nothing else to do.
         let proposed = self.pending_profile.take();
         self.binding_report = None;
+        self.discard_removed_profile();
         let bind = self.bind_after_save.take();
         self.pending_save = None;
         self.queued_reorder = None;

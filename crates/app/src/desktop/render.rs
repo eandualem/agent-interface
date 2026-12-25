@@ -1176,6 +1176,8 @@ impl Render for Browser {
         {
             self.first_bind = None;
         }
+        self.first_run_bound(cx);
+        self.unbind_removed_profile(cx);
         let sidebar = self.sidebar(window, cx);
         // As first run fades, the panel eases in from the left.
         let sidebar = match self

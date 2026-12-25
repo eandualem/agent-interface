@@ -30,15 +30,16 @@ fn line(label: &'static str, control: gpui::AnyElement) -> gpui::Div {
                 .child(control),
         )
 }
-/// A note in the form, in muted text.
+/// A note in the form, in muted text. In a narrow window it breaks its line, as
+/// [`attention`] does, rather than run out of the form.
 fn note(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.muted), &t.text.meta).child(text)
+    ui::text(div().min_w_0().text_color(c.muted), &t.text.meta).child(text)
 }
 /// A note in the form that asks for attention.
 fn attention(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.attention_text), &t.text.meta).child(text)
+    ui::text(div().min_w_0().text_color(c.attention_text), &t.text.meta).child(text)
 }
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -76,7 +77,7 @@ impl Render for Form {
                 // The agent as it will be: its name, what it does, where it works.
                 let folder = self.folder(cx);
                 let elsewhere = self.elsewhere_name();
-                let taken = elsewhere.is_some() && self.agents.contains(&name);
+                let taken = self.taken(&name);
                 // Which machine it starts on, when the profile has another.
                 let machine_rows = self.machine_rows(cx);
                 let folder_rows = match &elsewhere {
@@ -120,6 +121,15 @@ impl Render for Form {
                                 "Name",
                                 self.name_control(&name, &typed, taken, from_folder),
                             ))
+                            .children(self.used_elsewhere(&name).map(|(said, attends)| {
+                                let words = said.clone();
+                                let said = match attends {
+                                    true => attention(said.into()),
+                                    false => note(said.into()),
+                                };
+                                let said = said.debug_selector(move || words);
+                                line("", said.into_any_element())
+                            }))
                             .children(machine_rows)
                             .children(folder_rows),
                     );
@@ -228,6 +238,7 @@ impl Render for Form {
                     .pt(px(t.space.s6))
                     .child(
                         ui::button_if(ready, "setup-choice-submit", start, ui::Button::Primary)
+                            .debug_selector(|| "setup-choice-submit".into())
                             .on_click(cx.listener(move |form, _, _, cx| form.submit(&ticket, cx))),
                     )
                     .child(
@@ -243,6 +254,7 @@ impl Render for Form {
                         .on_click(cx.listener(|form, _, _, cx| form.finish(Event::Back, cx))),
                     ),
             )
+            .children(self.sandbox_place(cx))
             .into_any_element()
     }
 }
@@ -335,6 +347,7 @@ impl Form {
                 if !open {
                     offline.push(unavailable(
                         &label,
+                        chosen,
                         machine.state,
                         machine.last_seen.as_deref(),
                         now,
@@ -447,7 +460,13 @@ impl Form {
             .min_w_0()
             .items_center()
             .gap(px(t.space.s8))
-            .child(div().flex_1().min_w_0().child(self.name.clone()))
+            .child(
+                div()
+                    .debug_selector(|| "setup-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.name.clone()),
+            )
             .map(|el| {
                 if taken {
                     el.child(attention(

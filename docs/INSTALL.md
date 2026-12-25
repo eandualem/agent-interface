@@ -319,8 +319,9 @@ continues with onboarding. Onboarding offers to install Git or tmux when one
 is missing. On macOS the app's own tmux needs no step: only if it can't be put in
 place does onboarding say why, with **Try again**. Git counts as missing there until
 the command line tools are installed, and **Install Git** opens Apple's installer for
-them. After you install one yourself in a terminal, choose **Check again**. It then
-asks you to name your first profile, with your Git name and
+them. After you install one yourself in a terminal, choose **Check again**. On a
+computer without a profile it then asks whether to set up a new one or join one
+from another machine. For a new one, it asks you to name it, with your Git name and
 email if you want to add them, and sets Agent Interface Core up with that profile.
 On a computer that already has a profile, onboarding goes on with that one,
 whatever name you type. Then it starts your orchestrator in Claude Code, Codex

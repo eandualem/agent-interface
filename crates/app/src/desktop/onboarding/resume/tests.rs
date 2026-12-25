@@ -171,8 +171,8 @@ fn a_core_from_before_start_service_is_asked_to_discover_under_a_new_id() {
     }
 }
 
-#[test]
-fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
+/// Core 0.5.5 on a Mac whose only tmux is the app's.
+fn misses_the_apps_tmux() -> Fake {
     let mut core = Fake::new();
     core.probe.tmux = agent_interface_tmux::own::place();
     core.answers(
@@ -183,9 +183,29 @@ fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
     let said = std::fs::read_to_string(&answer).unwrap();
     let said = said.replace("Core says runtime_missing", own_tmux::NO_TMUX);
     std::fs::write(&answer, said).unwrap();
+    core
+}
+
+#[test]
+fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
     assert_eq!(
-        resume_profile(&core.probe, &mut Default::default(), SAVED),
+        resume_profile(
+            &misses_the_apps_tmux().probe,
+            &mut Default::default(),
+            SAVED
+        ),
         Err(own_tmux::CORE_TOO_OLD.into())
+    );
+}
+
+#[test]
+fn a_core_that_misses_the_apps_tmux_is_too_old_for_a_joined_profile_too() {
+    let core = misses_the_apps_tmux();
+    let carried =
+        super::super::joined::carry_on(&core.probe, &mut Default::default(), Some(SAVED), true);
+    assert_eq!(
+        carried.err(),
+        Some((own_tmux::CORE_TOO_OLD.to_owned(), true))
     );
 }
 

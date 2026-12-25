@@ -31,8 +31,22 @@ with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose
 shell. To open another saved library, open Settings, choose **Open another**,
 and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Linux.
 
-First run with Agent Interface Core sets up your first profile under the name you
-give it, or carries on with the profile this computer already has, and then
+On a computer without a profile, first run with Agent Interface Core asks
+which one it gets. **Set up a new profile** makes your first one. **Join a
+profile from another machine** adds this computer to a profile you have
+already: paste a join code from one of its machines and choose the folder its
+work goes in, as under [Join a profile](#join-a-profile-from-this-machine). No
+profile is made then; the joined one opens by itself, with the agents it has.
+If this computer lacks something to start agents in a sandbox, and that is known
+by then, the screen says what first, and **Open** goes on.
+If it can't be opened yet, for example because its home is off, the screen says
+why and offers **Try again** and **Continue with terminals**. Until you choose
+**Continue** on a new profile's name, **Back** or Esc returns to the question.
+These screens work without a mouse: Tab and Shift+Tab move through the buttons
+and fields, Enter presses the one marked, or the main button, and Esc goes back.
+
+A new profile is set up under the name you give it; a computer that has a
+profile isn't asked and carries on with that one. First run then
 starts its first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. After an install the step says **Checking…** for up to two
 minutes, until Agent Interface Core has seen the tool; there is nothing to do
@@ -79,12 +93,12 @@ switch is off until you turn it on, and it counts for that one start.
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
-You can choose **Skip for now** on the Profile or Orchestrator step to
-open the workspace without starting an agent. To start one later, close the
-workspace’s tabs and choose **Start your orchestrator**. An empty workspace
-offers it while its profile has no agent, on the computer that is the profile’s
-Home. So does the profile's page in **Settings → Profiles**, beside **Add
-agent**.
+You can choose **Skip for now** on the question, the Profile or the
+Orchestrator step to open the workspace without starting an agent. Once the
+workspace has a profile, you can start one later: close its tabs and choose
+**Start your orchestrator**. An empty workspace offers it while its profile has no
+agent, on the computer that is the profile’s Home. So does the profile's page in
+**Settings → Profiles**, beside **Add agent**.
 
 When the system asks for reduced motion, the scene and screen fades are
 left out. On WSL, and whenever the
@@ -395,6 +409,21 @@ for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
 menu opens **Earlier agent setups** to inspect or clear unfinished starts.
+
+An agent's name is used once in a profile. If an agent on another machine has the
+name you give one on this computer, the form says so, and the new agent may get a
+number, such as **worker-2**. While that machine is offline, choose another name.
+On another machine you can't use the name of an agent that is somewhere else.
+
+If this computer lacks something to start agents in a sandbox, **Add agent** says
+so under **Start**, with one command that adds it. Choose **Copy**, run it in a
+terminal, then choose **Check again**, and **Restart the service** if it offers
+that. You can choose **Start** before that is done, but Agent Interface Core may
+refuse it; only while the service restarts does it wait. Of another machine you
+choose, the form can't tell. After a refused start the page says why, and shows
+under **Try again** what this computer still lacks. **Try again** brings the form
+back as you filled it in.
+
 Open **Settings → Profiles → Saved requests** to check a profile creation after
 closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
@@ -1223,11 +1252,25 @@ code approves the join, so there is nothing to compare or approve.
 
 Each machine keeps a profile's work in a folder of its own, and the profile's
 agents work inside it. The page suggests one in `agent-interface` in your home
-folder, named after the profile; type another or pick one with **Choose…**.
+folder, named after the profile; type another or pick one with **Choose…**. It
+is made if it isn't there. If it can't be, this machine has joined all the
+same, and the page names the folder for you to make.
 
 Once this machine has joined, **Open** with the profile's name shows the profile's
 workspace, and makes one if there is none yet: choose there which of its agents, or
 which terminal or view, to open first.
+
+Agents start in a sandbox on this machine too. If it can't make one yet, the page
+says so under **Open**, with what is missing and one command that adds it. Choose
+**Copy**, run it in a terminal, then choose **Check again**; Agent Interface never
+runs it for you. If the page then offers **Restart the service**, choose it. You can
+choose **Open** before any of that is done; only while the service restarts does it
+wait.
+
+While Agent Interface Core can't take the join on yet, the page says that this
+machine hasn't joined yet, with the reason, and the app keeps trying. If it is too
+old for the tmux that comes with the app, the page says so: update it as it says,
+then choose **Try again**, which keeps your join code and folder.
 
 The page follows the join and says how it ended: joined, already joined before,
 not approved, lapsed, cancelled, or why it couldn't join. **Cancel**, or leaving
@@ -1237,9 +1280,15 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. When Agent Interface Core refuses the
-folder, as one that overlaps another profile's, choose another and then **Join
-with this folder**. To join with a code from the command line, run
+the join goes on once you are signed in. If that one profile was never used, as
+one an earlier first run made, the page offers to remove it and join instead, so
+that no Pro is needed. It asks once more before anything goes, then says where
+the profile's folder lies now. Agent tools signed in to in that profile have to be
+signed in to again in the next one; those in your own terminal are not affected. The workspace that was on it keeps its tabs, and
+the joined profile opens in it. If Agent Interface Core finds the profile in use
+after all, the page says why and nothing changes. When Agent Interface Core refuses the
+folder, as one that overlaps another profile's, the page shows its reason:
+choose another and then **Join with this folder**. To join with a code from the command line, run
 `agent-interface profile join CODE --root DIR`. When a profile lacks a folder on
 one of its machines, the page names the profile and the machine; set one there
 under **Folder for this profile's work**, then choose **Check again**. Opening a profile for joining,

@@ -39,6 +39,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod names;
 mod render;
 mod sandbox;
 
@@ -93,9 +94,9 @@ pub(super) struct Form {
     place: Entity<NameField>,
     /// The profile's machines, this one first, when there is another.
     machines: Vec<ProfileMachine>,
-    /// The profile's agents, read with its machines: a start on another
-    /// machine under one of their names would move that agent instead.
-    agents: Vec<String>,
+    /// The profile's agents, read with its machines, each with its own where that
+    /// is known: see [`Self::taken`] and [`Self::used_elsewhere`].
+    agents: BTreeMap<String, Option<String>>,
     /// Another machine chosen, by its full ID; `None` is this one.
     machine: Option<String>,
     /// What that machine's tools are, once read.
@@ -177,7 +178,7 @@ pub(super) struct Form {
     /// new choices rather than the same request.
     changed: bool,
     /// What this computer lacks for the sandbox, and what was done about it.
-    /// Only a guide has it.
+    /// Whoever shows the form begins it.
     sandbox: Option<(Entity<SandboxHelp>, [Subscription; 2])>,
     /// The person switched on Run without a sandbox. It holds for one
     /// request, and only as [`Self::mode`] reads it.
@@ -233,7 +234,7 @@ impl Form {
             repository,
             place,
             machines: Vec::new(),
-            agents: Vec::new(),
+            agents: BTreeMap::new(),
             machine: None,
             elsewhere: None,
             tools_read: 0,
@@ -280,22 +281,31 @@ impl Form {
         form.read_machines(cx);
         form
     }
+    /// Connects to the profile's service as it runs now, off the UI thread: it may
+    /// have been restarted since the form opened, by its button or in a terminal.
+    fn connects(&self) -> impl FnOnce() -> Result<Connection, super::ProfileError> + Send + use<> {
+        let (client, profile) = (self.client.clone(), self.profile.clone());
+        move || {
+            let expected = profile.expected_identity().ok();
+            super::connect_anew(&client, &profile.item().profile_id, expected.as_ref())
+        }
+    }
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
     /// was before machines could be chosen.
     fn read_machines(&mut self, cx: &mut Context<Self>) {
-        let profile = self.profile.clone();
+        let connect = self.connects();
         // A later load, or Check again, makes this read's answer stale.
         let ticket = self.ticket.0.clone();
         let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect().ok()?;
+            let connection = connect().ok()?;
             let local = connection.identity().installation_id.clone();
             let machines = machine_choices(connection.machines().ok()?, &local);
             // No other machine now: applied too, so the row goes.
             if machines.is_empty() {
-                return Some((machines, Vec::new()));
+                return Some((machines, BTreeMap::new()));
             }
-            Some((machines, connection.agent_names().ok()?))
+            Some((machines, connection.agent_machines().ok()?))
         });
         cx.spawn(async move |this, cx| {
             let Some((machines, agents)) = work.await else {
@@ -305,9 +315,11 @@ impl Form {
                 if form.finished || form.guide || !form.ticket.accepts(&ticket) {
                     return;
                 }
-                // A machine no longer listed, or no longer online, is never
-                // kept as the choice: the form goes back to this machine.
-                if form.machine.is_some() && !still_listed(form.machine.as_deref(), &machines) {
+                // The machine chosen stays while it is listed, also offline: the
+                // form never turns a start to this one by itself for that, and
+                // Core says why it can't go. One no longer listed can't stay.
+                let listed = |id: &String| machines.iter().any(|machine| &machine.id == id);
+                if form.machine.as_ref().is_some_and(|id| !listed(id)) {
                     form.machine = None;
                     form.elsewhere = None;
                     form.model = None;
@@ -392,11 +404,10 @@ impl Form {
         self.tools_read += 1;
         let read_at = self.tools_read;
         let name = self.elsewhere_name().unwrap_or_default();
-        let profile = self.profile.clone();
+        let connect = self.connects();
         let asked = machine.clone();
         let work = cx.background_executor().spawn(async move {
-            profile
-                .connect()
+            connect()
                 .map_err(AddError::from)
                 .and_then(|connection| connection.machine_tools(&asked))
         });
@@ -608,12 +619,12 @@ impl Form {
         self.accounts_read += 1;
         self.accounts_due = self.guide && !again;
         let asked = self.accounts_read;
-        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let (held, connect) = (self.connection.clone(), self.connects());
         let machine = self.machine.clone();
         let work = cx.background_executor().spawn(async move {
             let connection = match held {
                 Some(connection) => connection,
-                None => profile.connect().ok()?,
+                None => connect().ok()?,
             };
             Some(match machine {
                 Some(machine) => super::read_machine_accounts(&connection, &machine, ids),
@@ -1079,10 +1090,10 @@ impl Form {
     /// Nothing waits for it, and nothing is said when it can't:
     /// [`Self::look_again`] sees the tool either way.
     fn ask_core_to_look(&self, cx: &mut Context<Self>) {
-        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let (held, connect) = (self.connection.clone(), self.connects());
         cx.background_executor()
             .spawn(async move {
-                let connection = held.or_else(|| profile.connect().ok())?;
+                let connection = held.or_else(|| connect().ok())?;
                 let machine = &connection.identity().installation_id;
                 connection.refresh_accounts(machine).ok()
             })
@@ -1270,7 +1281,7 @@ impl Form {
             return None;
         }
         let runtime = elsewhere_tool(
-            self.agents.contains(&name),
+            self.taken(&name),
             self.elsewhere.as_ref(),
             self.runtime(),
             self.model.as_deref(),
@@ -1292,6 +1303,7 @@ impl Form {
     fn served_request(&self, request_id: String, cx: &Context<Self>) -> Option<setup::Request> {
         let (start, create) = self.served_start(cx)?;
         Some(setup::Request {
+            client: self.client.clone(),
             profile: self.profile.clone(),
             connection: self.connection.clone(),
             start,
@@ -1314,12 +1326,15 @@ impl Form {
             .start
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
-        let held = self.guide
-            && (self.sandbox_button(cx).is_some()
+        let held = if self.guide {
+            self.sandbox_button(cx).is_some()
                 || matches!(self.state, State::Ready { pending, .. } if pending > 0)
                 || self.accounts_due
                 || self.updating().is_some()
-                || self.needed().is_some());
+                || self.needed().is_some()
+        } else {
+            self.restarting(cx)
+        };
         may_start(saved_open, held, || {
             if !self.guide {
                 self.served_start(cx).is_some()
@@ -1409,6 +1424,15 @@ impl Form {
         if !self.finished {
             cx.emit(Event::Recover);
         }
+    }
+
+    /// Add agent's start didn't come through: its form goes on as it was left,
+    /// and its next start is a new request. Core keeps the agent of a start it
+    /// refused, so the agents are read again.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.finished = false;
+        self.ticket.begin();
+        self.read_machines(cx);
     }
 
     fn finish(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -1595,9 +1619,9 @@ fn machine_choices(mut machines: Vec<ProfileMachine>, local: &str) -> Vec<Profil
     machines.insert(0, this);
     machines
 }
-/// Whether another machine `chosen` can stay chosen with `machines`: still
-/// one of them (after this one, the first) and online, as choosing it
-/// needs. This machine (`None`) always can.
+/// Whether the machine `chosen` can be chosen of `machines`: another is one
+/// of them (after this one, the first) and online. This machine (`None`)
+/// always can.
 fn still_listed(chosen: Option<&str>, machines: &[ProfileMachine]) -> bool {
     chosen.is_none_or(|id| {
         machines
@@ -1664,10 +1688,22 @@ fn older_note(why: &str) -> String {
     let why = why.trim_end().trim_end_matches('.');
     format!("{why}. It starts in the profile's default tool.")
 }
-/// Why another machine can't be chosen, under the Machine row.
-fn unavailable(name: &str, state: MachineState, last_seen: Option<&str>, now: f64) -> String {
+/// Why another machine can't be chosen, under the Machine row: of the one that is
+/// `chosen` already, only how it is.
+fn unavailable(
+    name: &str,
+    chosen: bool,
+    state: MachineState,
+    last_seen: Option<&str>,
+    now: f64,
+) -> String {
+    let so = if chosen {
+        ""
+    } else {
+        ", so it can't be chosen"
+    };
     if state != MachineState::Offline {
-        return format!("{name}'s state isn't known, so it can't be chosen.");
+        return format!("{name}'s state isn't known{so}.");
     }
     let seen = last_seen
         .and_then(agent_interface_roster::views::epoch_seconds)
@@ -1680,7 +1716,7 @@ fn unavailable(name: &str, state: MachineState, last_seen: Option<&str>, now: f6
                 )
             },
         );
-    format!("{name} is offline ({seen}), so it can't be chosen.")
+    format!("{name} is offline ({seen}){so}.")
 }
 /// Choose the tool `clicked`. The one already chosen changes nothing; another
 /// starts on its default model. Returns whether the choice changed.
@@ -1794,7 +1830,8 @@ fn card_state(value: Authentication) -> &'static str {
 /// Whether Start may run, for its button and for Enter alike: a start's
 /// open request is sent again, or nothing is; another open request of the
 /// profile, `held`, holds a guide back until it is finished, cancelled or
-/// forgotten under Earlier setups, as admission would refuse it anyway;
+/// forgotten under Earlier setups, as admission would refuse it anyway, and
+/// a restart of the service holds Add agent;
 /// else the choices must make a request, which only then is tried.
 fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> bool) -> bool {
     match saved_open {

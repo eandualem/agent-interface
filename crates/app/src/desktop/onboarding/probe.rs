@@ -3,6 +3,7 @@
 //! tmux, which it puts in place where there is none; `install` holds the fixes.
 
 use super::super::own_tmux::{self, Placed};
+use agent_interface_roster::profiles::{Item, State};
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -41,8 +42,10 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 /// Whether Agent Interface Core is set up and answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Core {
-    /// No `agent-interface` CLI, or no profile served yet.
+    /// No `agent-interface` CLI, or none of its profiles is served.
     NotSetUp,
+    /// The local listing has no profile at all.
+    NoProfile,
     /// No local profile listing could be read.
     ListUnavailable,
     /// The local listing answered without the requested profile.
@@ -70,13 +73,30 @@ pub struct Probe {
     /// Why the app's own tmux can't be used either, in sentences.
     pub tmux_failed: Option<String>,
     pub core: Core,
+    /// A profile this computer only joined, served or not, where it has no
+    /// other and Core says so.
+    pub joined: Option<String>,
+    /// The Core folder a test's client uses, not that of whoever runs it.
+    #[cfg(test)]
+    pub(super) core_dir: Option<PathBuf>,
 }
+
+/// What [`Probe::run`] finds in a test, in place of what is on the computer that
+/// runs it.
+#[cfg(test)]
+pub(in crate::desktop) static FOUND: std::sync::Mutex<Option<Probe>> = std::sync::Mutex::new(None);
 
 impl Probe {
     /// Look everything up, and put the app's tmux in place where there is none.
     /// Blocks for a few seconds, or about a minute where a tmux hangs; call off
     /// the UI thread.
     pub fn run() -> Self {
+        // What a test says is on the computer, asked anew each time.
+        #[cfg(test)]
+        if let Some(mut probe) = FOUND.lock().unwrap().clone() {
+            probe.ask();
+            return probe;
+        }
         let (mut found, path_env) = shell_lookup()
             .unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -115,16 +135,39 @@ impl Probe {
             tmux_refused,
             tmux_failed,
             core: Core::NotSetUp,
+            joined: None,
+            #[cfg(test)]
+            core_dir: None,
         };
         // The same executable and PATH a second login shell would find.
-        probe.core = answers(probe.client(), None);
+        probe.ask();
         probe
+    }
+
+    /// Ask the Agent Interface Core this check found how it stands. Blocks for a
+    /// moment; call off the UI thread.
+    pub(super) fn ask(&mut self) {
+        let client = self.client();
+        let items = client.as_ref().map(|client| client.list(&|| true));
+        self.joined = match &items {
+            Some(Ok(items)) => only_joined(items),
+            _ => None,
+        };
+        self.core = match (client, items) {
+            (Some(client), Some(items)) => standing(&client, items, None),
+            _ => Core::NotSetUp,
+        };
     }
 
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
     pub fn client(&self) -> Option<crate::profiles::Client> {
         let executable = self.path("agent-interface")?.clone();
-        crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()
+        let client = crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()?;
+        #[cfg(test)]
+        if let Some(dir) = &self.core_dir {
+            return Some(client.with_core_dir(dir));
+        }
+        Some(client)
     }
 
     /// Where a terminal finds this command, if it does.
@@ -149,6 +192,8 @@ impl Probe {
             tmux_refused: None,
             tmux_failed: None,
             core,
+            joined: None,
+            core_dir: None,
         }
     }
 }
@@ -424,13 +469,30 @@ fn path_lookup(
 /// so the login shell is not asked again. Blocks for a moment; call off the UI
 /// thread.
 pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Core {
-    use agent_interface_roster::profiles::State;
+    match client {
+        Some(client) => standing(&client, client.list(&|| true), profile),
+        None => Core::NotSetUp,
+    }
+}
+
+/// The profile this computer joined, where every one it has is at home on
+/// another: the one served, else the first.
+fn only_joined(items: &[Item]) -> Option<String> {
+    let away = |item: &Item| item.home == Some(false);
+    let served = items.iter().find(|item| item.state == State::Ready);
+    let joined = served.or(items.first())?;
+    items.iter().all(away).then(|| joined.profile_id.clone())
+}
+
+/// [`answers`], from the listing already read.
+fn standing(
+    client: &crate::profiles::Client,
+    listed: Result<Vec<Item>, crate::profiles::Error>,
+    profile: Option<&str>,
+) -> Core {
     const UNANSWERED: &str = "The first serving profile is not answering";
     let live = || true;
-    let Some(client) = client else {
-        return Core::NotSetUp;
-    };
-    let items = match client.list(&live) {
+    let items = match listed {
         Ok(items) => items,
         Err(
             error @ crate::profiles::Error::Profile(
@@ -446,10 +508,10 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
         None => item.state == State::Ready,
     });
     let Some(served) = served else {
-        return if profile.is_some() {
-            Core::Gone
-        } else {
-            Core::NotSetUp
+        return match profile {
+            Some(_) => Core::Gone,
+            None if items.is_empty() => Core::NoProfile,
+            None => Core::NotSetUp,
         };
     };
     if served.state != State::Ready {
@@ -490,7 +552,6 @@ pub fn saved_failure(
     client: Option<crate::profiles::Client>,
     saved: Option<&str>,
 ) -> Option<String> {
-    use agent_interface_roster::profiles::State;
     let client = client?;
     let Some(saved) = saved else {
         let items = client.list(&|| true).ok()?;

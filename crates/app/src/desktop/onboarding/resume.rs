@@ -48,7 +48,7 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
 /// Have Core start this computer's service, or say why it didn't. A Core from
 /// before `start_service` is asked for `discover_profiles` instead, which
 /// starts the service too; what else that finds is never used.
-fn start_service(probe: &Probe, client: &Client, kept: &mut Kept) -> Result<(), String> {
+pub(super) fn start_service(probe: &Probe, client: &Client, kept: &mut Kept) -> Result<(), String> {
     loop {
         let (action, id) = kept.get_or_insert_with(|| fresh(Action::Start));
         let event = client.service(*action, id).map_err(unanswered)?;

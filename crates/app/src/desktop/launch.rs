@@ -563,22 +563,7 @@ pub(super) fn open_browser_with_status(
             browser.watch_agent_browsers(cx);
             browser.workspace_profiles = workspace_profiles;
             browser.profile_client = profile_client;
-            // A clicked card or row that goes away takes the focus with it, and
-            // GPUI then sends keys to the window's root view, above every key
-            // handler. Give the keyboard back to what still holds the element.
-            cx.on_focus_lost(window, |browser, window, cx| {
-                if let Some(focus) = window
-                    .focus_lost_restore_target(cx)
-                    .filter(|focus| !browser.quick.is_panel(focus))
-                    .or_else(|| browser.navigation.clone())
-                {
-                    window.focus(&focus, cx);
-                    // Told while the window draws, the new focus would not be
-                    // drawn, and a second loss before the next frame would go unseen.
-                    cx.on_next_frame(window, |_, _, cx| cx.notify());
-                }
-            })
-            .detach();
+            browser.keep_lost_focus(window, cx);
             cx.observe_window_bounds(window, |browser, window, cx| {
                 browser.remember_window(window, cx)
             })
@@ -860,6 +845,27 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
         }
     })
     .detach();
+}
+
+impl Browser {
+    /// A clicked card or row that goes away takes the focus with it, and GPUI
+    /// then sends keys to the window's root view, above every key handler. Give
+    /// the keyboard back to what still holds the element.
+    pub(super) fn keep_lost_focus(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        cx.on_focus_lost(window, |browser, window, cx| {
+            if let Some(focus) = window
+                .focus_lost_restore_target(cx)
+                .filter(|focus| !browser.quick.is_panel(focus))
+                .or_else(|| browser.navigation.clone())
+            {
+                window.focus(&focus, cx);
+                // Told while the window draws, the new focus would not be
+                // drawn, and a second loss before the next frame would go unseen.
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]

@@ -200,6 +200,13 @@ impl Client {
         self.core_installation().map(|(_, id)| id)
     }
 
+    /// The PATH Core is run with.
+    pub(crate) fn path_env(&self) -> String {
+        let path = self.environment.iter().rfind(|(key, _)| key == "PATH");
+        path.map(|(_, value)| value.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     /// Every invocation uses the executable, effective environment and directory
     /// captured together, including delayed retries and read-only discovery.
     fn command(&self) -> Command {

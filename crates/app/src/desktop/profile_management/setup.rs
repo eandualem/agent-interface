@@ -2,7 +2,10 @@
 use super::{Back, Open, PAGE_SIZE, Ticket, ui};
 use crate::desktop::components::Scrolling as _;
 use crate::{
-    desktop::design::{colors, tokens},
+    desktop::{
+        design::{colors, tokens},
+        sandbox_help::SandboxHelp,
+    },
     profiles::{
         Client, journal,
         setup_controller::{Controller, Error, Phase, Progress, Snapshot},
@@ -16,7 +19,10 @@ use agent_interface_roster::profiles::{
     },
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
+    prelude::*, px,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -24,6 +30,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+mod sandbox;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -289,6 +297,8 @@ pub(super) struct Again;
 /// its request ID makes a repeat after a lost reply get the first result.
 #[derive(Clone)]
 pub(super) struct Request {
+    /// Reads the profile's entry anew where no connection is given.
+    pub client: Client,
     pub profile: Profile,
     /// The profile's verified connection, when the caller has one; else it is
     /// made off the UI thread.
@@ -307,13 +317,17 @@ struct Served {
     request: Request,
     /// What the last attempt came to, once it answered.
     answer: Option<Answer>,
+    /// What this computer lacks for the sandbox, for a start on it.
+    sandbox: Option<(Entity<SandboxHelp>, Subscription)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
     /// Running, by the name its pane opens.
     Started(String),
-    /// The service answered that it didn't start, and why: another try is
-    /// a new request.
+    /// Core refused it, and why: another try is a new request.
+    Refused(String),
+    /// It didn't start for another reason, or nothing was sent: another try is
+    /// a new request too.
     Stopped(String),
     /// No answer came, or the service doesn't know what came of it: the
     /// same request is asked again. A later try that couldn't be sent keeps
@@ -333,11 +347,14 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
             Answer::Stopped(stopped.into())
         }
     };
-    let connection = match request
-        .connection
-        .clone()
-        .map_or_else(|| request.profile.connect(), Ok)
-    {
+    let connection = match request.connection.clone().map_or_else(
+        || {
+            let expected = request.profile.expected_identity().ok();
+            let id = &request.profile.item().profile_id;
+            super::connect_anew(&request.client, id, expected.as_ref())
+        },
+        Ok,
+    ) {
         Ok(connection) => connection,
         Err(
             error @ (agent_interface_roster::profiles::Error::Outdated(_)
@@ -382,7 +399,7 @@ fn answer(result: Result<Started, AddError>) -> Answer {
                 || "The CLI exited right after starting, so the agent is not running. Run the CLI in a terminal in the agent's folder to see why, then start it again.".to_owned(),
             ),
         ),
-        Err(AddError::Refused(reason)) => Answer::Stopped(reason),
+        Err(AddError::Refused(reason)) => Answer::Refused(reason),
         Err(AddError::NeedsPro(feature)) => Answer::Stopped(feature.needs_pro().into()),
         Err(AddError::Connection(Error::Refused(status))) => {
             Answer::Stopped(format!("The profile refused the start ({status})."))
@@ -535,6 +552,7 @@ impl Pane {
             served: Some(Served {
                 request,
                 answer: None,
+                sandbox: None,
             }),
             focus: cx.focus_handle(),
         };
@@ -568,6 +586,7 @@ impl Pane {
                 if let Some(served) = &mut pane.served {
                     served.answer = Some(answer);
                 }
+                pane.ask_sandbox(cx);
                 if pane.running() && pane.elsewhere().is_none() {
                     pane.get_started(cx);
                 }
@@ -864,6 +883,7 @@ impl Pane {
         if let Some(Served {
             request,
             answer: Some(Answer::Started(name)),
+            ..
         }) = &self.served
         {
             let profile_id = request.profile.item().profile_id.clone();
@@ -925,7 +945,7 @@ impl Pane {
         }
         if let Some(served) = &self.served {
             return Some(match &served.answer {
-                Some(Answer::Stopped(why)) => why.clone(),
+                Some(Answer::Refused(why) | Answer::Stopped(why)) => why.clone(),
                 Some(Answer::Unknown(why)) => format!(
                     "{}What came of the start isn't known yet. Try again: it asks about the same start, so {} isn't added twice.",
                     why.as_ref()
@@ -1037,6 +1057,11 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
         let name = match &self.served {
+            // Core may have given it a number.
+            Some(Served {
+                answer: Some(Answer::Started(name)),
+                ..
+            }) => name.as_str(),
             Some(served) => served.request.start.name(),
             None => snapshot.map_or("Your agent", |s| s.agent_name.as_str()),
         };
@@ -1044,6 +1069,7 @@ impl Pane {
         // machine's tag, and nothing here attaches to it.
         if let Some(there) = self.elsewhere().filter(|_| self.running()) {
             let (title, note) = started_elsewhere(name, there);
+            let words = title.clone();
             return div()
                 .size_full()
                 .flex()
@@ -1062,7 +1088,12 @@ impl Pane {
                         .items_center()
                         .gap(px(t.space.s8))
                         .child(ui::step_dot(ui::Step::Done))
-                        .child(div().text_color(c.text).child(title)),
+                        .child(
+                            div()
+                                .debug_selector(move || words)
+                                .text_color(c.text)
+                                .child(title),
+                        ),
                 )
                 .child(meta(note))
                 .child(
@@ -1098,9 +1129,14 @@ impl Pane {
             if let Some((label, after)) =
                 main_button(self.served.as_ref().map(|s| &s.answer), snapshot)
             {
+                let ready = !self.restarting(cx);
                 actions = actions.child(
-                    ui::button("setup-try-again", label, ui::Button::Primary).on_click(
-                        cx.listener(move |pane, _, _, cx| {
+                    ui::button_if(ready, "setup-try-again", label, ui::Button::Primary)
+                        .debug_selector(|| "setup-try-again".into())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            if pane.restarting(cx) {
+                                return;
+                            }
                             if after == Then::Fresh {
                                 pane.finished = true;
                                 cx.emit(Again);
@@ -1109,12 +1145,12 @@ impl Pane {
                             } else {
                                 pane.retry(cx);
                             }
-                        }),
-                    ),
+                        })),
                 );
             }
             actions = actions.child(
                 ui::button("setup-leave", leave, ui::Button::Secondary)
+                    .debug_selector(|| "setup-leave".into())
                     .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
             );
         }
@@ -1136,10 +1172,16 @@ impl Pane {
                     .items_center()
                     .gap(px(t.space.s8))
                     .child(ui::step_dot(step))
-                    .child(div().text_color(c.text).child(title)),
+                    .child(
+                        div()
+                            .debug_selector(|| "setup-title".into())
+                            .text_color(c.text)
+                            .child(title),
+                    ),
             )
             .children(note.map(meta))
             .child(actions)
+            .children(self.sandbox_place(cx))
             .into_any_element()
     }
 }

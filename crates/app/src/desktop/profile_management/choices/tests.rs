@@ -4,6 +4,8 @@ use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod add_agent;
+mod in_settings;
 mod sandbox;
 mod upgraded;
 
@@ -209,6 +211,27 @@ fn machine_choices_switching_and_remote_tool_read_guards_enforce_reachability() 
 }
 
 #[test]
+fn a_machine_that_is_chosen_is_never_said_not_to_be_choosable() {
+    let said = |chosen, state| unavailable("build-box", chosen, state, None, 0.);
+    assert_eq!(
+        said(false, MachineState::Offline),
+        "build-box is offline (not heard from yet), so it can't be chosen."
+    );
+    assert_eq!(
+        said(true, MachineState::Offline),
+        "build-box is offline (not heard from yet)."
+    );
+    assert_eq!(
+        said(false, MachineState::Unknown),
+        "build-box's state isn't known, so it can't be chosen."
+    );
+    assert_eq!(
+        said(true, MachineState::Unknown),
+        "build-box's state isn't known."
+    );
+}
+
+#[test]
 fn add_agent_only_infers_launch_support_for_known_tools_with_no_flag() {
     let mut wire = runtimes();
     let mut row = wire["items"][0].clone();
@@ -410,6 +433,8 @@ if [ "$*" = "service restart" ]; then
     [ ! -f restart_fails ] || exit 1
     # The service looks at the machine again as it starts.
     [ -f still_cannot_confine ] || : > cannot_confine
+    # It is another one from then on.
+    [ ! -f restarted.json ] || /bin/cat restarted.json > profile.json
     exit 0
 fi
 if [ "$*" = "profiles list --json" ] && [ -f profiles.json ]; then
@@ -454,6 +479,8 @@ fn choose_folder_auto_fills_agent_name_from_folder_basename(cx: &mut gpui::TestA
     std::fs::create_dir(&project).unwrap();
     let server = crate::desktop::tests::FakeCore::start("choices-autofill");
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-autofill");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -509,6 +536,8 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
         ]
     });
     let client = fake_runtimes_cli(dir.path(), &wire, None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -614,6 +643,8 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     let remote_id = "remotedesk01";
     setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-remote");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -709,6 +740,8 @@ fn sign_in_answers_count_only_from_the_latest_read_and_never_move_a_pick(
          "authentication": "unknown"}
     ]});
     let client = fake_runtimes_cli(dir.path(), &wire, None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-account-reads");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
             client,
@@ -766,6 +799,8 @@ fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui:
     let remote_id = "remotedesk02";
     setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-taken");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(

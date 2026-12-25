@@ -328,18 +328,7 @@ impl Section {
         self.reading = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            let fresh = client
-                .show(&profile_id, &|| true)
-                .map_err(|err| match err {
-                    crate::profiles::Error::Profile(profile_err) => profile_err,
-                    _ => Error::Unavailable,
-                })?;
-            if let Some(expected) = &expected
-                && fresh.expected_identity().ok().as_ref() != Some(expected)
-            {
-                return Err(Error::BindingMismatch);
-            }
-            let connection = fresh.connect()?;
+            let connection = super::connect_anew(&client, &profile_id, expected.as_ref())?;
             let machines = connection.machines_with_membership();
             Ok::<_, Error>((connection, machines))
         });

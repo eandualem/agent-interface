@@ -3,6 +3,10 @@
 #[cfg(test)]
 mod restoration_tests;
 
+mod removed;
+
+pub(super) use removed::{being_removed, profile_removed, removal_began, removal_ended};
+
 use std::collections::{HashMap, HashSet};
 
 use agent_interface_model::{Layout, Workspace};
@@ -974,9 +978,13 @@ impl Browser {
                 match choice {
                     profile_picker::Choice::Cancel => {}
                     profile_picker::Choice::Selected { selected, name } => match &change {
-                        Some((id, profile, _)) => {
-                            browser.change_profile(id, profile.as_deref(), selected, cx)
-                        }
+                        Some((id, profile, _)) => browser.change_profile(
+                            id,
+                            profile.as_deref(),
+                            &selected.item().profile_id,
+                            Some((selected.item(), selected.connection())),
+                            cx,
+                        ),
                         None => browser.bind_new_workspace(selected, name, cx),
                     },
                     profile_picker::Choice::NewProfile { name } => {
@@ -1025,15 +1033,18 @@ impl Browser {
         }
     }
 
-    /// Bind workspace `id`, which had `previous` as its profile, to a verified
-    /// profile, keeping its tabs and panes. A workspace without a profile keeps
-    /// each attached session on its server. A missing profile's panes stay as
-    /// they are: an attachment without a server follows the new profile.
+    /// Bind workspace `id`, which had `previous` as its profile, to `profile`,
+    /// keeping its tabs and panes. `reached` is that profile once verified; one
+    /// that wasn't is looked up by the workspace, as any saved one. A workspace
+    /// without a profile keeps each attached session on its server. A missing
+    /// profile's panes stay as they are: an attachment without a server follows
+    /// the new profile.
     fn change_profile(
         &mut self,
         id: &str,
         previous: Option<&str>,
-        selected: &crate::profiles::selection::Selected,
+        profile: &str,
+        reached: Option<(&agent_interface_roster::profiles::Item, &Connection)>,
         cx: &mut Context<Self>,
     ) {
         const CHANGED: &str = "The workspace changed. Choose its profile again.";
@@ -1046,8 +1057,9 @@ impl Browser {
         };
         // Its own profile answers again: it goes on with the connection just
         // verified, or with the one it has if that is no other.
-        let chosen = &selected.item().profile_id;
-        if previous == Some(chosen.as_str()) {
+        if let Some((item, connection)) = reached
+            && previous == Some(profile)
+        {
             match layout
                 .model()
                 .workspaces
@@ -1055,8 +1067,8 @@ impl Browser {
                 .find(|space| space.id == id && space.profile_id.as_deref() == previous)
             {
                 Some(space) => {
-                    self.workspace_profiles.remember_name(selected.item());
-                    let connection = selected.connection().clone();
+                    self.workspace_profiles.remember_name(item);
+                    let connection = connection.clone();
                     self.workspace_profiles.bind(space, connection);
                 }
                 None => self.save_notice = Some(CHANGED.into()),
@@ -1066,23 +1078,25 @@ impl Browser {
         let (base, mut proposed) = layout.save_snapshot();
         let (id, previous) = (id.to_owned(), previous.map(str::to_owned));
         let workspace = id.clone();
-        let connection = selected.connection().clone();
+        let profile = profile.to_owned();
+        let server = reached.map(|(_, connection)| connection.tmux_socket().to_owned());
         let directory = self.directory.clone();
         // Its sessions without a server are on this window's.
         let source = self.source.clone().and_then(Result::ok);
         let generation = self.library_generation;
-        self.workspace_profiles.remember_name(selected.item());
+        if let Some((item, _)) = reached {
+            self.workspace_profiles.remember_name(item);
+        }
         // Reading the library's shells is I/O.
         let work = cx.background_executor().spawn(async move {
-            let profile_id = &connection.identity().profile_id;
-            let space = rebind(&mut proposed, &id, previous.as_deref(), profile_id)
+            let space = rebind(&mut proposed, &id, previous.as_deref(), &profile)
                 .ok_or(CHANGED.to_owned())?;
             let mut shells = Vec::new();
             if space.profile_id.is_none() {
                 let directory = crate::library::library_directory(directory.as_deref())
                     .map_err(|error| error.to_string())?;
                 let source = source.ok_or("This window's tmux server could not be found.")?;
-                let binding = crate::adoption::Binding::new(&connection, &source)?;
+                let binding = crate::adoption::Binding::new(&profile, server.as_deref(), &source)?;
                 shells = binding.apply(space, &directory)?;
             }
             Ok::<_, String>((base, proposed, shells))
@@ -1665,6 +1679,13 @@ impl Browser {
             self.workspace_profiles
                 .bind(&space, bind.connection.clone());
             cx.notify();
+            return true;
+        }
+        // One a removed profile left here keeps its tabs for this one.
+        let profile = &bind.item.profile_id;
+        if let Some(id) = self.left_workspace(profile) {
+            let reached = Some((&bind.item, &bind.connection));
+            self.open_in_unbound(&id, profile, reached, cx);
             return true;
         }
         // Upgrade, explicit `--data-dir`, and Settings recovery setup must never

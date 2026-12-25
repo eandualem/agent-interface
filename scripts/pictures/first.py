@@ -268,18 +268,19 @@ exit 2
             server.server_close()
 
 
-with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
-    env, *_ = prepare_profile_env(Path(d))
-    with window_manager(env, OUT):
-        first_run(newer, THREE, ["setup_agent_mode_v1"])
-        first_run(older, None, [])
-        first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
-        first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
-        first_run(refused, READY, [], cannot=None, word="Start")
-        first_run(too_old, READY, [], cannot=None, held=TOO_OLD, word="Runs")
-        first_run(left_open, READY, [], cannot=None, word="Start")
-        first_run(left_empty, READY, [], cannot=None, word="Start")
-        first_run(not_signed_in, READY, [], cannot=None, held=accounts(False), word="Sign")
-        first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"), word="Start")
-        first_run(without_tabs, READY, [])
-        print("done")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
+        env, *_ = prepare_profile_env(Path(d))
+        with window_manager(env, OUT):
+            first_run(newer, THREE, ["setup_agent_mode_v1"])
+            first_run(older, None, [])
+            first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
+            first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
+            first_run(refused, READY, [], cannot=None, word="Start")
+            first_run(too_old, READY, [], cannot=None, held=TOO_OLD, word="Runs")
+            first_run(left_open, READY, [], cannot=None, word="Start")
+            first_run(left_empty, READY, [], cannot=None, word="Start")
+            first_run(not_signed_in, READY, [], cannot=None, held=accounts(False), word="Sign")
+            first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"), word="Start")
+            first_run(without_tabs, READY, [])
+            print("done")

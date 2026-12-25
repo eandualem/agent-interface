@@ -813,7 +813,8 @@ canvas as rows of round dots; the open eye is a quad with a glow.
 
 Any key, a click or Skip (bottom left, with its `esc` keycap) jumps to the
 handoff. Replay the opening appears at the bottom left of the first Terms
-screen after the scene finishes. Interface size stays at the bottom right.
+screen after the scene finishes. Interface size stays at the bottom right;
+where the window has no room for it beside the column, it ends the column.
 
 ## First-run screens
 
@@ -828,9 +829,40 @@ change. Short windows scroll the entire column.
 The raised card has 20 px of padding. Terms groups its three points in a
 recessed well. Fields and the primary button are `setup_control` (36) tall.
 The profile field shows its initial and the orchestrator field shows a bot.
-Change opens the Git name and email fields. Runs in shows two tools per row
+The line of the Git name and email has its room from the start, empty until they are
+read. Change opens the Git name and email fields. Runs in shows two tools per row
 with a checked circle and accent border on the selection. More options sits
 above Start and expands in place.
+
+On a computer without a profile, a question comes before the name: "A new
+profile, or one you have?" The new one is the main button and takes Return;
+Join a profile from another machine is a secondary button as wide and as tall
+under it, then one `meta` line says that joining takes a join code. The footer
+holds Skip for now. The name screen that follows has Back with its `esc`
+keycap at the bottom left, where the scene has Skip, until Continue is pressed.
+Join shows the page of Settings › Profiles in the same shape: the stage has its
+title and line, the card its fields under the label Join code, with Join as the
+main button under them and Back in the footer, whose steps are Terms and
+Profile alone, as a joined profile has its orchestrator. A joined profile that can't be opened yet has the
+reason as the line, Try again as the button and Continue with terminals as a
+text action.
+
+The question, the Join page in first run and the joined profile that can't be
+opened yet work by keyboard alone (`components::Stops`). Tab and Shift+Tab reach
+every button and field in the order they stand, Interface size last, and stay on
+the screen; what they land on scrolls into view and has a `focus_ring` border in
+`focus`, on an accent button in `on_accent`, as `focus` is the accent too.
+Return presses what has the keys, else the main button. Esc is Back where there
+is one, and never gives a running join up. A key still held from the screen
+before does nothing.
+
+In Settings, a machine whose one profile nobody used has an offer over the
+Join page's fields: a sentence and a secondary button ending in "…". It turns
+into a title, what goes with the sign-ins it takes along, a Danger button and
+Keep it. While the removal runs one
+line says so and nothing leaves the page, and Join and Back are drawn as not ready;
+then one line says where the folder lies. Why a removal didn't go through stands right under
+its buttons, in the attention colour.
 
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent
@@ -843,8 +875,10 @@ sentence under the tool cards says so, then on `field` where to run the command
 and two of them, each with when it is the right one and Copy. Check tools again
 stands below.
 
-Errors are `meta` in `attention_text` under the button. What this computer lacks
-for the sandbox shows there as the step loads: one sentence, then on `field` the
+Errors are `meta` in `attention_text` under the button. On the Join page the
+reason Core gives for not taking a join on yet is no error: it is `muted` until
+the person cancels. What this computer lacks for the sandbox shows under the
+orchestrator's button as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one
 command in the mono font with Copy, wrapped and never shortened, each `&&` at the
 start of a line, and what to do after it. The button is Copy the command until the command was copied, there or
@@ -866,7 +900,32 @@ takes that choice, the switch Run without a sandbox comes last in all but that
 one, always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
-and the switch. When
+and the switch.
+
+The joined page of Join, in Settings and in first run, shows the same help under
+Open NAME, which stays the main button. Nothing that is missing, being checked or
+unknown holds it; only while the service restarts from this page is it off, and
+ready again once that ended, well or not. So the help has its
+own Secondary button under it, Check again or Restart the service, and Copy stays
+beside the command. In Settings its sentence and buttons stand left, as Open
+does; in first run they are centred. There is no Run without a sandbox, as
+nothing starts there. Where nothing is known to be missing, the page says nothing of it.
+
+Add agent's form shows that help too, under Start NAME and Cancel, standing left,
+with its own Secondary button and no Run without a sandbox. As with Open, only a
+restart of the service from there holds Start. The help is about this computer:
+with another machine chosen it is gone, but for a restart under way, which holds a
+start there as well. Where Agent Interface Core refused a start on this computer,
+the page that says NAME didn't start asks the computer again and shows the help
+under Try again and Back, below Core's reason, without saying that it was the
+reason; there the restart holds Try again. A start that failed otherwise shows none.
+Try again brings the form back as it was filled in, unless what came of the start
+isn't known: it then asks about that same start.
+Where an agent on another machine has the name of one to start on this computer, a
+line under Name says so, `muted`, or `attention_text` while that machine is offline;
+Start stays open.
+
+When
 something needs the person, the same shape holds the screen for it: under
 "Install tmux to continue" (or Git, or both) one button, Install tmux (Try
 again after a failed install), with Check again and, where terminals still work, Continue

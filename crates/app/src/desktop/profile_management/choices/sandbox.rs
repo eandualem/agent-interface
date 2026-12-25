@@ -1,17 +1,23 @@
-//! What the guide does where this computer can't sandbox an agent: its main
-//! button sees to what [`SandboxHelp`] says is lacking before it starts
-//! anything, and the person may choose to go without a sandbox.
+//! What the choices do where this computer can't sandbox an agent. A guide's
+//! main button sees to what [`SandboxHelp`] says is lacking before it starts
+//! anything, and the person may choose to go without a sandbox. Add agent says
+//! it under Start, which waits for nothing but a restart of the service.
 
 use super::*;
 use crate::desktop::sandbox_help::{self, SandboxHelp, Step};
 
 impl Form {
-    /// Ask what this computer lacks, for the choices just made this profile's
-    /// guide.
-    pub(super) fn begin_sandbox(&mut self, cx: &mut Context<Self>) {
+    /// Ask what this computer lacks: for the choices just made this profile's
+    /// guide, or for Add agent, whose form stands left.
+    pub(in super::super) fn begin_sandbox(&mut self, cx: &mut Context<Self>) {
         let (client, connection) = (self.client.clone(), self.connection.clone());
         let profile = self.profile_id().to_owned();
-        let sandbox = cx.new(|_| SandboxHelp::new(client, profile, connection));
+        let left = !self.guide;
+        let sandbox = cx.new(|_| {
+            let mut sandbox = SandboxHelp::new(client, Some(profile), connection);
+            sandbox.left = left;
+            sandbox
+        });
         let told = [
             cx.observe(&sandbox, |_, _, cx| cx.notify()),
             cx.subscribe(
@@ -32,11 +38,35 @@ impl Form {
         self.check_sandbox(cx);
     }
 
+    /// What was asked, for the page that takes over once Add agent started.
+    pub(in super::super) fn sandbox(&self) -> Option<Entity<SandboxHelp>> {
+        self.sandbox.as_ref().map(|(sandbox, _)| sandbox.clone())
+    }
+
     /// Ask again what it lacks.
     pub(super) fn check_sandbox(&mut self, cx: &mut Context<Self>) {
         if let Some((sandbox, _)) = &self.sandbox {
             sandbox.update(cx, |sandbox, cx| sandbox.check(cx));
         }
+    }
+
+    /// Whether the service restarts now, by the button here. A start on another
+    /// machine goes through it too.
+    pub(super) fn restarting(&self, cx: &gpui::App) -> bool {
+        let sandbox = self.sandbox.as_ref();
+        sandbox.is_some_and(|(sandbox, _)| sandbox.read(cx).restarting())
+    }
+
+    /// Under Add agent's Start: what this computer lacks, which holds nothing.
+    /// It says nothing of another machine, but while the service restarts it
+    /// stays, as Start waits for that whichever is chosen.
+    pub(super) fn sandbox_place(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let here = matches!(self.state, State::Ready { .. }) && self.machine.is_none();
+        if !here && !self.restarting(cx) {
+            return None;
+        }
+        let (sandbox, _) = self.sandbox.as_ref()?;
+        sandbox.update(cx, |sandbox, cx| sandbox.help_and_button(cx))
     }
 
     /// Setup's reason the last start was refused, when this computer can't
