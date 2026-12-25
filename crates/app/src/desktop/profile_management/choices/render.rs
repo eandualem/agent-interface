@@ -728,9 +728,22 @@ impl Form {
         };
         let needed = self.needed();
         let why = match &needed {
-            Some(Needs::Other(why)) => Some(note(why.clone().into(), true).pt(px(t.space.s6))),
+            Some(Needs::Missed(why) | Needs::Other(why)) => {
+                let words = why.clone();
+                Some(
+                    note(why.clone().into(), true)
+                        .pt(px(t.space.s6))
+                        .debug_selector(move || words),
+                )
+            }
             Some(Needs::Look) => {
                 Some(note("This can take a minute.".into(), false).pt(px(t.space.s6)))
+            }
+            _ => None,
+        };
+        let missed = match (&needed, self.runtime(), &self.sandbox) {
+            (Some(Needs::Missed(_)), Some(tool), Some((help, _))) => {
+                Some(help.update(cx, |help, cx| help.missed(&tool.display_name, cx)))
             }
             _ => None,
         };
@@ -740,7 +753,8 @@ impl Form {
                 .flex_col()
                 .child(label("Runs in"))
                 .child(cards)
-                .children(why),
+                .children(why)
+                .children(missed),
         );
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
@@ -782,7 +796,10 @@ impl Form {
             && !busy
             && guide_tools(catalog).any(|runtime| {
                 if runtime.available {
-                    matches!(self.needs(&runtime.id), Some(Needs::Other(_)))
+                    matches!(
+                        self.needs(&runtime.id),
+                        Some(Needs::Missed(_) | Needs::Other(_))
+                    )
                 } else {
                     probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
                 }
