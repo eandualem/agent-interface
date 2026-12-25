@@ -92,7 +92,8 @@ enum RootAsk {
 
 /// What a worker reports.
 enum Update {
-    Ran(Result<Box<Event>, SharedString>),
+    /// What the join or its cancellation, as the action says, came back with.
+    Ran(Action, Result<Box<Event>, SharedString>),
     /// Core began no join: see [`Stage::TooOld`].
     TooOld,
     /// The join changed on this machine's service to this step and
@@ -568,9 +569,14 @@ impl Pane {
                     Ok(event) if beginning && misses_our_tmux(&client, &event, tmux) => {
                         Update::TooOld
                     }
-                    ran => Update::Ran(ran.map(Box::new).map_err(|_| {
-                        SharedString::from("Couldn't reach Agent Interface Core on this machine.")
-                    })),
+                    ran => Update::Ran(
+                        action,
+                        ran.map(Box::new).map_err(|_| {
+                            SharedString::from(
+                                "Couldn't reach Agent Interface Core on this machine.",
+                            )
+                        }),
+                    ),
                 };
                 let _ = sender.unbounded_send((generation, update));
             })
@@ -711,7 +717,7 @@ impl Pane {
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
-            Update::Ran(ran) => {
+            Update::Ran(action, ran) => {
                 self.busy = false;
                 let not_yet = matches!(&ran, Ok(event) if event.code.as_deref() == Some("service_unavailable"));
                 let answered = match ran {
@@ -723,13 +729,16 @@ impl Pane {
                 };
                 (self.unanswered, self.not_yet) = (!answered, !answered && not_yet);
                 if self.cancelling && !answered {
-                    if !self.changed {
-                        self.cancel_unanswered = true;
-                        self.note = self.note.take().map(|note| still_given_up(&note));
-                    } else if !self.cancel_unanswered {
-                        // With a change to ask about, this was still the join's
-                        // answer: no reason for one that is being given up.
-                        self.note = None;
+                    match action {
+                        Action::Cancel => {
+                            self.cancel_unanswered = true;
+                            self.note = self.note.take().map(|note| still_given_up(&note));
+                            // It is sent again after a pause, whatever came meanwhile.
+                            self.changed = false;
+                        }
+                        // The cancellation goes out now: no reason for a join
+                        // that is being given up.
+                        Action::Join => self.note = None,
                     }
                 }
                 // A join still in progress that got no answer is asked

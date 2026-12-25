@@ -6255,7 +6255,8 @@ change that arrives while a request runs is kept and asked about once it ends.
 A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
-stream already showed is not shown again. The page's line then says that this
+stream already showed is not shown again; a cancellation without one waits as
+long whatever arrived while it ran. The page's line then says that this
 machine hasn't joined yet, or that the join isn't cancelled yet, and that the app
 keeps trying; the note under it has the reason. From Cancel until its answer the
 line says that it cancels, whatever the join's own request still brings.
