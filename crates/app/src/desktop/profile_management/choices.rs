@@ -947,6 +947,8 @@ impl Form {
     /// Check the tools again after one was installed outside the app. Its
     /// installer may have added a folder to the PATH, so read that first.
     fn recheck_tools(&mut self, cx: &mut Context<Self>) {
+        // Why an installer failed is no news of a tool looked at anew.
+        self.installing.retain(|_, failed| failed.is_none());
         let work = cx
             .background_executor()
             .spawn(async { probe::login_path() });

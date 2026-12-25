@@ -1551,6 +1551,12 @@ fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
         assert_eq!(view.installing.get("codex"), Some(&failed));
     });
     too_old(cx);
+    // Why it failed stands no longer than until the tools are checked again.
+    let again = cx.debug_bounds("recheck-tools").unwrap();
+    cx.simulate_click(again.center(), gpui::Modifiers::none());
+    settle(cx);
+    form.update_in(cx, |view, _, _| assert!(view.installing.is_empty()));
+    too_old(cx);
 
     // Core never sees the new version: after two minutes it is too old again.
     update(cx, |_| (install::Outcome::Done, PATH.into()));
