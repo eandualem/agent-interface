@@ -862,9 +862,13 @@ for now. An explicit library directory skips first run.
 A workspace without tabs offers the guide alone, by a button in its finder
 (`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
 the newest roster read succeeded, is still fresh and lists nobody, and this
-computer is the profile's Home. `Browser::open_orchestrator` reads the profile
-again and opens `Flow::guide_for` over that workspace, for as long as it is on
-the profile; Skip for now then makes no tab. The agent's tab opens in that
+computer is the profile's Home. The profile's page in Settings offers it too, by
+the roster that page reads while it is open, and leaves Settings for it
+(`StartOrchestrator`). `Browser::open_orchestrator` goes to the profile's
+workspace, the one shown before any other, reads the profile again and opens
+`Flow::guide_for` over that workspace, for as long as it is on the profile. A
+profile without a workspace has the guide over the one shown, and gets its own
+with its agent. Skip for now then makes no tab. The agent's tab opens in that
 workspace too (`Flow::own`), while it is there and on the profile, else in the
 profile's first. New profile or a guide that shows in any workspace of the window
 is gone to instead, never replaced.

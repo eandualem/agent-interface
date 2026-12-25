@@ -317,12 +317,26 @@ impl Profiles {
                 });
             },
         );
+        let location = directory.clone();
+        let orchestrator = cx.subscribe(
+            &pane,
+            move |page, _, start: &super::profile_management::StartOrchestrator, cx| {
+                let (profile, client) = (start.0.clone(), page.client.clone());
+                in_browser(location.clone(), cx, move |b, window, cx| {
+                    if let Some(client) = client {
+                        b.use_profile_client(client);
+                    }
+                    window.activate_window();
+                    b.open_orchestrator(&profile, window, cx)
+                });
+            },
+        );
         let asked = window.window_handle().downcast::<Browser>();
         let open = cx.subscribe(&pane, move |page, _, open: &Open, cx| {
             let (open, client, directory) = (open.clone(), page.client.clone(), directory.clone());
             cx.defer(move |cx| show_in_browser(open, asked, client, directory, cx));
         });
-        self.detail = Some((pane, vec![back, open, connections, usage]));
+        self.detail = Some((pane, vec![back, open, connections, usage, orchestrator]));
         cx.notify();
     }
 
