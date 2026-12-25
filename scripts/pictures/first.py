@@ -137,6 +137,7 @@ def refused(ui, core):
 def without_tabs(ui, _):
     # A first run that is skipped leaves one tab. Without it, and with no agent in
     # the profile, its workspace offers the orchestrator.
+    ui.scroll(W // 2, H // 2, times=40)
     ui.click("Skip")
     ui.still()
     ui.key("ctrl+shift+w")
