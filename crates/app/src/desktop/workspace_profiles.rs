@@ -1485,11 +1485,11 @@ impl Browser {
         self.first_run_opened(opened, cx);
     }
 
-    /// Give New profile a workspace to show in until it has connected: it has
-    /// none when it was opened before this window's library loaded, and the one
-    /// it was opened from may be deleted. It takes the one shown, and in the
-    /// second case the keys with it. Runs before anything drawn asks where it
-    /// shows.
+    /// Give New profile a workspace to show in until its profile has one: it
+    /// has none when it was opened before this window's library loaded, and the
+    /// one it was opened from may be deleted. It takes the one shown, and in
+    /// the second case the keys with it. Runs before anything drawn asks where
+    /// it shows.
     pub(super) fn home_profile_flow(&mut self, cx: &mut Context<Self>) {
         let Some((flow, _)) = &self.profile_flow else {
             return;
@@ -1501,7 +1501,7 @@ impl Browser {
             return;
         };
         let current = flow.read(cx);
-        if current.connected_profile().is_some() {
+        if !current.at_home() {
             return;
         }
         let deleted = current

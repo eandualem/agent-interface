@@ -6622,7 +6622,8 @@ New profile runs as two screens across its workspace's content area: name, then
 its orchestrator. It shows in one workspace only: the one it was opened from,
 and once it has connected to its profile the one made for that, which it knows
 by its ID from before the save that makes it (`Flow::workspace_proposed`), for
-as long as that is on this profile: Change profile keeps the ID. Another
+as long as that is on this profile: Change profile keeps the ID. If that save
+is discarded, it goes on where it was opened from. Another
 workspace on the same profile shows its own content. If the workspace it was
 opened from is deleted before that, in this window or another, it goes on in
 the one shown then, with what was typed. Once the profile's own workspace is
