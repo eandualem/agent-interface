@@ -401,7 +401,7 @@ fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn a_start_goes_to_the_service_restarted_since(cx: &mut gpui::TestAppContext) {
+fn a_start_goes_through_to_the_service_restarted_since(cx: &mut gpui::TestAppContext) {
     // From the form, and from the page of a start that was refused before.
     for refused in [false, true] {
         let mut adds = Adds::open(Some(ready()), true, cx);
@@ -414,8 +414,26 @@ fn a_start_goes_to_the_service_restarted_since(cx: &mut gpui::TestAppContext) {
         if refused {
             adds.click("setup-try-again");
         }
+
+        // It can sandbox the agent now, so that runs and the page leaves for it.
+        let runs = json!({
+            "ok": true, "name": "worker", "ready": "ready", "reason": null, "evidence": []
+        });
+        adds.server
+            .route("POST", "/api/agents/start", FakeReply::ok(runs));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (page, seen) = (adds.page.clone(), opened.clone());
+        let _left = adds.cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, open: &Open, _| {
+                if let Open::Agent { name, .. } = open {
+                    seen.borrow_mut().push(name.clone());
+                }
+            })
+        });
         adds.starts();
-        assert_eq!(adds.failure().as_deref(), Some(REFUSED), "not sent");
+        assert_eq!(adds.failure(), None);
+        assert_eq!(*opened.borrow(), ["worker"], "refused before: {refused}");
+        assert!(adds.page.read_with(adds.cx, |page, _| page.setup.is_none()));
         assert_eq!(adds.sent(), 1 + usize::from(refused));
     }
 }
