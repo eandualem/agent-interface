@@ -41,7 +41,7 @@ pub(super) struct Sandbox {
     /// Counts the questions: only the latest one's answer is taken.
     asked: u64,
     /// Why the running service starts no agent in a sandbox, in its words.
-    cannot_confine: Option<String>,
+    pub(super) cannot_confine: Option<String>,
     /// The service was restarted since something was last missing, so another
     /// restart would change nothing.
     restarted: bool,

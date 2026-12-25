@@ -386,6 +386,13 @@ fn a_restart_asks_first_where_agents_run_in_another_profile(cx: &mut gpui::TestA
     std::fs::write(guide.root.join("profile.json"), served.to_string()).unwrap();
     let listed = json!({"profiles": [served]});
     std::fs::write(guide.root.join("profiles.json"), listed.to_string()).unwrap();
+    // Counted there, and not only unknown, which asks too.
+    guide.form.read_with(guide.cx, |form, _| {
+        assert_eq!(
+            form.client.agents_running(form.connection.as_ref()),
+            Some(1)
+        );
+    });
     assert_eq!(guide.enter(), [""; 0]);
     assert!(guide.shows("sandbox-restart-ask"));
     assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
