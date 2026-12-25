@@ -345,3 +345,19 @@ fn a_client_that_ends_by_itself_says_nothing_of_the_versions() {
         assert_eq!(lines(&computer.at("tried")), tried);
     }
 }
+
+/// It was slow to start, which says nothing of the versions either.
+#[test]
+fn a_silent_client_that_is_never_listed_is_tried_again() {
+    let computer = Computer::new();
+    let server = TmuxServer::start().unwrap();
+    // The server lists another one in its place.
+    let tried = computer.at("tried");
+    let attach = format!("echo 0 >>'{}'; exec sleep 60", tried.display());
+    disguised(&computer, &attach);
+    for attempt in 1..=2 {
+        let error = computer.connect(&server).err().unwrap();
+        assert!(!mismatched(&error), "{error}");
+        assert_eq!(lines(&tried), 2 * attempt);
+    }
+}

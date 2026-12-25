@@ -279,8 +279,8 @@ pub(crate) fn connect_selected(
 
 /// Wait until the server lists `client` and the client has said something: a
 /// server of another version may list one whose input and output it never got.
-/// False if the client still runs when the time is up and the server answers,
-/// but the client has not said a byte.
+/// False if the server lists the client to the end and answers, but the client
+/// has not said a byte. One that was never listed may only be slow.
 fn verify_client(tmux: &Path, socket: &Path, client: &mut Child, source: &str) -> io::Result<bool> {
     let failed = || Err(io::Error::other("Control client did not attach"));
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -324,7 +324,11 @@ fn verify_client(tmux: &Path, socket: &Path, client: &mut Child, source: &str) -
             return Ok(true);
         }
         if remaining.is_zero() {
-            return if spoke { failed() } else { Ok(false) };
+            return if listed.is_some() {
+                Ok(false)
+            } else {
+                failed()
+            };
         }
     }
 }

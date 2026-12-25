@@ -329,14 +329,14 @@ chosen file is the same. A socket nobody listens on has no server.
 Where a tmux and a server lie on different sides of tmux 3.6, one of two things
 happens. A server older than the client answers every command and even lists the
 control client, but that never says a byte, so `connect` takes a client for
-attached only once it is listed and has said something. If the client still runs
-after three seconds, silent, while the server answers, the same tmux asks for the
+attached only once it is listed and has said something. If the client is still
+silent after three seconds, though listed, the same tmux asks for the
 server's version. A server newer than the client drops each command unheard. Both
 rule out that tmux when the versions differ, with all that are further from the
 server's version on the same side. Once none is left, that is an error of its own
 (`server::mismatched`). The next opening says it at once, and only a new or
-changed file is tried. A client that ended by itself, or a server too busy to
-answer, is not remembered. The error passes unchanged through session discovery and the start of
+changed file is tried. A client that ended by itself or was never listed, or a
+server too busy to answer, is not remembered. The error passes unchanged through session discovery and the start of
 a shell. Once it is known, no shell is started on such a server; the first pane
 after the app's start can still start one. A local agent's pane shows
 Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
