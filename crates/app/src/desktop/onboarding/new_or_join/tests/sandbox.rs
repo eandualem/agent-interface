@@ -2,9 +2,11 @@
 //! to say what is missing where that is known by then, and else goes on.
 
 use super::{
-    keys::{fill_by_keys, press},
+    keys::{fill_by_keys, press, tabs},
     *,
 };
+use crate::desktop::tests::click_unanswered;
+use gpui::Keystroke;
 
 /// One thing is missing.
 fn lacks() -> Value {
@@ -18,6 +20,18 @@ fn lacks() -> Value {
 
 fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
+}
+
+/// The service the joined profile is served by can't sandbox an agent.
+fn cannot_confine(machine: &Machine) {
+    let health = json!({
+        "healthy": true,
+        "components": {"home": {"healthy": true}, "journal": {"healthy": true},
+                       "service": {"healthy": true}},
+        "version": "0.5.5", "started": "2026-12-24T23:36:30.917857248Z",
+        "cannot_confine": "the sandbox probe failed",
+    });
+    machine.team.route("GET", "/health", FakeReply::ok(health));
 }
 
 /// How often Core was asked about the sandbox.
@@ -68,6 +82,99 @@ fn the_help_goes_once_nothing_is_missing_and_the_person_goes_on(cx: &mut TestApp
     assert!(bound.borrow().is_empty());
     click("join-go-on", cx);
     assert_eq!(*bound.borrow(), ["profile-team"]);
+}
+
+#[gpui::test]
+fn the_help_is_worked_with_keys_only(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.write("sandbox.json", &lacks().to_string());
+    let (_view, bound, cx) = alone(&machine, None, cx);
+    joins(&machine, cx);
+    // Past Open to Copy, then to Check again.
+    tabs(2, cx);
+    press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("one"));
+    machine.write("sandbox.json", &ready().to_string());
+    press("tab", cx);
+    press("enter", cx);
+    assert_eq!(asked(&machine), 2);
+    assert!(!shows("sandbox-help", cx) && bound.borrow().is_empty());
+    // What had the keys is gone, so they are the page's again.
+    press("enter", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+}
+
+/// Press `key` and draw what that shows, without running what it sends.
+fn press_unanswered(key: &str, cx: &mut VisualTestContext) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    let pressed = keystroke.clone();
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(pressed, cx);
+    });
+    cx.update(|window, cx| {
+        let up = gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke });
+        window.dispatch_event(up, cx);
+        window.refresh();
+    });
+}
+
+#[gpui::test]
+fn first_run_waits_while_the_service_restarts_and_goes_on_after(cx: &mut TestAppContext) {
+    let mut seen = Vec::new();
+    for by_keys in [false, true] {
+        // First run waits, as the folder can't be made.
+        let machine = Machine::fresh();
+        machine.write("taken", "");
+        machine.write("sandbox.json", &ready().to_string());
+        cannot_confine(&machine);
+        machine.joins(true, &[machine.team(Some(false))]);
+        let (_view, bound, cx) = alone(&machine, None, cx);
+        fill_by_keys(&machine.dir.path().join("taken/team"), cx);
+        press("enter", cx);
+        assert!(shows("join-go-on", cx) && shows("sandbox-restart", cx));
+        if by_keys {
+            // Past Open to Restart the service, whose press gives the page the keys.
+            tabs(2, cx);
+            press_unanswered("enter", cx);
+            press_unanswered("enter", cx);
+        } else {
+            click_unanswered("sandbox-mend", cx);
+            click_unanswered("join-go-on", cx);
+        }
+        settle(cx);
+        // This computer's service doesn't restart.
+        let waited = bound.borrow().is_empty() && shows("sandbox-restart-failed", cx);
+        if by_keys {
+            press("enter", cx);
+        } else if waited {
+            click("join-go-on", cx);
+        }
+        seen.push((waited, bound.borrow().len()));
+    }
+    assert_eq!(seen, [(true, 1); 2], "by click, and by keys");
+}
+
+#[gpui::test]
+fn a_service_that_cannot_sandbox_stops_nothing_but_is_shown_where_first_run_waits(
+    cx: &mut TestAppContext,
+) {
+    // Core doesn't know the question. The folder can't be made the second time,
+    // which first run waits for.
+    for (folder, waits) in [("work", false), ("taken/team", true)] {
+        let machine = Machine::fresh();
+        machine.write("taken", "");
+        machine.joins(true, &[machine.team(Some(false))]);
+        cannot_confine(&machine);
+        let (_view, bound, cx) = alone(&machine, None, cx);
+        fill_by_keys(&machine.dir.path().join(folder), cx);
+        press("enter", cx);
+        assert_eq!(bound.borrow().is_empty(), waits);
+        for selector in ["join-go-on", "sandbox-fix", "sandbox-mend"] {
+            assert_eq!(shows(selector, cx), waits, "{selector}");
+        }
+        assert!(!shows("without-sandbox", cx));
+    }
 }
 
 #[gpui::test]

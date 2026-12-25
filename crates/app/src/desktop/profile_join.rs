@@ -17,6 +17,7 @@ use super::{
     name::{NameEvent, NameField},
     pro,
     profile_management::Back,
+    sandbox_help::SandboxHelp,
 };
 use crate::profiles::{Client, join::Join};
 use agent_interface_roster::{
@@ -150,6 +151,9 @@ pub(super) struct Pane {
     /// First run waits for the person to go on, as the page has something to
     /// say about the join that went through.
     waits: bool,
+    /// What this computer lacks to sandbox an agent, asked as the join is sent.
+    /// Each join has its own.
+    sandbox: Option<(Entity<SandboxHelp>, Subscription)>,
     /// What the keyboard reaches in first run, which owns them.
     stops: Option<ui::Stops>,
     /// This machine's only profile, where nobody used it.
@@ -218,6 +222,7 @@ impl Pane {
             folder: String::new(),
             first_run: false,
             waits: false,
+            sandbox: None,
             stops: None,
             unused: Default::default(),
             library: None,
@@ -474,6 +479,7 @@ impl Pane {
         self.stage = Stage::Joining { name };
         self.note = None;
         self.ask(cx);
+        self.ask_sandbox(cx);
         self.follow();
     }
 
@@ -1053,24 +1059,32 @@ impl Pane {
             Stage::Joined { name, .. } if self.first_run => {
                 // It goes on by itself, unless there is something to read.
                 if self.waits {
+                    let label = format!("Open {name}");
                     page = page.child(
-                        ui::setup_button("join-go-on", format!("Open {name}"), true, false)
+                        ui::setup_button("join-go-on", label, self.opens(cx), false)
                             .debug_selector(|| "join-go-on".into())
                             .on_click(cx.listener(|pane, _, _, cx| pane.go_on(cx))),
                     );
                 }
+                page = page.children(self.sandbox_place(cx));
             }
             Stage::Joined { name, profile, .. } => {
                 if let Some(profile) = profile {
                     let open = OpenWorkspace(profile.clone(), name.to_string());
+                    let (ready, label) = (self.opens(cx), format!("Open {name}"));
                     page = page.child(
                         div().flex().child(
-                            ui::button("join-open", format!("Open {name}"), ui::Button::Primary)
+                            ui::button_if(ready, "join-open", label, ui::Button::Primary)
                                 .debug_selector(|| "join-open".into())
-                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(open.clone()))),
+                                .when(ready, |button| {
+                                    button.on_click(
+                                        cx.listener(move |_, _, _, cx| cx.emit(open.clone())),
+                                    )
+                                }),
                         ),
                     );
                 }
+                page = page.children(self.sandbox_place(cx));
             }
             Stage::Ended {
                 pro: None,

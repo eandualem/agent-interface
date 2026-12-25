@@ -894,7 +894,17 @@ takes that choice, the switch Run without a sandbox comes last in all but that
 one, always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
-and the switch. When
+and the switch.
+
+The joined page of Join, in Settings and in first run, shows the same help under
+Open NAME, which stays the main button. Nothing that is missing, being checked or
+unknown holds it; only while the service restarts from this page is it off, and
+ready again once that ended, well or not. So the help has its
+own Secondary button under it, Check again or Restart the service, and Copy stays
+beside the command. There is no Run without a sandbox, as nothing starts
+there. Where nothing is known to be missing, the page says nothing of it.
+
+When
 something needs the person, the same shape holds the screen for it: under
 "Install tmux to continue" (or Git, or both) one button, Install tmux (Try
 again after a failed install), with Check again and, where terminals still work, Continue

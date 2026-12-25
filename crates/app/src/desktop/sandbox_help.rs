@@ -57,8 +57,9 @@ pub(super) enum Event {
 
 pub(super) struct SandboxHelp {
     client: Client,
-    /// The profile whose service is asked, by its ID and its connection.
-    profile: String,
+    /// The profile whose service is asked, by its ID: none until one is served
+    /// here. Without its connection, each question makes one.
+    profile: Option<String>,
     connection: Option<Connection>,
     /// Core's latest answer; none while it isn't known.
     check: Option<Check>,
@@ -85,7 +86,7 @@ pub(super) struct SandboxHelp {
 impl EventEmitter<Event> for SandboxHelp {}
 
 impl SandboxHelp {
-    pub fn new(client: Client, profile: String, connection: Option<Connection>) -> Self {
+    pub fn new(client: Client, profile: Option<String>, connection: Option<Connection>) -> Self {
         Self {
             client,
             profile,
@@ -133,6 +134,11 @@ impl SandboxHelp {
         })
     }
 
+    /// Whether the service restarts now, by its button.
+    pub fn restarting(&self) -> bool {
+        self.working == Some(Working::Restarting)
+    }
+
     /// Do what [`Self::button`] says.
     pub fn mend(&mut self, cx: &mut Context<Self>) {
         if self.working.is_some() {
@@ -170,21 +176,17 @@ impl SandboxHelp {
         let asked = self.asked;
         self.working = Some(Working::Checking);
         self.copied = None;
-        let (client, connection) = (self.client.clone(), self.connection.clone());
-        let profile = self.profile.clone();
-        let asking = client.clone();
+        let client = self.client.clone();
         let check = cx
             .background_executor()
-            .spawn(async move { asking.sandbox_check() });
-        let service = cx.background_executor().spawn(async move {
-            match connection.map(|connection| connection.health()) {
-                Some(Ok(health)) => (health.cannot_confine, None),
-                Some(Err(_)) => (None, unserved(&client, &profile)),
-                None => (None, None),
-            }
-        });
+            .spawn(async move { client.sandbox_check() });
+        let service = self.service(cx);
         cx.spawn(async move |this, cx| {
-            let (check, (cannot_confine, unserved)) = (check.await, service.await);
+            let check = check.await;
+            let service = match service {
+                Some(service) => Some(service.await),
+                None => None,
+            };
             let _ = this.update(cx, |sandbox, cx| {
                 if asked != sandbox.asked {
                     return;
@@ -194,16 +196,60 @@ impl SandboxHelp {
                     sandbox.restarted = false;
                 }
                 sandbox.check = check;
-                sandbox.cannot_confine = cannot_confine;
-                let served = unserved.is_none();
-                if std::mem::replace(&mut sandbox.unserved, unserved).is_some() && served {
-                    cx.emit(Event::Served);
+                match service {
+                    Some(service) => sandbox.heard(service, cx),
+                    // A profile is served here since.
+                    None => sandbox.ask_service(cx),
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// `profile` is served here now: its service is asked too, once Core has
+    /// answered for the computer.
+    pub fn serves(&mut self, profile: String, cx: &mut Context<Self>) {
+        self.profile = Some(profile);
+        if self.working.is_none() {
+            self.ask_service(cx);
+        }
+    }
+
+    /// Ask the service alone, where a profile is served here.
+    fn ask_service(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.service(cx) else {
+            return;
+        };
+        let asked = self.asked;
+        cx.spawn(async move |this, cx| {
+            let service = service.await;
+            let _ = this.update(cx, |sandbox, cx| {
+                if asked == sandbox.asked {
+                    sandbox.heard(service, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn service(&self, cx: &Context<Self>) -> Option<gpui::Task<Service>> {
+        let (client, connection) = (self.client.clone(), self.connection.clone());
+        let profile = self.profile.clone()?;
+        Some(
+            cx.background_executor()
+                .spawn(async move { Service::ask(&client, &profile, connection) }),
+        )
+    }
+
+    fn heard(&mut self, service: Service, cx: &mut Context<Self>) {
+        self.cannot_confine = service.cannot_confine;
+        let served = service.unserved.is_none();
+        if std::mem::replace(&mut self.unserved, service.unserved).is_some() && served {
+            cx.emit(Event::Served);
+        }
     }
 
     /// Restart the service, after the person's word where agents run or may
@@ -258,6 +304,29 @@ impl SandboxHelp {
                 self.unexplained(CANNOT.into(), reason, cx)
             }
         }))
+    }
+
+    /// [`Self::help`] with its button, for a page whose own does something else.
+    pub fn help_and_button(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let help = self.help(false, cx)?;
+        let button = self.button().map(|(label, working)| {
+            div()
+                .pt(px(tokens().space.s10))
+                .flex()
+                .justify_center()
+                .child(
+                    ui::button_if(!working, "sandbox-mend", label, ui::Button::Secondary)
+                        .debug_selector(|| "sandbox-mend".into())
+                        .when(!working, |button| {
+                            // The second press of a double click would answer what
+                            // it says next.
+                            button.on_click(ui::fresh_click(
+                                cx.listener(|sandbox, _, _, cx| sandbox.mend(cx)),
+                            ))
+                        }),
+                )
+        });
+        Some(help.children(button))
     }
 
     /// The same for a start that was refused with `reason`, as `said`.
@@ -560,6 +629,29 @@ fn panel() -> gpui::Div {
             .text_color(c.muted),
         &t.text.meta,
     )
+}
+
+/// What the running service says of itself, where it says anything.
+struct Service {
+    cannot_confine: Option<String>,
+    unserved: Option<String>,
+}
+
+impl Service {
+    /// Ask it for `profile`. Blocks for a moment; call off the UI thread.
+    fn ask(client: &Client, profile: &str, connection: Option<Connection>) -> Self {
+        let connection = connection.or_else(|| client.show(profile, &|| true).ok()?.connect().ok());
+        match connection.and_then(|connection| connection.health().ok()) {
+            Some(health) => Self {
+                cannot_confine: health.cannot_confine,
+                unserved: None,
+            },
+            None => Self {
+                cannot_confine: None,
+                unserved: unserved(client, profile),
+            },
+        }
+    }
 }
 
 /// Why the service on this computer doesn't serve `profile`, where it lists it

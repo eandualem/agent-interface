@@ -11,7 +11,7 @@ impl Form {
     pub(super) fn begin_sandbox(&mut self, cx: &mut Context<Self>) {
         let (client, connection) = (self.client.clone(), self.connection.clone());
         let profile = self.profile_id().to_owned();
-        let sandbox = cx.new(|_| SandboxHelp::new(client, profile, connection));
+        let sandbox = cx.new(|_| SandboxHelp::new(client, Some(profile), connection));
         let told = [
             cx.observe(&sandbox, |_, _, cx| cx.notify()),
             cx.subscribe(

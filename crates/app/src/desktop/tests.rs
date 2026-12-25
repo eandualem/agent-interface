@@ -35,6 +35,35 @@ std::thread_local! {
     static DRAWS: std::cell::RefCell<HashMap<gpui::EntityId, usize>> = Default::default();
 }
 
+/// Click `selector` and draw what that shows, without running what it sends: no
+/// background work begins, let alone ends, before the next click or key.
+#[track_caller]
+pub(in crate::desktop) fn click_unanswered(
+    selector: &'static str,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let position = cx.debug_bounds(selector).expect(selector).center();
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.update(|window, cx| {
+        let down = gpui::MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        let up = gpui::MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        window.refresh();
+    });
+}
+
 /// Count one drawing of a window or pane, for [`draws`].
 pub(in crate::desktop) fn count_draw(view: gpui::EntityId) {
     DRAWS.with_borrow_mut(|draws| *draws.entry(view).or_default() += 1);
