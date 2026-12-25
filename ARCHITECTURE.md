@@ -197,8 +197,10 @@ restarts an agent by its name alone, so a card offers no Resume, Start, Restart 
 while the roster has another registration under it. The agents panel and a new pane's
 list place, fold, order and count each agent by the home's state, and take only its mark
 and its word from `known`. `LiveAgents::offline` alone says which agents are offline:
-those the home calls so, without the ones a swarm brought. Jump finds them once something
-is typed, after all that run, with their mark and word from `known`.
+those the home calls so, without the ones a swarm brought. Jump and a new pane find them
+once something is typed, after all that run, with their mark and word from `known`. A new
+pane lists an agent of this computer otherwise only while it has a session. There an
+offline agent with anything under it, such as its swarm, stays among those that run.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each

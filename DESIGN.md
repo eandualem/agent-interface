@@ -537,7 +537,9 @@ order). Number keys choose a row of that first listing. Text searches every
 kind at once, each under its heading: views (documents and sheets),
 documents, sheets, agents, the profile's connections
 and the other sessions, the kind with the best answer first and five rows of a
-kind, its heading noting "5 of N"; with nothing left it says "Nothing by that
+kind, its heading noting "5 of N"; of agents, up to five offline ones follow up to
+five that run, in each half one typed in full first, and the first row shown
+places the kind; with nothing left it says "Nothing by that
 name." A document or sheet row is its icon, its title, and "by" its author
 with its age. Tab on a row that holds a group (Documents, Sheets) searches
 inside it, and the prompt names the group in a chip;

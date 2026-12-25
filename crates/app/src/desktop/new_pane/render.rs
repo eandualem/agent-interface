@@ -31,6 +31,7 @@ impl NewPane {
                 .as_ref()
                 .map_or(&[][..], |team| team.members.as_slice()),
             &self.sessions,
+            &self.searched_offline(),
             &self.origin,
         );
         let mut list = div()

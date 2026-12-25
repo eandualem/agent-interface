@@ -340,7 +340,7 @@ fn opens_terminal_and_index_members_respect_platform_shortcut_and_deduplicate() 
         },
     ];
     let (all_names, listed_first, listed_order) =
-        index_members(&members, &["alpha".into(), "plain".into()], &origin);
+        index_members(&members, &["alpha".into(), "plain".into()], &[], &origin);
     assert!(all_names.contains("alpha") && all_names.contains("offline"));
     assert_eq!(listed_order.len(), 1);
     assert_eq!(listed_first["alpha"].repo, "first");

@@ -943,7 +943,9 @@ Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five matches of a kind — five top-level
 agents, with their matching nested rows, for **AGENTS** (the heading says so,
-as `5 of 12`; sessions are all listed). Up and Down move through the rows and
+as `5 of 12`; sessions are all listed). An offline agent is found by its name
+too, once you type: up to five of them come after up to five that run. Choose
+one to get its pane, which offers **Resume** and **Start new**. Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
 the prompt; with nothing typed it drops a new tab or pane. Nothing is created
