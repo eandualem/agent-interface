@@ -988,18 +988,19 @@ impl Form {
         let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
             .children(start.map(|start| {
                 // Its second press on a double click would answer what it says next.
-                ui::setup_button("setup-choice-submit", start, ready, working).on_click(
-                    ui::fresh_click(cx.listener(move |form, _, window, cx| {
+                ui::setup_button("setup-choice-submit", start, ready, working)
+                    .debug_selector(|| "setup-choice-submit".into())
+                    .on_click(ui::fresh_click(cx.listener(move |form, _, window, cx| {
                         if ready {
-                            form.go_on(&expected, window, cx)
+                            form.press(&expected, window, cx)
                         }
-                    })),
-                )
+                    })))
             }))
             .children(status.map(|status| {
                 div()
@@ -1009,9 +1010,15 @@ impl Form {
             .children(self.sandbox_help(&name, refused, cx))
             .children(problem.map(|problem| {
                 div()
+                    .debug_selector(|| "setup-choice-problem".into())
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
-            }));
+            }))
+            .child({
+                // What was read again can add a line above the button, too.
+                let more = working || self.loading || self.accounts_due;
+                self.answer.answer(more, &self.scroll)
+            });
         let back = self.first || !busy;
         let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
             .when(!back, |el| el.opacity(colors().off_dim))
@@ -1042,7 +1049,7 @@ impl Form {
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
-                        "enter" if !brief => form.go_on(&expected, window, cx),
+                        "enter" if !brief => form.press(&expected, window, cx),
                         // Up and down move between the tools that can run.
                         key @ ("up" | "down") if !brief && !repository && !form.busy(cx) => {
                             form.step_tool(if key == "up" { -1 } else { 1 }, cx)

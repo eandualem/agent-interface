@@ -4,12 +4,12 @@
 use super::*;
 
 /// Core's answer once nothing is missing.
-fn ready() -> Value {
+pub(super) fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
 }
 
 /// One thing missing, `command` for all of it, and `then` after it.
-fn lacks(command: Value, then: &str) -> Value {
+pub(super) fn lacks(command: Value, then: &str) -> Value {
     json!({
         "ready": false,
         "missing": [{"what": "user_namespaces", "title": "Example title", "why": "Example reason.",

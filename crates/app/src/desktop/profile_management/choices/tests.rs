@@ -6,6 +6,7 @@ use std::path::Path;
 
 mod add_agent;
 mod in_settings;
+mod in_sight;
 mod sandbox;
 mod upgraded;
 
