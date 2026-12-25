@@ -901,8 +901,9 @@ Open NAME, which stays the main button. Nothing that is missing, being checked o
 unknown holds it; only while the service restarts from this page is it off, and
 ready again once that ended, well or not. So the help has its
 own Secondary button under it, Check again or Restart the service, and Copy stays
-beside the command. There is no Run without a sandbox, as nothing starts
-there. Where nothing is known to be missing, the page says nothing of it.
+beside the command. In Settings its sentence and buttons stand left, as Open
+does; in first run they are centred. There is no Run without a sandbox, as
+nothing starts there. Where nothing is known to be missing, the page says nothing of it.
 
 When
 something needs the person, the same shape holds the screen for it: under

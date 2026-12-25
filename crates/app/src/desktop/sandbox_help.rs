@@ -81,6 +81,8 @@ pub(super) struct SandboxHelp {
     pub(super) help: Option<Help>,
     /// The command copied last.
     copied: Option<SharedString>,
+    /// The page stands left, so its sentence and buttons do too, not centred.
+    pub(super) left: bool,
 }
 
 impl EventEmitter<Event> for SandboxHelp {}
@@ -101,6 +103,7 @@ impl SandboxHelp {
             failed: false,
             help: None,
             copied: None,
+            left: false,
         }
     }
 
@@ -313,7 +316,7 @@ impl SandboxHelp {
             div()
                 .pt(px(tokens().space.s10))
                 .flex()
-                .justify_center()
+                .when(!self.left, |row| row.justify_center())
                 .child(
                     ui::button_if(!working, "sandbox-mend", label, ui::Button::Secondary)
                         .debug_selector(|| "sandbox-mend".into())
@@ -340,7 +343,7 @@ impl SandboxHelp {
         div()
             .flex()
             .flex_col()
-            .child(sentence(UNSERVED.into()))
+            .child(sentence(UNSERVED.into(), self.left))
             .child(
                 panel()
                     .debug_selector(|| "profile-unserved".into())
@@ -367,7 +370,7 @@ impl SandboxHelp {
         div()
             .flex()
             .flex_col()
-            .child(sentence(said).when(copied, |el| el.text_color(c.text)))
+            .child(sentence(said, self.left).when(copied, |el| el.text_color(c.text)))
             .child(
                 panel()
                     .flex()
@@ -393,12 +396,17 @@ impl SandboxHelp {
             None => "The sandbox works once Agent Interface Core's service restarts.".to_owned(),
             Some(running) => asks(running),
         };
-        let actions = || div().pt(px(t.space.s6)).flex().justify_center();
+        let actions = || {
+            div()
+                .pt(px(t.space.s6))
+                .flex()
+                .when(!self.left, |row| row.justify_center())
+        };
         div()
             .flex()
             .flex_col()
             .debug_selector(|| "sandbox-restart".into())
-            .child(sentence(said.into()))
+            .child(sentence(said.into(), self.left))
             .when(self.ask.is_some(), |el| {
                 el.child(
                     actions()
@@ -469,7 +477,7 @@ impl SandboxHelp {
         let actions = div()
             .pt(px(t.space.s6))
             .flex()
-            .justify_center()
+            .when(!self.left, |row| row.justify_center())
             .gap(px(t.space.s12))
             .child(toggle("sandbox-fix", "How to fix it", Help::Fix, cx))
             .when(!reason.is_empty(), |el| {
@@ -495,7 +503,7 @@ impl SandboxHelp {
         div()
             .flex()
             .flex_col()
-            .child(sentence(said))
+            .child(sentence(said, self.left))
             .child(actions)
             .children(opened)
     }
@@ -604,11 +612,14 @@ fn asks(running: Option<usize>) -> String {
 }
 
 /// The sentence under the button. A test finds it by its words.
-fn sentence(text: SharedString) -> gpui::Div {
+fn sentence(text: SharedString, left: bool) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let words = text.clone();
     ui::text(
-        div().w_full().text_center().text_color(c.attention_text),
+        div()
+            .w_full()
+            .when(!left, |el| el.text_center())
+            .text_color(c.attention_text),
         &t.text.meta,
     )
     .debug_selector(move || words.to_string())

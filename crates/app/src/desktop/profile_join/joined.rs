@@ -32,9 +32,10 @@ impl Pane {
     /// Ask Core whether this computer can sandbox an agent, beside the join just
     /// sent, which doesn't wait for it: the first answer can take a while.
     pub(super) fn ask_sandbox(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
+        let (client, left) = (self.client.clone(), !self.first_run);
         let sandbox = cx.new(|cx| {
             let mut sandbox = SandboxHelp::new(client, None, None);
+            sandbox.left = left;
             sandbox.check(cx);
             sandbox
         });

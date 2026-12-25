@@ -60,6 +60,9 @@ fn first_run_stops_where_something_is_missing(cx: &mut TestAppContext) {
     let (_view, bound, cx) = alone(&machine, None, cx);
     joins(&machine, cx);
     assert!(shows("join-go-on", cx) && shows("join-sandbox", cx));
+    // First run stands in the middle, and so does the help.
+    let mut middle = |selector| cx.debug_bounds(selector).expect(selector).center().x;
+    assert_eq!(middle("sandbox-mend"), middle("join-go-on"));
     assert!(bound.borrow().is_empty());
     // The way on is the main button, whatever is missing.
     press("enter", cx);

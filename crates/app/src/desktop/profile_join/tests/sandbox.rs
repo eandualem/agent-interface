@@ -162,6 +162,7 @@ fn what_the_computer_lacks_stands_under_a_way_on_that_waits_for_nothing(
     assert_eq!(computer.ran(), ["sandbox check"]);
     let mut at = |selector| cx.debug_bounds(selector).expect(selector);
     assert!(at("join-open").bottom() <= at("join-sandbox").top());
+    assert_eq!(at("join-open").left(), at("sandbox-mend").left());
 
     let opened = opens(&pane, cx);
     click("join-open", cx);
