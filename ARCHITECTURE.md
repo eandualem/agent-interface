@@ -5861,7 +5861,35 @@ refuses a join over a root with the result codes `dedicated_root_required`
 when it is the joined profile here), `workspace_root_invalid` and
 `core_internal_path`, each failed with `new_request`: the page asks for another
 folder, in Core's own words where the root is invalid, or says where a root is missing, and starts the join anew under a new
-ID with what was typed. Each result is read by its code, and its
+ID with what was typed. In Settings the page also reads this machine's own `GET /api/profiles`
+(`Machine::profiles`) and, where the one profile is `unused` and on the machine
+user's accounts, offers to remove it (`profile_join/unused.rs`,
+`DELETE /api/profiles/{id}`, up to two minutes). A missing or odd `unused` reads
+as used, after one more look, and a list that can't be read offers nothing, so an
+older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
+gone, and any other answer is settled by the list, in a read that may take as long
+as the removal: a profile being removed is listed as failed until its folder is set
+aside, so that is followed for up to two minutes, gone is removed, and served is
+kept. Meanwhile every window knows of the removal (`being_removed`): a workspace on
+the profile and the profile picker say that it is being removed, not that it
+failed, the workspace's menu offers no other profile for it, and one that is kept
+is looked for again. What the
+removal leaves is put right even where the page is gone by then
+(`workspace_profiles/removed.rs`): its workspaces lose the profile and keep their
+tabs, New profile's screens on it close, and first run goes back to its question.
+For the default library `setup_core` is cleared before the removal is sent, so
+closing Settings, or the next start, asks a computer that joined nothing, in
+the window Settings was over last and in no other. A 409, or a join on that page, sets
+it again. The
+joined profile opens in the workspace the removed one left, bound as Choose
+profile binds one. Every open window of the library remembers which that was, for
+Open and for a join from first run's question alike, but nothing is saved of it:
+a join after a restart makes a workspace beside it. Where the app ends before the
+workspace has lost the profile, it stays on one that is gone and offers **Change
+profile…**, as any profile that can't be reached does. The app doesn't guess
+from an empty list: it can't tell a removed profile from one of another Core
+folder, or in a state it doesn't know.
+Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and

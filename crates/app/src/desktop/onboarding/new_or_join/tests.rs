@@ -644,6 +644,26 @@ fn a_profile_that_answers_after_first_run_was_left_brings_nothing_back(cx: &mut 
 }
 
 #[gpui::test]
+fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[machine.team(Some(true))]);
+    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    let guide = |view: &Entity<Onboarding>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            let flow = view.flow.as_ref();
+            flow.and_then(|(flow, _)| flow.read(cx).connected_profile().map(str::to_owned))
+        })
+    };
+    view.update(cx, |view, cx| view.profile_removed("another", cx));
+    settle(cx);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+    view.update(cx, |view, cx| view.profile_removed("profile-team", cx));
+    settle(cx);
+    assert_asked(cx);
+    assert!(guide(&view, cx).is_none() && machine.sent().is_empty());
+}
+
+#[gpui::test]
 fn after_a_join_no_name_is_asked_for_whatever_core_lists(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     // Joined, but Core serves nothing here yet.

@@ -5,6 +5,7 @@
 //! this machine shows its fingerprint for an approver to check.
 mod joined;
 mod keys;
+mod unused;
 mod words;
 
 pub(super) use joined::Joined;
@@ -151,6 +152,11 @@ pub(super) struct Pane {
     waits: bool,
     /// What the keyboard reaches in first run, which owns them.
     stops: Option<ui::Stops>,
+    /// This machine's only profile, where nobody used it.
+    unused: unused::Unused,
+    /// The library of the window Settings is over; none is the default one,
+    /// which decides how the app starts.
+    pub library: Option<std::path::PathBuf>,
     pub focus: FocusHandle,
 }
 
@@ -213,6 +219,8 @@ impl Pane {
             first_run: false,
             waits: false,
             stops: None,
+            unused: Default::default(),
+            library: None,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -485,7 +493,7 @@ impl Pane {
     /// Join with the code typed: the code approves the join, so there is no
     /// fingerprint to check.
     fn start_code(&mut self, cx: &mut Context<Self>) {
-        if !code_allowed(&self.stage) || self.join_live() || self.busy {
+        if !code_allowed(&self.stage) || self.join_live() || self.busy || self.removing() {
             return;
         }
         let Some((field, _)) = &self.code else {
@@ -789,6 +797,7 @@ impl Render for Pane {
 
 impl Pane {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.look_for_unused(cx);
         let (t, c) = (tokens(), colors());
         let name = match &self.started {
             Some((_, name)) => name.clone(),
@@ -806,7 +815,7 @@ impl Pane {
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save if code_allowed(&pane.stage) => pane.start_code(cx),
                 NameEvent::Save => pane.again(cx),
-                NameEvent::Cancel if !pane.join_live() => pane.back(cx),
+                NameEvent::Cancel if !pane.under_way() => pane.back(cx),
                 NameEvent::Cancel => {}
                 NameEvent::Changed(folder) => {
                     if pane.suggested.as_ref() != Some(folder) {
@@ -825,7 +834,8 @@ impl Pane {
             let field = cx.new(|cx| NameField::bare("", window, cx));
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save => pane.start_code(cx),
-                NameEvent::Cancel => pane.back(cx),
+                NameEvent::Cancel if !pane.removing() => pane.back(cx),
+                NameEvent::Cancel => {}
                 NameEvent::Changed(code) => {
                     pane.suggest_folder(named_in(code).as_deref(), cx);
                     pane.note = None;
@@ -855,7 +865,7 @@ impl Pane {
             // and Cancel do that.
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    if !pane.join_live() && !pane.stays_joined() {
+                    if !pane.under_way() && !pane.stays_joined() {
                         pane.back(cx);
                     }
                     cx.stop_propagation();
@@ -866,10 +876,13 @@ impl Pane {
             .flex_col()
             .gap(px(t.space.s8))
             .when(!self.first_run, |page| {
+                let ready = !self.removing();
                 page.child(
                     div().flex().child(
-                        ui::button("join-back", "Back", ui::Button::Secondary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
+                        ui::button_if(ready, "join-back", "Back", ui::Button::Secondary)
+                            .when(ready, |button| {
+                                button.on_click(cx.listener(|pane, _, _, cx| pane.back(cx)))
+                            }),
                     ),
                 )
                 .children(
@@ -879,8 +892,9 @@ impl Pane {
             });
         match &self.stage {
             Stage::Asking => {
+                page = page.children(self.unused_part(cx));
                 if let Some((field, _)) = &self.code {
-                    let ready = !field.read(cx).value().trim().is_empty();
+                    let ready = !field.read(cx).value().trim().is_empty() && !self.removing();
                     // Settings has the page's title right over the field.
                     page = page.when(self.first_run, |page| {
                         let label = ui::text(div().text_color(c.muted), &t.text.meta);
@@ -897,6 +911,7 @@ impl Pane {
                                         ui::setup_field(field.read(cx).focus.is_focused(window)),
                                         &field.read(cx).focus,
                                     )
+                                    .debug_selector(|| "join-code".into())
                                     .child(field.clone()),
                                 ),
                             )
@@ -1345,6 +1360,7 @@ mod tests {
     mod folder;
     mod no_login_service;
     mod unanswered;
+    mod unused;
 
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 

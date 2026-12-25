@@ -96,6 +96,18 @@ pub(super) fn mark_core_ready() {
     });
 }
 
+/// The next start looks at this computer anew, as its only profile is about to
+/// be removed. Where a profile answers then, that is noted again.
+pub(super) fn check_at_next_start() {
+    remember(|settings| settings.setup_core = false);
+}
+
+/// The profile `id` was removed: no start carries on with it.
+pub(super) fn forget_removed(id: &str) {
+    let id = id.to_owned();
+    remember(|settings| forget_profile(settings, &id));
+}
+
 /// The window is drawn by a software renderer, such as lavapipe on WSL.
 static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

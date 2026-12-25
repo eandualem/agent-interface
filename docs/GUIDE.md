@@ -1212,7 +1212,13 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. When Agent Interface Core refuses the
+the join goes on once you are signed in. If that one profile was never used, as
+one an earlier first run made, the page offers to remove it and join instead, so
+that no Pro is needed. It asks once more before anything goes, then says where
+the profile's folder lies now. Agent tools signed in to in that profile have to be
+signed in to again in the next one; those in your own terminal are not affected. The workspace that was on it keeps its tabs, and
+the joined profile opens in it. If Agent Interface Core finds the profile in use
+after all, the page says why and nothing changes. When Agent Interface Core refuses the
 folder, as one that overlaps another profile's, the page shows its reason:
 choose another and then **Join with this folder**. To join with a code from the command line, run
 `agent-interface profile join CODE --root DIR`. When a profile lacks a folder on

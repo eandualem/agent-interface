@@ -98,6 +98,19 @@ impl Binding {
     }
 }
 
+/// Take the profile off `space`, whose service removed it, keeping its tabs. A
+/// session on the profile's own server, or of an agent elsewhere, went with it:
+/// without a profile the same name would mean another session.
+pub fn release(space: &mut Workspace) {
+    space.profile_id = None;
+    for tab in &mut space.tabs {
+        each_leaf(&mut tab.tree, &mut |leaf| {
+            leaf.attachment
+                .take_if(|a| a.remote_profile.is_some() || a.source_socket.is_none());
+        });
+    }
+}
+
 fn each_leaf(node: &mut Node, visit: &mut dyn FnMut(&mut Leaf)) {
     match node {
         Node::Leaf(leaf) => visit(leaf),

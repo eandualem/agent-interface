@@ -77,9 +77,20 @@ pub struct Probe {
     pub(super) core_dir: Option<PathBuf>,
 }
 
+/// What [`Probe::run`] finds in a test, in place of what is on the computer that
+/// runs it.
+#[cfg(test)]
+pub(in crate::desktop) static FOUND: std::sync::Mutex<Option<Probe>> = std::sync::Mutex::new(None);
+
 impl Probe {
     /// Look everything up. Blocks for up to a few seconds; call off the UI thread.
     pub fn run() -> Self {
+        // What a test says is on the computer, asked anew each time.
+        #[cfg(test)]
+        if let Some(mut probe) = FOUND.lock().unwrap().clone() {
+            probe.ask();
+            return probe;
+        }
         let (mut found, path_env) = shell_lookup()
             .unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
         let home = std::env::var_os("HOME").map(PathBuf::from);

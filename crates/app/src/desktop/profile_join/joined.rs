@@ -31,6 +31,7 @@ impl Pane {
     /// made the folder itself leaves that to the app; one joined before keeps
     /// what it has.
     pub(super) fn landed(&mut self, cx: &mut Context<Self>) {
+        self.joined_after_removal();
         if matches!(self.stage, Stage::Joined { already: true, .. }) {
             return self.say_joined(cx);
         }
