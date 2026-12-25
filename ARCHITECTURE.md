@@ -814,9 +814,12 @@ gives one on a computer that is ready, the main button runs `agent-interface
 service restart` instead of a start, after asking where `Client::agents_running`
 finds agents on this computer in any profile, or can't tell. Where Core has no
 such command, or a restart changed nothing, nothing starts either: the step shows
-that reason, and the main button asks again. The main button waits for both
-answers, 15 seconds at most, because a start can fail for want of a sandbox
-without saying so. What can't be read claims nothing: without either answer the
+that reason, and the main button asks again. A profile that service doesn't
+serve has no answer there: `profiles show` then gives its reason, which holds the
+start before all of these, with a sandbox or without, as setup's refusal
+wouldn't name it. The main button waits for these answers, 15 seconds at most
+and 8 more for that reason, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without any answer the
 start goes ahead.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost

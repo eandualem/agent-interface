@@ -1,7 +1,8 @@
 //! What the guide does where this computer can't sandbox an agent: it shows
 //! what Core says is missing and the one command that adds it, which the
 //! person runs, asks again, and restarts Core's service where that one is
-//! behind, since it looks at the machine only as it starts.
+//! behind, since it looks at the machine only as it starts. Where the service
+//! doesn't serve the profile at all, its reason comes before all of that.
 
 use super::*;
 use agent_interface_roster::profiles::sandbox::{Check, Then};
@@ -25,6 +26,9 @@ enum Working {
 /// The first of these that holds is what the screen is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+    /// The service runs without this profile: no start works, in a sandbox or
+    /// without one.
+    Unserved,
     /// Something is missing: the person adds it, then asks again.
     Missing,
     /// Nothing is, but the service hasn't looked since.
@@ -42,6 +46,8 @@ pub(super) struct Sandbox {
     asked: u64,
     /// Why the running service starts no agent in a sandbox, in its words.
     pub(super) cannot_confine: Option<String>,
+    /// Why the running service doesn't serve this profile, in its words.
+    unserved: Option<String>,
     /// The service was restarted since something was last missing, so another
     /// restart would change nothing.
     restarted: bool,
@@ -59,6 +65,7 @@ pub(super) struct Sandbox {
 impl Sandbox {
     fn step(&self) -> Option<Step> {
         match &self.check {
+            _ if self.unserved.is_some() => Some(Step::Unserved),
             Some(check) if !check.ready => Some(Step::Missing),
             _ if self.cannot_confine.is_none() => None,
             Some(_) if !self.restarted => Some(Step::Restart),
@@ -98,9 +105,13 @@ impl Form {
     }
 
     /// Whether the person may choose a start without a sandbox, where one is
-    /// missing: only where Core takes that choice.
+    /// missing: only where Core takes that choice, and where it would help.
     pub(super) fn offers_unsandboxed(&self, cx: &gpui::App) -> bool {
-        (self.shown_refusal(cx).is_some() || self.sandbox_step(cx).is_some())
+        let missing = match self.sandbox_step(cx) {
+            Some(step) => step != Step::Unserved,
+            None => self.shown_refusal(cx).is_some(),
+        };
+        missing
             && self
                 .connection
                 .as_ref()
@@ -142,7 +153,7 @@ impl Form {
             return None;
         }
         Some(match self.sandbox_step(cx)? {
-            Step::Missing | Step::Unexplained => ("Check again", false),
+            Step::Unserved | Step::Missing | Step::Unexplained => ("Check again", false),
             Step::Restart if self.sandbox.ask.is_some() => ("Restart now", false),
             Step::Restart => ("Restart the service", false),
         })
@@ -154,7 +165,7 @@ impl Form {
             return;
         }
         match self.sandbox_step(cx) {
-            Some(Step::Missing | Step::Unexplained) => self.check_sandbox(cx),
+            Some(Step::Unserved | Step::Missing | Step::Unexplained) => self.check_sandbox(cx),
             Some(Step::Restart) => self.restart_service(cx),
             None => {}
         }
@@ -163,20 +174,28 @@ impl Form {
     /// Ask Core what this computer lacks, and its service whether it can
     /// sandbox an agent. The main button waits for both: a start may fail for
     /// want of a sandbox without saying so, which makes it no way to find out.
+    /// A service that doesn't answer for this profile may say why in its list
+    /// of them; the refusal of a start wouldn't.
     pub(super) fn check_sandbox(&mut self, cx: &mut Context<Self>) {
         self.sandbox.asked += 1;
         let asked = self.sandbox.asked;
         self.sandbox.working = Some(Working::Checking);
         self.sandbox.copied = None;
         let (client, connection) = (self.client.clone(), self.connection.clone());
+        let profile = self.profile_id().to_owned();
+        let asking = client.clone();
         let check = cx
             .background_executor()
-            .spawn(async move { client.sandbox_check() });
-        let service = cx
-            .background_executor()
-            .spawn(async move { connection?.health().ok()?.cannot_confine });
+            .spawn(async move { asking.sandbox_check() });
+        let service = cx.background_executor().spawn(async move {
+            match connection.map(|connection| connection.health()) {
+                Some(Ok(health)) => (health.cannot_confine, None),
+                Some(Err(_)) => (None, unserved(&client, &profile)),
+                None => (None, None),
+            }
+        });
         cx.spawn(async move |this, cx| {
-            let (check, cannot_confine) = (check.await, service.await);
+            let (check, (cannot_confine, unserved)) = (check.await, service.await);
             let _ = this.update(cx, |form, cx| {
                 if form.finished || asked != form.sandbox.asked {
                     return;
@@ -187,6 +206,11 @@ impl Form {
                 }
                 form.sandbox.check = check;
                 form.sandbox.cannot_confine = cannot_confine;
+                let served = unserved.is_none();
+                if std::mem::replace(&mut form.sandbox.unserved, unserved).is_some() && served {
+                    // Nothing could tell of them until now.
+                    form.read_accounts(cx);
+                }
                 cx.notify();
             });
         })
@@ -247,6 +271,7 @@ impl Form {
     ) -> Option<gpui::Div> {
         let t = tokens();
         let body = match self.sandbox_step(cx) {
+            Some(Step::Unserved) => self.not_served(),
             Some(Step::Missing) => self.missing(cx),
             Some(Step::Restart) => self.restart_due(cx),
             Some(Step::Unexplained) => {
@@ -292,6 +317,20 @@ impl Form {
                 .child(body)
                 .children(without),
         )
+    }
+
+    /// That the service runs without this profile, and its reason, which Core
+    /// writes for a person.
+    fn not_served(&self) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .child(sentence(UNSERVED.into()))
+            .child(
+                panel()
+                    .debug_selector(|| "profile-unserved".into())
+                    .children(self.sandbox.unserved.clone()),
+            )
     }
 
     /// What Core says is missing, in its words, with its one command whole.
@@ -551,6 +590,19 @@ fn panel() -> gpui::Div {
         &t.text.meta,
     )
 }
+
+/// Why the service on this computer doesn't serve `profile`, where it lists it
+/// so with a reason. Blocks for a moment; call off the UI thread.
+fn unserved(client: &Client, profile: &str) -> Option<String> {
+    let profile = client.show(profile, &|| true).ok()?;
+    let item = profile.item();
+    (item.state != agent_interface_roster::profiles::State::Ready)
+        .then(|| item.reason.clone())
+        .flatten()
+}
+
+/// Said of a profile the service lists without serving it.
+const UNSERVED: &str = "Agent Interface Core isn't running this profile.";
 
 /// Said before any start, whether or not Core says what is missing.
 const CANNOT: &str = "This computer can't sandbox agents yet.";

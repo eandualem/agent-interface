@@ -850,8 +850,11 @@ Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
 help, it is one sentence with Check again as the button, or Try again after a
 refused start, and How to fix it and Details as text actions under the sentence.
 One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
-or the reason in the mono font. Where Agent Interface Core takes that choice, the
-switch Run without a sandbox comes last in all of these, always off at first,
+or the reason in the mono font. Where Agent Interface Core isn't running the
+profile, one sentence says that and its reason stands on `field` in its own words,
+in place of all of these, with Check again as the button. Where Agent Interface Core
+takes that choice, the switch Run without a sandbox comes last in all but that
+one, always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
 and the switch. When
