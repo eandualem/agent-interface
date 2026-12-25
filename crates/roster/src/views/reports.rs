@@ -146,7 +146,7 @@ struct RawResponseRecord {
     #[serde(deserialize_with = "response_object")]
     response: ResponseText,
     superseded_by: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::decisions::blocks")]
     blocks: Vec<Block>,
     #[serde(default)]
     part_of: Option<Link>,

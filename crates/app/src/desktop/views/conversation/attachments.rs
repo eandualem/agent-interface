@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use agent_interface_roster::conversations::{self as stored, Body, Kind};
-use gpui::{AnyElement, App, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, FocusHandle, SharedString, Window, div, prelude::*, px};
 
 use super::{Conversation, ImageSends, REQUESTED_IMAGES, SHOWN_IMAGES, images};
 use crate::desktop::{
@@ -480,64 +480,17 @@ impl Conversation {
         any.then_some(row)
     }
 
-    /// The image the person opened, over the whole window; a click or
-    /// Escape closes it. Native pages are hidden meanwhile (see
+    /// The image the person opened. Native pages are hidden meanwhile (see
     /// [`Self::covers_window`]).
     pub(super) fn viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let viewing = self.viewing.as_ref()?;
-        let (t, c) = (tokens(), colors());
-        let size = window.viewport_size();
-        let content = match viewing {
-            images::Shown::Ready(image) => gpui::img(image.clone())
-                .size_full()
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
-            images::Shown::Loading => {
-                ui::sending_spinner("conversation-image-viewer-reading").into_any_element()
-            }
-            images::Shown::Failed => ui::text(div().text_color(c.muted), &t.text.body)
-                .child("The image could not be read.")
-                .into_any_element(),
-        };
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(gpui::point(px(0.), px(0.)))
-                    .child(
-                        div()
-                            .id("conversation-image-viewer")
-                            .track_focus(&self.viewer_focus)
-                            .role(gpui::accesskit::Role::Dialog)
-                            .aria_label("Image. Click or press Escape to close.")
-                            .w(size.width)
-                            .h(size.height)
-                            .p(px(t.space.s28))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(gpui::Rgba {
-                                a: 0.92,
-                                ..c.ground
-                            })
-                            .occlude()
-                            .cursor_pointer()
-                            .child(content)
-                            .on_click(cx.listener(|conversation, _, window, cx| {
-                                conversation.close_viewer(window, cx)
-                            }))
-                            .on_key_down(cx.listener(
-                                |conversation, event: &gpui::KeyDownEvent, window, cx| {
-                                    if event.keystroke.key == "escape" {
-                                        cx.stop_propagation();
-                                        conversation.close_viewer(window, cx);
-                                    }
-                                },
-                            )),
-                    ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        Some(viewer(
+            "conversation-image-viewer",
+            self.viewing.as_ref()?,
+            &self.viewer_focus,
+            Self::close_viewer,
+            window,
+            cx,
+        ))
     }
 
     pub(super) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -546,6 +499,67 @@ impl Conversation {
         window.focus(&focus, cx);
         cx.notify();
     }
+}
+
+/// `viewing` over the whole window, as the element `id`; a click or Escape
+/// runs `close`. Whoever draws it gives `focus` the keys.
+pub(in crate::desktop::views) fn viewer<V: 'static>(
+    id: &'static str,
+    viewing: &images::Shown,
+    focus: &FocusHandle,
+    close: fn(&mut V, &mut Window, &mut Context<V>),
+    window: &Window,
+    cx: &Context<V>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let size = window.viewport_size();
+    let content = match viewing {
+        images::Shown::Ready(image) => gpui::img(image.clone())
+            .size_full()
+            .object_fit(gpui::ObjectFit::Contain)
+            .into_any_element(),
+        images::Shown::Loading => {
+            ui::sending_spinner(SharedString::from(format!("{id}-reading"))).into_any_element()
+        }
+        images::Shown::Failed => ui::text(div().text_color(c.muted), &t.text.body)
+            .child("The image could not be read.")
+            .into_any_element(),
+    };
+    gpui::deferred(
+        gpui::anchored()
+            .position(gpui::point(px(0.), px(0.)))
+            .child(
+                div()
+                    .id(id)
+                    .track_focus(focus)
+                    .role(gpui::accesskit::Role::Dialog)
+                    .aria_label("Image. Click or press Escape to close.")
+                    .w(size.width)
+                    .h(size.height)
+                    .p(px(t.space.s28))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::Rgba {
+                        a: 0.92,
+                        ..c.ground
+                    })
+                    .occlude()
+                    .cursor_pointer()
+                    .child(content)
+                    .on_click(cx.listener(move |view, _, window, cx| close(view, window, cx)))
+                    .on_key_down(cx.listener(
+                        move |view, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                close(view, window, cx);
+                            }
+                        },
+                    )),
+            ),
+    )
+    .with_priority(2)
+    .into_any_element()
 }
 
 /// Why Send waits: images still being read (`loading`), or an earlier

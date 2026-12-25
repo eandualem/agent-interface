@@ -12,8 +12,9 @@ use super::super::{
 };
 use super::{
     answer, asked, column, lock, note_field, note_text, open_link, opens, over_limit,
-    persist_note_edit, persist_note_metadata, plural, refused_characters, release_unconfirmed,
-    routing, submit, submitted_summary, unconfirmed_replay_block, unwanted_note,
+    persist_note_edit, persist_note_metadata, pictures, plural, refused_characters,
+    release_unconfirmed, routing, submit, submitted_summary, unconfirmed_replay_block,
+    unwanted_note,
 };
 use crate::desktop::{
     command_requests::{self, CommandRequests},
@@ -224,15 +225,7 @@ pub(super) fn queue(
         let field = decision
             .note_accepted
             .then(|| note_field(pane, decision, window, cx));
-        // The first card is open until the person folds it; the rest fold
-        // until opened.
-        let unfolded = pane
-            .reports
-            .waiting
-            .open
-            .get(&decision.decision_id)
-            .copied()
-            .unwrap_or(at == 0);
+        let unfolded = pane.reports.waiting.unfolded(&decision.decision_id, at);
         list = list.child(card(
             pane,
             decision,
@@ -814,6 +807,7 @@ fn option(
             .id(SharedString::from(format!(
                 "waiting-option-{id}-{option_id}"
             )))
+            .debug_selector(|| format!("waiting-option-{id}-{option_id}"))
             .min_h(px(t.size.decision_option))
             .flex()
             .items_start()
@@ -870,6 +864,7 @@ fn option(
 /// The prose blocks of a decision's details.
 pub(super) fn detail_prose<'a>(
     pane: &ViewPane,
+    decision: &Decision,
     details: impl IntoIterator<Item = &'a Block>,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
@@ -883,22 +878,24 @@ pub(super) fn detail_prose<'a>(
             .text_color(c.text_2),
         &t.text.doc_body,
     );
-    for block in details {
-        prose = prose.child(block_element(pane, block, cx));
+    for (at, block) in details.into_iter().enumerate() {
+        let key = format!("{}-{at}", decision.decision_id);
+        prose = prose.child(block_element(pane, &key, block, cx));
     }
     prose
 }
 
-/// The Documents the agent links to as its context, each opening from the
-/// question: what the person is to judge by stands neither behind the
-/// context nor among its sources. Nothing without one that can be opened.
+/// The Documents and Videos the agent links to as its context, each opening
+/// from the question where the app can open it: what the person is to judge
+/// by stands neither behind the context nor among its sources. Nothing
+/// without one that is still there.
 fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Option<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let links: Vec<&Link> = decision
         .context
         .iter()
         .filter(|link| {
-            matches!(link.target, Target::Document { .. })
+            matches!(link.target, Target::Document { .. } | Target::Video { .. })
                 && link.state != decisions::LinkState::Missing
         })
         .collect();
@@ -906,12 +903,7 @@ fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Op
         return None;
     }
     let rows = ui::text(
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(t.space.s6))
-            .text_color(c.info),
+        div().flex().flex_col().items_start().gap(px(t.space.s6)),
         &t.text.row,
     );
     Some(
@@ -919,25 +911,34 @@ fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Op
             let id = &decision.decision_id;
             let title = row_text(pane, &link_text(link), cx);
             let link = link.clone();
+            let icon = match link.target {
+                Target::Video { .. } => "film",
+                _ => "file-text",
+            };
+            let opens = opens(&link.target);
+            let color = if opens { c.info } else { c.text_2 };
             div()
                 .id(SharedString::from(format!("waiting-document-{id}-{i}")))
                 .debug_selector(|| format!("waiting-document-{id}-{i}"))
                 .flex()
                 .max_w_full()
                 .gap(px(t.space.s6))
-                .cursor_pointer()
-                .hover(|el| el.underline())
+                .text_color(color)
                 // On the first line of a title that wraps.
-                .child(ui::icon("file-text", t.size.icon - 1.0, c.info).mt(px(t.space.s4)))
+                .child(ui::icon(icon, t.size.icon - 1.0, color).mt(px(t.space.s4)))
                 .child(title.min_w_0())
-                .on_click(
-                    cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
-                        if pane.selection.borrow().dragged(event) {
-                            return;
-                        }
-                        open_link(pane, &link, window, cx);
-                    }),
-                )
+                .when(opens, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.underline())
+                        .on_click(
+                            cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                                if pane.selection.borrow().dragged(event) {
+                                    return;
+                                }
+                                open_link(pane, &link, window, cx);
+                            }),
+                        )
+                })
         })),
     )
 }
@@ -997,7 +998,7 @@ fn context(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
         return Some(tier);
     }
     if !background.is_empty() {
-        tier = tier.child(detail_prose(pane, background, cx));
+        tier = tier.child(detail_prose(pane, decision, background, cx));
     }
     let mut foot = ui::text(
         div()
@@ -1078,8 +1079,8 @@ pub(super) fn node_title(decision: &Decision, link: &Link) -> String {
         )
 }
 
-/// One text block, as plain text.
-pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
+/// One block, its text as plain text. `key` names it among all drawn.
+fn block_element(pane: &ViewPane, key: &str, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     match block {
         // Under the question, never over it: the body's size, in its weight.
@@ -1092,6 +1093,8 @@ pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPan
         Block::Lead { text } | Block::Paragraph { text } => {
             div().child(selectable(pane, text, cx)).into_any_element()
         }
+        Block::Image { .. } => pictures::image(pane, key, block, cx),
+        Block::Video { .. } => pictures::video(pane, key, block, cx),
         Block::List { ordered, items } => div()
             .flex()
             .flex_col()

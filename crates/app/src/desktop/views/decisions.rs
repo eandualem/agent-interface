@@ -28,6 +28,7 @@ use crate::desktop::{
 };
 
 mod history;
+pub(super) mod pictures;
 mod queue;
 #[cfg(test)]
 mod tests;
@@ -121,6 +122,8 @@ pub(super) struct State {
     /// The decision whose note a picture was last pasted into: a note takes
     /// text only, which its card says until the note changes.
     pictured: Option<String>,
+    /// The pictures of the decisions that are open.
+    pub(super) pictures: pictures::Pictures,
     /// The wording each card was last drawn with: what the person read.
     rendered: HashMap<String, u32>,
     /// Counts links chosen, so only the last one chosen opens.
@@ -334,6 +337,12 @@ impl State {
         self.context_hidden.remove(id);
     }
 
+    /// Whether the card of `id`, the `at`th of the queue, is open: the first
+    /// is until the person folds it, the rest once opened.
+    fn unfolded(&self, id: &str, at: usize) -> bool {
+        self.open.get(id).copied().unwrap_or(at == 0)
+    }
+
     /// The person took `id`'s answer up on the wording its card shows,
     /// `shown` when it was never drawn: a new answer, or one written on an
     /// earlier wording, answers that one. A wording read since it was drawn
@@ -494,6 +503,19 @@ impl State {
             .answers
             .iter()
             .find(|answer| answer.decision_id == decision_id)
+    }
+}
+
+#[cfg(test)]
+impl ViewPane {
+    /// What gives the note of `decision_id` the keys.
+    pub(in crate::desktop) fn decision_note_focus(
+        &self,
+        decision_id: &str,
+        cx: &gpui::App,
+    ) -> gpui::FocusHandle {
+        let note = &self.reports.waiting.notes[decision_id];
+        note.read(cx).focus.clone()
     }
 }
 
@@ -991,6 +1013,7 @@ pub(super) fn body(
         .flex_col()
         .child(super::reports::controls_saying(pane, &[], false, about, cx))
         .child(content)
+        .children(pictures::viewer(pane, window, cx))
         .into_any_element()
 }
 
@@ -1049,6 +1072,8 @@ pub(super) fn opens(target: &Target) -> bool {
         | Target::Sheet { .. }
         | Target::PlanNode { .. } => true,
         Target::Issue { .. } | Target::PullRequest { .. } => web_target(target).is_some(),
+        // No view here opens one Video yet.
+        Target::Video { .. } => false,
         _ => false,
     }
 }
