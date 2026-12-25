@@ -187,7 +187,7 @@ impl Flow {
         .child(
             div()
                 .pt(px(2.0))
-                .child(ui::icon("sparkles", t.size.icon - 2.0, c.accent)),
+                .child(ui::icon("sparkles", t.size.icon - 2.0, c.accent_text)),
         )
         .child(
             div()

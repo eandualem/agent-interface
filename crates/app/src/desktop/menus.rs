@@ -180,7 +180,8 @@ impl Browser {
                 .unwrap_or_else(|| "State report is stale.".into());
             menu = menu.child(note(reason, c.attention_text));
         }
-        if let Some(silence) = agent.silence.clone() {
+        let unheard = agent.unheard.then(|| super::silence::UNHEARD.into());
+        if let Some(silence) = agent.silence.clone().or(unheard) {
             let why = note(silence, c.muted);
             menu = menu.child(why.debug_selector(|| "agent-menu-silence".into()));
         }
@@ -217,8 +218,8 @@ impl Browser {
                 })
             }
         };
-        if agent.state == AgentState::Offline {
-            menu = add(
+        let start = |menu: Div| {
+            let menu = add(
                 menu,
                 "agent-action-resume",
                 "agent-play",
@@ -226,14 +227,17 @@ impl Browser {
                 false,
                 AgentAction::Start { resume: true },
             );
-            menu = add(
+            add(
                 menu,
                 "agent-action-start",
                 "plus",
                 "Start new",
                 false,
                 AgentAction::Start { resume: false },
-            );
+            )
+        };
+        if agent.state == AgentState::Offline {
+            menu = start(menu);
         } else {
             let open_label = if agent.target.remote_profile.is_some() {
                 "Open remote terminal"
@@ -305,6 +309,11 @@ impl Browser {
                 } else {
                     stop.on_click(ask(true))
                 });
+            }
+            if agent.unheard {
+                menu = menu
+                    .child(ui::menu_rule())
+                    .child(start(div().text_color(c.muted)));
             }
         }
         menu

@@ -71,6 +71,13 @@ impl ThemeEditor {
         &self.text.value
     }
 
+    /// Whether an input method is composing in the text and so has its keys. The
+    /// mark alone does not say so: on X11 the second of two dead keys that do not
+    /// combine stays marked, also after a press elsewhere took the focus.
+    pub fn composing(&self, window: &Window) -> bool {
+        self.text.marked.is_some() && self.focus.is_focused(window)
+    }
+
     /// Replace the whole text, as one step undo can take back.
     pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
         self.remember(false);

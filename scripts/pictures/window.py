@@ -23,10 +23,10 @@ def window_manager(env, out):
 
 @contextmanager
 def open_window(root, env, library, out, size, *, log="app.txt", kind=None):
-    """`root`'s debug build over `library`, or its own without one, as a Window (or
-    `kind` of one); quit as a person quits it."""
+    """`root`'s debug build over `library`, or the one in `env`'s own home without it,
+    as a Window (or `kind` of one); quit as a person quits it."""
+    over = ["--data-dir", str(library)] if library else []
     with (out / log).open("w") as app_log:
-        over = ["--data-dir", str(library)] if library else []
         app = subprocess.Popen([str(root / "target/debug/agent-interface-desktop"), *over],
                                env=env, stdout=app_log, stderr=subprocess.STDOUT)
         try:

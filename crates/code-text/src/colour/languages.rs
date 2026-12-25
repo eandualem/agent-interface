@@ -206,6 +206,11 @@ pub(super) fn of(path: &Path, first_line: &[u8]) -> Option<Language> {
     })
 }
 
+/// The language that the words after a fence in Markdown name.
+pub(super) fn of_fence(info: &[u8]) -> Option<Language> {
+    named(&info[markdown::language_word(info)])
+}
+
 /// The language someone means by a name, as after a fence in Markdown.
 fn named(name: &[u8]) -> Option<Language> {
     let name = std::str::from_utf8(name).ok()?.to_ascii_lowercase();

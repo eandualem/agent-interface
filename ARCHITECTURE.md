@@ -175,11 +175,15 @@ opening the terminal. A home may also list such an agent as `unknown` with `onli
 false until its machine has reported it: that is read the same way. With `online`
 true the machine reported a session and cannot tell its state, so it is only unknown.
 `agent.state` in the stream has no `online`; it comes of a report, so the roster then
-has the agent online unless the state is `offline`.
+has the agent online unless the state is `offline`, and drops the source `default`.
 Plans, the card of what an agent is on, Team and an agent's menu ask
 `LiveAgents::known`, which gives such an agent the state unknown and the pane's
-words for why (`Silence::words`), so none of them calls it stopped or offers to
-start it. A state that Core marks as stale stays as it is, with those words beside it
+words for why (`Silence::words`), so none of them calls it stopped. Only the menu may
+offer to start it, where `LiveAgents::unheard` says so: the home itself lists the agent
+as `unknown` with `online` false, and its machine is connected (`Silences::connected`).
+That can last, and the home may list an agent of its own so too, for which there is no
+`Silence`: the menu, and its pane once tmux says that there is no such session, then say
+`silence::UNHEARD`. A state that Core marks as stale stays as it is, with those words beside it
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
 gives its state the same reading, but only while the roster has that registration under
@@ -800,7 +804,7 @@ or in a tool the app can't sign in to.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
-start, is not offered. While Claude Code or Codex shows as not installed, Check again
+start, is not offered. While Claude Code or Codex shows as not installed, Check tools again
 reads the login shell's PATH again and reloads the tools, so one installed
 outside the app is found. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
@@ -819,6 +823,24 @@ pane's bounds. Skip for now on either step continues to the workspace without st
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
+
+What the computer lacks for the sandbox is Core's to say: `agent-interface
+sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
+off the main thread by the app's module of that name. `choices/sandbox.rs` asks
+as the step loads, on Check again, after a start refused for want of a sandbox,
+and after a restart; only the latest answer counts. The app shows the answer's
+command and never runs it. The answer looks at the machine, while the running
+service looked only as it started, so the service is asked at the same time:
+`cannot_confine` in `GET /health` on the profile's socket is its own reason
+(`Connection::health`), left out where it can sandbox an agent. While it
+gives one on a computer that is ready, the main button runs `agent-interface
+service restart` instead of a start, after asking where `Client::agents_running`
+finds agents on this computer in any profile, or can't tell. Where Core has no
+such command, or a restart changed nothing, nothing starts either: the step shows
+that reason, and the main button asks again. The main button waits for both
+answers, 15 seconds at most, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without either answer the
+start goes ahead.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from
@@ -1664,13 +1686,31 @@ Markdown nesting beyond 32 containers falls back to the complete source text,
 bounding parsing, element-tree rendering and destruction. URL recognition scans
 forward and closes each link by replacing only entries within its own label.
 Parsed blocks are kept by source text in a per-thread cache bounded at 8 MiB of
-source, dropping the entries used longest ago when full, so a frame that draws
-unchanged text parses nothing: a 40 KB document costs about 18 µs to look up
-against 555 µs to parse (release build, measured 13 Nov 2026 with a
-since-removed test). Table columns share the width by their longest cell.
+source, dropping the entries used longest ago when full. The cache skips a text
+over 2 MB, so most readers parse it for every frame. A hit in the cache skips
+parsing: a 40 KB document costs about 18 µs to look up against 555 µs to parse
+(release build, measured 13 Nov 2026 with a since-removed test). Table columns
+share the width by their longest cell.
+The colours of code are made with the blocks and kept with them
+(`views/markdown/code.rs`), so blocks used again bring their colours along.
+`code-text`'s `Language::named` takes the language from the words after the
+fence. This runs on the interface thread before a text is first drawn, so at
+most 16 KB of the code in one text is coloured (`COLOURED`), a block whole or
+not at all. Code without a known language stays plain, and so do indented code,
+HTML shown as its source and a source nested too deeply to draw. The code of a
+text over 2 MB stays plain because it would be coloured for every frame, and it
+does so in a conversation too, which keeps the blocks of a message of any size
+itself. An answer that Core sends as blocks has plain code as well, since those
+are made again for every frame. The cache counts only the source; each coloured
+piece takes 24 bytes more. GPUI lays out every change of colour as a run of its
+own, and on a Mac that made the first frame of a block of 16 KB some 20 ms
+longer. So code is laid out without its colours, as plain code is, and
+`views/markdown/painted.rs` gives them to the letters in sight when it paints.
 `views/reading.rs` names the colours of tables, code, quotes, rules, links and
 selection once; native Markdown draws from it and the stylesheet for HTML
 documents is generated from it, so both surfaces show the same element alike.
+Its `colour` says what colour a word of code has, for Markdown and for the code
+view; an HTML document's code is not coloured by it.
 WebKit handles those selectors through the macOS responder chain, without a
 clipboard JavaScript bridge.
 

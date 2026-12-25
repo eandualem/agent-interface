@@ -1853,22 +1853,54 @@ mod tests {
         }
 
         /// The home lists an agent as stopped, or as not known, until its machine
-        /// has reported it. It may run, so its menu offers no start, says why, and
-        /// goes on asking whether to stop it.
+        /// has reported it. It may run, so its menu says that nobody knows and goes
+        /// on asking whether to stop it. Beside that it offers a start only while
+        /// the home itself says that it does not know, of an agent on a machine
+        /// that is connected: that can last, and the person has no other way.
         #[cfg(debug_assertions)]
         #[gpui::test]
-        fn the_menu_of_an_agent_that_may_run_offers_no_start(cx: &mut TestAppContext) {
-            for (label, state, source, stopped) in [
-                ("lc-silent", "offline", "default", false),
-                ("lc-unknown", "unknown", "default", false),
-                ("lc-stopped", "offline", "push", true),
+        fn the_menu_of_an_agent_that_may_run_offers_a_start_only_on_a_connected_machine(
+            cx: &mut TestAppContext,
+        ) {
+            let (unread, online, offline) = (None, Some("online"), Some("offline"));
+            // The state of the agent, its source, and whether the home has it online.
+            let silent = ("offline", "default", false);
+            let unknown = ("unknown", "default", false);
+            let runs = ("unknown", "default", true);
+            let stopped = ("offline", "push", false);
+            let mut wrong = Vec::new();
+            // Whether it is on the profile's own machine, and how its machine is
+            // listed; then whether its menu offers a start, offers its terminal and
+            // Stop, and says that nobody knows.
+            for (label, own, listed, agent, [start, open, line]) in [
+                ("lc-silent", false, unread, silent, [false, true, true]),
+                ("lc-unread", false, unread, unknown, [false, true, true]),
+                ("lc-unknown", false, online, unknown, [true, true, true]),
+                ("lc-own", true, unread, unknown, [true, true, true]),
+                ("lc-away", false, offline, unknown, [false, true, true]),
+                ("lc-online", true, unread, runs, [false, true, false]),
+                ("lc-stopped", false, unread, stopped, [true, false, false]),
             ] {
+                let (state, source, online) = agent;
+                let machine = if own {
+                    format!("machine-{label}")
+                } else {
+                    "other-machine".into()
+                };
                 let mut snapshot = Snapshot::default();
                 let agents = serde_json::json!({ "items": [{
-                    "name": "coder", "state": state, "state_source": source, "online": false,
-                    "machine": { "id": "other-machine", "name": "laptop" },
+                    "name": "coder", "state": state, "state_source": source, "online": online,
+                    "machine": { "id": machine, "name": "laptop" },
                 }] });
                 snapshot.update(agents.to_string().as_bytes());
+                let machines = listed.map(|listed| {
+                    serde_json::json!({ "machines": [{
+                        "id": machine, "name": "laptop", "home": false, "state": listed,
+                        "last_seen": "2026-01-01T00:00:00Z",
+                    }] })
+                    .to_string()
+                });
+                snapshot.update_machines(machines.as_ref().map(|text| text.as_bytes()));
                 let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
                 harness
                     .window
@@ -1881,11 +1913,14 @@ mod tests {
                     "agent-action-resume",
                     "agent-action-start",
                     "agent-action-open",
+                    "agent-action-stop",
                     "agent-menu-silence",
                 ]
                 .map(|selector| vcx.debug_bounds(selector).is_some());
-                assert_eq!(drawn, [stopped, stopped, !stopped, !stopped], "{label}");
-                if !stopped {
+                if drawn != [start, start, open, open, line] {
+                    wrong.push((label, drawn));
+                }
+                if drawn[3] {
                     click(&mut vcx, "agent-action-stop");
                     let asks = harness
                         .window
@@ -1898,6 +1933,10 @@ mod tests {
                 }
                 harness.close(&mut vcx);
             }
+            assert!(
+                wrong.is_empty(),
+                "resume, start, open, stop, line: {wrong:?}"
+            );
         }
 
         /// "Stop agent" takes the place of Stop, under the second press of a

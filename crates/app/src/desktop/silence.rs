@@ -6,7 +6,9 @@
 //! agent as not known and not online, and as stopped only once its machine has
 //! reported it.
 
-use agent_interface_roster::{MachineState, ProfileMachine, Snapshot, views::epoch_seconds};
+use agent_interface_roster::{
+    Machine, MachineState, ProfileMachine, Snapshot, views::epoch_seconds,
+};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -18,6 +20,10 @@ use super::agent_groups::{machine_display_name, relative_seen};
 /// from it: it connects, or has news of one of them, before it reports them all,
 /// which it does every minute.
 const REPORT: Duration = Duration::from_secs(65);
+
+/// What is said of an agent of which the home itself does not know yet whether it
+/// runs, where no machine is the reason.
+pub(super) const UNHEARD: &str = "Not known yet whether it runs";
 
 /// Why nothing is known of an agent, whatever state the home lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +88,20 @@ impl Silences {
     pub(super) fn out_of_reach(&self, machine: &str) -> bool {
         let mut machines = self.machines.iter();
         machines.any(|listed| listed.id == machine && listed.state == MachineState::Offline)
+    }
+
+    /// Whether the home is known to reach the machine `on` of an agent: its own,
+    /// which it may not name, the one `local` here, or one it lists as online. One
+    /// that was never listed may be out of reach.
+    pub(super) fn connected(&self, on: Option<&Machine>, local: Option<&str>) -> bool {
+        let Some(on) = on.filter(|on| local != Some(on.id.as_str())) else {
+            return true;
+        };
+        let mut machines = self.machines.iter();
+        machines.any(|listed| {
+            let reached = listed.home == Some(true) || listed.state == MachineState::Online;
+            listed.id == on.id && reached
+        })
     }
 
     /// Take in one roster read on the machine `local` at `now`, in epoch seconds.

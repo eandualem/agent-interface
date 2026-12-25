@@ -580,12 +580,19 @@ impl Render for Browser {
                     None => roster.and_then(|r| r.registered(&attachment.session)),
                 };
                 let stopped = roster.is_some_and(|r| r.stopped(&attachment.session));
-                Some((stopped.then(|| attachment.session.clone()), registered))
+                // Only for one of this machine: a remote pane has its own words.
+                let unheard = remote.is_none()
+                    && roster.is_some_and(|r| {
+                        r.runs_here(&attachment.session) && r.unheard(&attachment.session)
+                    });
+                let stopped = stopped.then(|| attachment.session.clone());
+                Some((stopped, registered, unheard))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {
-                let (stopped, protect_size) = sizing.unwrap_or((None, Some(false)));
+                let (stopped, protect_size, unheard) = sizing.unwrap_or((None, Some(false), false));
                 terminal.update(cx, |terminal, cx| {
                     terminal.set_agent(stopped, protect_size, cx);
+                    terminal.set_unheard(unheard, cx);
                     terminal.set_restart(status, cx);
                 });
             }

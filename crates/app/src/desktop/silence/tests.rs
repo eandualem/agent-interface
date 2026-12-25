@@ -266,6 +266,26 @@ fn an_agent_that_the_home_does_not_know_waits_for_its_machines_report() {
     assert_eq!(home.take(&unread), None);
 }
 
+/// What the home pushes comes of a report, so the agent has stopped though the last
+/// list had it only by default, and the next one may again.
+#[test]
+fn an_agent_pushed_as_stopped_has_stopped_however_it_was_listed() {
+    let mut home = Home::new();
+    home.online = Some(false);
+    let mut snapshot = home.roster(("unknown", "default"), Some((ONLINE, 1)));
+    assert_eq!(home.take(&snapshot), UNREPORTED);
+    assert!(snapshot.apply(&Change::State {
+        agent: "worker".into(),
+        registration_id: REGISTRATION.into(),
+        state: "offline".into(),
+        reason: None,
+        since: None,
+        issue: None,
+    }));
+    assert_eq!(home.take(&snapshot), None);
+    assert_eq!(home.read(DEFAULT, (ONLINE, 1)), None, "listed by default");
+}
+
 /// Its machine has reported a session and cannot tell what the agent does.
 #[test]
 fn an_unknown_agent_that_is_online_or_may_be_has_no_silent_machine() {

@@ -401,7 +401,7 @@ impl Pane {
                                 },
                             ))
                         } else {
-                            switch.cursor_default().opacity(c.pane_dim)
+                            switch.cursor_default().opacity(c.off_dim)
                         };
                         el.child(all_agents_line(browser, &site.host, switch))
                     }),
@@ -515,7 +515,7 @@ impl Pane {
                             .items_center()
                             .gap(px(t.space.s8))
                             .child(if opening {
-                                cancel.opacity(colors().pane_dim)
+                                cancel.opacity(colors().off_dim)
                             } else {
                                 cancel.on_click(cx.listener(|pane, _, window, cx| {
                                     pane.close_add_site(window, cx)

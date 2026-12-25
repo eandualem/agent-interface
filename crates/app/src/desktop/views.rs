@@ -84,7 +84,7 @@ mod plans;
 mod policies;
 mod reader;
 mod reader_bar;
-mod reading;
+pub(super) mod reading;
 mod reports;
 mod reviews;
 pub(super) mod seen;

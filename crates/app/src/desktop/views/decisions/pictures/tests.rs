@@ -241,3 +241,34 @@ fn a_standing_picture_keeps_its_shape_in_a_narrow_window(cx: &mut gpui::TestAppC
     assert!((height - 2.0 * width).abs() < 2.0, "{width} by {height}");
     h.finish();
 }
+
+/// What follows a Video stands as close under its words where the Video is
+/// drawn smaller than it would be as where it has the room it wants.
+#[gpui::test]
+fn nothing_is_left_open_under_a_video_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+    const SCREENS: [&str; 3] = [
+        "waiting-video-019b0d4e000004077a108b203c40d5e6-0",
+        "waiting-video-019b0d4e000004077a108b203c40d5e6-1",
+        "waiting-video-019b0d4e000004077a108b203c40d5e6-2",
+    ];
+    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
+    let details = decisions["items"][0]["details"].as_array_mut().unwrap();
+    // The same words under each; only the first is wider than the window.
+    let wide = details[3].clone();
+    let mut small = wide.clone();
+    small["width"] = 160.into();
+    small["height"] = 90.into();
+    *details = vec![wide, small.clone(), small];
+    let mut h = open("dec-video-narrow", FakeReply::ok(decisions), |_| (), cx);
+    h.visual.simulate_resize(size(px(400.), px(900.)));
+    h.draw();
+    let [wide, small, last] = SCREENS.map(|name| h.visual.debug_bounds(name).unwrap());
+    assert!(f32::from(wide.size.width) < 400.0);
+    let under = f32::from(small.top() - wide.bottom());
+    let usual = f32::from(last.top() - small.bottom());
+    assert!(
+        (under - usual).abs() < 1.0,
+        "{under} under the wide one, {usual} under the small one"
+    );
+    h.finish();
+}
