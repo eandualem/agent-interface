@@ -607,7 +607,7 @@ fn start_button_in_settings(
     machine["state"] = "online".into();
     server.route(
         "GET",
-        "/api/profile/machines",
+        "/api/status/services",
         FakeReply::ok(serde_json::json!({ "machines": [machine] })),
     );
     let profile = server.profile_id().to_owned();
