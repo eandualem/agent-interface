@@ -516,51 +516,57 @@ fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
     assert!(!guide.shows("sandbox-refusal"), "an empty box");
 }
 
-/// While the service can't sandbox an agent it says that no account can be
-/// signed in to either.
-#[gpui::test]
-fn a_service_that_can_sandbox_since_has_the_step_ask_for_the_sign_in(
-    cx: &mut gpui::TestAppContext,
-) {
-    let mut guide = Guide::behind("sandbox-then-sign-in", Some(ready()), cx);
+/// Whether the main button is a tool's sign-in, and no start.
+fn asks_for_the_sign_in(guide: &mut Guide) -> bool {
+    let first = |form: &Form, cx: &gpui::App| form.sign_in_first(cx).is_some();
+    guide.button().is_none() && guide.form.read_with(guide.cx, first)
+}
+
+/// A guide as [`Guide::behind`], where nobody is signed in. While the service
+/// can't sandbox an agent it says that no account can be signed in to either.
+fn behind_and_signed_out<'a>(
+    label: &str,
+    check: Value,
+    cx: &'a mut gpui::TestAppContext,
+) -> Guide<'a> {
+    let guide = Guide::behind(label, Some(check), cx);
     let without = || {
         let capabilities = json!({"sign_in": false, "managed_modes": ["unsandboxed"],
                                   "reason": "confinement_unavailable"});
         (json!(null), capabilities)
     };
-    let asks = |guide: &mut Guide| {
-        let first = |form: &Form, cx: &gpui::App| form.sign_in_first(cx).is_some();
-        guide.form.read_with(guide.cx, first)
-    };
-    // Restarted by the button here, then in a terminal.
-    for by_hand in [false, true] {
-        std::fs::write(guide.root.join("cannot_confine"), BEHIND).unwrap();
-        guide
-            .server
-            .route("GET", ACCOUNTS, pools(without(), without()));
-        guide.form.update(guide.cx, |form, cx| {
-            form.load(true, cx);
-            form.check_sandbox(cx);
-        });
-        settle(guide.cx);
-        assert_eq!(guide.button(), Some("Restart the service"));
-        assert!(!asks(&mut guide));
+    let accounts = pools(without(), without());
+    guide.server.route("GET", ACCOUNTS, accounts);
+    guide.form.update(guide.cx, |form, cx| form.load(true, cx));
+    settle(guide.cx);
+    // What it says once it can.
+    let accounts = pools(usable(json!(null)), usable(json!(null)));
+    guide.server.route("GET", ACCOUNTS, accounts);
+    guide
+}
 
-        let accounts = pools(usable(json!(null)), usable(json!(null)));
-        guide.server.route("GET", ACCOUNTS, accounts);
-        if by_hand {
-            guide.service_mended();
-            guide
-                .form
-                .update(guide.cx, |form, cx| form.check_sandbox(cx));
-            settle(guide.cx);
-        } else {
-            assert_eq!(guide.enter(), RESTART);
-        }
-        assert_eq!(guide.button(), None);
-        assert!(asks(&mut guide), "Start is offered, by hand: {by_hand}");
-        assert!(!guide.ran().iter().any(|ran| ran == START[0]));
-    }
+#[gpui::test]
+fn the_sign_in_is_asked_for_once_the_service_restarted_from_here(cx: &mut gpui::TestAppContext) {
+    let mut guide = behind_and_signed_out("sandbox-then-sign-in", ready(), cx);
+    assert_eq!(guide.button(), Some("Restart the service"));
+    assert_eq!(guide.enter(), RESTART);
+    assert!(asks_for_the_sign_in(&mut guide), "Start is offered");
+    assert!(!guide.ran().iter().any(|ran| ran == START[0]));
+}
+
+/// Who runs the command in a terminal may restart the service there as well.
+#[gpui::test]
+fn the_sign_in_is_asked_for_once_the_service_restarted_by_hand(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!("one"), "restart_service");
+    let mut guide = behind_and_signed_out("sandbox-by-hand", check, cx);
+    assert_eq!(guide.button(), Some("Copy the command"));
+    assert_eq!(guide.enter(), [""; 0]);
+    guide.answers(ready());
+    guide.service_mended();
+    assert_eq!(guide.button(), Some("Check again"));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(asks_for_the_sign_in(&mut guide), "Start is offered");
+    assert!(!guide.ran().iter().any(|ran| ran == START[0]));
 }
 
 /// Whoever is signed in must not be held where nothing can tell.
