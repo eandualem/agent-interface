@@ -379,6 +379,27 @@ fn start_button(cx: &mut gpui::VisualTestContext) -> Option<gpui::Bounds<gpui::P
     cx.debug_bounds("start-orchestrator")
 }
 
+/// Press it, and wait for the guide it opens, which is not `before`.
+fn press_start(
+    harness: &BrowserHarness,
+    before: Option<&Entity<Flow>>,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<Flow> {
+    let button = start_button(cx).expect("no way to start the orchestrator");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    harness.wait_until(cx, |browser| {
+        let open = browser.profile_flow.as_ref();
+        open.is_some_and(|(flow, _)| Some(flow) != before)
+    });
+    settle(cx);
+    harness
+        .window
+        .read_with(cx, |browser, _| {
+            browser.profile_flow.as_ref().unwrap().0.clone()
+        })
+        .unwrap()
+}
+
 /// Skip for now ends where the person began: nothing was made meanwhile.
 #[gpui::test]
 fn a_workspace_without_tabs_starts_the_orchestrator_while_its_profile_has_no_agent(
@@ -400,17 +421,8 @@ fn a_workspace_without_tabs_starts_the_orchestrator_while_its_profile_has_no_age
     listed(&harness, json!([]), false);
     assert!(start_button(cx).is_none(), "its Home is another computer");
     listed(&harness, json!([]), true);
-    let button = start_button(cx).expect("no way to start the orchestrator");
 
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
-    harness.wait_until(cx, |browser| browser.profile_flow.is_some());
-    settle(cx);
-    let flow = harness
-        .window
-        .read_with(cx, |browser, _| {
-            browser.profile_flow.as_ref().unwrap().0.clone()
-        })
-        .unwrap();
+    let flow = press_start(&harness, None, cx);
     cx.update(|window, cx| {
         flow.update(cx, |flow, cx| {
             assert!(flow.screen == Screen::Guide && flow.shown.get());
@@ -472,5 +484,51 @@ fn starting_the_orchestrator_goes_to_new_profile_left_open(cx: &mut gpui::TestAp
     cx.simulate_input("m");
     let name = flow.read_with(cx, |flow, cx| flow.name.read(cx).value().to_owned());
     assert_eq!(name, "Team");
+    harness.close(&mut vcx);
+}
+
+/// A guide whose workspace is gone shows nowhere, and doesn't hold the button.
+#[gpui::test]
+fn the_orchestrator_starts_again_once_the_workspace_of_its_guide_is_deleted(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-guide-gone", &root, cx);
+    let cx = &mut vcx;
+    listed(&harness, serde_json::json!([]), true);
+    let first = press_start(&harness, None, cx);
+    // The profile's second workspace is chosen, and the guide's deleted.
+    harness
+        .window
+        .update(cx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let profile = model.workspaces[0].profile_id.clone();
+            model.add_workspace("Second".into());
+            model.workspaces[1].profile_id = profile;
+            let space = model.workspaces[1].clone();
+            let connection = harness.server.as_ref().unwrap().connection();
+            let agents = harness.agents.clone().unwrap();
+            browser
+                .workspace_rosters
+                .insert(space.id.clone(), (connection.connection_key(), agents));
+            assert!(browser.workspace_profiles.bind(&space, connection));
+            browser.save(cx);
+        })
+        .unwrap();
+    harness.wait_for_save(cx);
+    press_workspace(1, cx);
+    assert!(first.read_with(cx, |flow, _| flow.shown.get()));
+    harness
+        .window
+        .update(cx, |browser, window, cx| {
+            let home = browser.layout.as_ref().unwrap().model().selected.clone();
+            let origin = browser.selected_navigation_origin();
+            browser.delete_workspace(&home, origin.as_ref(), window, cx);
+        })
+        .unwrap();
+    harness.wait_for_save(cx);
+    let second = press_start(&harness, Some(&first), cx);
+    assert!(second.read_with(cx, |flow, _| flow.shown.get()));
     harness.close(&mut vcx);
 }

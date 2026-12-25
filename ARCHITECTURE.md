@@ -856,8 +856,16 @@ once and are saved with acceptance. Progress is saved as `[setup]` in
 `settings.toml`: an interrupted first run resumes without the scene, and a
 profile made before the app closed (`profile`) goes straight to its orchestrator.
 **New Profile…** in the application menu shows the same two screens in the
-content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
+content area, titled "New profile" and "Start your orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
+
+A workspace without tabs offers the guide alone, by a button in its finder
+(`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
+the newest roster read succeeded, is still fresh and lists nobody, and this
+computer is the profile's Home. `Browser::open_orchestrator` reads the profile
+again and opens `Flow::guide_for` over that workspace, for as long as it is on
+the profile; Skip for now then makes no tab. New profile or a guide that shows
+in any workspace of the window is gone to instead, never replaced.
 
 Before any of this, and before the workspace window exists, `desktop::terms`
 asks for acceptance of the Terms of Service and Privacy Policy in a window of
