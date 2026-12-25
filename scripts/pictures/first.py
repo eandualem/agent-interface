@@ -189,12 +189,13 @@ exit 2
             server.server_close()
 
 
-with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
-    env, *_ = prepare_profile_env(Path(d))
-    with window_manager(env, OUT):
-        first_run(newer, THREE, ["setup_agent_mode_v1"])
-        first_run(older, None, [])
-        first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
-        first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
-        first_run(refused, READY, [], cannot=None, word="Start")
-        print("done")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
+        env, *_ = prepare_profile_env(Path(d))
+        with window_manager(env, OUT):
+            first_run(newer, THREE, ["setup_agent_mode_v1"])
+            first_run(older, None, [])
+            first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
+            first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
+            first_run(refused, READY, [], cannot=None, word="Start")
+            print("done")
