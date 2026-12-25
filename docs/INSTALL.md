@@ -296,9 +296,9 @@ with it and starts with its service; there is no database to install or set up.
 On Linux this needs glibc 2.36 or later.
 
 Running the installer again updates Agent Interface Core to its latest release
-and updates its login service if installed (on macOS it reinstalls the
-LaunchAgent so it runs through the new bundle; on Linux it restarts the service
-if it is running); your agents' sessions keep running.
+and restarts its service if it is running, however it was started; a stopped
+service stays stopped, and your agents' sessions keep running. If the service
+can't be restarted, as when it runs in a terminal, the installer says so, and why.
 It never installs a version older than the one installed, also after
 `agent-interface upgrade` updated it, or older than the lowest version this
 Agent Interface works with. The one exception repairs a broken install: if the

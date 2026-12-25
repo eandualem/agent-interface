@@ -94,9 +94,6 @@ const LAUNCHER: &str = "Contents/MacOS/AgentInterfaceCore";
 /// The prefix of temporary staging files and folders.
 const STAGING: &str = ".agent-interface-core.";
 
-/// Core's login service on macOS, under the home folder.
-const SERVICE: &str = "Library/LaunchAgents/dev.agent-interface-core.plist";
-
 /// The texts every archive holds at its top level, which are installed
 /// into [`Places::share`], never inside the program or the bundle.
 const TEXTS: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
@@ -122,14 +119,32 @@ pub fn run(
     let result =
         parse(arguments).and_then(|command| execute(&command, key, minimum, &Places::from_env()?));
     match result {
-        Ok(output) => {
+        Ok(Done { output, note }) => {
             print!("{output}");
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
             ExitCode::SUCCESS
         }
         Err(failure) => {
             eprintln!("{failure}");
             ExitCode::from(failure.status())
         }
+    }
+}
+
+/// What a command that did its work says.
+#[derive(Debug, PartialEq, Eq)]
+struct Done {
+    /// For the installer, which reads it.
+    output: String,
+    /// For the person: what went otherwise beside it.
+    note: Option<String>,
+}
+
+impl From<String> for Done {
+    fn from(output: String) -> Self {
+        Done { output, note: None }
     }
 }
 
@@ -282,7 +297,6 @@ struct Places {
     share: PathBuf,
     /// `bin` in Core's folder, where the macOS launcher layout's program goes.
     programs: PathBuf,
-    service: PathBuf,
 }
 
 impl Places {
@@ -312,7 +326,6 @@ impl Places {
             applications: home.join("Applications"),
             share: core_dir.to_path_buf(),
             programs: core_dir.join("bin"),
-            service: home.join(SERVICE),
         }
     }
 
@@ -367,12 +380,12 @@ fn execute(
     key: Option<&str>,
     minimum: &Version,
     places: &Places,
-) -> Result<String, Failure> {
+) -> Result<Done, Failure> {
     match command {
         Command::Check { target } => {
             trusted(key)?;
             installed(places, Layout::of(target))?;
-            Ok(String::new())
+            Ok(String::new().into())
         }
         Command::VerifyManifest {
             target,
@@ -405,7 +418,7 @@ fn execute(
                 let release = manifest.check(target, &archive).map_err(refused)?;
                 unpacks(places, held.as_ref(), &archive, layout, &release.version)?;
             }
-            Ok(format!("{}\n{name}\n", manifest.version()))
+            Ok(format!("{}\n{name}\n", manifest.version()).into())
         }
         Command::Install {
             target,
@@ -419,17 +432,21 @@ fn execute(
             let manifest = verified(key, minimum, places, layout, manifest, signature)?;
             let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
-            match layout {
+            let program = match layout {
                 Layout::Program => {
                     place(places, &archive, &release.version)?;
-                    restart_service(&places.program())?
+                    places.program()
                 }
                 Layout::Launcher => {
                     let held = held.as_ref().expect("held with the launcher layout");
-                    place_bundle(places, held, &archive, &release.version)?
+                    place_bundle(places, held, &archive, &release.version)?;
+                    places.launcher_program()
                 }
-            }
-            Ok(format!("{}\n", release.version))
+            };
+            Ok(Done {
+                output: format!("{}\n", release.version),
+                note: renew_service(&program),
+            })
         }
     }
 }
@@ -1228,8 +1245,7 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 /// Unpacks `Agent Interface Core.app` and `agent-interface` from `archive`,
 /// renames the program into [`Places::programs`] and the bundle into place,
 /// then links `~/.local/bin/agent-interface` to the program by renaming a new
-/// link over it. When Core's login service is already defined, the new program
-/// installs it again so it runs through the new bundle.
+/// link over it.
 ///
 /// On a first installation, unmanaged licence files are refused first, then
 /// the ownership marker (recording the resolved share folder) is written
@@ -1327,9 +1343,6 @@ fn place_bundle(
     // have left the previous one in its folder.
     unmoved(places, held)?;
     sweep(&places.applications, staging.path())?;
-    if exists(&places.service)?.is_some() {
-        reinstall_service(&places.launcher_program())?;
-    }
     Ok(())
 }
 
@@ -1468,64 +1481,69 @@ fn reports(program: &Path, release: &Version) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Has `program` install Core's login service again, so that it runs
-/// through the bundle now in place.
-fn reinstall_service(program: &Path) -> Result<(), Failure> {
-    let failed = |why: &dyn fmt::Display| {
-        Failure::failed(format_args!(
-            "its login service could not be updated ({why}); run `agent-interface service install`"
-        ))
+/// Has the service that runs go on with `program`, the one now in place,
+/// whoever started it; one that is stopped stays so. Core is installed by now,
+/// so what goes wrong here is a sentence for the person, and no failure.
+fn renew_service(program: &Path) -> Option<String> {
+    let why = match restart_service(program) {
+        Ok((Some(status), _)) if status.success() => return None,
+        Ok((Some(status), said)) => match first_paragraph(&said) {
+            words if words.is_empty() => format!("Core said nothing ({status})"),
+            words => words,
+        },
+        Ok((None, _)) => "Core did not finish within 2 minutes".to_owned(),
+        Err(error) => format!("Core could not be asked ({error})"),
     };
-    let mut child = spawn(
-        std::process::Command::new(program)
-            .args(["service", "install"])
-            .stdin(Stdio::null())
-            // The installer reads the version from this command's output.
-            .stdout(Stdio::null()),
-    )
-    .map_err(|error| failed(&error))?;
-    match finish(&mut child, Duration::from_secs(120)).map_err(|error| failed(&error))? {
-        Some(status) if status.success() => Ok(()),
-        Some(status) => Err(failed(&status)),
-        None => Err(failed(&"it did not finish within 2 minutes")),
+    let stop = if why.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    Some(format!(
+        "The new version of Agent Interface Core is installed, but its service needs a look: {why}{stop}"
+    ))
+}
+
+/// The first paragraph of what a program `said`, on one line, without control
+/// characters and the program's name in front. A line that ends without a mark
+/// is a statement of its own, and a semicolon parts it from the next.
+fn first_paragraph(said: &str) -> String {
+    let lines = said.trim().lines();
+    let mut line = String::new();
+    for next in lines.take_while(|line| !line.trim().is_empty()) {
+        if !line.is_empty() {
+            let marked = line.ends_with(['.', '!', '?', ':', ';', ',']);
+            line.push_str(if marked { " " } else { "; " });
+        }
+        let words: Vec<&str> = next.split_whitespace().collect();
+        line.push_str(&words.join(" "));
+    }
+    line.retain(|c| !c.is_control());
+    match line.strip_prefix("agent-interface: ") {
+        Some(rest) => rest.to_owned(),
+        None => line,
     }
 }
 
-/// Has `program` restart Core's login service if it runs, so that it runs
-/// the program now in place. One that is stopped stays so, and a computer
-/// where that can't be told is left as it is.
-fn restart_service(program: &Path) -> Result<(), Failure> {
-    let failed = |why: &dyn fmt::Display| {
-        Failure::failed(format_args!(
-            "it was installed, but its running service could not be restarted ({why}); run `agent-interface service restart`"
-        ))
-    };
+/// Has `program` restart the service that runs, for 2 minutes at most. Gives
+/// how it ended, or `None` when it was stopped, and the start of what it wrote
+/// to stderr.
+fn restart_service(program: &Path) -> io::Result<(Option<std::process::ExitStatus>, String)> {
     // A file, which a helper left holding it open can't make us wait for.
-    let mut said = tempfile::tempfile().map_err(|error| failed(&error))?;
-    let ask = |argument: &str, stdout: Stdio, limit| {
-        let mut child = spawn(
-            std::process::Command::new(program)
-                .args(["service", argument])
-                .stdin(Stdio::null())
-                .stdout(stdout),
-        )?;
-        finish(&mut child, Duration::from_secs(limit))
-    };
-    let copy = said.try_clone().map_err(|error| failed(&error))?;
-    let asked = ask("status", copy.into(), 10).map_err(|error| failed(&error))?;
-    let mut state = String::new();
-    said.rewind()
-        .and_then(|()| said.take(OUTPUT).read_to_string(&mut state))
-        .map_err(|error| failed(&error))?;
-    if !asked.is_some_and(|status| status.success()) || state.trim() != "service: running" {
-        return Ok(());
-    }
-    // The installer reads the version from this command's output.
-    match ask("restart", Stdio::null(), 120).map_err(|error| failed(&error))? {
-        Some(status) if status.success() => Ok(()),
-        Some(status) => Err(failed(&status)),
-        None => Err(failed(&"it did not finish within 2 minutes")),
-    }
+    let mut said = tempfile::tempfile()?;
+    let mut child = spawn(
+        std::process::Command::new(program)
+            .args(["service", "restart", "--if-running"])
+            .stdin(Stdio::null())
+            // The installer reads the version from this command's output.
+            .stdout(Stdio::null())
+            .stderr(said.try_clone()?),
+    )?;
+    let status = finish(&mut child, Duration::from_secs(120))?;
+    said.rewind()?;
+    let mut start = Vec::new();
+    said.take(OUTPUT).read_to_end(&mut start)?;
+    Ok((status, String::from_utf8_lossy(&start).into_owned()))
 }
 
 /// Removes the folders that interrupted runs left in `applications`, all but
