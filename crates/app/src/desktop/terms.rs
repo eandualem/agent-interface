@@ -277,10 +277,20 @@ impl Terms {
 
 impl Render for Terms {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scene = self
+            .clock
+            .as_ref()
+            .filter(|_| self.playing())
+            .map(|clock| scene::Scene::at(clock.ms()));
         let stops = self.stops.clone();
         super::design::with_lifted(|| {
-            let screen = stops.draw(cx, |cx| self.screen(window, cx).into_any_element());
-            super::design::Lifted(screen)
+            let mut draw =
+                |cx: &mut Context<Self>| self.screen(scene, window, cx).into_any_element();
+            // Any key skips the opening, so nothing has the keys while it plays.
+            super::design::Lifted(match scene {
+                Some(_) => draw(cx),
+                None => stops.draw(cx, draw),
+            })
         })
     }
 }
@@ -297,7 +307,12 @@ impl Terms {
             cx.notify();
         }
     }
-    fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn screen(
+        &mut self,
+        scene: Option<scene::Scene>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
         let height = f32::from(window.viewport_size().height);
         let caption = super::window_controls::caption_height(window, cx);
@@ -477,11 +492,6 @@ impl Terms {
         } else {
             card.child(ui::setup_actions().justify_end().child(quit))
         };
-        let scene = self
-            .clock
-            .as_ref()
-            .filter(|_| self.playing())
-            .map(|clock| scene::Scene::at(clock.ms()));
         let sizes = self.earlier.is_none() && !self.saving;
         // Over the scene the corner is clear at any width.
         let inside = sizes && scene.is_none() && !onboarding::corner_is_clear(window);
