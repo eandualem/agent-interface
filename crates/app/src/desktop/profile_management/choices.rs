@@ -158,8 +158,8 @@ pub(super) struct Form {
     /// The tool last installed, until the accounts were read after it or were
     /// asked for often enough.
     unread: Option<String>,
-    /// The tool last updated because it was too old, while Core still says that
-    /// it is and until it was asked often enough.
+    /// The tool last updated because it [`Self::needs_update`], while it still
+    /// does and until Core was asked often enough.
     updated: Option<String>,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
@@ -636,7 +636,10 @@ impl Form {
                         .refused_in(cx)
                         .filter(|id| form.needs(id) == Some(Needs::SignIn));
                     form.held = held.filter(|_| form.guide);
-                    let still_old = form.updated.as_deref().is_some_and(|id| form.too_old(id));
+                    let still_old = form
+                        .updated
+                        .as_deref()
+                        .is_some_and(|id| form.needs_update(id));
                     if form.held.is_some() && !still_old {
                         form.updated = None;
                     }
@@ -736,7 +739,8 @@ impl Form {
             return (self.unread.as_deref() == Some(id)).then_some(Needs::Look);
         };
         let pool = held.runtimes.iter().find(|p| p.runtime == id)?;
-        if pool.cannot_start() {
+        let update = self.needs_update(id);
+        if update || pool.cannot_start() {
             let reason = pool.capabilities.reason.as_deref();
             // The catalog, read on this machine, has the tool. The machine
             // reports its tools to Core only about once a minute.
@@ -748,10 +752,10 @@ impl Form {
             if self.looks < LOOKS && self.updated.as_deref() == Some(id) {
                 return Some(Needs::Look);
             }
-            let why = start_blocked(pool);
+            let why = start_blocked(pool, update);
             return Some(match reason {
+                _ if update => Needs::Update(why),
                 Some("not_installed") => Needs::Missed(why),
-                Some("unsupported_version") if installable(id) => Needs::Update(why),
                 _ => Needs::Other(why),
             });
         }
@@ -761,16 +765,20 @@ impl Form {
         (pool.items.is_empty() && pool.can_sign_in(true)).then_some(Needs::SignIn)
     }
 
-    /// Whether Core says that the tool `id` is too old for an agent.
-    fn too_old(&self, id: &str) -> bool {
+    /// Whether no agent can start in the tool `id` until its official installer
+    /// has run: Core says that it is too old, or a script. A script never runs
+    /// in the sandbox, also where Core lists a start without one.
+    fn needs_update(&self, id: &str) -> bool {
         let pool = self
             .held
             .as_ref()
             .and_then(|held| held.runtimes.iter().find(|p| p.runtime == id));
-        pool.is_some_and(|pool| {
-            pool.cannot_start()
-                && pool.capabilities.reason.as_deref() == Some("unsupported_version")
-        })
+        installable(id)
+            && pool.is_some_and(|pool| match pool.capabilities.reason.as_deref() {
+                Some("unsupported_version") => pool.cannot_start(),
+                Some("native_executable_required") => true,
+                _ => false,
+            })
     }
 
     /// Whether an agent can start in the tool `id`, after a sign-in at most.
@@ -995,7 +1003,7 @@ impl Form {
         if self.installing.get(&runtime) == Some(&None) {
             return;
         }
-        let too_old = self.too_old(&runtime);
+        let update = self.needs_update(&runtime);
         self.installing.insert(runtime.clone(), None);
         let installer = self.installer;
         let work = cx
@@ -1004,19 +1012,19 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.installed(runtime, too_old, outcome, path_env, cx);
+                form.installed(runtime, update, outcome, path_env, cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    /// What installing the tool `runtime`, or updating it as it was `too_old`,
+    /// What installing the tool `runtime`, or its `update` where it needed one,
     /// came to, and the PATH since.
     fn installed(
         &mut self,
         runtime: String,
-        too_old: bool,
+        update: bool,
         outcome: install::Outcome,
         path_env: String,
         cx: &mut Context<Self>,
@@ -1034,7 +1042,7 @@ impl Form {
                 if matches!(outcome, install::Outcome::Done) {
                     self.ask_core_to_look(cx);
                     self.unread = Some(runtime.clone());
-                    if too_old {
+                    if update {
                         self.updated = Some(runtime.clone());
                     }
                     self.looks = 0;
@@ -1698,7 +1706,7 @@ enum Needs {
     SignIn,
     /// Core to see it, as after an install: the form looks again by itself.
     Look,
-    /// A newer version, which its official installer brings: why, for people.
+    /// The version its official installer brings: why, for people.
     Update(String),
     /// Core's service to find it, which the app does: that, for people.
     Missed(String),

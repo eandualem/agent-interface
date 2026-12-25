@@ -969,8 +969,9 @@ pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
 
 /// Why no agent can start in a CLI that the app finds on this machine: Core's
 /// reason, or that the machine hasn't reported the CLI yet, which is all
-/// `runtime_unsupported` says.
-pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
+/// `runtime_unsupported` says. The app `updates` the CLI where its official
+/// installer puts that right.
+pub(in crate::desktop) fn start_blocked(pool: &Pool, updates: bool) -> String {
     let (cli, on) = (runtime_label(&pool.runtime), on_machine("", true));
     let caps = &pool.capabilities;
     match (caps.reason.as_deref(), caps.minimum_version.as_deref()) {
@@ -984,6 +985,9 @@ pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
             let installed = caps.installed_version.as_deref().unwrap_or("too old");
             format!("{cli} on {on} is {installed}. An agent needs {minimum} or later.")
         }
+        (Some("native_executable_required"), _) if updates => format!(
+            "The {cli} on {on} can’t run in the sandbox the way it was installed. Update {cli} adds the official one beside it."
+        ),
         (Some(code), _) => reason_words(code, pool, &on),
     }
 }

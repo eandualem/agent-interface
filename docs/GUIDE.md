@@ -43,9 +43,9 @@ in first, such as **Sign in to Claude Code**: finish on the provider's page in
 your browser, and the button then starts the agent. Where the app can't sign
 in for you, the agent starts and asks in its terminal. When no agent can start
 in a tool on this computer, the step says why under the tools. If Claude Code or
-Codex is too old, the button updates it with its official installer, such as
-**Update Claude Code**. Put anything else right yourself, then choose **Check
-tools again**.
+Codex is too old, or was installed in a way that can't run in the sandbox, the
+button updates it with its official installer, such as **Update Claude Code**.
+Put anything else right yourself, then choose **Check tools again**.
 
 If the step says that a tool is installed but Agent Interface Core's service
 doesn't find it, copy the command that fits how the service starts, run it in a
