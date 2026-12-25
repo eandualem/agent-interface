@@ -87,10 +87,11 @@ def machine(out):
 
 def bare(out):
     """The machine without what the installer looks for and a new Ubuntu desktop may lack. It has wget.
-    The guide's other packages stay: the system itself needs some of them, as its boot loader FreeType."""
+    The guide's other packages stay: the system itself needs some of them, as its boot loader FreeType.
+    git-man goes with Git: a hosted machine has a newer one than Ubuntu's, which then can't come back."""
     log = out / "bare.txt"
     for command in ("sudo apt-get update -q", "sudo apt-get install -y -q wget",
-                    "sudo apt-get remove -y -q curl git tmux libxkbcommon-x11-0 libwebkit2gtk-4.1-0",
+                    "sudo apt-get remove -y -q curl git git-man tmux libxkbcommon-x11-0 libwebkit2gtk-4.1-0",
                     "for each in curl tmux git wget; do echo \"$each: $(command -v $each || echo none)\"; done"):
         if code := shell(command, log):
             return code
@@ -373,7 +374,8 @@ class Walk:
                 if failed := self.copied(line, r"\bCopy$", go_on=True):
                     return failed
             lines = self.keep("commands-run", f"{len(commands)} commands copied there and run")
-        again = r"^(Try again|Start(?! your\b) \S+|Start a new request)$"
+        # Also where the start only said that nobody is signed in to the tool.
+        again = r"^(Sign in to .*|Try again|Start(?! your\b) \S+|Start a new request)$"
         if not (found := self.line(lines, again)):
             return why
         self.press(found, again)
