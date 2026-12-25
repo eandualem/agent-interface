@@ -741,6 +741,46 @@ fn an_update_restarts_only_a_running_service() {
     );
 }
 
+/// A service started by hand, with `up --detach`, runs the program it was
+/// started with until something starts it again: an update has to, or the app
+/// goes on finding the old version.
+///
+/// Of Core this takes from its own pages that `service install` is refused
+/// while such a service runs, and that `down` ends it. That `service status`
+/// says nothing of it, only how the login service stands, is assumed.
+#[test]
+fn an_update_reaches_a_service_started_by_hand() {
+    let mut served = Vec::new();
+    for (target, login_service) in [(TARGET, "not installed"), (APPLE, "installed")] {
+        let fixture = Fixture::new();
+        // The version that serves, while one does.
+        let serves = fixture.places.home.join("serves");
+        let program = |version: &str| {
+            let serves = serves.display();
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n'service status') echo 'service: {login_service}'; exit 0;;\n'service install') [ ! -s '{serves}' ]; exit;;\n'service '*) exit 1;;\ndown) : > '{serves}'; exit 0;;\n'up --detach') [ -s '{serves}' ] || echo {version} > '{serves}'; exit 0;;\nesac\necho 'agent-interface {version}'\n"
+            )
+            .into_bytes()
+        };
+        let release = |version: &str| match target {
+            TARGET => fixture.release(version, &good(&program(version))),
+            _ => fixture.launcher_release(version, &program(version)),
+        };
+        assert_eq!(fixture.run(&release("0.2.0")), Ok("0.2.0\n".into()));
+        fs::write(&serves, "0.2.0\n").unwrap();
+        if target == APPLE {
+            let service = &fixture.places.service;
+            make_dir(service.parent().unwrap()).unwrap();
+            fs::write(service, b"<plist/>").unwrap();
+        }
+        let said = fixture.run(&release("0.2.1"));
+        served.push((target, said, fs::read_to_string(&serves).unwrap()));
+    }
+    let new = || "0.2.1\n".to_owned();
+    let updated = |target| (target, Ok::<_, Failure>(new()), new());
+    assert_eq!(served, [updated(TARGET), updated(APPLE)]);
+}
+
 #[test]
 fn an_unsafe_bundle_is_refused_and_leaves_nothing_behind() {
     use EntryType::{Directory, Regular};
