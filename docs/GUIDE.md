@@ -724,7 +724,8 @@ menu to apply both, or undo the mode change.
 Only use **Add account** for a new login: the button in the header, or the
 **+** beside a CLI's name on **Accounts**, which starts with that CLI already
 chosen. Where supported, choose which machine keeps the login, then the CLI. The app opens the provider's
-sign-in page in your browser. The new account is named after its CLI:
+sign-in page in your browser. If no page opens, choose **Copy address** and open
+it in any browser. The new account is named after its CLI:
 use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
 it came from. Under a CLI's accounts, Usage notes what limits it on that

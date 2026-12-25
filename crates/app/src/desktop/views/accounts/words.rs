@@ -1611,7 +1611,7 @@ pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
 }
 
 /// What a sign-in asks of the owner now, from its state and next action
-/// alone.
+/// alone. Whether its page opened isn't known, so nothing says it did.
 pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     match (action.state, action.next_action) {
         (SignInState::Waiting, NextAction::ChoosePlan) => which_plan("This account"),
@@ -1619,25 +1619,23 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
             format!("Starting {runtime}'s sign-in…")
         }
         (SignInState::Waiting, NextAction::OpenUrl) => {
-            format!("{runtime}'s sign-in page is open in your browser. Approve it there.")
+            format!("Approve the sign-in on {runtime}'s page in your browser.")
         }
         (SignInState::Waiting, NextAction::EnterOnSite) => {
-            format!("Enter this code on {runtime}'s sign-in page, open in your browser.")
+            format!("Enter this code on {runtime}'s sign-in page in your browser.")
         }
         (SignInState::Waiting, NextAction::PasteIntoApp) => match action.code_format {
             Some(CodeFormat::CodeWithState) => format!(
-                "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
-                 the whole code it shows you, including the # in the middle, and bring it back \
-                 here."
+                "Approve the sign-in on {runtime}'s page in your browser, then copy the whole \
+                 code it shows you, including the # in the middle, and bring it back here."
             ),
             Some(CodeFormat::CodeOrCallbackUrl) => format!(
-                "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
-                 the code it shows you, or the whole address the browser ends on, and bring it \
-                 back here."
+                "Approve the sign-in on {runtime}'s page in your browser, then copy the code it \
+                 shows you, or the whole address the browser ends on, and bring it back here."
             ),
             _ => format!(
-                "{runtime}'s sign-in page is open in your browser. Approve it there, then bring \
-                 the code it shows you back here."
+                "Approve the sign-in on {runtime}'s page in your browser, then bring the code \
+                 it shows you back here."
             ),
         },
         (SignInState::Waiting, NextAction::None) => {
@@ -1783,11 +1781,11 @@ pub(super) fn sign_in_steps(action: &SignIn, runtime: &str, on: &str) -> [String
     ]
 }
 
-/// The step a sign-in is at, from 0, or 3 once signed in; `opened` says
-/// whether its page was opened in the browser.
-pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
+/// The step a sign-in is at, from 0, or 3 once signed in. While it waits,
+/// only a code `brought` back shows that its page was reached.
+pub(super) fn sign_in_step(action: &SignIn, brought: bool) -> usize {
     match action.state {
-        SignInState::Waiting if !opened => 0,
+        SignInState::Waiting if !brought => 0,
         SignInState::Waiting => 1,
         SignInState::SignedIn => 3,
         _ => 2,
