@@ -2,9 +2,10 @@
 //!
 //! An update of tmux leaves the running server as it was, and a tmux opens the
 //! terminals only of a server close to its own version. So a server gets the
-//! tmux of its own version where one is here, else the newest.
+//! tmux of its own version where one is here, else the nearest that fits.
 
 use std::{
+    cmp::Ordering,
     collections::BTreeMap,
     fmt, io,
     path::{Path, PathBuf},
@@ -16,6 +17,7 @@ use std::{
 use crate::{
     connection, discovery,
     own::{FileState, Places, Tmux, newness, state},
+    preflight,
 };
 
 const ANSWER: Duration = Duration::from_secs(3);
@@ -32,12 +34,18 @@ impl std::error::Error for Mismatch {}
 impl fmt::Display for Mismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.server {
-            Some(version) => write!(
-                f,
-                "This terminal runs on tmux {version}, and no tmux on this computer can open it. \
-                 Restart the computer to open it anew: what runs in this terminal ends then. \
-                 Or install tmux {version} to keep it."
-            ),
+            Some(version) => {
+                write!(
+                    f,
+                    "This terminal runs on tmux {version}, and no tmux on this computer can open \
+                     it. Restart the computer to open it anew: what runs in this terminal ends then."
+                )?;
+                // One too old for the app would not be used if it were here.
+                if preflight::check_server_version(version).is_ok() {
+                    write!(f, " Or install tmux {version} to keep it.")?;
+                }
+                Ok(())
+            }
             None => f.write_str(
                 "This terminal runs on a newer tmux than any on this computer. Update tmux to \
                  open it. Or restart the computer to open it anew: what runs in this terminal \
@@ -90,7 +98,7 @@ struct Known {
     version: Option<String>,
     /// The tmux its commands use; none if it refuses each.
     tmux: Option<Tmux>,
-    /// Those that cannot open its terminals, or are no closer to its version
+    /// Those that cannot open its terminals, and those further from its version
     /// than one that could not. None of them is tried again.
     refused: Vec<Tmux>,
 }
@@ -176,8 +184,19 @@ impl Places<'_> {
             .and_then(|output| said(&output))
             .filter(|version| version != own)
             .ok_or_else(unexplained)?;
+        // One still further from the server's version, on the same side, fits
+        // no better.
+        let (tried, wanted) = (newness(own), newness(&version));
         let mut refused = self.all();
-        refused.retain(|other| other.path == tmux || other.version != version);
+        refused.retain(|other| {
+            let other_is = newness(&other.version);
+            other.path == tmux
+                || match tried.cmp(&wanted) {
+                    Ordering::Greater => other_is >= tried,
+                    Ordering::Less => other_is <= tried,
+                    Ordering::Equal => false,
+                }
+        });
         let tried = refused.iter().find(|other| other.path == tmux);
         // Every other command of it works.
         let tried = tried.cloned().ok_or_else(unexplained)?;
@@ -189,49 +208,75 @@ impl Places<'_> {
         self.look(socket, server).map(drop)
     }
 
-    /// Choose anew among all that are here now.
+    /// Choose anew among all that are here now: the server's own version, else
+    /// the next older one if the server answers it, else the next newer one.
     pub(crate) fn look(&self, socket: &Path, server: FileState) -> io::Result<PathBuf> {
-        let (mut version, refused) = known()
+        let (version, refused) = known()
             .get(socket)
             .filter(|known| known.server == server)
             .map(|known| (known.version.clone(), known.refused.clone()))
             .unwrap_or_default();
         let mut here = self.all();
-        here.retain(|tmux| !refused.contains(tmux));
-        // Of two alike the person's own, which comes first.
-        let newest = here.iter().rev().max_by_key(|tmux| newness(&tmux.version));
-        let Some(newest) = newest else {
-            return if refused.is_empty() {
-                self.choose()
-            } else {
-                Err(io::Error::other(Mismatch { server: version }))
-            };
-        };
-        if version.is_none() {
-            let output = ask(&newest.path, socket)?;
-            version = said(&output);
-            if version.is_none() {
-                if refuses(socket, &output) {
-                    learn(socket, server, |known| {
-                        known.tmux = None;
-                        known.refused.extend(here);
-                    });
-                    return Err(io::Error::other(Mismatch { server: None }));
-                }
-                // The command that needs it gets the same answer, and says it.
-                return Ok(newest.path.clone());
-            }
+        if here.is_empty() && refused.is_empty() {
+            return self.choose();
         }
-        let exact = here
+        here.retain(|tmux| !refused.contains(tmux));
+        let mismatch = |server| io::Error::other(Mismatch { server });
+        // Of two alike the person's own is taken, which comes first.
+        let version = match version {
+            Some(version) => version,
+            None => {
+                let newest = here.iter().rev().max_by_key(|tmux| newness(&tmux.version));
+                let newest = newest.ok_or_else(|| mismatch(None))?;
+                let output = ask(&newest.path, socket)?;
+                match said(&output) {
+                    Some(version) => version,
+                    None if refuses(socket, &output) => {
+                        learn(socket, server, |known| {
+                            known.tmux = None;
+                            known.refused.extend(here);
+                        });
+                        return Err(mismatch(None));
+                    }
+                    // The command that needs it gets the same answer, and says it.
+                    None => return Ok(newest.path.clone()),
+                }
+            }
+        };
+        let age = newness(&version);
+        let older = |tmux: &&Tmux| newness(&tmux.version) < age;
+        let exact = here.iter().find(|tmux| tmux.version == version);
+        let below = here
             .iter()
-            .find(|tmux| version.as_ref() == Some(&tmux.version));
-        let tmux = exact.unwrap_or(newest).clone();
-        let path = tmux.path.clone();
+            .rev()
+            .filter(older)
+            .max_by_key(|tmux| newness(&tmux.version));
+        let mut dropped = Vec::new();
+        // Not the newest, and the older one first: the server drops that one
+        // unheard, or it fits, which shows at once. A newer one is answered in
+        // any case, and only an attach of three seconds shows whether it fits.
+        let tmux = if exact.is_some() {
+            exact
+        } else if let Some(below) = below
+            && said(&ask(&below.path, socket)?).is_some()
+        {
+            Some(below)
+        } else {
+            dropped.extend(here.iter().filter(older).cloned());
+            here.iter()
+                .filter(|tmux| !older(tmux))
+                .min_by_key(|tmux| newness(&tmux.version))
+        };
+        let tmux = tmux.cloned();
         learn(socket, server, |known| {
-            known.version = version;
-            known.tmux = Some(tmux);
+            known.version = Some(version.clone());
+            known.refused.extend(dropped);
+            if tmux.is_some() {
+                known.tmux.clone_from(&tmux);
+            }
         });
-        Ok(path)
+        tmux.map(|tmux| tmux.path)
+            .ok_or_else(|| mismatch(Some(version)))
     }
 }
 

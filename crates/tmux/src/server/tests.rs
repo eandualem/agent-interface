@@ -81,15 +81,49 @@ fn a_server_older_than_an_update_gets_the_kept_tmux() {
 }
 
 #[test]
-fn a_server_of_a_version_that_is_not_here_gets_the_newest() {
+fn a_server_whose_version_is_not_here_gets_the_nearest_not_the_newest() {
     let computer = Computer::new();
-    speaks(&computer, &computer.at("path/tmux"), "3.9");
-    speaks(&computer, &computer.own(), "3.10");
-    speaks(&computer, &computer.kept("3.8a"), "3.8a");
+    speaks(&computer, &computer.at("path/tmux"), "3.5a");
+    speaks(&computer, &computer.own(), "3.8a");
+    computer.server_says("3.4");
+    let socket = computer.at("socket");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    assert_eq!(
+        computer.for_server(&socket).unwrap(),
+        computer.at("path/tmux")
+    );
+}
+
+/// An attach of the newer one could be a wait of three seconds for nothing.
+#[test]
+fn an_older_tmux_that_the_server_answers_comes_before_any_newer_one() {
+    let computer = Computer::new();
+    speaks(&computer, &computer.at("path/tmux"), "3.4");
+    speaks(&computer, &computer.own(), "3.8a");
     computer.server_says("3.5a");
     let socket = computer.at("socket");
     let _listener = UnixListener::bind(&socket).unwrap();
-    assert_eq!(computer.for_server(&socket).unwrap(), computer.own());
+    let to_attach = computer.places(|places| places.for_server(&socket, true));
+    assert_eq!(to_attach.unwrap(), computer.at("path/tmux"));
+}
+
+#[test]
+fn an_older_tmux_that_the_server_drops_costs_one_question() {
+    let computer = Computer::new();
+    unheard(&computer, &computer.at("path/tmux"), "3.5a");
+    speaks(&computer, &computer.own(), "3.8a");
+    computer.server_says("3.6a");
+    let socket = computer.at("socket");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    for _ in 0..2 {
+        let to_attach = computer.places(|places| places.for_server(&socket, true));
+        assert_eq!(to_attach.unwrap(), computer.own());
+    }
+    assert_eq!(
+        computer.asked(),
+        2,
+        "the server's version, and the older one"
+    );
 }
 
 #[test]
@@ -125,6 +159,80 @@ fn a_server_newer_than_every_tmux_here_is_said_until_one_fits() {
         computer.for_server(&socket).unwrap(),
         computer.at("fixed/tmux")
     );
+}
+
+#[test]
+fn only_a_tmux_the_app_would_use_is_named_as_a_way_out() {
+    let said = |version: &str| {
+        let server = Some(version.to_owned());
+        Mismatch { server }.to_string()
+    };
+    assert!(said("3.5a").ends_with("Or install tmux 3.5a to keep it."));
+    let old = said("3.3a");
+    assert!(old.starts_with("This terminal runs on tmux 3.3a,"), "{old}");
+    assert!(
+        old.ends_with("what runs in this terminal ends then."),
+        "{old}"
+    );
+}
+
+const FOLDER: &str = "AGENT_INTERFACE_TEST_TWO_TMUX";
+
+/// Two of the person's own, and the server drops the first unheard. Before,
+/// the first opening failed and only the second one took the other.
+#[test]
+fn the_first_opening_takes_the_tmux_that_fits() {
+    // A test cannot change its own PATH.
+    let folder = tempfile::tempdir().unwrap();
+    let (first, second) = (folder.path().join("1"), folder.path().join("2"));
+    let real = connection::tmux_binary().unwrap();
+    script(
+        &first.join("tmux"),
+        "[ \"$1\" != -V ] || { echo 'tmux 3.4'; exit; }\n\
+         echo 'server exited unexpectedly' >&2\nexit 1",
+    );
+    // The real one, and its server, under a version that is newer.
+    script(
+        &second.join("tmux"),
+        &format!(
+            "case \"$*\" in\n\
+             -V) echo 'tmux 99.1' ;;\n\
+             *'#{{version}}'*) echo 99.1 ;;\n\
+             *) exec '{}' \"$@\" ;;\n\
+             esac",
+            real.display()
+        ),
+    );
+    let server = TmuxServer::start().unwrap();
+    std::os::unix::fs::symlink(server.socket().unwrap(), folder.path().join("socket")).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "server::tests::on_a_computer_with_two_tmux",
+        ])
+        .env(FOLDER, folder.path())
+        .env("HOME", folder.path())
+        .env("PATH", std::env::join_paths([first, second]).unwrap())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // Under another name than the one above it would not be found, nor fail.
+    let ran = folder.path().join("ran").exists();
+    assert!(ran, "the test with the other PATH did not run");
+}
+
+#[test]
+#[ignore = "run by the test above, with a PATH of its own"]
+fn on_a_computer_with_two_tmux() {
+    let Some(folder) = std::env::var_os(FOLDER).map(PathBuf::from) else {
+        return;
+    };
+    fs::write(folder.join("ran"), "").unwrap();
+    let socket = folder.join("socket").canonicalize().unwrap();
+    let mut connection = connection::connect(&socket, TmuxServer::SESSION).unwrap();
+    let _ = connection.client.kill();
+    let _ = connection.client.wait();
 }
 
 /// The computer's real tmux under another version. What its control client
@@ -174,6 +282,26 @@ fn a_server_whose_client_stays_silent_is_tried_once() {
     );
     // The fitting one is installed meanwhile, and the other stays first.
     std::os::unix::fs::symlink(real, computer.at("fixed/tmux")).unwrap();
+    let mut connection = computer.connect(&server).unwrap();
+    let _ = connection.client.kill();
+    let _ = connection.client.wait();
+    assert_eq!(lines(&computer.at("tried")), 1);
+}
+
+/// Without the app's folder the first one is tried without a question. It says
+/// nothing of a nearer one.
+#[test]
+fn a_nearer_tmux_is_tried_after_one_that_stayed_silent() {
+    let computer = Computer::new();
+    let server = TmuxServer::start().unwrap();
+    let real = disguised(&computer, "exec sleep 60");
+    script(
+        &computer.at("fixed/tmux"),
+        &format!(
+            "[ \"$1\" != -V ] || {{ echo 'tmux 98.1'; exit; }}\nexec '{}' \"$@\"",
+            real.display()
+        ),
+    );
     let mut connection = computer.connect(&server).unwrap();
     let _ = connection.client.kill();
     let _ = connection.client.wait();

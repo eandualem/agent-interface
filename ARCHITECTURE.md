@@ -318,8 +318,11 @@ as `cargo run` or a Linux package, brings nothing.
 was, and a client gets into a server only close to its own version. Without the
 folder `agent-interface-tools` it is that of `tmux_binary`, without a question.
 With it, the newest tmux here asks the server for its version, for up to three
-seconds, and the tmux of exactly that version is used, else the newest. All of
-the person's own, the app's and the kept ones count. The choice is remembered for
+seconds, and the tmux of exactly that version is used. Else it is the next older
+one, if the server answers it, or the next newer one: a server drops an older
+tmux unheard or fits it, which shows at once, while a newer one is always
+answered and may still not get in. All of the person's own, the app's and the
+kept ones count. The choice is remembered for
 as long as the socket keeps its device, inode and modification time and the
 chosen file is the same. A socket nobody listens on has no server.
 
@@ -329,11 +332,11 @@ control client, but that never says a byte, so `connect` takes a client for
 attached only once it is listed and has said something. If the client still runs
 after three seconds, silent, while the server answers, the same tmux asks for the
 server's version. A server newer than the client drops each command unheard. Both
-become an error of their own (`server::mismatched`) when the versions differ, and
-then every tmux here counts as tried, but for one of the server's version. The
-next opening says the sentence at once, and only a new or changed file is tried.
-A client that ended by itself, or a server too busy to answer, is not
-remembered. The error passes unchanged through session discovery and the start of
+rule out that tmux when the versions differ, with all that are further from the
+server's version on the same side. Once none is left, that is an error of its own
+(`server::mismatched`). The next opening says it at once, and only a new or
+changed file is tried. A client that ended by itself, or a server too busy to
+answer, is not remembered. The error passes unchanged through session discovery and the start of
 a shell, and no shell is started on such a server. A local agent's pane shows
 Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
 

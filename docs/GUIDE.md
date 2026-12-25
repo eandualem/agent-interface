@@ -828,9 +828,9 @@ the agents, until they do, and an agent's pane that cannot be opened says the sa
 These are polled observations, so changes appear after the next successful response.
 
 Another terminal says so itself when it runs on a tmux that no tmux on this computer
-can open, as after an update of tmux. It goes on running. Install the tmux version it
-names to open it, or restart the computer: the pane then opens with a new shell in its
-saved folder, and what ran in it has ended.
+can open, as after an update of tmux. It goes on running. If it says which tmux to
+install, that one opens it. Or restart the computer: the pane then opens with a new
+shell in its saved folder, and what ran in it has ended.
 
 ## Organize workspaces and tabs
 

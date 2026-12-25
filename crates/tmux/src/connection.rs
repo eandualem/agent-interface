@@ -117,11 +117,17 @@ pub(crate) fn connect_selected(
             "invalid session address",
         ));
     }
-    let tmux = places.for_server(socket, true)?;
-    let own = crate::preflight::check_executable(&tmux)?;
+    let mut tmux = places.for_server(socket, true)?;
+    let mut own = crate::preflight::check_executable(&tmux)?;
     // tmux can read an ID-shaped name such as `$0` as an ID even after `=`.
     // Resolve the literal name by listing first, then target its numeric ID.
     let resolved = crate::discovery::read_attachment_policy(socket, session)?;
+    // The server may have dropped that tmux unheard, and another one fits.
+    let fitting = places.for_server(socket, true)?;
+    if fitting != tmux {
+        own = crate::preflight::check_executable(&fitting)?;
+        tmux = fitting;
+    }
     let identity = format!("${}", resolved.session_id);
     let target = format!("{identity}:");
     let mut query = command(socket)?;
