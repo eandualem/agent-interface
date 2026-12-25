@@ -770,14 +770,16 @@ just installed is reported late. After an install that ended well the form asks
 Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
 guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
 and the main button say that it is being checked. After two minutes Core's
-reason stands there like any other.
+reason stands there like any other. A tool just installed is `Needs::Look` too
+while the accounts can't be read (`Form::unread`), for the same two minutes.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it
 ends; behind another workspace it opens no page and leaves the clipboard and
 the keyboard alone (`Flow::shown`). In every other case Start stays, because an
 agent without an account signs in in its terminal: after a read that failed,
-or in a tool the app can't sign in to. A start that setup refuses with
+unless a tool just installed still waits for it, or in a tool the app can't
+sign in to. A start that setup refuses with
 `account_required` reads the accounts again like every stopped start. While the
 button then offers the sign-in, setup's sentence stands under it. It goes once
 the tool is signed in to and isn't shown under another tool, but no other edit

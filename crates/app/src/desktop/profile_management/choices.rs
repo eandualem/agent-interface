@@ -146,9 +146,12 @@ pub(super) struct Form {
     held: Option<Snapshot>,
     /// A read of a guide's accounts is under way: Start waits for it.
     accounts_due: bool,
-    /// How often they were read again by themselves, for a tool Core hasn't
-    /// seen, since the tools were last read.
+    /// How often they were read again by themselves, for a tool that is
+    /// [`Needs::Look`], since the tools were last read.
     looks: u8,
+    /// The tool last installed, until the accounts were read after it or were
+    /// asked for often enough.
+    unread: Option<String>,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
     /// Whether the window shows the form now, as whoever draws it says.
@@ -248,6 +251,7 @@ impl Form {
             held: None,
             accounts_due: false,
             looks: 0,
+            unread: None,
             signing_in: None,
             shown: Rc::new(Cell::new(true)),
             start: None,
@@ -567,9 +571,9 @@ impl Form {
         self.ask_accounts(false, cx);
     }
 
-    /// [`Self::read_accounts`], or `again` by itself for a tool Core hasn't
-    /// seen: that read holds no other tool's Start, and one that fails
-    /// changes nothing.
+    /// [`Self::read_accounts`], or `again` by itself for a tool that is
+    /// [`Needs::Look`]: that read holds no other tool's Start, and one that
+    /// fails changes nothing, but the last one ends the wait of [`Self::unread`].
     fn ask_accounts(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(catalog) = self.catalog() else {
             return;
@@ -609,6 +613,9 @@ impl Form {
                 }
                 form.accounts_due = false;
                 let (read, held) = read.unwrap_or_default();
+                if held.is_some() || form.looks >= LOOKS {
+                    form.unread = None;
+                }
                 if !again || held.is_some() {
                     let refused = form
                         .refused_in(cx)
@@ -630,8 +637,8 @@ impl Form {
     }
 
     /// Read the accounts again in a moment, after the read numbered `asked`,
-    /// while Core hasn't seen a tool that is installed. Another read ends
-    /// this one's turn.
+    /// while Core hasn't seen a tool that is installed, or the accounts
+    /// weren't read since. Another read ends this one's turn.
     fn look_again(&self, asked: u64, cx: &mut Context<Self>) {
         let unseen = self.catalog().is_some_and(|catalog| {
             guide_tools(catalog).any(|r| r.available && self.needs(&r.id) == Some(Needs::Look))
@@ -700,14 +707,13 @@ impl Form {
     }
 
     /// What has to happen before a first agent can start in the tool `id`,
-    /// as this machine's accounts say: nothing when they don't.
+    /// as this machine's accounts say: nothing when they don't, but a tool
+    /// just installed waits for them.
     fn needs(&self, id: &str) -> Option<Needs> {
-        let pool = self
-            .held
-            .as_ref()?
-            .runtimes
-            .iter()
-            .find(|p| p.runtime == id)?;
+        let Some(held) = &self.held else {
+            return (self.unread.as_deref() == Some(id)).then_some(Needs::Look);
+        };
+        let pool = held.runtimes.iter().find(|p| p.runtime == id)?;
         if pool.cannot_start() {
             let reason = pool.capabilities.reason.as_deref();
             // The catalog, read on this machine, has the tool. The machine
@@ -932,6 +938,7 @@ impl Form {
             install::Outcome::Done | install::Outcome::Opened => {
                 if matches!(outcome, install::Outcome::Done) {
                     self.ask_core_to_look(cx);
+                    self.unread = Some(runtime.clone());
                 }
                 self.installing.remove(&runtime);
                 self.select = Some(runtime);
