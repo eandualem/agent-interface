@@ -1505,12 +1505,19 @@ fn renew_service(program: &Path) -> Option<String> {
 }
 
 /// The first paragraph of what a program `said`, on one line, without control
-/// characters and the program's name in front.
+/// characters and the program's name in front. A line that ends without a mark
+/// is a statement of its own, and a semicolon parts it from the next.
 fn first_paragraph(said: &str) -> String {
     let lines = said.trim().lines();
-    let paragraph = lines.take_while(|line| !line.trim().is_empty());
-    let words: Vec<&str> = paragraph.flat_map(str::split_whitespace).collect();
-    let mut line = words.join(" ");
+    let mut line = String::new();
+    for next in lines.take_while(|line| !line.trim().is_empty()) {
+        if !line.is_empty() {
+            let marked = line.ends_with(['.', '!', '?', ':', ';', ',']);
+            line.push_str(if marked { " " } else { "; " });
+        }
+        let words: Vec<&str> = next.split_whitespace().collect();
+        line.push_str(&words.join(" "));
+    }
     line.retain(|c| !c.is_control());
     match line.strip_prefix("agent-interface: ") {
         Some(rest) => rest.to_owned(),
