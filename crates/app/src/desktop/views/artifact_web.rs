@@ -1587,7 +1587,30 @@ fn configure_linux(
     if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some_and(|value| value == "1") {
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
+    show_what_is_drawn(&native);
     Ok(())
+}
+
+/// Flush what WebKit has drawn when the view has a window of X's own. Without
+/// acceleration cairo keeps the picture in X's shared memory until a flush, and GDK
+/// flushes for a toplevel alone. GTK's X input method makes the view's window one of
+/// X's: letters typed into the page then stayed unseen until its size changed, as they
+/// do in a plain GTK window with WebKitGTK. It does so at a press, so each draw asks.
+#[cfg(target_os = "linux")]
+fn show_what_is_drawn(native: &webkit2gtk::WebView) {
+    use gtk::prelude::{ObjectExt, ToValue, WidgetExt};
+    // After WebKit's own handler. GDK gives a draw in such a window no surface in
+    // between: the context's target is the one that cairo keeps the picture for.
+    native.connect_local("draw", true, |values| {
+        if let [view, context] = values
+            && let Ok(view) = view.get::<gtk::Widget>()
+            && view.window().is_some_and(|own| own.has_native())
+            && let Ok(context) = context.get::<gtk::cairo::Context>()
+        {
+            context.target().flush();
+        }
+        Some(false.to_value())
+    });
 }
 
 /// Whether the page in `view` gets the keys typed with the pointer over it. X

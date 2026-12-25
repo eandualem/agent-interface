@@ -4732,6 +4732,13 @@ policy and without changing global sysctls or granting userns to writable app
 paths. Its child profile restricts capabilities. This optional system setup
 requires sudo; refusal or failure does not block installing native views. `LIBGL_ALWAYS_SOFTWARE=1` selects
 WebKitGTK's nonaccelerated drawing policy for headless/software environments.
+WebKitGTK also draws that way by itself where GTK gets no GL context. With GTK's X
+input method (`xim`) the view then has a window of X's own, for which GDK does not flush
+what was drawn, and letters typed into the page stayed unseen; so the app flushes after
+each draw (`show_what_is_drawn`). This was seen on a screen without GLX but with EGL and
+Vulkan whole, not on a machine whose GLX fails in another way. GTK takes `xim` by itself
+only for its own languages, such as Korean, where nothing names another input method
+(`GTK_IM_MODULE`, the desktop's setting); ibus' module installed there did not change it.
 
 ### Profile Connections
 
