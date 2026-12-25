@@ -434,3 +434,26 @@ fn a_version_found_while_its_pane_is_away_waits_and_stands_there_paused(cx: &mut
     drop(videos);
     pane.finish();
 }
+
+#[gpui::test]
+fn a_tooltip_and_the_keyboard_find_the_page_of_an_open_video(cx: &mut TestAppContext) {
+    let (mut pane, videos, answer, _file) = asked_for_a_version("videos-tooltip", None, cx);
+    answer.release();
+    pane.wait_until(|pane, cx| pane.open_video_title(cx).as_deref() == Some("boats"));
+    pane.update(|pane, _, _| {
+        let at = gpui::point(gpui::px(40.), gpui::px(20.));
+        let tip = gpui::Bounds::new(at, gpui::size(gpui::px(240.), gpui::px(70.)));
+        pane.cut_tip(Some(tip));
+        assert_eq!(pane.video.borrow().tip, Some(tip));
+        pane.cut_tip(None);
+        assert_eq!(pane.video.borrow().tip, None);
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!pane.page_pressed());
+            pane.video.borrow().set_focused_for_test(true);
+            assert!(pane.page_pressed());
+        }
+    });
+    drop(videos);
+    pane.finish();
+}

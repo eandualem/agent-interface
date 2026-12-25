@@ -7,6 +7,7 @@
     "ground": "#1d2021",
     "chrome": "#3a3a3a",
     "panel": "#1d2021",
+    "well": "#1d202172",
     "surface": "#282828",
     "field": "#32302f",
     "hover": "#2d2c2c",
@@ -24,7 +25,7 @@
     "focus": "#fabd2f73",
     "focus_halo": "#fabd2f14",
     "attention": "#fb5440",
-    "attention_text": "#fc6f5f",
+    "attention_text": "#fc7869",
     "on_attention": "#282828",
     "attention_soft": "#fb54401f",
     "ok": "#b8bb26",
@@ -41,7 +42,7 @@
     "mark_glyph": "#e7e8eb",
     "mark_eye": "#e8a85f",
     "mark_glow": "#e8a85f8c",
-    "pane_dim": 0.72
+    "pane_dim": 0.85
   },
   "terminal": {
     "text": "#ebdbb2",

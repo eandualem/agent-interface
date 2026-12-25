@@ -143,7 +143,7 @@ impl Page {
             let view = system::make(self, self.builder(&place, ground), window, cx)?;
             self.ground.set(ground);
             self.dress(&view, ground, window)?;
-            placing.put(view);
+            placing.put(view, window);
         }
         placing.settle(&place);
         Ok(())

@@ -4,9 +4,11 @@
 //! to `assets/design/tokens.toml` reaches every use. `DESIGN.md` lists
 //! each component and its states.
 
+use std::cell::Cell;
+
 use gpui::{
-    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, Svg, div, point, prelude::*, px,
-    relative, svg,
+    AnyElement, Bounds, BoxShadow, Div, Pixels, Rgba, SharedString, Stateful, Svg, WindowId, div,
+    point, prelude::*, px, relative, svg,
 };
 
 use super::{
@@ -19,6 +21,7 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod scrolls;
+mod stops;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -28,6 +31,7 @@ pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
 pub use scrolls::*;
+pub use stops::{Stops, stop_field, stop_quiet};
 pub use views::*;
 
 /// Apply a type style.
@@ -208,6 +212,12 @@ pub fn button(
     button_if(true, id, label, kind)
 }
 
+/// The button to the guide that starts a profile's first agent.
+pub fn start_orchestrator(kind: Button) -> Stateful<Div> {
+    button("start-orchestrator", "Start your orchestrator", kind)
+        .debug_selector(|| "start-orchestrator".into())
+}
+
 /// A [`button`] that can be pressed only while it is `ready`. While it is
 /// not, it looks off ([`button_off`]) and does not answer the pointer; the
 /// caller leaves out what a press does. One whose words say that work goes
@@ -300,7 +310,7 @@ pub(super) fn button_frame(
     );
     // As in `choice_pill`: a hover is registered when not ready too, so it
     // stays tracked.
-    match kind {
+    let frame = match kind {
         Button::Primary => base
             .bg(c.accent)
             .text_color(c.on_accent)
@@ -343,6 +353,12 @@ pub(super) fn button_frame(
                 el
             }
         }),
+    };
+    // On the accent the ring's own colour, the accent too, would not show.
+    match (ready, kind) {
+        (false, _) => frame,
+        (true, Button::Primary) => stops::stop(frame, c.on_accent),
+        (true, _) => stop_quiet(frame),
     }
 }
 
@@ -983,11 +999,40 @@ impl Tip {
 impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         // As wide as its words, not as a menu is at least.
-        menu()
-            .min_w_0()
+        over_pages(menu().min_w_0())
+            .debug_selector(|| self.text.to_string())
             .when_some(self.max_width, |el, width| el.max_w(px(width)))
             .child(self.text.clone())
     }
+}
+
+thread_local! {
+    /// Where the tip of the window being drawn lies.
+    static TIP: Cell<Option<(WindowId, Bounds<Pixels>)>> = const { Cell::new(None) };
+}
+
+/// A tooltip's `card`, noting where it lies so that the web pages under it
+/// are cut there. GPUI lays a tooltip out after its window and before it
+/// paints either, so the window finds it (`take_tip`) in the same frame.
+pub fn over_pages(card: Div) -> Div {
+    card.child(
+        gpui::canvas(
+            |bounds, window, _| {
+                TIP.set(Some((window.window_handle().window_id(), bounds)));
+            },
+            |_, (), _, _| {},
+        )
+        // Over its border too, so the whole card is cut out.
+        .absolute()
+        .inset(px(-tokens().size.hairline)),
+    )
+}
+
+/// Where the tooltip shown in `window` lies in this frame, asked as the
+/// window paints.
+pub fn take_tip(window: &gpui::Window) -> Option<Bounds<Pixels>> {
+    let (at, bounds) = TIP.take()?;
+    (at == window.window_handle().window_id()).then_some(bounds)
 }
 
 /// A slot the size of an agent symbol, holding `child` at its centre.

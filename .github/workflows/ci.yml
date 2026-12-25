@@ -75,9 +75,11 @@ jobs:
             target
             .native/zig-cache
             .zig-cache
-          key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
-          # A new lockfile starts from the last build of this kind, not from nothing.
-          restore-keys: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+          key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          # A new lockfile starts from the last build of this kind by the same Rust. A
+          # new Rust starts from nothing: it could use none of that, and Cargo would
+          # never remove it.
+          restore-keys: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
 
       # The app's build script runs `git status`, which rewrites a fresh
       # checkout's index; that made the next Cargo command rebuild the app.
@@ -108,7 +110,7 @@ jobs:
             target
             .native/zig-cache
             .zig-cache
-          key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
+          key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
 
   # macOS has a job of its own so the Linux graphical parts never wait on it.
   test-macos:
@@ -116,6 +118,8 @@ jobs:
     uses: ./.github/workflows/ci-test.yml
     with:
       os: macos-15
+      # What goes to main, and a run started by hand: see ci-test.yml.
+      tests: ${{ github.ref == 'refs/heads/main' || github.base_ref == 'main' || github.event_name == 'workflow_dispatch' }}
 
   test:
     name: Test (${{ matrix.os }})
@@ -158,6 +162,7 @@ jobs:
             libx11-xcb1 libwebkit2gtk-4.1-0 fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
             x11-xserver-utils imagemagick dbus-x11 tesseract-ocr tesseract-ocr-eng
             libegl1 libgl1-mesa-dri mesa-vulkan-drivers apparmor-profiles
+            ibus ibus-gtk3 ibus-hangul
 
       - name: Prepare distribution sandbox support (Ubuntu)
         run: |

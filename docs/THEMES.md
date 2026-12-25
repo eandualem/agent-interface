@@ -43,7 +43,9 @@ group and token names below:
 - Without `extends`, a theme extends Dark. Without `name`, it is named after
   its file's id.
 - Anything left out comes from the extended theme, except a colour that
-  [follows from others](#colours-made-from-others) the theme sets. `type` (`"dark"` or
+  [follows from others](#colours-made-from-others) the theme sets. When an update
+  changes a bundled theme's colours, a theme over it takes the new ones wherever it
+  sets none itself; a copy made with **Customize…** sets them all. `type` (`"dark"` or
   `"light"`) is inherited too, so a theme over Light is light unless it sets
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
@@ -52,9 +54,9 @@ group and token names below:
   can contain up to 8 theme files, including the selected file, followed by the
   built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash`, `wash_strong`,
-  `layout_agent` and `layout_pane` opacities. `terminal.palette` lists all
-  16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
+  weights 100 to 900, and `pane_dim`, `off_dim`, `chrome_fade`, `wash`,
+  `wash_strong`, `layout_agent` and `layout_pane` opacities. `terminal.palette`
+  lists all 16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
 - The terminal text size and the interface size stay in Settings, so
@@ -147,6 +149,7 @@ built-in settings that a theme file cannot override.
 | `menu`, `menu_line` | A menu's ground and its edge. |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
+| `off_dim` | Opacity of what is off or busy, and of what is being dragged |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
 | `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, a bordered button under the pointer, and the Chat toggle open or hovered |
 | `well` | The shaded block the pinned tabs sit in |
@@ -157,10 +160,23 @@ built-in settings that a theme file cannot override.
 A theme that sets a colour and leaves out those that follow from it gets them
 made from its own colours instead of the extended theme's. So `surface`,
 `text`, `accent`, `attention` and `ok` already give a whole theme. A colour a
-parent theme chose is kept, `on_accent` and `on_attention` only while they read
-on the fill the theme sets; one that is only what this table makes of the
-parent's own colours is made again. A theme counts as light here when its
-`surface` is lighter than its `text`, whatever its `type`.
+parent theme chose is kept; one that is only what this table makes of the
+parent's own colours is made again. So are `on_accent` and `on_attention` where
+they no longer read on the fill the theme sets. A theme counts as light here
+when its `surface` is lighter than its `text`, whatever its `type`.
+
+A colour set by a theme of the other kind, dark for a light theme or light for
+a dark one, wherever that stands in the chain, is also made again if it can no
+longer be read here. That is a word with less than the contrast named below on
+something it is drawn on, or a ground (`ground`, `chrome`, `panel`,
+`outgoing_surface`, `field`, `raised`, `raised_hover`, `hover`, `selected`,
+`menu`) on which `text` has less than 4.5:1. A word stays where the one made
+would be harder to read than the word itself, and than it needs to be, on
+something it is drawn on, the window too. Every theme further along the chain
+decides this anew, so the next one of the kind that set the colour gets it
+back. No colour reads on a light pane and a dark window at once, so a theme
+that has both sets `text_2`, `muted`, `accent_text` and `attention_text`
+itself.
 
 | Left out | Made from | How, in a dark theme (in a light one) |
 | --- | --- | --- |
@@ -208,6 +224,11 @@ background. Dark's 16 ANSI colours are Ghostty's defaults, with the app's own
 background, cursor and selection colours, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
+
+Text that a program draws in a colour with less than 4.5:1 on its ground, or
+3:1 where the program asks for dim text, is shown a little lighter or darker,
+just as far as it needs to be read. That holds in every theme; colours that
+read already are shown exactly as the theme or the program has them.
 
 ### Fonts and type (`font`, `text`)
 

@@ -43,9 +43,13 @@ use crate::desktop::{
 };
 
 mod attachments;
+mod code;
 mod history;
 mod images;
 mod news;
+/// The large view of an image, shared with decisions.
+pub(super) use attachments::viewer as image_viewer;
+pub(super) use images::{FULL as FULL_IMAGE, Shown as ShownImage};
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
     Source as ImageSource, THUMBNAIL, jpeg as image_jpeg, load as load_image, read as read_image,
@@ -55,6 +59,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod thread;
+
+pub(super) use render::toggle_pill;
 
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,20 +185,25 @@ impl Message {
 }
 
 /// What Sheets is asked to do with message `index`, feedback an earlier
-/// version of the app left with an unknown outcome; or what to show.
+/// version of the app left with an unknown outcome; what to show; or, of the
+/// code view, to save.
 pub(super) enum ConversationEvent {
     /// Send the same request again.
     Retry(usize),
     /// The person edited or discarded an uncertain owner-delivered message.
     ClearUncertain(usize),
-    /// The person asked to see the cells a message points at.
+    /// The person asked to see the cells, or the place in code, that a message points at.
     Show(stored::Anchor),
+    /// The person asked to save the file, for the message to point at lines of it.
+    Save,
 }
 
 /// Persisted draft binding for one allow-listed discussion surface.
 #[derive(Clone)]
 struct DraftBinding {
-    profile_id: String,
+    /// What its drafts are kept under: the profile's ID, or for code
+    /// [`drafts::code_store`].
+    store: String,
     origin: Identity,
     key: DraftKey,
     revision_id: Option<String>,
@@ -337,6 +348,8 @@ pub(super) struct Conversation {
     /// What the owning view shows now, such as a workbook's selected cells,
     /// which a message written now points at.
     place: Option<stored::Anchor>,
+    /// What only a conversation about code has.
+    code: Option<code::About>,
     /// Input is held while the owning view cannot accept a message.
     blocked: bool,
     field: Entity<NameField>,
@@ -359,8 +372,9 @@ pub(super) struct Conversation {
     stored: Option<Stored>,
     /// The view shows this conversation, so it reads Core.
     active: bool,
-    /// Who the person chose to ask when no agent is responsible, and whom
-    /// they may choose from besides the conversation's participants.
+    /// Who the person chose to ask when no agent is responsible, for code by
+    /// the agent's ID, and whom they may choose from besides the conversation's
+    /// participants.
     recipient: Option<String>,
     /// Whom a kept text was written to, while that agent can't be chosen.
     missing_recipient: Option<String>,
@@ -397,6 +411,8 @@ pub(super) struct Conversation {
     /// Text selected in the thread, and the focus that copies it.
     selection: RefCell<Selection>,
     thread_focus: FocusHandle,
+    /// Around the agents to choose from, each of which takes the keys when it is pressed.
+    chooser_focus: FocusHandle,
     /// Redraws a thread drawn on its own when its day labels change.
     clock: super::Clock,
     /// The newest entry a frame painted at the bottom of the open thread,
@@ -962,7 +978,7 @@ impl Conversation {
             }),
         };
         let draft_binding = DraftBinding {
-            profile_id: origin.profile_id.clone(),
+            store: origin.profile_id.clone(),
             origin: origin.clone(),
             key: draft_key,
             revision_id: Some(item.id.to_string()),
@@ -1019,7 +1035,7 @@ impl Conversation {
         conversation.anchor = Some(format!("{} {}", target.kind.name(), target.id));
         let origin = target.connection.identity().clone();
         let draft_binding = DraftBinding {
-            profile_id: origin.profile_id.clone(),
+            store: origin.profile_id.clone(),
             origin,
             key: DraftKey::Discussion(DiscussionKey::Artifact {
                 kind: target.kind,
@@ -1088,7 +1104,7 @@ impl Conversation {
         });
         let origin = target.connection.identity().clone();
         let draft_binding = DraftBinding {
-            profile_id: origin.profile_id.clone(),
+            store: origin.profile_id.clone(),
             origin,
             key: DraftKey::Discussion(DiscussionKey::Artifact {
                 kind: Kind::Interaction,
@@ -1150,7 +1166,7 @@ impl Conversation {
         let field = self.field.read(cx);
         let kept = self.draft_binding.as_ref().is_none_or(|binding| {
             field.composing()
-                || drafts::draft_state(&binding.profile_id, &binding.key).1
+                || drafts::draft_state(&binding.store, &binding.key).1
                 || !self.draft_present
         });
         kept && !self.draft(cx).is_empty()
@@ -1194,6 +1210,9 @@ impl Conversation {
             .as_ref()
             .is_some_and(|s| s.kind == Kind::Interaction)
         {
+            return true;
+        }
+        if self.is_choice_gone() {
             return true;
         }
         self.stored
@@ -1253,6 +1272,13 @@ impl Conversation {
         self
     }
 
+    /// Open in a pane this wide, which its reader measures: known in the first frame, also
+    /// of a conversation that is made to be opened at once.
+    pub(super) fn in_pane(mut self, pane: super::listing::Width) -> Self {
+        self.pane = pane;
+        self
+    }
+
     /// Minimum width a document page keeps beside this panel, or `None` for
     /// readers that always lay out side by side (such as Sheets).
     pub(super) fn page_min(&self) -> Option<f32> {
@@ -1304,7 +1330,7 @@ impl Conversation {
             window,
             |conversation, _, event, window, cx| match event {
                 NameEvent::Save => conversation.send(cx),
-                NameEvent::Cancel => conversation.close(window, cx),
+                NameEvent::Cancel => conversation.escape(window, cx),
                 NameEvent::Changed(value) => {
                     let marked = conversation.field.read(cx).marked_range();
                     let ended_composition = if let Some(marked) = marked {
@@ -1378,6 +1404,7 @@ impl Conversation {
             anchor: None,
             fixed_anchor: None,
             place: None,
+            code: None,
             blocked: false,
             field,
             surface: None,
@@ -1407,6 +1434,7 @@ impl Conversation {
             parsed_bodies: RefCell::default(),
             selection: RefCell::default(),
             thread_focus: cx.focus_handle(),
+            chooser_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
             tall: false,
@@ -1554,7 +1582,7 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         let same_key = self.draft_binding.as_ref().is_some_and(|existing| {
-            existing.profile_id == origin.profile_id
+            existing.store == origin.profile_id
                 && existing.key
                     == DraftKey::Discussion(DiscussionKey::Artifact {
                         kind,
@@ -1562,7 +1590,7 @@ impl Conversation {
                     })
         });
         let binding = DraftBinding {
-            profile_id: origin.profile_id.clone(),
+            store: origin.profile_id.clone(),
             origin,
             key: DraftKey::Discussion(DiscussionKey::Artifact { kind, id }),
             revision_id,
@@ -1629,7 +1657,7 @@ impl Conversation {
             .map(|m| m.request_id.clone())
             .collect();
         if !ids.is_empty() {
-            drafts::release_waiting(&binding.profile_id, &binding.key, &ids, cx);
+            drafts::release_waiting(&binding.store, &binding.key, &ids, cx);
         }
     }
 
@@ -1642,7 +1670,7 @@ impl Conversation {
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
-        let record = drafts::get(&binding.profile_id, &binding.key);
+        let record = drafts::get(&binding.store, &binding.key);
         self.apply_store_draft(record.as_ref(), cx);
         if let Some(outgoing) = record.and_then(|record| record.outgoing)
             && self.show_outgoing(outgoing, "May have been sent before the app closed.")
@@ -1787,7 +1815,7 @@ impl Conversation {
         {
             return false;
         }
-        let record = drafts::get(&binding.profile_id, &binding.key);
+        let record = drafts::get(&binding.store, &binding.key);
         let outgoing = record.and_then(|record| record.outgoing);
         // Under one ID it can be refused, sent again and then unconfirmed.
         let held = outgoing
@@ -1838,7 +1866,7 @@ impl Conversation {
         let Some(binding) = self.draft_binding.clone() else {
             return false;
         };
-        let entries = drafts::take_waiting(&binding.profile_id, &binding.key);
+        let entries = drafts::take_waiting(&binding.store, &binding.key);
         let mut added = false;
         for (request_id, record) in entries {
             let Some(outgoing) = record.outgoing else {
@@ -1919,6 +1947,11 @@ impl Conversation {
         let Some(saved) = saved else {
             return;
         };
+        if self.code.is_some() {
+            (self.recipient, self.missing_recipient) = (Some(saved), None);
+            self.settle_recipient();
+            return;
+        }
         let interaction = self
             .stored
             .as_ref()
@@ -1955,6 +1988,23 @@ impl Conversation {
             .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
     }
 
+    /// The chosen agent as a message names it. One about code goes to whom the
+    /// person chose though somebody is responsible; else that one is not named.
+    fn addressee(&self) -> Option<String> {
+        self.recipient
+            .as_deref()
+            .filter(|_| self.code.is_some() || self.needs_recipient())
+            .map(|name| self.recipient_id(name))
+    }
+
+    /// Ask the agent `name`, as the person chose.
+    fn choose(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.recipient = Some(self.choice(name));
+        self.missing_recipient = None;
+        self.persist_draft_metadata(cx);
+        cx.notify();
+    }
+
     fn persisted_dropped_images(&self) -> Vec<String> {
         let mut labels = self.restored_dropped_images.clone();
         for picked in &self.draft_images {
@@ -1964,7 +2014,8 @@ impl Conversation {
     }
 
     fn build_draft_data(&mut self, binding: &DraftBinding, text: String) -> DraftData {
-        if self.draft_revision.is_none() {
+        // Code has no revisions: its place stands for itself.
+        if self.draft_revision.is_none() && self.code.is_none() {
             let label = binding
                 .revision_label
                 .clone()
@@ -1984,6 +2035,7 @@ impl Conversation {
             revision_label,
             recipient: self.saved_recipient(),
             dropped_images: self.persisted_dropped_images(),
+            place: self.place_to_keep(self.place.as_ref()),
         }
     }
 
@@ -2010,6 +2062,7 @@ impl Conversation {
                 revision_label,
                 recipient,
                 dropped_images,
+                place,
             }) => {
                 self.draft_present = true;
                 self.last_shared_text = text.clone();
@@ -2022,6 +2075,7 @@ impl Conversation {
                     .clone()
                     .or_else(|| revision_id.clone())
                     .map(|label| (revision_id.clone(), label));
+                self.put_place(place.as_deref().cloned());
                 let mut local_counts: HashMap<&str, usize> = HashMap::new();
                 for picked in &self.draft_images {
                     *local_counts.entry(picked.label.as_str()).or_default() += 1;
@@ -2047,6 +2101,7 @@ impl Conversation {
                 self.draft_present = false;
                 self.last_shared_text.clear();
                 self.draft_revision = None;
+                self.put_place(None);
                 self.missing_recipient = None;
                 self.restored_dropped_images.clear();
                 self.dropped_images_notice = None;
@@ -2084,7 +2139,7 @@ impl Conversation {
         let settled = self.sync_outgoing(&binding, cx);
         let rows = self.restore_waiting(cx) || settled;
         if drafts::draft_state_matches(
-            &binding.profile_id,
+            &binding.store,
             &binding.key,
             self.draft_edit_gen,
             self.draft_present,
@@ -2100,7 +2155,7 @@ impl Conversation {
             }
             return;
         }
-        let record = drafts::get(&binding.profile_id, &binding.key);
+        let record = drafts::get(&binding.store, &binding.key);
         self.apply_store_draft(record.as_ref(), cx);
         self.redraw(cx);
     }
@@ -2128,7 +2183,7 @@ impl Conversation {
             return;
         };
         if drafts::draft_state_matches(
-            &binding.profile_id,
+            &binding.store,
             &binding.key,
             self.draft_edit_gen,
             self.draft_present,
@@ -2136,7 +2191,7 @@ impl Conversation {
             self.persist_draft(cx);
             return;
         }
-        let record = drafts::get(&binding.profile_id, &binding.key);
+        let record = drafts::get(&binding.store, &binding.key);
         if value == self.last_shared_text {
             self.apply_store_draft(record.as_ref(), cx);
             if !self.draft_images.is_empty() {
@@ -2192,7 +2247,7 @@ impl Conversation {
         let prev_gen = self.draft_edit_gen;
         let prev_present = self.draft_present;
         if let Some(edit_gen) =
-            drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, prev_gen, cx)
+            drafts::clear_draft_if_gen(&binding.store, &binding.key, prev_gen, cx)
         {
             self.draft_edit_gen = edit_gen;
             self.draft_present = false;
@@ -2221,7 +2276,7 @@ impl Conversation {
         let prev_present = self.draft_present;
         let data = self.build_draft_data(&binding, text.clone());
         if let Some(edit_gen) = drafts::save_draft_if_state(
-            &binding.profile_id,
+            &binding.store,
             &binding.key,
             prev_gen,
             prev_present,
@@ -2256,7 +2311,7 @@ impl Conversation {
         let prev_gen = self.draft_edit_gen;
         let data = self.build_draft_data(&binding, text.clone());
         if let Some(edit_gen) =
-            drafts::save_draft_if_state(&binding.profile_id, &binding.key, prev_gen, true, data, cx)
+            drafts::save_draft_if_state(&binding.store, &binding.key, prev_gen, true, data, cx)
         {
             self.draft_edit_gen = edit_gen;
             self.draft_present = true;
@@ -2274,7 +2329,7 @@ impl Conversation {
             return;
         };
         if !drafts::draft_state_matches(
-            &binding.profile_id,
+            &binding.store,
             &binding.key,
             self.draft_edit_gen,
             self.draft_present,
@@ -2290,7 +2345,7 @@ impl Conversation {
         let prev_present = self.draft_present;
         let data = self.build_draft_data(&binding, text.clone());
         if let Some(edit_gen) = drafts::save_draft_if_state(
-            &binding.profile_id,
+            &binding.store,
             &binding.key,
             prev_gen,
             prev_present,
@@ -2312,7 +2367,7 @@ impl Conversation {
             || self
                 .draft_binding
                 .as_ref()
-                .and_then(|b| drafts::get(&b.profile_id, &b.key))
+                .and_then(|b| drafts::get(&b.store, &b.key))
                 .and_then(|r| r.outgoing)
                 .is_some_and(|o| o.refused_reason.is_some())
     }
@@ -2369,7 +2424,7 @@ impl Conversation {
                     .into(),
             );
         }
-        if message.via == Some(Via::Stored) && self.stored.is_none() {
+        if message.via == Some(Via::Stored) && self.stored.is_none() && self.code.is_none() {
             return Some(
                 "May have been sent in a stored conversation. Open that conversation to check before sending again."
                     .into(),
@@ -2513,11 +2568,15 @@ impl Conversation {
     }
 
     fn poll_interval(&self, cx: &App) -> Option<Duration> {
-        let stored = self.stored.as_ref()?;
+        let Some(stored) = self.stored.as_ref() else {
+            return self.is_to_register().then_some(OPEN_POLL);
+        };
         // What a failed read missed is not announced again, nor what became
         // of a message as it left the newest page, nor that a read marker is
-        // still to be moved: each is soon looked at again.
+        // still to be moved, nor a worktree that Core is still to be told of: each is soon
+        // looked at again.
         let announced = self.read_error.is_none()
+            && !self.is_to_register()
             && stored.older_unsettled().next().is_none()
             && !self.marker_owed()
             && self
@@ -2595,7 +2654,11 @@ impl Conversation {
         }
         self.pace = self.poll_interval(cx);
         let due = self.pace?;
-        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
+        let read_at = match &self.stored {
+            Some(stored) => stored.read_at,
+            None => self.code.as_ref()?.asked_at,
+        };
+        let elapsed = read_at.map(|at| at.elapsed());
         if elapsed.is_none_or(|elapsed| elapsed >= due) {
             self.refresh(cx);
         }
@@ -2634,8 +2697,10 @@ impl Conversation {
         self.refresh(cx);
     }
 
-    /// Read the newest page on an I/O worker.
+    /// Read the newest page on an I/O worker. Core is told of the worktree of a
+    /// conversation about code first, if it is still to be: that gives the ID to read by.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.register(cx);
         let Some(target) = self.target() else {
             return;
         };
@@ -2736,6 +2801,9 @@ impl Conversation {
                 // read says nothing of what is unread, so it keeps looking.
                 if read && !follow_up && !stored.has_unseen() {
                     conversation.reveal_new = false;
+                }
+                if read {
+                    conversation.settle_recipient();
                 }
                 if reset_earlier {
                     conversation.earlier_error = None;
@@ -2865,6 +2933,9 @@ impl Conversation {
         let mut changed = false;
         for index in waiting {
             match waiting_send(supported, failure) {
+                Waiting::Post if self.is_held_back() => {
+                    self.messages[index].delivery = Delivery::NotSent(code::GONE.into())
+                }
                 Waiting::Post => self.post(index, cx),
                 Waiting::Route => self.route(index, cx),
                 Waiting::NotSent(reason) => {
@@ -3031,11 +3102,8 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
-        let chosen = self
-            .recipient
-            .as_deref()
-            .filter(|_| self.needs_recipient())
-            .map(|name| self.recipient_id(name));
+        // One that names nobody was written to the agent responsible then.
+        let chosen = self.addressee().filter(|_| self.needs_recipient());
         let binding = self.draft_binding.clone();
         let message = &mut self.messages[index];
         // A retry reuses the request, so it keeps the first recipient too.
@@ -3115,7 +3183,7 @@ impl Conversation {
                 .origin
                 .clone()
                 .unwrap_or_else(|| Origin::from_identity(&b.origin));
-            (b.profile_id.clone(), b.key.clone(), origin)
+            (b.store.clone(), b.key.clone(), origin)
         });
         if let (Some((profile_id, key, origin)), Some(wid)) = (&persist_ctx, &waiting_id) {
             if let Err(why) = drafts::check_waiting_promotable(profile_id, key, wid) {
@@ -3377,7 +3445,7 @@ impl Conversation {
                         if conversation.messages[index].waiting_entry
                             && let Some(binding) = &conversation.draft_binding
                         {
-                            drafts::flush_profile_in_background(&binding.profile_id, cx);
+                            drafts::flush_profile_in_background(&binding.store, cx);
                         }
                         conversation.sync_shown(cx);
                         conversation.redraw(cx);
@@ -3462,7 +3530,7 @@ impl Conversation {
 
     /// Queue a stored message whose delivery failed again; the entry stays one.
     fn redeliver(&mut self, entry: u64, cx: &mut Context<Self>) {
-        let Some(target) = self.target() else {
+        let Some(target) = self.target().filter(|_| !self.is_held_back()) else {
             return;
         };
         let Some(stored) = self.stored.as_mut() else {
@@ -3531,9 +3599,17 @@ impl Conversation {
         }
     }
 
-    /// Reader shortcuts must not consume typing or navigation in this thread.
+    /// Give the message box the keyboard.
+    pub(super) fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    /// Whether the keys are in the thread, on the agents to choose from or in the message
+    /// box. Reader shortcuts must not consume typing or navigation there.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.thread_focus.contains_focused(window, cx)
+            || self.chooser_focus.contains_focused(window, cx)
             || self.field.read(cx).focus.is_focused(window)
     }
 
@@ -3543,7 +3619,7 @@ impl Conversation {
         cx.notify();
     }
 
-    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(window, cx);
         } else {
@@ -3562,8 +3638,7 @@ impl Conversation {
             self.reveal_new = true;
             self.refresh(cx);
             self.start_polling(cx);
-            let focus = self.field.read(cx).focus.clone();
-            window.focus(&focus, cx);
+            self.take_keys(window, cx);
             self.remember_panel();
             cx.notify();
         }
@@ -3631,6 +3706,7 @@ impl Conversation {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.stop_choosing(cx);
         self.release_hidden(cx);
         self.remember_panel();
         if let Some(stored) = &mut self.stored {
@@ -3667,6 +3743,7 @@ impl Conversation {
             (self.record.is_some() && stored.kind != Kind::Interaction) || stored.live()
         });
         ready
+            && !self.is_held_back()
             && !self.blocked
             && self.place_note().is_none()
             && !self.has_unresolved_refused()
@@ -3707,6 +3784,7 @@ impl Conversation {
                         })
                         .or_else(|| self.record.as_ref().map(|(item, _)| item.id.to_string())),
                     sheet: self.fixed_anchor.as_ref().and_then(|a| a.sheet.clone()),
+                    code: None,
                     label: Some(orig_label.clone()),
                 })
             }
@@ -3722,33 +3800,38 @@ impl Conversation {
                     })
                 }),
         };
-        let recipient = self
-            .recipient
-            .as_deref()
-            .filter(|_| self.needs_recipient())
-            .map(|name| self.recipient_id(name));
+        let recipient = self.addressee();
         let origin = self
             .draft_binding
             .as_ref()
             .map(|b| Origin::from_identity(&b.origin));
         let waiting_entry = if let Some(binding) = self.draft_binding.clone() {
+            let stored = |artifact_kind, artifact_id| OutgoingPayload::StoredConversation {
+                artifact_kind,
+                artifact_id,
+                text: text.clone(),
+                recipient: recipient.clone(),
+                anchor: stored_anchor.clone(),
+                anchor_label: anchor_label.clone(),
+                attachments: Vec::new(),
+                uploaded_image_labels: Vec::new(),
+                dropped_images: self
+                    .draft_images
+                    .iter()
+                    .map(|picked| picked.label.clone())
+                    .collect(),
+            };
             let payload = match &binding.key {
                 DraftKey::Discussion(DiscussionKey::Artifact { kind, id }) => {
-                    OutgoingPayload::StoredConversation {
-                        artifact_kind: *kind,
-                        artifact_id: id.clone(),
-                        text: text.clone(),
-                        recipient: recipient.clone(),
-                        anchor: stored_anchor.clone(),
-                        anchor_label: anchor_label.clone(),
-                        attachments: Vec::new(),
-                        uploaded_image_labels: Vec::new(),
-                        dropped_images: self
-                            .draft_images
-                            .iter()
-                            .map(|picked| picked.label.clone())
-                            .collect(),
-                    }
+                    stored(*kind, id.clone())
+                }
+                // Its key has no ID: that is the one Core gave.
+                DraftKey::Discussion(DiscussionKey::Worktree { .. }) => {
+                    let Some(target) = self.target() else {
+                        return;
+                    };
+                    let (_, kind, id) = target.thread();
+                    stored(kind, id)
                 }
                 DraftKey::Discussion(DiscussionKey::ResponseRecord { id, .. }) => {
                     let (is_document, author_id, target_session) = self
@@ -3785,7 +3868,7 @@ impl Conversation {
                 payload,
             };
             match drafts::keep_waiting(
-                &binding.profile_id,
+                &binding.store,
                 &binding.key,
                 self.draft_edit_gen,
                 self.draft_present,
@@ -3806,6 +3889,9 @@ impl Conversation {
             false
         };
         self.draft_revision = None;
+        // The next message is mostly about the answer, not the same lines.
+        self.put_place(None);
+        self.stop_choosing(cx);
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.composition_span = None;
@@ -3831,7 +3917,7 @@ impl Conversation {
         if self.messages[index].waiting_entry
             && let Some(binding) = &self.draft_binding
         {
-            drafts::flush_profile_in_background(&binding.profile_id, cx);
+            drafts::flush_profile_in_background(&binding.store, cx);
         }
     }
 
@@ -3869,10 +3955,9 @@ impl Conversation {
     /// owning view's same saved request when the outcome was unknown. An owning
     /// view's refused message is edited and sent anew, since its context may
     /// have changed. One that never went out is sent as a new message would be.
-    /// Nothing is retried while an earlier message's images go up, which
-    /// it must not overtake.
+    /// Nothing is retried while it is not [`Self::retryable`].
     fn retry(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.sending_images(cx) {
+        if !self.retryable(cx) {
             return;
         }
         if self.not_sent_origin_mismatch(&self.messages[index]) {
@@ -3909,6 +3994,12 @@ impl Conversation {
         }
     }
 
+    /// Whether a message may be sent again: not while an earlier one's images go
+    /// up, which it must not overtake, nor while nothing can be sent.
+    fn retryable(&self, cx: &App) -> bool {
+        !self.sending_images(cx) && !self.is_held_back()
+    }
+
     /// Whether nothing is in the composer, nor on its way there.
     fn composer_is_free(&self, cx: &gpui::App) -> bool {
         self.draft(cx).is_empty() && self.draft_images.is_empty() && self.loading_images == 0
@@ -3932,6 +4023,7 @@ impl Conversation {
                 .as_ref()
                 .and_then(|a| a.revision_id.clone());
             let orig_label = self.messages[index].anchor.clone();
+            let place = self.place_of(index);
             let dropped: Vec<String> = self.messages[index]
                 .dropped_images
                 .iter()
@@ -3952,17 +4044,12 @@ impl Conversation {
                     .cloned()
                     .chain(self.messages[index].images.iter().map(|p| p.label.clone()))
                     .collect(),
+                place: self.place_to_keep(place.as_ref()),
             };
             let has_draft = !text.trim().is_empty()
                 || !dropped.is_empty()
                 || !self.messages[index].images.is_empty();
-            match drafts::edit_waiting(
-                &binding.profile_id,
-                &binding.key,
-                &request_id,
-                draft_data,
-                cx,
-            ) {
+            match drafts::edit_waiting(&binding.store, &binding.key, &request_id, draft_data, cx) {
                 Ok((edit_gen, prior)) => {
                     self.draft_edit_gen = edit_gen;
                     self.draft_present = has_draft;
@@ -3983,6 +4070,7 @@ impl Conversation {
                 }
             }
             self.draft_revision = orig_label.map(|label| (orig_rev_id, label));
+            self.put_place(place);
             self.draft_images = std::mem::take(&mut self.messages[index].images);
             self.messages[index].dropped_images.clear();
             self.messages[index].uploaded_image_labels.clear();
@@ -4005,7 +4093,7 @@ impl Conversation {
         if let Some(refused_id) = self.messages[index].persisted_refused_id.clone()
             && let Some(binding) = &self.draft_binding
         {
-            let profile_id = binding.profile_id.clone();
+            let profile_id = binding.store.clone();
             self.edit_refused(index, refused_id, profile_id, window, cx);
             return;
         }
@@ -4072,7 +4160,7 @@ impl Conversation {
         let existing_record = self
             .draft_binding
             .as_ref()
-            .and_then(|binding| drafts::get(&binding.profile_id, &binding.key));
+            .and_then(|binding| drafts::get(&binding.store, &binding.key));
         if let Some(record) = &existing_record
             && record.draft.is_some()
         {
@@ -4082,7 +4170,7 @@ impl Conversation {
         }
         if let Some(binding) = &self.draft_binding {
             if let Some(refused_id) = self.messages[index].persisted_refused_id.take()
-                && !drafts::clear_refused(&binding.profile_id, &binding.key, &refused_id, cx)
+                && !drafts::clear_refused(&binding.store, &binding.key, &refused_id, cx)
             {
                 // Sent again or discarded elsewhere since: its text is no draft.
                 self.take_row(index);
@@ -4114,6 +4202,7 @@ impl Conversation {
                 )
             });
         }
+        self.put_place(self.place_of(index));
         self.draft_images = std::mem::take(&mut self.messages[index].images);
         let dropped: Vec<String> = std::mem::take(&mut self.messages[index].dropped_images)
             .into_iter()
@@ -4158,9 +4247,9 @@ impl Conversation {
             if self.messages[index].waiting_entry {
                 self.messages[index].waiting_entry = false;
                 let request_id = self.messages[index].request_id.clone();
-                drafts::discard_waiting(&binding.profile_id, &binding.key, &request_id, cx);
+                drafts::discard_waiting(&binding.store, &binding.key, &request_id, cx);
             } else if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
-                drafts::clear_refused(&binding.profile_id, &binding.key, &refused_id, cx);
+                drafts::clear_refused(&binding.store, &binding.key, &refused_id, cx);
             }
         }
         self.presented_draft = self.draft_state(cx);
@@ -4195,6 +4284,7 @@ impl Conversation {
             .as_ref()
             .and_then(|a| a.label.clone())
             .or_else(|| self.messages[index].anchor.clone());
+        let place = self.place_of(index);
         let dropped: Vec<String> = self.messages[index]
             .dropped_images
             .iter()
@@ -4216,17 +4306,13 @@ impl Conversation {
                     .cloned()
                     .chain(self.messages[index].images.iter().map(|p| p.label.clone()))
                     .collect(),
+                place: self.place_to_keep(place.as_ref()),
             };
             let has_draft = !text.trim().is_empty()
                 || !dropped.is_empty()
                 || !self.messages[index].images.is_empty();
-            match drafts::edit_uncertain(
-                &binding.profile_id,
-                &binding.key,
-                &request_id,
-                draft_data,
-                cx,
-            ) {
+            match drafts::edit_uncertain(&binding.store, &binding.key, &request_id, draft_data, cx)
+            {
                 Ok(edit_gen) => {
                     self.draft_edit_gen = edit_gen;
                     self.draft_present = has_draft;
@@ -4255,6 +4341,7 @@ impl Conversation {
         self.draft_revision = orig_label
             .or_else(|| orig_rev_id.clone())
             .map(|label| (orig_rev_id, label));
+        self.put_place(place);
         self.restored_dropped_images = dropped;
         self.dropped_images_notice = drafts::dropped_images_notice(&self.restored_dropped_images);
         self.restored_text = Some(text.clone());
@@ -4279,7 +4366,7 @@ impl Conversation {
         let request_id = self.messages[index].request_id.clone();
         self.take_row(index);
         if let Some(binding) = &self.draft_binding {
-            drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&request_id), cx);
+            drafts::clear_outgoing(&binding.store, &binding.key, Some(&request_id), cx);
         }
         if via == Some(Via::Owner) {
             cx.emit(ConversationEvent::ClearUncertain(index));
@@ -4376,7 +4463,7 @@ impl Conversation {
                 .origin
                 .clone()
                 .unwrap_or_else(|| Origin::from_identity(&b.origin));
-            (b.profile_id.clone(), b.key.clone(), origin)
+            (b.store.clone(), b.key.clone(), origin)
         });
         if let (Some((profile_id, key, origin)), Some(wid)) = (&persist_ctx, &waiting_id) {
             if let Err(why) = drafts::check_waiting_promotable(profile_id, key, wid) {
@@ -4610,7 +4697,7 @@ impl Conversation {
                     && matches!(outcome, Outcome::Refused(_))
                     && let Some(binding) = &conversation.draft_binding
                 {
-                    drafts::flush_profile_in_background(&binding.profile_id, cx);
+                    drafts::flush_profile_in_background(&binding.store, cx);
                 }
                 if let Some((verified_target, exact_message)) = verified {
                     conversation.messages[index].feedback_expected_target = Some(verified_target);

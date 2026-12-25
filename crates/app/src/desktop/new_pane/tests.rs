@@ -107,7 +107,7 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
                     expanded: false,
                 }),
                 true,
-                String::new(),
+                Whose::default(),
             )],
         )
     };
@@ -176,7 +176,7 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
     // Keyboard folding opens/closes parents and moves selection up from nested children.
     let wrapped: Vec<Row> = filtered
         .into_iter()
-        .map(|row| Row::Tree(Box::new(row), true, String::new()))
+        .map(|row| Row::Tree(Box::new(row), true, Whose::default()))
         .collect();
     let lead_key = row_key(&wrapped[0]);
     let swarm_key = row_key(&wrapped[1]);
@@ -218,7 +218,7 @@ fn selection_reconciliation_waits_while_unread_keeps_pending_selection_and_skips
         Some(&|row| matches!(row, agent_groups::Row::Member { name, .. } if name == "coder")),
     )
     .into_iter()
-    .map(|row| Row::Tree(Box::new(row), true, String::new()))
+    .map(|row| Row::Tree(Box::new(row), true, Whose::default()))
     .collect();
     let member_key = row_key(&wrapped[2]);
 
@@ -580,8 +580,48 @@ mod gpui_tests {
         vcx.run_until_parked();
         assert!(matches!(
             harness.events.borrow().as_slice(),
-            [NewPaneEvent::Remote(view, profile), NewPaneEvent::Attach(local)]
+            [NewPaneEvent::Remote(view, profile, None), NewPaneEvent::Attach(local)]
                 if view == VIEW && profile == harness.server.profile_id() && local == VIEW
+        ));
+        harness.close(&mut vcx);
+    }
+
+    /// A row is chosen by its agent, not by the name alone.
+    #[gpui::test]
+    fn an_agent_that_took_the_name_is_not_opened_from_the_row_chosen_before(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, mut vcx) = Harness::start("np-taken", busy_lead_snapshot(vec![]), cx);
+        harness
+            .window
+            .update(&mut vcx, |pane, _, cx| {
+                let register = |pane: &mut NewPane, registration: &str| {
+                    let team = pane.team.as_mut().unwrap();
+                    let mut members = team.members.iter_mut();
+                    let lead = members.find(|member| member.name == "lead").unwrap();
+                    lead.registration_id = Some(registration.into());
+                    lead.machine = Some(agent_interface_roster::Machine {
+                        id: "machine-elsewhere".into(),
+                        name: "other".into(),
+                    });
+                };
+                let lead = |pane: &NewPane| {
+                    let mut keys = pane.choices().iter().map(row_key).collect::<Vec<_>>();
+                    keys.retain(|key| key.starts_with("agent:lead:"));
+                    keys.pop()
+                };
+                register(pane, "first");
+                pane.selected = lead(pane);
+                register(pane, "second");
+                pane.activate(cx);
+                pane.selected = lead(pane);
+                pane.activate(cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        assert!(matches!(
+            harness.events.borrow().as_slice(),
+            [NewPaneEvent::Remote(_, _, Some(registration))] if registration == "second"
         ));
         harness.close(&mut vcx);
     }

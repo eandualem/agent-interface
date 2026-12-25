@@ -217,12 +217,22 @@ mod view_tests {
         }
     }
 
+    /// The registration of another agent that has the name by now.
+    #[cfg(debug_assertions)]
+    const ANOTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
+
     /// The roster's reply listing the card's agent in `state`.
     #[cfg(debug_assertions)]
     fn roster_builder(state: &str) -> FakeReply {
+        roster_of(Some(REG), state)
+    }
+
+    /// The same of an agent of its name with that `registration`, if it is given.
+    #[cfg(debug_assertions)]
+    fn roster_of(registration: Option<&str>, state: &str) -> FakeReply {
         let list = json!([{
             "name": "builder",
-            "registration_id": REG,
+            "registration_id": registration,
             "runtime": "claude",
             "dir": "/repo/builder",
             "tags": [],
@@ -274,6 +284,125 @@ mod view_tests {
                 .is_none(),
             "an agent gone offline must not still be asked about"
         );
+        harness.finish();
+    }
+
+    /// The home lists an agent as stopped before its machine has said so, and
+    /// while that machine is out of reach. The card's own read says the same
+    /// throughout, so only the roster can draw what is known by now.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_card_offers_a_start_only_while_its_agent_is_known_to_have_stopped(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::{tests::FakeCore, views::ViewPane};
+
+        fn list(core: &FakeCore, registration: &str, source: &str, machine: &str) {
+            let agents = json!([{
+                "name": "builder", "registration_id": registration, "runtime": "claude",
+                "dir": "/repo/builder", "tags": [], "online": false,
+                "state": "offline", "state_source": source,
+                "machine": { "id": "other-machine", "name": "build-box" }
+            }]);
+            let agents = json!({ "items": agents, "agents": agents });
+            core.route("GET", "/api/agents", FakeReply::ok(agents));
+            let machines = json!({ "machines": [{
+                "id": "other-machine", "name": "build-box", "home": false,
+                "state": machine, "last_seen": "2026-12-01T10:00:00Z"
+            }] });
+            core.route("GET", "/api/status/services", FakeReply::ok(machines));
+        }
+        fn drawn(harness: &mut BoundViewHarness) -> [bool; 5] {
+            [
+                "bound-agent-resume",
+                "bound-agent-start",
+                "bound-agent-stop",
+                "bound-agent-stop-confirm",
+                "bound-agent-silence",
+            ]
+            .map(|selector| harness.visual.debug_bounds(selector).is_some())
+        }
+        const STOPPED: [bool; 5] = [true, true, false, false, false];
+        const MAY_RUN: [bool; 5] = [false, false, true, false, true];
+        const MAY_RUN_ASKED: [bool; 5] = [false, false, false, true, true];
+
+        let inspect = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        let mut harness = BoundViewHarness::open(
+            "bound-agent-silent",
+            bound_agent_view(),
+            |core| {
+                let mut offline = inspect_builder();
+                offline["state"] = json!("offline");
+                offline["online"] = json!(false);
+                core.route("GET", &inspect, FakeReply::ok(offline));
+                list(core, REG, "default", "online");
+            },
+            cx,
+        );
+        let read = |pane: &ViewPane, cx: &gpui::App| {
+            let card = pane.bound_agent.as_ref().unwrap().read(cx);
+            card.snapshot.is_some() && card.reader.is_some()
+        };
+        harness.wait_until(|pane, cx| pane.agents.silence("builder").is_some() && read(pane, cx));
+        harness.draw();
+        assert_eq!(drawn(&mut harness), MAY_RUN, "its machine has not reported");
+
+        // The next read of the card does not take the question back.
+        harness.click("bound-agent-stop");
+        harness.update(|pane, _, cx| {
+            let card = pane.bound_agent.clone().unwrap();
+            card.update(cx, |card, cx| card.refresh(cx));
+        });
+        harness.wait_until(read);
+        harness.draw();
+        assert_eq!(drawn(&mut harness), MAY_RUN_ASKED);
+
+        // From here nothing but the roster has the card drawn.
+        let reads = |harness: &BoundViewHarness| {
+            let requests = harness.core.requests();
+            requests.iter().filter(|req| req.path == inspect).count()
+        };
+        let before = reads(&harness);
+        list(&harness.core, REG, "push", "online");
+        harness.wait_until(|pane, _| pane.agents.stopped("builder"));
+        assert_eq!(drawn(&mut harness), STOPPED, "its machine said so");
+        list(&harness.core, REG, "push", "offline");
+        harness.wait_until(|pane, _| pane.agents.silence("builder").is_some());
+        assert_eq!(drawn(&mut harness), MAY_RUN, "its machine is out of reach");
+        // Neither the reason nor a start is for the agent that had the name.
+        list(&harness.core, ANOTHER, "push", "offline");
+        harness.wait_until(|pane, _| {
+            pane.agents.registration_id("builder").as_deref() == Some(ANOTHER)
+        });
+        assert_eq!(drawn(&mut harness), [false; 5], "another has the name");
+        assert_eq!(reads(&harness), before);
+        harness.finish();
+    }
+
+    /// Core starts and restarts whoever has the name, so nothing is offered once
+    /// that is another. A roster that does not say whose it is changes nothing.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_card_offers_nothing_once_another_agent_has_its_agents_name(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_running_card("bound-agent-name-taken", cx);
+        let mut drawn = |listed: FakeReply, registered: bool, registration: Option<&str>| {
+            harness.core.route("GET", "/api/agents", listed);
+            harness.wait_until(|pane, _| {
+                pane.agents.registered("builder") == Some(registered)
+                    && pane.agents.registration_id("builder").as_deref() == registration
+            });
+            ["bound-agent-restart", "bound-agent-stop"]
+                .map(|selector| harness.visual.debug_bounds(selector).is_some())
+        };
+        let nobody = FakeReply::ok(json!({ "items": [], "agents": [] }));
+        assert_eq!(drawn(nobody, false, None), [true; 2], "nobody is listed");
+        let unnamed = roster_of(None, "idle");
+        assert_eq!(drawn(unnamed, true, None), [true; 2], "no ID is given");
+        let another = roster_of(Some(ANOTHER), "idle");
+        assert_eq!(drawn(another, true, Some(ANOTHER)), [false; 2]);
+        // It has the name again.
+        let own = roster_builder("idle");
+        assert_eq!(drawn(own, true, Some(REG)), [true; 2]);
         harness.finish();
     }
 

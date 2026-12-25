@@ -525,7 +525,9 @@ impl Width {
 }
 
 /// Records the width it is drawn at into `width`, and on the next frame
-/// when it changed redraws `owner`.
+/// when it changed redraws `owner`. It is as large as the box it stands in, so
+/// it goes beside what scrolls with padding, never into it: GPUI adds the
+/// padding to what the children span, and would find as much to scroll to.
 pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
     measure_then(width, owner, |_| {})
 }
@@ -1662,7 +1664,7 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .border_color(if focused {
             ui::rule_strong()
         } else {
-            ui::rule()
+            ui::card_edge(c, crate::desktop::design::is_light())
         })
         .hover(|el| el.bg(lit()).border_color(ui::rule_strong()))
         .cursor_pointer()

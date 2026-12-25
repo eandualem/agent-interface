@@ -14,6 +14,15 @@ fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_theme_that_sets_only_pane_dim_has_what_is_off_as_its_base_has_it() {
+    for (base, off) in [("light", 0.8), ("dark", 0.72)] {
+        let theme = format!(r##"{{ "extends": "{base}", "color": {{ "pane_dim": 0.5 }} }}"##);
+        let c = resolve_text("mine", &theme).expect(base).colors;
+        assert_eq!((c.pane_dim, c.off_dim), (0.5, off), "{base}");
+    }
+}
+
+#[test]
 fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
     let dark = resolve_text(
         "mine",
@@ -182,6 +191,251 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
         theme.terminal.palette,
         resolve("nord").unwrap().terminal.palette
     );
+}
+
+#[test]
+fn a_theme_of_the_other_kind_gets_its_menu_and_terminal_from_its_own_colours() {
+    let mut wrong = Vec::new();
+    for (parent, _) in BUNDLED {
+        let (surface, text) = if resolve(parent).unwrap().light {
+            ("#101010", "#eeeeee")
+        } else {
+            ("#fafafa", "#222222")
+        };
+        let own = format!(
+            r##"{{ "extends": "{parent}", "color": {{ "surface": "{surface}", "text": "{text}" }} }}"##
+        );
+        let theme = resolve_text("mine", &own).unwrap();
+        let on_menu = contrast(theme.colors.text, theme.colors.menu);
+        if on_menu < 4.5 {
+            wrong.push(format!("{parent}: text on the menu {on_menu:.2}"));
+        }
+        // These two chose a text or a ground for their terminal alone.
+        let chose = ["solarized-dark", "tokyo-night"].contains(parent);
+        let ground = design::to_hex(theme.terminal.background);
+        if !chose && ground != surface {
+            wrong.push(format!("{parent}: the terminal lies on {ground}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_theme_of_a_surface_and_a_text_has_words_that_read_over_every_bundled_one() {
+    let mut wrong = Vec::new();
+    for (parent, _) in BUNDLED {
+        for (surface, text) in [("#fafafa", "#222222"), ("#101010", "#eeeeee")] {
+            let own = format!(
+                r##"{{ "extends": "{parent}", "color": {{ "surface": "{surface}", "text": "{text}" }} }}"##
+            );
+            let c = resolve_text("mine", &own).unwrap().colors;
+            let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+            for (name, words, ground, least) in [
+                ("text_2", c.text_2, c.surface, 4.5),
+                ("text_2 on the window", c.text_2, c.chrome, 4.5),
+                ("text_2 at the window's foot", c.text_2, foot, 4.5),
+                ("muted", c.muted, c.surface, 4.5),
+                ("accent_text", c.accent_text, c.surface, 4.5),
+                ("attention_text", c.attention_text, c.surface, 4.5),
+                ("code_string", c.code_string, c.surface, 4.5),
+                ("code_number", c.code_number, c.surface, 4.5),
+                ("faint", c.faint, c.surface, 3.0),
+                ("text on the window", c.text, c.chrome, 4.5),
+                ("text on a panel", c.text, c.panel, 4.5),
+                ("text on a field", c.text, c.field, 4.5),
+                ("text on a row pointed at", c.text, c.hover, 4.5),
+                ("text on a chosen row", c.text, c.selected, 4.5),
+            ] {
+                let ratio = contrast(words, ground);
+                if ratio < least {
+                    wrong.push(format!("{surface} over {parent}: {name} {ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The colours `first` chose that a theme with `own` over `parent`, which is
+/// `first` or extends it, leaves out and has otherwise.
+fn given_up(first: &str, parent: &str, own: &[(&str, &str)]) -> Vec<String> {
+    let colors: serde_json::Map<String, serde_json::Value> = own
+        .iter()
+        .map(|(name, hex)| ((*name).to_owned(), (*hex).into()))
+        .collect();
+    let theme = serde_json::json!({ "extends": parent, "color": colors }).to_string();
+    let theme = overlay(&theme, "mine", &mut vec!["mine".into()]).unwrap();
+    let first = table(first, &mut Vec::new()).unwrap();
+    let open = made::open(&first.table, &first.set);
+    let mut moved: Vec<String> = first
+        .set
+        .keys()
+        .filter(|name| !open.iter().any(|rule| rule.name == name.as_str()))
+        .filter_map(|name| name.strip_prefix("color."))
+        .filter(|name| !colors.contains_key(*name))
+        .filter(|name| theme.table["color"][*name] != first.table["color"][*name])
+        .map(str::to_owned)
+        .collect();
+    moved.sort();
+    moved
+}
+
+#[test]
+fn a_colour_a_parent_chose_is_kept_unless_the_other_kind_cannot_read_it() {
+    // Its labels have 3.3:1 on purpose.
+    save(
+        "dim",
+        r##"{ "color": { "surface": "#1a1b1e", "muted": "#6a6d74" } }"##,
+    )
+    .unwrap();
+    for (parent, own) in [
+        ("dim", &[("surface", "#202226")][..]),
+        ("nord", &[("surface", "#343b49"), ("text", "#ffffff")]),
+        // Dracula's names do not read on this window.
+        ("dracula", &[("chrome", "#9a9a9a")]),
+        ("github-light", &[("surface", "#e8e8e8")]),
+    ] {
+        assert_eq!(given_up(parent, parent, own), [""; 0], "{parent}");
+    }
+    for (parent, _) in BUNDLED {
+        let own = if resolve(parent).unwrap().light {
+            [("surface", "#fafafa"), ("text", "#222222")]
+        } else {
+            [("surface", "#101010"), ("text", "#eeeeee")]
+        };
+        assert_eq!(given_up(parent, parent, &own), [""; 0], "{parent}");
+    }
+    // A light theme's dark window does in a dark one over it.
+    save(
+        "barred",
+        r##"{ "extends": "light", "color": { "chrome": "#2b2b33" } }"##,
+    )
+    .unwrap();
+    let own = [("surface", "#101010"), ("text", "#eeeeee")];
+    assert!(!given_up("barred", "barred", &own).contains(&"chrome".into()));
+    // Dracula's quiet shapes show on a light pane too, its words do not.
+    let own = [("surface", "#fafafa"), ("text", "#222222")];
+    let light = given_up("dracula", "dracula", &own);
+    assert!(light.contains(&"muted".into()) && !light.contains(&"faint".into()));
+}
+
+#[test]
+fn a_light_theme_of_a_soft_text_keeps_no_dark_ground() {
+    use crate::desktop::reads::luminance;
+    let soft =
+        r##"{ "extends": "dracula", "color": { "surface": "#fdf6e3", "text": "#657b83" } }"##;
+    let c = resolve_text("mine", soft).unwrap().colors;
+    for (name, ground) in [("ground", c.ground), ("panel", c.panel), ("field", c.field)] {
+        assert!(luminance(ground) > luminance(c.text), "{name}");
+    }
+}
+
+#[test]
+fn a_themes_own_window_never_gets_words_that_read_worse_than_its_parents() {
+    // No word reads on a light pane and a dark window at once.
+    let mut wrong = Vec::new();
+    for (parent, _) in BUNDLED {
+        let over = table(parent, &mut Vec::new()).unwrap();
+        let open = made::open(&over.table, &over.set);
+        let (surface, text, chrome) = if over.light {
+            ("#101010", "#eeeeee", "#e8e8ee")
+        } else {
+            ("#fafafa", "#222222", "#2b2b33")
+        };
+        let pane = format!(r##""surface": "{surface}", "text": "{text}""##);
+        let window = format!(r##""chrome": "{chrome}""##);
+        let middle = format!(r##"{{ "extends": "{parent}", "color": {{ {pane} }} }}"##);
+        save("middle", &middle).unwrap();
+        let p = over.design().unwrap().colors;
+        // Set beside the pane, or by a theme over the one with the pane.
+        for own in [
+            format!(r##"{{ "extends": "{parent}", "color": {{ {pane}, {window} }} }}"##),
+            format!(r##"{{ "extends": "middle", "color": {{ {window} }} }}"##),
+        ] {
+            let c = resolve_text("mine", &own).unwrap().colors;
+            let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+            for (name, words, kept, least) in [
+                ("color.text_2", c.text_2, p.text_2, 4.5),
+                ("color.muted", c.muted, p.muted, 3.5),
+                ("color.accent_text", c.accent_text, p.accent_text, 3.5),
+                (
+                    "color.attention_text",
+                    c.attention_text,
+                    p.attention_text,
+                    3.5,
+                ),
+            ] {
+                // Only words the parent chose can be better than those made.
+                if !over.set.contains_key(name) || open.iter().any(|rule| rule.name == name) {
+                    continue;
+                }
+                for ground in [c.chrome, foot] {
+                    let (now, before) = (contrast(words, ground), contrast(kept, ground));
+                    if now < before.min(least) {
+                        wrong.push(format!(
+                            "{parent}: {name} {now:.2}, was {before:.2}, in {own}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_colour_set_by_a_theme_of_the_same_kind_is_kept_through_the_chain() {
+    for dark in ["dracula", "one-dark"] {
+        // A light theme that chose a dark window, and names too soft to read.
+        let middle = format!(
+            r##"{{ "extends": "{dark}", "color": {{ "surface": "#fafafa", "text": "#222222",
+                "chrome": "#2b2b33", "text_2": "#8a8a8a" }} }}"##
+        );
+        save("middle", &middle).unwrap();
+        let light = r##"{ "extends": "middle", "color": { "surface": "#f0f0f0" } }"##;
+        let c = resolve_text("mine", light).unwrap().colors;
+        assert_eq!(design::to_hex(c.chrome), "#2b2b33", "{dark}");
+        assert_eq!(design::to_hex(c.text_2), "#8a8a8a", "{dark}");
+        // What the middle one gave up of the dark theme does not come back. Its
+        // labels stay, for the dark window.
+        for (name, words, ground) in [
+            ("code_string", c.code_string, c.surface),
+            ("text on a field", c.text, c.field),
+            ("text on a chosen row", c.text, c.selected),
+        ] {
+            let ratio = contrast(words, ground);
+            assert!(ratio >= 4.5, "{dark}: {name} {ratio:.2}");
+        }
+    }
+    // Over a theme of the other kind, one of the first kind has it all again.
+    let (light, dark) = (["#fafafa", "#222222"], ["#101010", "#eeeeee"]);
+    for (first, [surface, text], own) in [("dracula", light, dark), ("github-light", dark, light)] {
+        let middle = format!(
+            r##"{{ "extends": "{first}", "color": {{ "surface": "{surface}", "text": "{text}" }} }}"##
+        );
+        save("middle", &middle).unwrap();
+        let own = [("surface", own[0]), ("text", own[1])];
+        assert_eq!(given_up(first, "middle", &own), [""; 0], "{first}");
+        let nothing = r##"{ "extends": "middle" }"##;
+        let same = overlay(nothing, "mine", &mut vec!["mine".into()]).unwrap();
+        let middle = table("middle", &mut Vec::new()).unwrap();
+        assert_eq!(same.table, middle.table, "{first}");
+    }
+}
+
+#[test]
+fn a_bundled_themes_terminal_has_the_text_of_its_panes() {
+    // Only then does a theme over it that sets a text get it in its terminal
+    // too. Solarized Dark chose another for its terminal.
+    let parted: Vec<_> = BUNDLED
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            let theme = resolve(id).unwrap();
+            theme.terminal.text != theme.colors.text
+        })
+        .collect();
+    assert_eq!(parted, ["solarized-dark"]);
 }
 
 #[test]

@@ -13,6 +13,8 @@ use gpui::{Bounds, Pixels, Window};
 use super::web_placing::Place;
 use super::web_placing::Placing;
 #[cfg(target_os = "linux")]
+pub(in crate::desktop) use super::web_placing::window_of_focused_page;
+#[cfg(target_os = "linux")]
 use super::web_placing::{LinuxXErrorTrap, any_live};
 pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
 
@@ -440,6 +442,40 @@ impl Surface {
         let _ = index;
     }
 
+    /// Scroll the page by `key` as WebKit does once the page is pressed, by a
+    /// script of the reader's own: the page tells nothing back. One whose style
+    /// locks it stays, as does one that scrolls in an element of its own.
+    /// Returns whether it took `key`: not from a hidden page, nor from one
+    /// pressed, which has the keyboard.
+    #[cfg(target_os = "linux")]
+    pub fn scroll(&self, key: &gpui::Keystroke) -> bool {
+        if !self.placing.shown() || self.placing.focused().get() {
+            return false;
+        }
+        let mods = key.modifiers;
+        if mods.control || mods.alt || mods.platform || (mods.shift && key.key != "space") {
+            return false;
+        }
+        let by = match key.key.as_str() {
+            "up" => "-line",
+            "down" => "line",
+            "space" if mods.shift => "-page",
+            "pageup" => "-page",
+            "space" | "pagedown" => "page",
+            "home" => "-all",
+            "end" => "all",
+            _ => return false,
+        };
+        if let Some(view) = self.placing.view() {
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            // The body's overflow is the page's while the root has none.
+            let _ = view.evaluate_script(&format!(
+                "(function(){{var body=document.body,flow=getComputedStyle(document.documentElement).overflowY;if(flow==='visible'&&body)flow=getComputedStyle(body).overflowY;if(flow==='hidden'||flow==='clip')return;var line=40,page=Math.max(innerHeight*0.8,innerHeight-line),all=1e7;scrollBy({{top:{by},behavior:'instant'}});}})()"
+            ));
+        }
+        true
+    }
+
     /// The content policy its page is served with, once one is painted.
     #[cfg(test)]
     pub fn policy(&self) -> Option<&'static str> {
@@ -558,6 +594,46 @@ impl Surface {
         None
     }
 
+    /// Lay the page's own ground under it, after WebKit has laid one: on Linux
+    /// it puts its own white or near-black there each time a page turns light
+    /// or dark, and the scroll bar's track shows it. Called once a page has
+    /// loaded and each time it gets another theme.
+    pub fn ground_last(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(view) = self.placing.view() {
+            use gtk::prelude::ObjectExt;
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            // The theme's, as the page has it, also in a quick view.
+            let ground = crate::desktop::design::tokens().colors.surface;
+            let native = view.webview();
+            let page = native.downgrade();
+            // Reading the page's style has WebKit work it out, and so lay its
+            // ground, before the answer comes.
+            native.run_javascript(
+                "getComputedStyle(document.documentElement).colorScheme",
+                gtk::gio::Cancellable::NONE,
+                move |_| {
+                    let Some(page) = page.upgrade() else {
+                        return;
+                    };
+                    // WebKit passes over the colour it was last given, also
+                    // when it has laid its own since: one beside it goes first.
+                    let step = 1. / 255.;
+                    let beside = if ground.r > 0.5 { -step } else { step };
+                    for red in [ground.r + beside, ground.r] {
+                        page.set_background_color(&gtk::gdk::RGBA::new(
+                            f64::from(red),
+                            f64::from(ground.g),
+                            f64::from(ground.b),
+                            1.,
+                        ));
+                    }
+                },
+            );
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn failure_handler(&self, cx: &gpui::App) -> impl Fn(String) + use<> {
         let failure = std::rc::Rc::downgrade(&self.failure);
@@ -632,6 +708,7 @@ impl Surface {
                         .map_err(|error| (self.page_generation, error.to_string()))?;
                     view.evaluate_script(theme)
                         .map_err(|error| (self.page_generation, error.to_string()))?;
+                    self.ground_last();
                 }
                 self.placing
                     .unpark(&place)
@@ -681,14 +758,19 @@ impl Surface {
                     // pressed, and which of its own videos to open. What the second may do is
                     // for `Notice::Open`'s hearer to decide.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
-                    // A parked page's late notice must not take focus.
+                    // A parked page's late notice must not take focus. On Linux
+                    // the press itself set `focused`, and a notice counts only
+                    // while that stands: one may come once the keyboard went
+                    // elsewhere, or without a press.
                     .with_ipc_handler({ let (parked, focused) = (self.placing.parked(), self.placing.focused()); move |request| match request.body().as_str() {
                         _ if parked.get() => {}
-                        "focus" => { focused.set(true); on_notice(Notice::Focus); }
+                        "focus" => { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } }
                         word if word.starts_with("open:") && word.len() <= 64 => on_notice(Notice::Open(generation, word.to_owned())),
                         _ => {}
                     } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                #[cfg(target_os = "linux")]
+                let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
                 let builder = if let Some(script) = figure_script {
                     builder.with_initialization_script(script)
                 } else {
@@ -701,6 +783,30 @@ impl Surface {
                 #[cfg(target_os = "linux")]
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
+                #[cfg(target_os = "linux")]
+                on_unused_escape(&view, {
+                    let handle = window.window_handle();
+                    let context = cx.to_async();
+                    let parked = self.placing.parked();
+                    move || {
+                        let parked = parked.clone();
+                        // The app may close this view, so only after WebKit's
+                        // own call; a late key must not act on another tab.
+                        context
+                            .spawn(async move |cx| {
+                                if !parked.get() {
+                                    let escape = gpui::Keystroke {
+                                        key: "escape".into(),
+                                        ..Default::default()
+                                    };
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        window.dispatch_keystroke(escape, cx)
+                                    });
+                                }
+                            })
+                            .detach();
+                    }
+                });
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -715,7 +821,7 @@ impl Surface {
                 view.zoom(f64::from(zoom))
                     .map_err(|error| (generation, error.to_string()))?;
                 self.zoom = zoom;
-                self.placing.put(view);
+                self.placing.put(view, window);
                 created = true;
             }
             self.theme = Some(theme.clone());
@@ -907,7 +1013,96 @@ pub(super) fn restrict_linux(native: &webkit2gtk::WebView) -> Result<(), String>
     if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some_and(|value| value == "1") {
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
+    show_what_is_drawn(native);
     Ok(())
+}
+
+/// Flush what WebKit has drawn when the view has a window of X's own. Without
+/// acceleration cairo keeps the picture in X's shared memory until a flush, and GDK
+/// flushes for a toplevel alone. GTK's X input method makes the view's window one of
+/// X's: letters typed into the page then stayed unseen until its size changed, as they
+/// do in a plain GTK window with WebKitGTK. It does so at a press, so each draw asks.
+#[cfg(target_os = "linux")]
+fn show_what_is_drawn(native: &webkit2gtk::WebView) {
+    use gtk::prelude::{ObjectExt, ToValue, WidgetExt};
+    // After WebKit's own handler. GDK gives a draw in such a window no surface in
+    // between: the context's target is the one that cairo keeps the picture for.
+    native.connect_local("draw", true, |values| {
+        if let [view, context] = values
+            && let Ok(view) = view.get::<gtk::Widget>()
+            && view.window().is_some_and(|own| own.has_native())
+            && let Ok(context) = context.get::<gtk::cairo::Context>()
+        {
+            context.target().flush();
+        }
+        Some(false.to_value())
+    });
+}
+
+/// Runs at a page's start, before any listener of its own. WebKit closes an
+/// open dialog or popover on Escape but calls the key unused, so
+/// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
+/// prevented makes the key used. A page can only keep its Escape with this, as
+/// it can by preventing the key; it tells the app nothing.
+#[cfg(target_os = "linux")]
+const DIALOG_KEEPS_ESCAPE: &str = "{
+  let closes = false;
+  addEventListener('keydown', (event) => {
+    closes = event.key === 'Escape' && (document.querySelector('dialog:modal') !== null
+      || [...document.querySelectorAll(':popover-open')].some((open) => open.popover !== 'manual'));
+  }, true);
+  addEventListener('keypress', (event) => {
+    if (closes && event.key === 'Escape') event.preventDefault();
+  }, true);
+}";
+
+/// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
+/// pressed page has the keyboard, and with it the key that leads back out of
+/// it. An Escape that ended a word of an input method is not one of them. WebKit
+/// passes one its page did not use to the view's parent, inside a call of its
+/// own: `on_escape` must not drop the view.
+#[cfg(target_os = "linux")]
+fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
+    use gtk::gdk::{ModifierType as M, keys::constants::Escape};
+    use gtk::prelude::WidgetExt;
+    use webkit2gtk::{InputMethodContextExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    let view = view.webview();
+    let Some(parent) = view.parent() else {
+        return;
+    };
+    // An input method writes the word and then hands on the Escape that ended it, so text
+    // no older than an Escape means that this one ended a word. At worst one Escape too
+    // many stays with the page, as each text keeps only one. Noted is text outside of any
+    // event, as over D-Bus, and an Escape's own. A letter's belongs to its own key: noted,
+    // it would keep an ordinary Escape typed before it into a page that is slow to answer.
+    let written = std::rc::Rc::new(std::cell::Cell::new(None::<u32>));
+    if let Some(input) = view.input_method_context() {
+        let written = written.clone();
+        input.connect_committed(move |_, _| {
+            let at = match gtk::current_event_time() {
+                // The clock of X's own times: milliseconds, and wrapping as they do.
+                0 => (gtk::glib::monotonic_time() / 1000) as u32,
+                at if gtk::current_event().and_then(|event| event.keyval()) == Some(*Escape) => at,
+                _ => return,
+            };
+            written.set(Some(at));
+        });
+    }
+    parent.connect_key_press_event(move |_, event| {
+        let modifiers =
+            M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
+        if event.keyval() != Escape || event.state().intersects(modifiers) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        let ended_a_word = written
+            .take()
+            .is_some_and(|at| at.wrapping_sub(event.time()) as i32 >= 0);
+        if !ended_a_word {
+            on_escape();
+        }
+        gtk::glib::Propagation::Stop
+    });
 }
 
 /// The top of `page`, a snapshot of a view `shown` units wide, as a PNG at

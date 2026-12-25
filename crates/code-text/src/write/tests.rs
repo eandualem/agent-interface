@@ -7,6 +7,7 @@ use std::{
 
 use super::*;
 
+mod anew;
 mod lists;
 
 const SHOWN: &str = "shown\n";
@@ -546,6 +547,33 @@ fn every_byte_is_written_as_it_is() {
     fs::write(&file, b"caf\xe9").unwrap();
     let written = write(folder.path(), path, &Text::new("caf\u{fffd}"), &shown);
     assert!(matches!(written.result, Err(Unwritten::Changed(now)) if now.damaged));
+}
+
+/// A mark at the start counts, and both signs at the end of a line.
+#[test]
+fn a_text_is_saved_up_to_the_size_that_can_be_read_again() {
+    let disk = Disk::new();
+    let (worktree, path) = (disk.at("worktree"), Path::new("src/file"));
+    let save = |text: &str| write(&worktree, path, &Text::new(SHOWN), &Text::new(text));
+    // Each line is 1 KiB long.
+    let line = |letters| "x".repeat(letters) + "\r\n";
+    let most = "\u{feff}".to_owned() + &line(1019) + &line(1022).repeat((16 << 10) - 1);
+    assert_eq!(most.len() as u64, reading::MOST);
+
+    let result = save(&(most.clone() + "x")).result;
+    let is_refused = matches!(result, Err(Unwritten::Refused(Refused::TooLarge(1))));
+    assert!(is_refused, "{result:?}");
+    assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
+
+    assert!(save(&most).is_saved());
+    let read = reading::read(&worktree, path, &AtomicBool::new(false));
+    assert!(read.unwrap().text == most);
+
+    let words = Refused::TooLarge((3 << 20) + 1).to_string();
+    assert_eq!(
+        words,
+        "this text was 3.1 MB over the 16 MB that Code can open"
+    );
 }
 
 #[test]

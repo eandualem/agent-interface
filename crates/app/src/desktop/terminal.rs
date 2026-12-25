@@ -2,6 +2,8 @@
 
 mod calm;
 mod moved;
+#[cfg(all(test, target_os = "linux"))]
+mod old_server_tests;
 #[cfg(test)]
 mod profile_isolation_tests;
 mod retry;
@@ -11,6 +13,7 @@ mod stopped;
 mod waiting;
 
 use crate::desktop::components::Scrolling as _;
+pub(super) use moved::Expected;
 pub(super) use retry::Observation;
 use retry::*;
 use stopped::Launch;
@@ -216,6 +219,18 @@ struct AttachError {
     message: String,
     /// Whether tmux said that the session is gone. Any other failure may pass.
     gone: bool,
+    /// Whether no tmux here can open the server that the session runs on.
+    mismatched: bool,
+}
+
+impl From<std::io::Error> for AttachError {
+    fn from(error: std::io::Error) -> Self {
+        Self {
+            gone: agent_interface_tmux::discovery::session_gone(&error),
+            mismatched: agent_interface_tmux::server::mismatched(&error),
+            message: error.to_string(),
+        }
+    }
 }
 
 impl From<String> for AttachError {
@@ -223,6 +238,7 @@ impl From<String> for AttachError {
         Self {
             message,
             gone: false,
+            mismatched: false,
         }
     }
 }
@@ -284,7 +300,7 @@ fn connect_selected(
         let socket = library::existing_shell_socket(&directory, &target.leaf.id)
             .map_err(|e| {
                 tracing::debug!(event = "shell_socket_lookup_failed", error_kind = ?e.kind(), os_error = e.raw_os_error(), "Ordinary shell socket lookup failed");
-                e.to_string()
+                AttachError::from(e)
             })?
             .ok_or_else(|| {
                 tracing::debug!(event = "shell_socket_absent", "Ordinary shell socket is absent");
@@ -302,11 +318,7 @@ fn connect_selected(
             agent_interface_tmux::connection::connect_window(&socket, &session, &window)
         }
         None => agent_interface_tmux::connection::connect(&socket, &session),
-    }
-    .map_err(|error| AttachError {
-        gone: agent_interface_tmux::discovery::session_gone(&error),
-        message: error.to_string(),
-    })?;
+    }?;
     let (wake, updates) = mpsc::unbounded();
     let panes = Panes::start_in_session(
         connection.client,
@@ -371,13 +383,21 @@ pub(super) struct LiveTerminal {
     /// said before says nothing of the next one.
     gone: Option<Instant>,
     /// The registration of the agent it was last attached to, once the roster
-    /// has given one.
+    /// has given one, or of the one it is to open first.
     registration: Option<String>,
     /// The machine that the session on the screen runs on, or ran.
     machine: Option<String>,
     /// When a session opened over the last one's screen, until a roster read since
     /// then has said on which machine it runs.
     opened: Option<Instant>,
+    /// The agent that Core last refused, until a roster newer than that says who
+    /// has the name.
+    refused: Option<moved::Refused>,
+    /// Whether its last open came to nothing because the name was not its agent's:
+    /// it opens again once a roster lists the agent under it.
+    awaits_name: bool,
+    /// Whether its session is one that a person opened by the name alone.
+    unnamed: moved::Unnamed,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -389,6 +409,13 @@ pub(super) struct LiveTerminal {
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
+    /// Whether tmux said at its last open that there is no such session.
+    missing: bool,
+    /// Whether no tmux here can open the server its session runs on.
+    mismatched: bool,
+    /// What Core says of the tmux on this computer, where it lists the pane's
+    /// agent: then the pane says that, and gives no second reason.
+    tmux_said: Option<gpui::SharedString>,
     connecting: bool,
     windows: Vec<SessionWindow>,
     selected_window: Option<SessionWindow>,
@@ -404,6 +431,9 @@ pub(super) struct LiveTerminal {
     /// The name of the stopped agent this attachment shows. A bound pane
     /// starts it through its connection.
     agent: Option<String>,
+    /// While Core does not know yet if its agent, one of this machine, runs:
+    /// whether the agent's menu offers to start it.
+    unheard: Option<bool>,
     /// Its agent's own restart, as the roster and one inspection tell it.
     restarts: Restarts,
     /// Whether `error` is its session's end, not an attach's error.
@@ -598,6 +628,22 @@ impl LiveTerminal {
         }
     }
 
+    /// Some while this pane is that of an agent of this machine of which Core does
+    /// not know yet if it runs ([`super::agent_status::LiveAgents::unheard`]), with
+    /// whether its menu offers to start it.
+    pub fn set_unheard(&mut self, unheard: Option<bool>, cx: &mut Context<Self>) {
+        if self.unheard != unheard {
+            if self.unheard.is_some() != unheard.is_some() {
+                // It may have its session by now: the wait since its last try was
+                // for what was known then.
+                self.retry = Retry::default();
+            }
+            self.unheard = unheard;
+            self.sync_reconnect_task(cx);
+            self.redraw(cx);
+        }
+    }
+
     /// This pane's agent, by name, and the roster that follows it. A roster
     /// that cannot say whether the agent is online changes nothing.
     pub fn set_restart(
@@ -612,13 +658,21 @@ impl LiveTerminal {
         let status = agents.get(&name);
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
+        let said = agents.tmux_mismatch();
+        if self.tmux_said != said {
+            self.tmux_said = said;
+            self.redraw(cx);
+        }
         self.follow_machine(&name, cx);
         // One that failed or is old says nothing new.
-        if agents.absent(&name) {
-            self.unlisted = true;
-        } else if agents.registered(&name) == Some(true) {
-            self.unlisted = false;
+        let unlisted =
+            agents.absent(&name) || (self.unlisted && agents.registered(&name) != Some(true));
+        if self.unlisted != unlisted {
+            self.unlisted = unlisted;
+            // What the pane says of its agent's name depends on it.
+            self.redraw(cx);
         }
+        self.hear_who_has_the_name(&agents, &name, cx);
         self.note_session(&agents, &name, cx);
         // No roster lists a run view. Its end, or its next open, says it is over.
         let lost = !self.attached(cx) && !self.target.is_run_view();
@@ -632,6 +686,7 @@ impl LiveTerminal {
             self.sync_reconnect_task(cx);
             self.redraw(cx);
         }
+        self.take_the_name_back(&agents, &name, cx);
         let Some(seen) = seen else {
             return;
         };
@@ -898,6 +953,12 @@ impl LiveTerminal {
         self.connecting
     }
 
+    /// Its error, in Core's words where Core says of the same tmux why.
+    fn says(&self) -> Option<&str> {
+        let core = self.tmux_said.as_deref().filter(|_| self.mismatched);
+        self.error.as_deref().map(|error| core.unwrap_or(error))
+    }
+
     /// Why its session is not shown, if it says so.
     #[cfg(test)]
     pub(super) fn error(&self) -> Option<&str> {
@@ -933,12 +994,18 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             opened: None,
+            refused: None,
+            awaits_name: false,
+            unnamed: moved::Unnamed::None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
             view: None,
             access: None,
             error: None,
+            missing: false,
+            mismatched: false,
+            tmux_said: None,
             connecting: false,
             windows: Vec::new(),
             selected_window: selected.clone(),
@@ -949,6 +1016,7 @@ impl LiveTerminal {
             environment,
             restoring: false,
             agent: None,
+            unheard: None,
             restarts: Restarts::default(),
             error_is_end: false,
             roster: None,
@@ -991,7 +1059,7 @@ impl LiveTerminal {
             self.remote_restarting,
             &self.restarts,
         );
-        tasks.reconnect &= self.another_agent().is_none();
+        tasks.reconnect &= !self.blocks_an_open();
         tasks
     }
 
@@ -1178,6 +1246,9 @@ impl LiveTerminal {
         if self.refresh_on_reopen {
             cx.emit(RefreshProfile)
         } else {
+            // Its next tries come as quickly as after a loss.
+            self.failures = Failures::default();
+            self.retry = Retry::default();
             self.start(cx)
         }
     }
@@ -1306,7 +1377,8 @@ impl LiveTerminal {
         cx.defer(move |cx| {
             let _ = this.update(cx, |terminal, cx| {
                 // Unless its agent was found elsewhere meanwhile, which has
-                // begun an open of its own or called this one off.
+                // begun an open of its own or called this one off, or the
+                // pane is left to a person.
                 if terminal.connecting && terminal.task.is_none() {
                     // From here `start_remote` says whether one is under way.
                     terminal.connecting = false;
@@ -1345,7 +1417,10 @@ impl LiveTerminal {
         self.connecting = true;
         self.restarts.attempting(false);
         let target = self.target.clone();
+        let registration = self.registration.clone();
+        let expected = registration.clone();
         self.refresh_on_reopen = false;
+        self.awaits_name = false;
         // The last error's kind stays until this open ends, so a pane that
         // restarts keeps saying so meanwhile.
         let work = cx.background_executor().spawn(async move {
@@ -1356,22 +1431,26 @@ impl LiveTerminal {
                 .filter(|c| c.identity().profile_id == profile)
                 .ok_or_else(|| std::io::Error::other(format!("This terminal belongs to profile {profile}. Open it in a workspace bound to that profile.")))?;
             let agent = &target.leaf.attachment.as_ref().unwrap().session;
-            let (stream, writer, close) = connection.open_terminal(agent, size)?;
+            let (stream, writer, close) = connection.open_terminal(agent, expected.as_deref(), size)?;
             let (wake, updates) = mpsc::unbounded();
             let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
+            let checked = stream.checked;
             let (carry, older) = std::sync::mpsc::channel();
             let remote = Remote::start(stream, writer, close, older, move || {
                 let _ = wake.unbounded_send(());
             })?;
-            Ok::<_, std::io::Error>((remote, carry, size, access, at_home, updates))
+            Ok::<_, std::io::Error>((remote, carry, size, access, at_home, updates, checked))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
-                    Ok(_) if terminal.may_be_another() => terminal.refuse_another(cx),
-                    Ok((remote, carry, size, access, at_home, updates)) => {
+                    // What Core has just checked is newer than any roster.
+                    Ok((.., checked)) if !checked && terminal.may_be_another() => {
+                        terminal.refuse_another(cx);
+                    }
+                    Ok((remote, carry, size, access, at_home, updates, _)) => {
                         // The roster may have listed a move while the session
                         // before was still there.
                         let over = std::mem::take(&mut terminal.session_over)
@@ -1445,6 +1524,7 @@ impl LiveTerminal {
                                 terminal.error_is_end = true;
                                 terminal.awaited = false;
                                 terminal.lose_session();
+                                terminal.lose_the_unnamed();
                                 terminal.restarts.disconnected();
                                 terminal.sync_reconnect_task(cx);
                                 cx.notify();
@@ -1452,12 +1532,18 @@ impl LiveTerminal {
                         ));
                         terminal.attach_view(view, cx);
                     }
+                    Err(error)
+                        if agent_interface_roster::profiles::terminal::refusal_code(&error)
+                            == Some("registration_changed") =>
+                    {
+                        terminal.lose_the_name(registration, cx);
+                    }
                     Err(error) => {
                         // One that is only down is asked again as it is.
                         terminal.refresh_on_reopen =
                             error.kind() == std::io::ErrorKind::PermissionDenied;
                         let seen = terminal.target.is_run_view() && terminal.view.is_some();
-                        terminal.remote_retry = terminal.failures.retries(&error, seen)
+                        terminal.remote_retry = terminal.failures.count(&error, seen)
                             || retries_after_open(&error, terminal.awaited);
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
@@ -1528,8 +1614,7 @@ impl LiveTerminal {
                     }
                     let directory = library::library_directory(target.directory.as_deref())
                         .map_err(|error| error.to_string())?;
-                    let socket = library::prepare_shell(&directory, &target.leaf.id, automatic)
-                        .map_err(|error| error.to_string())?;
+                    let socket = library::prepare_shell(&directory, &target.leaf.id, automatic)?;
                     agent_interface_tmux::shells::ensure(
                         &socket,
                         &[agent_interface_tmux::shells::Request {
@@ -1537,8 +1622,7 @@ impl LiveTerminal {
                             cwd: target.leaf.cwd.as_ref().map(PathBuf::from),
                         }],
                         &environment,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    )?;
                 }
                 match selected {
                     Some(window) => connect_selected(target, Some(window), reopened),
@@ -1562,7 +1646,10 @@ impl LiveTerminal {
                     }
                     Ok(mut ready) => {
                         terminal.retry = Retry::default();
+                        terminal.failures = Failures::default();
                         terminal.error = None;
+                        terminal.missing = false;
+                        terminal.mismatched = false;
                         terminal.error_is_end = false;
                         terminal.restarts.connected(switching);
                         terminal.restoring = false;
@@ -1656,6 +1743,8 @@ impl LiveTerminal {
                         } else {
                             terminal.restoring = false;
                             terminal.error = Some(error.message);
+                            terminal.missing = error.gone;
+                            terminal.mismatched = error.mismatched;
                             terminal.error_is_end = false;
                             terminal.restarts.attach_failed();
                             if error.gone {
@@ -1714,12 +1803,18 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             opened: None,
+            refused: None,
+            awaits_name: false,
+            unnamed: moved::Unnamed::None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
             access: None,
             view: Some(view),
             error: None,
+            missing: false,
+            mismatched: false,
+            tmux_said: None,
             connecting: false,
             windows: Vec::new(),
             selected_window: None,
@@ -1730,6 +1825,7 @@ impl LiveTerminal {
             environment: None,
             restoring: false,
             agent: None,
+            unheard: None,
             restarts: Restarts::default(),
             error_is_end: false,
             roster: None,
@@ -1786,10 +1882,10 @@ impl Render for LiveTerminal {
             .child(text)
         };
         let attached = self.attached(cx);
-        let another = self.error.as_ref().and_then(|_| self.another_agent());
-        let another = another.map(str::to_owned);
+        let said = self.error.as_ref().and_then(|_| self.said_of_its_name());
+        let renamed = said.is_some();
         // Another agent's restart is not followed.
-        let followed = another.is_none()
+        let followed = !renamed
             && follows_restart(
                 self.target.remote().is_some(),
                 self.error.is_some(),
@@ -1799,27 +1895,33 @@ impl Render for LiveTerminal {
         let none = Restarts::default();
         let restarts = if followed { &self.restarts } else { &none };
         let restart = restarts.shown(attached);
-        let agent = startable(self.agent.as_deref(), followed, &self.restarts).map(str::to_owned);
+        // The roster that calls its agent stopped is older than Core's refusal, and
+        // a start goes by the name.
+        let refused = self.refused.is_some();
+        let agent = startable(self.agent.as_deref(), followed, &self.restarts)
+            .filter(|_| !refused)
+            .map(str::to_owned);
         let agent = agent.as_deref();
         let mut drawn = drawn(
             restarts,
-            self.error.as_deref(),
+            self.says(),
             self.error_is_end,
             attached,
             agent,
             self.target.leaf.attachment.is_some(),
             self.error.as_deref() == Some(SIGN_IN_ENDED),
         );
-        let renamed = another.is_some();
-        if let (Some(name), Some(ended)) = (another, &mut drawn.ended) {
-            let said = format!("Another agent is registered as {name} now.");
+        // Its error may be the same sentence.
+        let adds = said.is_some() && said != self.error;
+        if let (Some(said), Some(ended)) = (said, &mut drawn.ended) {
             if agent.is_some() {
                 ended.reason = Some(said);
             } else {
                 ended.message = said;
             }
         }
-        let card = self.stopped_card(drawn.ended.as_ref(), agent, window, cx);
+        let stopped = drawn.ended.as_ref().filter(|_| !refused);
+        let card = self.stopped_card(stopped, agent, window, cx);
         let remote_pane = self.target.remote().is_some();
         let restarting = matches!(
             restart,
@@ -1828,9 +1930,12 @@ impl Render for LiveTerminal {
         let explained = card.is_some() || renamed || restarting;
         let doubt = self.doubt(cx);
         let calm = !explained && self.calm(&doubt, cx);
+        let starts = self.unheard.filter(|_| !explained && self.missing);
+        let unheard = starts.is_some();
         // An agent that exited and was not seen since needs nobody either, but it
-        // may never come back, so the pane says why and leaves the way in.
-        let quiet = calm || (!explained && doubt.unknown);
+        // may never come back, so the pane says why and leaves the way in. Nor does
+        // one of which Core does not know yet whether it runs.
+        let quiet = calm || (!explained && doubt.unknown) || unheard;
         // One whose session never sent a screen has nothing to keep.
         let view = self.view.as_ref();
         let keeps_screen = calm && view.is_some_and(|view| view.read(cx).has_screen());
@@ -1845,8 +1950,17 @@ impl Render for LiveTerminal {
         };
         // A stopped agent's ended session is no error either, and a remote
         // pane says under its terminal why it ended, if it says so.
-        let quiet_end = drawn.quiet_end || card.is_some() || remote_pane;
-        let ended = drawn.ended.filter(|_| card.is_none() && !keeps_screen);
+        let quiet_end = drawn.quiet_end || card.is_some() || remote_pane || unheard;
+        let mut ended = drawn.ended.filter(|_| card.is_none() && !keeps_screen);
+        if let (Some(ended), Some(starts)) = (&mut ended, starts) {
+            ended.error = Some(super::silence::UNHEARD.into());
+            ended.message = if starts {
+                "It opens here once it runs. To start it, use its menu under Agents."
+            } else {
+                "It opens here once it runs."
+            }
+            .into();
+        }
         if let Some(view) = &self.view {
             let quiet_key = (view.entity_id(), quiet_end, card.is_some());
             if self.applied_quiet_end != Some(quiet_key) {
@@ -1934,6 +2048,7 @@ impl Render for LiveTerminal {
                 // says what went wrong and offers to open it again.
                 let remote = remote_failure(remote_pane, agent, restart.as_ref());
                 let view_ended = self.error.as_deref() == Some(RUN_VIEW_ENDED);
+                let tries = remote && self.maintenance().reconnect;
                 // In a short pane the text scrolls and the buttons stay.
                 el.child(
                     div()
@@ -1955,9 +2070,24 @@ impl Render for LiveTerminal {
                                 line(error, if quiet { c.muted } else { c.attention_text })
                             }),
                         )
-                        .when(!remote || quiet || view_ended || renamed, |el| {
-                            el.child(line(ended.message, c.muted))
-                        })
+                        // A shell that no tmux here can open runs all the same.
+                        .when(
+                            (!remote || quiet || view_ended || adds || tries)
+                                && (attached || !self.mismatched),
+                            |el| {
+                                let message = line(ended.message, c.muted);
+                                el.child(
+                                    message
+                                        .when(self.another_is_listed(), |el| {
+                                            el.debug_selector(|| "name-is-anothers".into())
+                                        })
+                                        .when_some(starts, |el, starts| {
+                                            let which = ["unheard-agent-waits", "unheard-agent"];
+                                            el.debug_selector(|| which[usize::from(starts)].into())
+                                        }),
+                                )
+                            },
+                        )
                         // Shown whole, wrapping, as the service wrote it.
                         .children(ended.reason.map(|reason| line(reason, c.muted))),
                 )
@@ -2046,16 +2176,29 @@ impl Render for LiveTerminal {
 
 /// The terminal font and colours from the current settings and design tokens.
 pub(super) fn appearance() -> Appearance {
-    let (tokens, terminal) = (design::tokens(), design::terminal());
+    appearance_in(design::tokens())
+}
+
+/// The terminal font and colours in the theme `tokens`, as they are seen: a
+/// theme may write its ground see-through on the pane, which itself counts as
+/// opaque, and the colours that lie on that ground too.
+pub(crate) fn appearance_in(tokens: &design::Design) -> Appearance {
+    let terminal = &tokens.terminal;
+    let pane = gpui::Rgba {
+        a: 1.0,
+        ..tokens.colors.surface
+    };
+    let background = ui::over(terminal.background, pane);
+    let seen = |colour| ui::over(colour, background);
     Appearance {
         font_family: tokens.font.mono.clone().into(),
         font_size: super::settings::font_size(),
-        foreground: terminal.text,
-        background: terminal.background,
-        cursor: terminal.cursor,
-        selection: terminal.selection,
+        foreground: seen(terminal.text),
+        background,
+        cursor: seen(terminal.cursor),
+        selection: seen(terminal.selection),
         selection_text: terminal.selection_text,
-        palette: terminal.palette,
+        palette: terminal.palette.map(seen),
     }
 }
 
@@ -2690,6 +2833,54 @@ mod tests {
         });
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("resume-agent").is_some());
+    }
+
+    /// Core accepted the start, but fails at every open, as while its database is
+    /// away. The pane goes on trying, and the card does not say Starting for ever.
+    /// It tries on where Core is back before the agent's session is there.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_started_agent_whose_opens_keep_failing_says_why(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::tests::FakeReply;
+        const OPEN: &str = "/api/terminals/open";
+        let (core, terminal, vcx) = stopped_worker("started-then-failing", cx);
+        let started = serde_json::json!({
+            "ok": true, "session": "worker", "already_existed": false, "ready": "not_waited"
+        });
+        core.route("POST", "/api/agents/worker/start", FakeReply::ok(&started));
+        let failed = FakeReply::refused(500, "internal", "The database is away.");
+        core.route("POST", OPEN, failed);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.launch(Launch::Resume, cx);
+        });
+        launch_settles(&terminal, vcx);
+        let try_until = |vcx: &mut gpui::VisualTestContext, opens: usize| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while core.requests().iter().filter(|r| r.path == OPEN).count() < opens {
+                assert!(Instant::now() < deadline, "it stopped trying");
+                vcx.executor().advance_clock(Duration::from_secs(2));
+                vcx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        try_until(vcx, 7);
+        // During a try, and between two.
+        for connecting in [true, false] {
+            terminal.update(vcx, |terminal, cx| {
+                terminal.connecting = connecting;
+                cx.notify();
+            });
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+            assert!(vcx.debug_bounds("reopen-remote").is_some());
+        }
+        let missing = FakeReply::refused(404, "not_found", "No session of worker.");
+        core.route("POST", OPEN, missing);
+        try_until(vcx, 10);
     }
 
     #[gpui::test]

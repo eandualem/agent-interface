@@ -27,6 +27,8 @@ use gpui::{
     prelude::*, px,
 };
 
+mod tools;
+
 /// GitHub's page for creating a fine-grained personal access token.
 const CREATE_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new";
 
@@ -281,6 +283,8 @@ pub(super) struct GitHub {
     fold: Option<Hub>,
     /// The width the tab was last drawn at.
     width: super::super::listing::Width,
+    /// What Core says of the tools agents need here.
+    pub(super) tools: tools::Tools,
 }
 
 impl GitHub {
@@ -311,12 +315,19 @@ impl GitHub {
             return_focus: None,
             fold: None,
             width: Default::default(),
+            tools: Default::default(),
         }
     }
 
     /// Read the App's state and setup, and a pending sign-in, on an I/O
     /// worker.
     pub(super) fn read(&mut self, cx: &mut Context<Self>) {
+        // Core's service is away while it restarts from here: that is no
+        // failure to show, and the restart's end reads again.
+        if self.tools.restarting() {
+            return;
+        }
+        self.read_tools(cx);
         if self.reading {
             self.again = true;
             return;
@@ -1004,6 +1015,11 @@ impl GitHub {
         self.reading
     }
 
+    #[cfg(test)]
+    pub(super) fn drawn_width(&self) -> f32 {
+        self.width.get()
+    }
+
     /// Entering or leaving the tab ends a visit: as `stale`, and it also
     /// forgets the notes and a finished sign-in, since the token may be
     /// replaced elsewhere before it is shown again.
@@ -1044,6 +1060,7 @@ impl GitHub {
             slot => *slot = None,
         }
         self.visit += 1;
+        self.tools.forget();
         self.read = None;
         self.writes += 1;
         if self
@@ -1543,7 +1560,15 @@ impl Render for GitHub {
             }
             self.try_autofill_token(window, cx);
         }
-        selection::blocks(self, cx, |cx| self.body(cx)).child(selection::events(cx))
+        let body = selection::blocks(self, cx, |cx| self.body(cx)).child(selection::events(cx));
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(super::super::listing::measure(&self.width, &cx.entity()))
+            .child(body)
     }
 }
 
@@ -1555,6 +1580,7 @@ impl GitHub {
         let t = tokens();
         let body = div()
             .id("access-github")
+            .debug_selector(|| "access-github".into())
             .relative()
             .flex_1()
             .min_h_0()
@@ -1564,10 +1590,14 @@ impl GitHub {
             .gap(px(t.space.s14))
             .px(px(t.space.s24))
             .pt(px(t.space.s14))
-            .pb(px(t.space.s20))
-            .child(super::super::listing::measure(&self.width, &cx.entity()));
+            .pb(px(t.space.s20));
         let Some(read) = &self.read else {
-            return body.child(meta("Reading GitHub…"));
+            // Nothing is read until a restart from here ends.
+            return body.child(match self.tools.restarting() {
+                true => meta("Restarting the service…")
+                    .debug_selector(|| "access-github-restarting".into()),
+                false => meta("Reading GitHub…"),
+            });
         };
         let body = body.children(self.note.clone().map(|(text, warning)| {
             if warning {
@@ -1576,6 +1606,7 @@ impl GitHub {
                 meta(text)
             }
         }));
+        let body = body.children(self.tools_card(cx));
         let identity = read.identity.as_ref();
         if member(read) {
             let account = self.head(Hub::Account, token_said(identity), false, cx);
@@ -1873,7 +1904,7 @@ impl GitHub {
         let lines = div()
             .flex()
             .pt(px(tokens().space.s4))
-            .child(choices.when(self.sending, |el| el.opacity(colors().pane_dim)));
+            .child(choices.when(self.sending, |el| el.opacity(colors().off_dim)));
         Some((head, Some(lines)))
     }
 
@@ -1950,12 +1981,12 @@ impl GitHub {
                         "Save",
                         Button::Primary,
                     )
-                    .when(unread && !self.sending, |el| el.opacity(c.pane_dim))
+                    .when(unread && !self.sending, |el| el.opacity(c.off_dim))
                     .on_click(cx.listener(|view, _, window, cx| view.save_author(window, cx))),
                 )
                 .child(
                     ui::button("access-github-author-cancel", "Cancel", Button::Secondary)
-                        .when(unread || self.sending, |el| el.opacity(c.pane_dim))
+                        .when(unread || self.sending, |el| el.opacity(c.off_dim))
                         .on_click(cx.listener(|view, _, window, cx| view.close_forms(window, cx))),
                 );
             return column
@@ -1974,7 +2005,7 @@ impl GitHub {
                 if set { "Change" } else { "Set the Git author" },
                 Button::Secondary,
             )
-            .when(self.sending, |el| el.opacity(c.pane_dim))
+            .when(self.sending, |el| el.opacity(c.off_dim))
             .on_click(cx.listener(|view, _, window, cx| view.open_author(window, cx))),
         );
         if set {
@@ -2111,7 +2142,7 @@ impl GitHub {
                         "Replace with a new App",
                         Button::Quiet,
                     )
-                    .when(busy, |el| el.opacity(c.pane_dim))
+                    .when(busy, |el| el.opacity(c.off_dim))
                     .on_click(cx.listener(|view, _, _, cx| {
                         // The App shown is the one it replaces, so a read
                         // showing another withdraws it.
@@ -2263,7 +2294,7 @@ impl GitHub {
                     label,
                     Button::Primary,
                 )
-                .when(self.sending, |el| el.opacity(c.pane_dim))
+                .when(self.sending, |el| el.opacity(c.off_dim))
                 .on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }
@@ -2275,7 +2306,7 @@ impl GitHub {
                     "Copy the approval link",
                     Button::Secondary,
                 )
-                .when(self.sending, |el| el.opacity(c.pane_dim))
+                .when(self.sending, |el| el.opacity(c.off_dim))
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
                 }),
@@ -2406,7 +2437,7 @@ impl GitHub {
                                 "Save",
                                 Button::Primary,
                             )
-                            .when(unread && !self.sending, |el| el.opacity(c.pane_dim))
+                            .when(unread && !self.sending, |el| el.opacity(c.off_dim))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.save_token(window, cx)
                             })),
@@ -2419,7 +2450,7 @@ impl GitHub {
                                 Button::Secondary,
                             )
                             .debug_selector(|| "access-github-token-create".into())
-                            .when(unread || self.sending, |el| el.opacity(c.pane_dim))
+                            .when(unread || self.sending, |el| el.opacity(c.off_dim))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 if let Some(form) = &view.token_form {
                                     let focus = form.value.read(cx).focus.clone();
@@ -2430,7 +2461,7 @@ impl GitHub {
                         )
                         .child(
                             ui::button("access-github-token-cancel", "Cancel", Button::Secondary)
-                                .when(unread || self.sending, |el| el.opacity(c.pane_dim))
+                                .when(unread || self.sending, |el| el.opacity(c.off_dim))
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.close_forms(window, cx)
                                 })),
@@ -2510,7 +2541,7 @@ impl GitHub {
         if stored_at(read.identity.as_ref()).is_some() {
             buttons = buttons.child(
                 ui::button("access-github-token-remove", "Remove", Button::Quiet)
-                    .when(self.sending, |el| el.opacity(c.pane_dim))
+                    .when(self.sending, |el| el.opacity(c.off_dim))
                     .on_click(cx.listener(|view, _, _, cx| view.ask_remove_token(cx))),
             );
         }

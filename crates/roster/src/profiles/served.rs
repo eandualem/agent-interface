@@ -2,8 +2,8 @@
 //! its state, with the owner-only socket as the credential.
 
 use super::{
-    Accounts, AddError, Binding, Error, Failure, Identity, Item, Profile, State, Tmux, valid_id,
-    validate_item,
+    Accounts, AddError, Binding, Error, Failure, Identity, Item, Profile, State, Tmux,
+    unused::InTheWay, valid_id, validate_item,
 };
 use base64::Engine as _;
 use serde::Deserialize;
@@ -50,6 +50,14 @@ enum Entry {
         _credential: Reference,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
+        #[serde(default, deserialize_with = "flag")]
+        home: Option<bool>,
+        #[serde(default, deserialize_with = "flag")]
+        unused: Option<bool>,
+        #[serde(default, deserialize_with = "in_the_way")]
+        unused_but_for: Vec<InTheWay>,
+        #[serde(default, deserialize_with = "names")]
+        signed_in: Vec<String>,
     },
     Failed {
         profile_id: String,
@@ -60,6 +68,8 @@ enum Entry {
         code: Option<Failure>,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
+        #[serde(default, deserialize_with = "flag")]
+        home: Option<bool>,
     },
     /// Kept, but not served without Pro: every profile but the main one.
     Inactive {
@@ -71,6 +81,8 @@ enum Entry {
         code: Option<String>,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
+        #[serde(default, deserialize_with = "flag")]
+        home: Option<bool>,
     },
     /// A state this app does not know; such a profile is not offered.
     #[serde(other)]
@@ -99,10 +111,42 @@ fn text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
     })
 }
 
+/// A flag, where a value of another type reads as not given.
+fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
+}
+
+/// Names to show, where anything that is no plain name reads as not given.
+fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let names = value.as_array().into_iter().flatten();
+    Ok(names
+        .filter_map(|name| name.as_str())
+        .filter(|name| crate::is_one_line(name))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// What alone stands in the way. A code this app doesn't know may be use, and a
+/// value of another form says nothing, so either leaves nothing of it.
+fn in_the_way<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<InTheWay>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let codes = value.as_array().into_iter().flatten();
+    let known = codes.map(|code| match code.as_str() {
+        Some("terminal") => Some(InTheWay::Terminal),
+        Some("busy") => Some(InTheWay::Busy),
+        _ => None,
+    });
+    Ok(known.collect::<Option<_>>().unwrap_or_default())
+}
+
 impl Entry {
     fn profile(self) -> Result<Option<Profile>, Error> {
         let mut locked = false;
-        let (profile_id, display_name, binding, reason, failure, accounts) = match self {
+        let mut free = (false, Vec::new(), Vec::new());
+        let (profile_id, display_name, binding, reason, failure, accounts, home) = match self {
             Self::Unknown => return Ok(None),
             Self::Inactive {
                 profile_id,
@@ -110,13 +154,14 @@ impl Entry {
                 reason,
                 code,
                 accounts,
+                home,
             } => {
                 // Only Pro locks a profile; another reason is a failure to serve it.
                 locked = code.as_deref() == Some("pro_required");
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 let reason = reason.filter(|reason| crate::is_one_line(reason));
                 let failure = (!locked).then_some(Failure::Other);
-                (profile_id, name, None, reason, failure, accounts)
+                (profile_id, name, None, reason, failure, accounts, home)
             }
             Self::Failed {
                 profile_id,
@@ -124,11 +169,12 @@ impl Entry {
                 reason,
                 code,
                 accounts,
+                home,
             } => {
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 // A sentence that can't be shown as given is no reason.
                 let reason = reason.filter(|reason| crate::is_one_line(reason));
-                (profile_id, name, None, reason, code, accounts)
+                (profile_id, name, None, reason, code, accounts, home)
             }
             Self::Serving {
                 protocol_version,
@@ -139,8 +185,13 @@ impl Entry {
                 socket,
                 tmux_socket,
                 accounts,
+                home,
+                unused,
+                unused_but_for,
+                signed_in,
                 ..
             } => {
+                free = (unused == Some(true), unused_but_for, signed_in);
                 if protocol_version != 2 {
                     return Err(Error::Unsupported);
                 }
@@ -167,6 +218,7 @@ impl Entry {
                     None,
                     None,
                     accounts,
+                    home,
                 )
             }
         };
@@ -183,6 +235,10 @@ impl Entry {
             reason,
             failure,
             accounts: accounts.unwrap_or_default(),
+            home,
+            unused: free.0,
+            in_the_way: free.1,
+            signed_in: free.2,
         };
         validate_item(&item)?;
         Ok(Some(Profile { item, binding }))
@@ -227,6 +283,8 @@ pub(super) fn show(bytes: &[u8]) -> Result<Profile, Error> {
 /// Local machine metadata observed during `/api/profile` verification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LocalMachine {
+    /// The run of the service that said all of this.
+    pub instance: String,
     pub name: Option<String>,
     /// Whether it said that it is the profile's home. Only a plain `true` does.
     pub home: bool,
@@ -249,11 +307,19 @@ pub(super) struct LocalMachine {
     pub preview_browsers_listed: bool,
     /// Whether it listed `browser_handover_v1` there.
     pub browser_handovers_listed: bool,
+    /// Whether it listed `browser_release_expected_holder_v1` there.
+    pub browser_release_holders_listed: bool,
     /// Whether it listed `swarm_preflight_v1` there.
     pub swarm_preflight_listed: bool,
     pub runtime_skills_listed: bool,
     /// Whether it listed `setup_agent_mode_v1` there.
     pub setup_agent_mode_listed: bool,
+    /// Whether it listed `code_conversations_v1` there; none where it did not and did
+    /// not say either that it is the home, which alone lists what the profile has.
+    pub code_conversations: Option<bool>,
+    /// Whether it listed `terminal_registration_v1` there, as a joined machine
+    /// does for itself.
+    pub terminal_registration_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -292,9 +358,11 @@ pub(super) fn verify(
         .filter(|name| !name.is_empty());
     let capabilities = reply.capabilities.unwrap_or_default();
     let listed = |token: &str| capabilities.iter().any(|cap| cap == token);
+    let home = reply.home == Some(true);
     Ok(LocalMachine {
+        instance: reply.instance_id,
         name,
-        home: reply.home == Some(true),
+        home,
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
         conversations_changed_listed: listed("conversations_changed_v1"),
@@ -304,9 +372,16 @@ pub(super) fn verify(
         swarm_access_running_listed: listed("swarm_access_running_v1"),
         preview_browsers_listed: listed("preview_browsers_v1"),
         browser_handovers_listed: listed("browser_handover_v1"),
+        browser_release_holders_listed: listed("browser_release_expected_holder_v1"),
         swarm_preflight_listed: listed("swarm_preflight_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
         setup_agent_mode_listed: listed("setup_agent_mode_v1"),
+        code_conversations: if listed("code_conversations_v1") {
+            Some(true)
+        } else {
+            home.then_some(false)
+        },
+        terminal_registration_listed: listed("terminal_registration_v1"),
     })
 }
 

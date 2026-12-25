@@ -47,86 +47,28 @@ impl Browser {
             return None;
         }
         let (t, c) = (tokens(), colors());
-        let entries = self.agent_states().map(|states| {
-            let mut entries: Vec<_> = states
-                .iter()
-                .map(|(name, state)| (name.clone(), *state))
-                .collect();
-            if let Some(agents) = self.active_agents() {
-                // An offline agent whose reviews go on keeps a row to carry
-                // them; other runs have nothing to show under it.
-                let active_count = entries.len();
-                for name in agents.offline_with_reviews() {
-                    if !states.contains_key(&name)
-                        && entries[active_count..]
-                            .iter()
-                            .all(|(listed, _)| *listed != name)
-                    {
-                        entries.push((name, AgentState::Offline));
-                    }
-                }
-                // Last, so a swarm whose listed members are only the agents
-                // added above still keeps the agent that started it.
-                let leads = agent_groups::offline_leads(&entries, &agents.swarms(), |name| {
-                    agents.get(name).state
-                });
-                entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
-            }
-            entries
-        });
+        let entries = self.listed_agents(cx);
         let observed = self.active_agents().is_some_and(|roster| roster.observed());
         let not_answering = self
             .active_agents()
             .is_some_and(|roster| roster.not_answering());
-        let is_stale = |name: &str| {
-            self.active_agents()
-                .is_some_and(|agents| agents.get(name).stale)
-        };
-        let needing = entries.as_ref().map_or(0, |entries| {
-            entries
-                .iter()
-                .filter(|(name, state)| !is_stale(name) && state.needs_you())
-                .count()
-        });
-        let working = entries.as_ref().map_or(0, |entries| {
-            entries
-                .iter()
-                .filter(|(name, state)| !is_stale(name) && state.working())
-                .count()
-        });
-        let stale_count = entries.as_ref().map_or(0, |entries| {
-            entries.iter().filter(|(name, _)| is_stale(name)).count()
-        });
-        let (summary, summary_color) = match &entries {
-            None if observed && not_answering => ("not answering".to_owned(), c.attention_text),
-            None if observed => ("unavailable".to_owned(), c.attention_text),
-            None => (String::new(), c.muted),
-            Some(_) if needing > 0 => (format!("{needing} need you"), c.attention_text),
-            Some(_) if working > 0 => (format!("{working} active"), c.accent_text),
-            Some(_) if stale_count > 0 => (format!("{stale_count} stale"), c.attention_text),
-            Some(entries)
-                if entries
-                    .iter()
-                    .any(|(_, state)| *state == AgentState::Unknown) =>
-            {
-                ("status unknown".to_owned(), c.muted)
-            }
-            // Quiet agents can still have work running in the background.
-            Some(_) => (
-                self.active_agents()
-                    .and_then(|agents| agents.background())
-                    .map_or_else(|| "all quiet".to_owned(), |runs| runs.to_string()),
-                c.muted,
-            ),
-        };
+        let (summary, summary_color) = self.agents_summary(entries.as_deref(), cx);
         // A note held over the panel goes to the agent it is dropped on.
         let note = self.note_dragging(cx);
         let heading = section_toggle(
             if note { "DROP ON AN AGENT" } else { "AGENTS" },
             self.agents_collapsed,
+            true,
         )
         .when(note, |heading| heading.text_color(c.accent_text))
-        .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
+        .child(
+            ui::text(
+                div().flex_shrink_0().text_color(summary_color),
+                &t.text.meta,
+            )
+            .debug_selector(|| format!("agents-{summary}"))
+            .child(summary),
+        )
         .on_click(cx.listener(|browser, _, _, cx| {
             browser.agents_collapsed = !browser.agents_collapsed;
             cx.notify();
@@ -370,8 +312,11 @@ impl Browser {
             }
         }
         let body = virtual_rows.unwrap_or_else(|| rows.into_any_element());
+        // While Core does not answer, the list says that alone.
+        let said = entries.and_then(|_| self.active_agents()?.tmux_mismatch());
+        let (said, tall) = said.map(|said| self.tmux_line(said, cx)).unzip();
         let scale = window.scale_factor();
-        let head = t.space.s28;
+        let head = t.space.s28 + tall.unwrap_or_default();
         Some((
             div()
                 .flex()
@@ -379,6 +324,7 @@ impl Browser {
                 .flex_1()
                 .min_h_0()
                 .child(heading)
+                .children(said)
                 .child(body)
                 .into_any_element(),
             head + super::rows_height(count.min(TEAM_MOST), scale),
@@ -408,6 +354,7 @@ impl Browser {
         // nearer the row's end than its text.
         let fold_target = t.size.icon_button - t.space.s2;
         // An agent row; `swarm` marks a member under its swarm, shown by `label`.
+        // The home's `state` places and dims it; its mark is what is known of it.
         #[allow(clippy::too_many_arguments)]
         let agent = |browser: &Self,
                      window: &mut Window,
@@ -420,7 +367,7 @@ impl Browser {
                      counts: agent_groups::Counts,
                      chevron: Option<AnyElement>| {
             let target = browser.agent_target(name);
-            let status = browser.active_agents().map(|agents| agents.get(name));
+            let status = browser.active_agents().map(|agents| agents.known(name));
             let stale = status.as_ref().is_some_and(|status| status.stale);
             let runs = status.as_ref().and_then(|status| status.sidebar_runs);
             let waiting = status.as_ref().and_then(|status| status.waiting_on_runs());
@@ -533,7 +480,8 @@ impl Browser {
                         cx.notify();
                     });
                 });
-            let shown = ui::shown_state(state, stale);
+            let known = status.as_ref().map_or(state, |status| status.state);
+            let shown = ui::shown_state(known, stale);
             let symbol = if waiting.is_some() {
                 ui::waiting_symbol()
             } else {
@@ -541,7 +489,7 @@ impl Browser {
             };
             let symbol = symbol
                 .id(SharedString::from(format!("agent-state-{id}")))
-                .debug_selector(|| format!("agent-state-{id}"))
+                .debug_selector(|| format!("agent-state-{id}-{}", shown.word()))
                 .when_some(runs, |symbol, counts| {
                     symbol.tooltip(move |_, cx| {
                         let label = format!("{} running, {} queued", counts.running, counts.queued);
@@ -587,6 +535,13 @@ impl Browser {
                             &counts,
                             runs.filter(|_| waiting.is_none()),
                         )),
+                )
+                // The counts can be out of sight; that one of its browsers is
+                // asked for never is.
+                .children(
+                    counts.browsers_ask.then(|| {
+                        super::needs_you_mark().debug_selector(|| format!("agent-asks-{id}"))
+                    }),
                 )
                 .child(options)
                 .children(chevron)

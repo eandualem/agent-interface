@@ -67,6 +67,13 @@ impl Late {
         Ok((self.stored.as_ref() != Some(&start)).then_some(start))
     }
 
+    /// Whether this begins with all that was stored last, so that the program has only
+    /// written on.
+    pub fn goes_on(&self, start: &Start) -> bool {
+        let stored = self.stored.as_ref();
+        stored.is_some_and(|stored| start.bytes.starts_with(&stored.bytes))
+    }
+
     /// Say that this is in a file of its own by now.
     pub fn stored(&mut self, start: Start) {
         self.stored = Some(start);

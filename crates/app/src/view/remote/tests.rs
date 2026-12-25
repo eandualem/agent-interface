@@ -182,7 +182,9 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
             .as_ref()
             .unwrap();
         let connection = profile.connect().unwrap();
-        let (stream, writer, close) = connection.open_terminal(&attachment.session, None).unwrap();
+        let (stream, writer, close) = connection
+            .open_terminal(&attachment.session, None, None)
+            .unwrap();
         let (wake, woken) = mpsc::channel();
         let remote = Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
@@ -254,7 +256,7 @@ fn a_stalled_repaint_ends_the_view_and_detaches_the_socket() {
     let (stream, writer, close) = profile
         .connect()
         .unwrap()
-        .open_terminal("worker", None)
+        .open_terminal("worker", None, None)
         .unwrap();
     let (wake, done) = mpsc::channel();
     let view = Remote::start(stream, writer, close, nothing_older(), move || {
@@ -345,7 +347,7 @@ fn large_remote_paste_over_8_mib_streams_with_echo_ordering_and_place_guard() {
     let (stream, writer, close) = profile
         .connect()
         .unwrap()
-        .open_terminal("worker", None)
+        .open_terminal("worker", None, None)
         .unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Arc::new(
@@ -456,7 +458,7 @@ fn closing_remote_cancels_in_flight_large_paste() {
     let (stream, writer, close) = profile
         .connect()
         .unwrap()
-        .open_terminal("worker", None)
+        .open_terminal("worker", None, None)
         .unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Arc::new(
@@ -493,7 +495,7 @@ fn open(profile: &Profile) -> (Arc<Remote>, Receiver<()>) {
     let (stream, writer, close) = profile
         .connect()
         .unwrap()
-        .open_terminal("worker", None)
+        .open_terminal("worker", None, None)
         .unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Remote::start(stream, writer, close, nothing_older(), move || {

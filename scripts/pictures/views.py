@@ -4,7 +4,7 @@
 Usage: xvfb-run -a -s "-screen 0 1710x1076x24" dbus-run-session \
          python3 views.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
 VIEW: activity, interactions, access, skills, policies, plans, usage, team,
-reviews, connections, or all (each in turn in one app session). Shots go to
+reviews, connections, github, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
 HOME, XDG and tmux are private to this run. The provider is fake and refuses
@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews", "connections"]
+VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews", "connections", "github"]
 if len(sys.argv) < 4 or sys.argv[3] not in VIEWS + ["all"]:
     sys.exit(__doc__)
 ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -32,7 +32,7 @@ from window import open_window, window_manager
 
 NOW = datetime.now(timezone.utc)
 LOCAL, FAR, MNAME = DEFAULT_MACHINE, "e" * 64, "linux-build-1"
-MODE = dict(view=None, fail=False, empty=False, fresh=False)  # what the provider answers; toggled between shots
+MODE = dict(view=None, fail=False, empty=False, fresh=False, waiting=False)  # what the provider answers; toggled between shots
 BROKEN = []  # fixture errors outside a failure mode asked for; any fails the run
 
 
@@ -119,16 +119,21 @@ SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
 OUTSIDE = "path '%s' is outside the profile's Dedicated Workspace Root '/home/me/work'; set external_read_only=true for an owner read-only grant"
 
 
+def below(name):
+    return [each for r in ROSTER if r[4] == name for each in (r[0], *below(r[0]))]
+
+
 def access(name, role, superior, repo, detail=False):
     top, coord = role == "orchestrator", role == "coordinator"
     mode = "unsandboxed" if top else "sandboxed"
     reach = dict(kind="profile", items=[]) if top else dict(kind="repositories", items=(
         [dict(repo="agent-interface/agent-interface-core", access="write", source="role")] if coord else
         [dict(repo=repo, access="write", source="own_repository")] if repo else []))
-    team = [r[0] for r in ROSTER if r[4] == name]
+    placed = below(name)  # in the team by their place; one more is added by hand
+    scope = dict(kind="team", agents=placed + (["Beacon"] if name == "harbor" else []), placed=placed) if coord else dict(kind="profile" if top else "none", agents=[])
     rec = dict(mode=mode, live_mode=mode, mode_pending_until_restart=False, unsandboxed_skip_prompts=top,
                execution_access=dict(grants=[grant(name, i, g) for i, g in enumerate(GRANTS.get(name, []) + (SSH.get(name, []) if detail else []))], reach=reach),
-               target_scope=dict(kind="profile" if top else "team" if coord else "none", agents=[] if top else team if coord else []),
+               target_scope=scope,
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
         rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=NO_DEV if top else DEV,
@@ -482,7 +487,15 @@ def find_node(nodes, id):
 
 # ---- the provider ----
 FAIL = dict(activity=("/api/agents/states", "/api/agents"), interactions=("/api/interactions/summary",), access=("/api/agents",), skills=("/api/skills",),
-            policies=("/api/policies",), plans=("/api/agent-plans",), usage=("/api/runtime-accounts",), team=("/api/agents",), reviews=("/api/reviews",))
+            policies=("/api/policies",), plans=("/api/agent-plans",), usage=("/api/runtime-accounts",), team=("/api/agents",), reviews=("/api/reviews",),
+            github=("/api/agents",))
+# What Core might say of the tools for GitHub: one line that a restart doesn't cure, one that it does.
+TOOLS = [dict(name="git", restart=False, message="Agents here can't use Git yet: the one at /opt/example/version-manager/installed-programs/"
+              "versions-kept-side-by-side/current/shims/bin/git starts another program. Put that program's own folder first in "
+              "your PATH, then run `agent-interface service install` in a new terminal."),
+         dict(name="gh", restart=True, message="The GitHub CLI came after the service had started. It is found once the service restarts.")]
+GITHUB = {"/api/github/identity": "github_identity/fixtures/github-identity-connected.json",
+          "/api/github/bot-setup": "github_setup/fixtures/github-bot-setup-connected.json"}
 
 
 def answer(path, q, served):
@@ -490,9 +503,11 @@ def answer(path, q, served):
     p = path.strip("/").split("/")
     empty = lambda view: MODE["empty"] and MODE["view"] == view
     if path == "/health":
-        return 200, dict(status="ok", version="0.5.2")
+        return 200, dict(status="ok", version="0.5.6", **(dict(tools_missing=TOOLS) if MODE["view"] == "github" else {}))
+    if path in GITHUB and MODE["view"] == "github":
+        return 200, json.loads((ROOT / "crates/roster/src/profiles" / GITHUB[path]).read_text())
     if path == "/api/profile":
-        return 200, dict(served, display_name="Work", core_version="0.5.2", home=True, machine=dict(id=LOCAL, name=MNAME),
+        return 200, dict(served, display_name="Work", core_version="0.5.6", home=True, machine=dict(id=LOCAL, name=MNAME),
                          capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())
@@ -568,6 +583,8 @@ def answer(path, q, served):
         return 200, dict(items=machines, machines=machines)
     if path == "/api/runtime-accounts":
         return 200, accounts(q.get("machine") or LOCAL, empty("usage"))
+    if path.startswith("/api/runtime-accounts/sign-ins/"):
+        return next(((200, one) for one in WAITING.values() if one["id"] == p[-1]), (404, {}))
     if path == "/api/runtime-accounts/strategies":
         return 200, strategies()
     if path in ("/api/runtime-accounts/alerts", "/api/runtime-accounts/attention"):
@@ -582,17 +599,25 @@ def answer(path, q, served):
     return 200, dict(items=[], has_more=False, next_cursor=None, next_before=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 
-# The two requests that are answered, since forms only go on after them: what a server is, and a
-# sign-in that is done at once, to an account that is there already.
+# The requests that are answered, since forms only go on after them: what a server is, and a
+# sign-in that is done at once, to an account that is there already, or one that waits.
 SERVER = "me@linux-build-3"
 POSTED = {"/api/ssh-destinations/check": dict(machine=LOCAL, machine_name=MNAME, requested=SERVER, host="linux-build-3", port=22, user="me", known_host="new",
                                               host_keys=[dict(type="ssh-ed25519", fingerprint="SHA256:EXAMPLEHOSTKEY3")], profile_machine=None),
           "/api/runtime-accounts/sign-ins": dict(machine=LOCAL, id="sign-in-1", runtime="claude", account_id="cc3", state="signed_in", next_action="none", outcome="added")}
+# An example page whose address is longer than its line, as a real one is.
+PAGE = "https://example.org/login?state=" + "0123456789abcdef" * 16
+WAITING = {rt: dict(machine=LOCAL, id=f"waiting-{rt}", runtime=rt, account_id=None, state="waiting", url=PAGE, expires_at=at(1), error=None, **asks) for rt, asks in (
+    ("claude", dict(next_action="paste_into_app", user_code=None, code_format="code_with_state")), ("codex", dict(next_action="enter_on_site", user_code="EXAMPLE-ONLY")))}
 
 
 with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n[status_row]\noff = []\n')
+    # A sign-in's page opens nowhere: a browser would take the keys.
+    opener = root / ".local/bin/xdg-open"
+    opener.write_text("#!/bin/sh\n")
+    opener.chmod(0o755)
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -615,7 +640,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             requests.append(f"{self.command} {self.path}")
             known = POSTED.get(self.path.partition("?")[0])
             if known:
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if MODE["waiting"] and known.get("id") == "sign-in-1":
+                    known = WAITING[json.loads(sent)["runtime"]]
                 return send_json(self, 200, known)
             if self.path.endswith("/swarm-access"):  # for the folder just typed, else for a saved one
                 sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -623,7 +650,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE % folder)))
             send_json(self, 404, {})
 
-        do_PUT = do_DELETE = do_PATCH = do_POST
+        do_PUT = do_PATCH = do_POST
+
+        def do_DELETE(self):
+            if "/sign-ins/waiting-" not in self.path:
+                return self.do_POST()
+            requests.append(f"{self.command} {self.path}")
+            self.send_response(204)  # a sign-in that waited is cancelled
+            self.end_headers()
 
         def log_message(self, *_):
             pass
@@ -652,7 +686,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.shot(f"{view}/{taken[view]:02}-{name}", **how)
 
             def label(view):
-                return "Usage" if view == "usage" else view.capitalize()
+                return "Access" if view == "github" else view.capitalize()
 
             def reopen(view, close=True):
                 """Close the view (Escape) and open it from the status row; wait for a fresh read of its main endpoint."""
@@ -733,6 +767,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                             ui.poll(lambda: ui.find("release-key", min_x=280) or scroll(2), 40)
                             if click("release-key", tries=5) and click("compared", tries=5):
                                 shot(v, "ssh-key-form")
+                            scroll(20)  # its buttons stand last
                             click("Cancel", tries=3)
                     scroll(20)  # the last row of all, below what the pane shows at once
                     shot(v, "swarms-closed")
@@ -771,6 +806,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         if click("Swarm", tries=5):
                             scroll(20)
                             shot(v, "swarms-empty")
+                    if click("harbor", tries=5) and click("Manages", tries=5):
+                        shot(v, "team-by-place")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)
@@ -850,6 +887,13 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     else:
                         print("missing", word)
 
+            def go_on():
+                """Press the sign-in's main button, right of Cancel: OCR misses words on a filled button."""
+                cancel = ui.wait("Cancel", last=True, min_x=280, max_y=ui.size[1] - 40)
+                if cancel:
+                    ui.click_at(cancel["left"] + cancel["width"] + 60, ui.middle(cancel)[1])
+                return cancel
+
             def usage(v):
                 at = tabs("Accounts", "Agents")
                 if click("CLI"):
@@ -877,7 +921,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
                     if heading:
                         left, foot = heading["left"], heading["top"] + heading["height"]
-                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and click("Assign"):
+                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and go_on() and click("Assign"):
                             if click(SITE, tries=5):
                                 shot(v, "sign-in-users")
                         ui.key("Escape")
@@ -903,19 +947,71 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 shot(v, "connect-form")
                 ui.key("Escape")
 
+            def github(v):  # the tools stand above the rest of its tab
+                restart = click("Restart", last=True)
+                if restart and ui.wait("Not", min_x=280):
+                    shot(v, "restart-asks")
+                    # Left of Not now: OCR misses words on a filled button. The app finds the stand-in for Core's program
+                    # first, which knows no such command.
+                    no = ui.find("Not", min_x=280)
+                    ui.click_at(no["left"] - 60, ui.middle(no)[1])
+                    if not ui.wait("Copy", min_x=280):
+                        print("missing the failed restart")
+                    shot(v, "restart-failed")
+
             ACTIONS = dict(activity=activity, interactions=interactions, access=access_view, skills=skills, policies=policies,
-                         plans=plans, usage=usage, team=team, reviews=reviews, connections=connections)
+                         plans=plans, usage=usage, team=team, reviews=reviews, connections=connections, github=github)
             # Before the default shot: a normal policy, not the base brief the empty view left open; and the
             # app's own sample data in place of the connections it cannot read.
-            PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"))
+            PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"),
+                        github=lambda v: click("GitHub"))
 
             def waiting(v):  # the sample's connected profile opens on the message that waits for review
                 if click("Harbor", tries=5):
                     ui.wait("Waiting", tries=5, min_x=280)
                     shot(v, "waiting")
 
+            def signing_in(v):  # waits for the person, with the page's address: a code to bring back, and one to enter there
+                MODE["waiting"] = True
+                for name, rt in (("Claude", "claude"), ("Codex", "codex")):
+                    heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
+                    if not heading:
+                        break
+                    left, foot = heading["left"], heading["top"] + heading["height"]
+                    if click(name, min_x=left - 10, max_x=left + 150, min_y=foot) and go_on() and ui.wait("opened", min_x=280):
+                        shot(v, f"sign-in-{rt}")
+                        if click("address", last=True):
+                            shot(v, f"sign-in-{rt}-copied")
+                        ui.resize(640, 420)
+                        shot(v, f"sign-in-{rt}-small")
+                        ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=40)
+                        shot(v, f"sign-in-{rt}-small-end")
+                        ui.resize(W, H)
+                    ui.key("Escape")
+                MODE["waiting"] = False
+
+            def small(v):  # the smallest window: the lines whole, the button below its own
+                ui.resize(640, 420)
+                shot(v, "small")
+                ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=3)
+                shot(v, "small-lower")
+                ui.resize(W, H)
+
+            def small_head(v):  # the smallest window, for the tabs beside the title
+                ui.resize(640, 420)
+                shot(v, "small")
+                ui.resize(W, H)
+
+            def small_skills(v):  # and with a skill open beside the shelves
+                small_head(v)
+                if click("agent-interface-documents"):
+                    ui.resize(640, 420)
+                    shot(v, "small-open")
+                    ui.resize(W, H)
+
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting)
+            LAST = dict(connections=waiting, usage=signing_in, github=small, activity=small_head,
+                        interactions=small_head, access=small_head, skills=small_skills)
 
             ui.shot("00-main")
             for v in CHOSEN:
@@ -925,8 +1021,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     continue
                 shot(v, "error")
                 # Interactions would keep the empty window until new messages are accepted, and
-                # Connections has only its error and its sample data here.
-                MODE.update(fail=False, empty=v not in ("interactions", "connections"))
+                # Connections has only its error and its sample data here. Access is empty in its own pictures.
+                MODE.update(fail=False, empty=v not in ("interactions", "connections", "github"))
                 if MODE["empty"]:
                     reopen(v)
                     shot(v, "empty")

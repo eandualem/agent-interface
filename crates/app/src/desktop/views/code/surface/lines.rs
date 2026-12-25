@@ -6,19 +6,20 @@
 //! text in the same colours, on whatever line it is now, is not shaped again.
 //!
 //! In plain ASCII every character stands in its column. In other text the font
-//! says how wide it is, so there a piece starts where the shaped pieces before
-//! it end, and only far into a long line at an estimate. A line that a change
-//! leaves as it is keeps those widths, so nobody who reads it is moved.
+//! says how wide it is, so there a piece starts where those before it end, and
+//! only far into a long line at an estimate. A line that a change leaves as it
+//! is keeps those widths, so nobody who reads it is moved.
 //!
 //! Where a line is broken to fit the view, each of its screen lines is drawn as
 //! if it were a line of its own: from the left, with tabs that count from there.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, hash_map::Entry},
     hash::Hash,
     ops::Range,
     rc::Rc,
+    sync::Arc,
 };
 
 use agent_interface_code_text::{
@@ -34,11 +35,14 @@ use gpui::{
     Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, TextSystem, Window, px,
 };
 
-use super::next::Next;
+use super::{
+    next::Next,
+    widths::{Widths, all_add_up},
+};
 use crate::{
     desktop::{
         design::{Colors, Design, TextStyle, colors, tokens},
-        views::code::list::format_count,
+        views::{code::list::format_count, reading::colour},
     },
     view::terminal_font,
 };
@@ -77,9 +81,10 @@ impl Stretch {
     }
 }
 
-/// The pieces at the start of a line that are shaped to know where the next one
-/// stands, also when they are not in sight themselves: some 340 wide characters
-/// or 1,000 others. Past them, a piece not shaped yet is as wide as estimated.
+/// The pieces at the start of a line whose widths are found out to know where
+/// the next one stands, also when they are not in sight themselves: some 340
+/// wide characters or 1,000 others. They are shaped for that, unless their
+/// words add up. Past them, a piece not shaped yet is as wide as estimated.
 /// More of them would make each new line cost more for whoever has scrolled far
 /// to the right.
 pub(super) const NEAR: usize = 8;
@@ -103,6 +108,8 @@ pub(super) struct Lines {
     pub(super) digit: Pixels,
     /// The width of a character that is thought to take two columns.
     pub(super) wide: Pixels,
+    /// The widths of single words, which stay when the file changes.
+    pub(super) alone: Widths,
     /// A letter of the text, which says where all that is on its row stands.
     pub(super) letter: ShapedLine,
     /// Where the line that goes on furthest ends, of all that were in sight.
@@ -143,8 +150,10 @@ impl Lines {
         let wide = text.shape_line("界".into(), design.text.code.size(), &[wide], None);
         let letter = run("M".len(), &font, colors().text_2);
         let letter = text.shape_line("M".into(), design.text.code.size(), &[letter], None);
+        let column = advance(text, &font, &design.text.code);
         Self {
-            advance: advance(text, &font, &design.text.code),
+            alone: Widths::new(font.clone(), design.text.code.size(), column),
+            advance: column,
             digit: advance(text, &font, &design.text.clock),
             design,
             colours: colors(),
@@ -229,21 +238,82 @@ impl Lines {
             let piece = line.columns.at_column((across / advance) as usize);
             return (piece, line.columns.column(piece) as f64 * advance);
         }
+        if across <= 0.0 {
+            // It is shaped, so nothing is to be measured for it.
+            return (0, 0.0);
+        }
         let (last, mut x) = (line.columns.pieces() - 1, 0.0);
         for piece in 0..last {
-            // They are asked for in every frame, so they are kept with those
-            // in sight, and an edit does not shape them again.
-            let width = if piece < NEAR {
-                self.piece(open, (stretch, piece), line, x, window).width
-            } else {
-                line.widths.borrow()[piece]
-            };
+            let width = self.width_of(open, (stretch, piece), line, x, window);
             if x + width > across {
                 return (piece, x);
             }
             x += width;
         }
         (last, x)
+    }
+
+    /// How wide a piece of a line is that is not plain, which starts at `x` in it.
+    fn width_of(
+        &mut self,
+        open: &Open,
+        (stretch, piece): (Stretch, usize),
+        line: &Line,
+        x: f64,
+        window: &Window,
+    ) -> f64 {
+        let Some(near) = line.near.get(piece) else {
+            return line.widths.borrow()[piece];
+        };
+        if near.get() == Near::New {
+            let Range { start, end } = line.columns.bytes(piece);
+            let words = text(open, stretch.side).slice(stretch.start + start..stretch.start + end);
+            let known = if !all_add_up(&words) {
+                None
+            } else if let Some((_, shaped)) = self.pieces.found.get(&(stretch, piece)) {
+                // One that has just gone out of sight need not be measured.
+                Some(shaped.width)
+            } else {
+                self.alone.of(&words, x, window.text_system())
+            };
+            if let Some(width) = known {
+                line.widths.borrow_mut()[piece] = width;
+                near.set(Near::Known);
+            } else {
+                near.set(Near::Shaped);
+            }
+        }
+        if near.get() == Near::Shaped {
+            // They are asked for in every frame, so they are kept with those in
+            // sight, and an edit does not shape them again.
+            return self.piece(open, (stretch, piece), line, x, window).width;
+        }
+        line.widths.borrow()[piece]
+    }
+
+    /// Where a byte of a stretch stands, both from its start.
+    pub(super) fn x_of(
+        &mut self,
+        open: &Open,
+        stretch: Stretch,
+        byte: usize,
+        window: &Window,
+    ) -> f64 {
+        let line = self.line(open, stretch);
+        if line.columns.width() == 0 {
+            return 0.0;
+        }
+        let piece = line.columns.at_byte(byte);
+        let mut x = 0.0;
+        if line.columns.is_plain() {
+            x = line.columns.column(piece) as f64 * width(self.advance);
+        } else {
+            for before in 0..piece {
+                x += self.width_of(open, (stretch, before), &line, x, window);
+            }
+        }
+        let shaped = self.piece(open, (stretch, piece), &line, x, window);
+        x + shaped.x_of(byte - line.columns.bytes(piece).start)
     }
 
     /// How wide a line is from a piece on, by the same widths that say where
@@ -379,6 +449,14 @@ impl Lines {
             .collect()
     }
 
+    /// The words of the button that puts a change back.
+    pub(super) fn back(&self, pointed: bool, window: &Window) -> ShapedLine {
+        let (c, style) = (self.colours, &self.design.text.status);
+        let colour = if pointed { c.text } else { c.muted };
+        let font = self.plain(style.weight());
+        shape("Undo change".into(), &font, style, colour, window)
+    }
+
     /// The font of the app, not that of the code.
     fn plain(&self, weight: FontWeight) -> Font {
         let mut font = gpui::font(self.design.font.ui.clone());
@@ -408,6 +486,19 @@ pub(super) struct Line {
     /// In pixels, estimated until a piece is shaped. Empty in a plain line,
     /// where the columns say it all.
     widths: RefCell<Vec<f64>>,
+    /// How the widths of the first ones are found out.
+    near: [Cell<Near>; NEAR],
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Near {
+    /// Nobody has asked yet.
+    #[default]
+    New,
+    /// They add up, so it does not change any more.
+    Known,
+    /// Only shaping can tell.
+    Shaped,
 }
 
 impl Line {
@@ -423,7 +514,11 @@ impl Line {
             columns.pieces()
         };
         let widths = RefCell::new((0..pieces).map(estimate).collect());
-        Self { columns, widths }
+        Self {
+            columns,
+            widths,
+            near: Default::default(),
+        }
     }
 }
 
@@ -665,22 +760,13 @@ pub(super) fn text(open: &Open, side: Side) -> &Text {
     }
 }
 
-fn colour(class: Option<Class>) -> Rgba {
-    let c = colors();
-    match class {
-        None | Some(Class::Strong | Class::Emphasis | Class::StrongEmphasis) => c.text_2,
-        Some(Class::Keyword | Class::Heading) => c.violet,
-        Some(Class::Type | Class::Link) => c.info,
-        Some(Class::Function | Class::Literal) => c.code,
-        Some(Class::Comment | Class::Punctuation) => c.muted,
-        Some(Class::String) => c.code_string,
-        Some(Class::Number) => c.code_number,
-    }
-}
-
-/// The font of the code.
+/// The font of the code. Code stands in columns, so kerning is off: what this
+/// font lacks comes from others, and those may move letters closer together by
+/// themselves, such as Georgian capitals or, on Linux, Japanese kana. On macOS
+/// kana stand closer together in any case.
 pub(super) fn code_font(text: &TextSystem, design: &Design) -> Font {
     let mut font = terminal_font(text, &design.font.mono.clone().into());
+    Arc::make_mut(&mut font.features.0).push(("kern".to_owned(), 0));
     font.weight = design.text.code.weight();
     font
 }

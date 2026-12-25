@@ -568,6 +568,12 @@ fn recovery_key(
 /// commit point. Its filesystem identity also recovers a missing sidecar.
 pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Option<String>> {
     let legacy = legacy_socket_key(root, library)?;
+    // Which tmux is asked below is settled before the lock: one may take long
+    // to say its version, and other windows give up on the lock after ten seconds.
+    // Opening a library seldom needs one, and its first content waits for this.
+    if !matches!(mode, Use::Open) {
+        agent_interface_tmux::server::prepare();
+    }
     let _lock = lock(root)?;
     let mut records = registry(root)?;
     let old = marker(library)?;

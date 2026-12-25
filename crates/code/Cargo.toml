@@ -19,5 +19,12 @@ tempfile.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["event"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+agent-interface-native-fs = { path = "../native-fs" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The clock and the counters of the watch bench.
+libc.workspace = true
+
 [lints]
 workspace = true

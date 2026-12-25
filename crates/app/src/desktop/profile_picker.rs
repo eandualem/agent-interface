@@ -41,6 +41,8 @@ pub(super) enum Choice {
     Plain {
         name: String,
     },
+    /// Agent Interface Core doesn't run here: open its setup.
+    SetUpCore,
     Cancel,
 }
 
@@ -474,8 +476,12 @@ impl ProfilePicker {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.finish(Choice::Cancel, cx);
     }
-    fn row_meta(&self, item: &Item) -> (SharedString, bool) {
+    fn row_meta(&self, item: &Item, cx: &gpui::App) -> (SharedString, bool) {
         let id = item.profile_id.as_str();
+        // Its service has it as failed meanwhile, which is no failure.
+        if super::workspace_profiles::being_removed(id, cx).is_some() {
+            return ("Removing…".into(), false);
+        }
         if self.selection.pending() == Some(id) {
             return ("Connecting…".into(), false);
         }
@@ -523,6 +529,7 @@ pub(super) fn message(error: &Error) -> SharedString {
              read. Run `agent-interface upgrade`, then try again."
         }
         Error::CommandFailed => "Profile discovery was refused or failed.",
+        Error::NotRunning => "Agent Interface Core isn\u{2019}t running on this computer.",
         Error::TimedOut => "Profile discovery timed out. Try again.",
         Error::Cancelled => "Profile selection was cancelled.",
         Error::Profile(ProfileError::NotReady) => "This profile is not ready to connect.",
@@ -669,8 +676,28 @@ impl Render for ProfilePicker {
                     )
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(message(&error)))
                     .child(
-                        ui::button("profiles-refresh", "Check again", ui::Button::Secondary)
-                            .on_click(cx.listener(|picker, _, _, cx| picker.refresh(cx))),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(t.space.s8))
+                            .when(error == Error::NotRunning, |row| {
+                                row.child(
+                                    ui::button(
+                                        "profiles-set-up-core",
+                                        "Set up Agent Interface Core",
+                                        ui::Button::Secondary,
+                                    )
+                                    .debug_selector(|| "profiles-set-up-core".into())
+                                    .on_click(cx.listener(
+                                        |picker, _, _, cx| picker.finish(Choice::SetUpCore, cx),
+                                    )),
+                                )
+                            })
+                            .child(
+                                ui::button("profiles-refresh", "Check again", ui::Button::Secondary)
+                                    .debug_selector(|| "profiles-refresh".into())
+                                    .on_click(cx.listener(|picker, _, _, cx| picker.refresh(cx))),
+                            ),
                     ),
             );
         }
@@ -698,7 +725,7 @@ impl Render for ProfilePicker {
         for item in &self.catalog.items {
             let id = item.profile_id.clone();
             let locked = item.state == State::Locked;
-            let (meta, attention) = self.row_meta(item);
+            let (meta, attention) = self.row_meta(item, cx);
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
             let key = SharedString::from(format!("profile-{id}"));
             // The keys' row is checked, as a menu's current choice.
@@ -789,6 +816,10 @@ mod tests {
             reason: None,
             failure: None,
             accounts: Default::default(),
+            home: None,
+            unused: false,
+            in_the_way: Vec::new(),
+            signed_in: Vec::new(),
         }
     }
     #[test]
@@ -835,6 +866,20 @@ mod tests {
         drop(catalog);
         assert!(!fresh.load(Ordering::Acquire));
         assert!(!large.load(Ordering::Acquire));
+    }
+
+    #[gpui::test]
+    fn a_profile_being_removed_is_not_shown_as_failed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let client = fake_cli(dir.path(), None, None);
+        let (picker, cx) =
+            cx.add_window_view(|window, cx| ProfilePicker::new(client, None, window, cx));
+        let stopped = item("a", State::Failed);
+        let meta = picker.read_with(cx, |view, cx| view.row_meta(&stopped, cx));
+        assert_eq!(meta, ("Didn't finish".into(), true));
+        cx.update(|_, cx| crate::desktop::workspace_profiles::removal_began("a", "A", cx));
+        let meta = picker.read_with(cx, |view, cx| view.row_meta(&stopped, cx));
+        assert_eq!(meta, ("Removing…".into(), false));
     }
 
     fn serving_entry(
@@ -925,6 +970,7 @@ exit 2
                     Choice::NewProfile { name } => format!("new:{name}"),
                     Choice::Selected { name, .. } => format!("selected:{name}"),
                     Choice::Plain { name } => format!("plain:{name}"),
+                    Choice::SetUpCore => "set up core".into(),
                     Choice::Cancel => "cancel".into(),
                 };
                 recorded.borrow_mut().push(label);
@@ -1217,6 +1263,9 @@ exit 2
         picker.read_with(cx, |view, _| {
             assert_eq!(view.catalog.error, Some(Error::CommandFailed));
         });
+        // Core answered and refused: its setup is no cure.
+        assert!(cx.debug_bounds("profiles-refresh").is_some());
+        assert!(cx.debug_bounds("profiles-set-up-core").is_none());
 
         // Empty name refuses Enter so no nameless plain workspace is created.
         cx.simulate_keystrokes("enter");

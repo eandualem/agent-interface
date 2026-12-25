@@ -116,7 +116,7 @@ impl Connection {
             None,
             QUIET,
             cancel,
-            &mut |bytes| frames.push(bytes, frame),
+            &mut |bytes| frames.push(bytes, &mut |read| frame(read.kind, read.data)),
         )
         .map_err(stream_error)
     }
@@ -132,20 +132,29 @@ pub(super) fn stream_error(status: Option<u16>) -> Error {
     }
 }
 
-/// Server-Sent Events, read as far as each frame's kind and data.
+/// One whole frame of a stream.
+pub(crate) struct Frame<'a> {
+    pub(crate) kind: &'a [u8],
+    /// Where the stream goes on after it; none when the frame does not say.
+    pub(crate) id: Option<&'a [u8]>,
+    /// Its data lines, joined.
+    pub(crate) data: &'a [u8],
+}
+
+/// Server-Sent Events, read as far as each frame's kind, ID and data.
 #[derive(Default)]
 pub(crate) struct Frames {
     line: Vec<u8>,
-    /// The kind of the frame being read.
+    /// Of the frame being read, as in [`Frame`].
     kind: Vec<u8>,
-    /// Its data lines, joined.
+    id: Option<Vec<u8>>,
     data: Vec<u8>,
 }
 
 impl Frames {
-    /// Read more of the stream, calling `frame` with each whole frame's kind
-    /// and data. False when a line or a frame's data outgrows the limit.
-    pub(crate) fn push(&mut self, bytes: &[u8], frame: &mut dyn FnMut(&[u8], &[u8])) -> bool {
+    /// Read more of the stream, calling `frame` with each whole frame.
+    /// False when a line or a frame's data outgrows the limit.
+    pub(crate) fn push(&mut self, bytes: &[u8], frame: &mut dyn FnMut(Frame)) -> bool {
         let mut rest = bytes;
         while !rest.is_empty() {
             if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
@@ -153,14 +162,16 @@ impl Frames {
                     if nl > LINE_LIMIT {
                         return false;
                     }
-                    dispatch_line(&rest[..nl], &mut self.kind, &mut self.data, frame)
+                    self.read(&rest[..nl], frame)
                 } else {
                     if self.line.len().saturating_add(nl) > LINE_LIMIT {
                         return false;
                     }
                     self.line.extend_from_slice(&rest[..nl]);
-                    let ok = dispatch_line(&self.line, &mut self.kind, &mut self.data, frame);
-                    self.line.clear();
+                    let mut line = std::mem::take(&mut self.line);
+                    let ok = self.read(&line, frame);
+                    line.clear();
+                    self.line = line;
                     ok
                 };
                 if !ok {
@@ -177,34 +188,38 @@ impl Frames {
         }
         true
     }
-}
 
-fn dispatch_line(
-    raw: &[u8],
-    kind_buf: &mut Vec<u8>,
-    data_buf: &mut Vec<u8>,
-    frame: &mut dyn FnMut(&[u8], &[u8]),
-) -> bool {
-    let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-    if line.is_empty() {
-        // A blank line ends the frame.
-        frame(kind_buf, data_buf);
-        kind_buf.clear();
-        data_buf.clear();
-    } else if let Some(kind) = line.strip_prefix(b"event:") {
-        kind_buf.clear();
-        kind_buf.extend_from_slice(kind.trim_ascii());
-    } else if let Some(data) = line.strip_prefix(b"data:") {
-        let data = data.strip_prefix(b" ").unwrap_or(data);
-        if !data_buf.is_empty() {
-            data_buf.push(b'\n');
+    /// Read one line without its end; false when the frame's data outgrows
+    /// the limit.
+    fn read(&mut self, raw: &[u8], frame: &mut dyn FnMut(Frame)) -> bool {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
+            // A blank line ends the frame.
+            frame(Frame {
+                kind: &self.kind,
+                id: self.id.as_deref(),
+                data: &self.data,
+            });
+            self.kind.clear();
+            self.id = None;
+            self.data.clear();
+        } else if let Some(kind) = line.strip_prefix(b"event:") {
+            self.kind.clear();
+            self.kind.extend_from_slice(kind.trim_ascii());
+        } else if let Some(id) = line.strip_prefix(b"id:") {
+            self.id = Some(id.trim_ascii().to_vec());
+        } else if let Some(data) = line.strip_prefix(b"data:") {
+            let data = data.strip_prefix(b" ").unwrap_or(data);
+            if !self.data.is_empty() {
+                self.data.push(b'\n');
+            }
+            self.data.extend_from_slice(data);
+            if self.data.len() > LINE_LIMIT {
+                return false;
+            }
         }
-        data_buf.extend_from_slice(data);
-        if data_buf.len() > LINE_LIMIT {
-            return false;
-        }
+        true
     }
-    true
 }
 
 /// What a frame of `kind` with `data` changes; none for a kind that changes
@@ -294,9 +309,11 @@ mod tests {
     fn read(chunks: &[&[u8]]) -> (Vec<Change>, bool) {
         let mut frames = Frames::default();
         let mut changes = Vec::new();
-        let within = chunks
-            .iter()
-            .all(|chunk| frames.push(chunk, &mut |kind, data| changes.extend(change(kind, data))));
+        let within = chunks.iter().all(|chunk| {
+            frames.push(chunk, &mut |read| {
+                changes.extend(change(read.kind, read.data))
+            })
+        });
         (changes, within)
     }
 
@@ -385,13 +402,16 @@ mod tests {
                 );
             }
         }
-        type Frame = (Vec<u8>, Vec<u8>);
-        let collect_chunked = |data: &[u8], chunk_size: usize| -> (Vec<Frame>, bool) {
+        type Whole = (Vec<u8>, Option<Vec<u8>>, Vec<u8>);
+        let collect_chunked = |data: &[u8], chunk_size: usize| -> (Vec<Whole>, bool) {
             let mut frames = Frames::default();
             let mut out = Vec::new();
             let mut ok = true;
             for chunk in data.chunks(chunk_size) {
-                if !frames.push(chunk, &mut |k, d| out.push((k.to_vec(), d.to_vec()))) {
+                if !frames.push(chunk, &mut |read| {
+                    let id = read.id.map(<[u8]>::to_vec);
+                    out.push((read.kind.to_vec(), id, read.data.to_vec()));
+                }) {
                     ok = false;
                     break;
                 }
@@ -401,6 +421,9 @@ mod tests {
         let (expected, ok) = collect_chunked(&payload, 1);
         assert!(ok);
         assert_eq!(expected.len(), 50);
+        // A frame without an ID doesn't have the one before it.
+        assert_eq!(expected[2].1.as_deref(), Some(&b"a:2"[..]));
+        assert_eq!(expected[3].1, None);
         for &chunk_size in &[2, 7, 17, 64, 4096, 65536] {
             let (got, ok) = collect_chunked(&payload, chunk_size);
             assert!(ok, "chunk_size={chunk_size}");

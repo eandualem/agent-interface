@@ -367,6 +367,47 @@ fn width_of(part: &'static str, visual: &mut VisualTestContext) -> Pixels {
 }
 
 #[gpui::test]
+fn a_long_worktree_name_is_whole_in_the_menu(cx: &mut TestAppContext) {
+    const ROW: &str = "code-worktree-row-feature/a-branch-with-a-long-name-of-words";
+    let branch = ROW.strip_prefix("code-worktree-row-").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let top = two_worktrees(dir.path(), branch, "bar.rs");
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    resize(1200.0, &code, visual);
+    press("code-files-button", &code, visual);
+    press("code-worktree", &code, visual);
+    let whole = visual.update(|window, _| {
+        let style = &tokens().text.row_selected;
+        let run = window.text_style().to_run(branch.len());
+        let text = window.text_system();
+        text.shape_line(branch.into(), style.size(), &[run], None)
+            .width
+    });
+    let shown = width_of(ROW, visual);
+    assert!(shown >= whole, "{shown:?} of {whole:?}");
+    harness.finish();
+}
+
+/// It has no room for all of the name.
+#[gpui::test]
+fn a_very_long_worktree_name_leaves_the_menu_in_a_narrow_pane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = two_worktrees(dir.path(), &"a-branch-name-".repeat(11), "bar.rs");
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    for width in [420.0, 270.0] {
+        resize(width, &code, visual);
+        press("code-worktree", &code, visual);
+        let menu = visual.debug_bounds(MENU).expect(MENU);
+        let (left, right) = (menu.left(), menu.right());
+        assert!(left >= px(0.0) && right <= px(width), "{width}: {menu:?}");
+        visual.simulate_keystrokes("escape");
+    }
+    harness.finish();
+}
+
+#[gpui::test]
 fn the_worktrees_name_is_cut_only_where_there_is_no_room_for_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let top = two_worktrees(dir.path(), "first-start-sandbox", "bar.rs");
@@ -396,11 +437,8 @@ fn a_long_worktree_name_leaves_the_repository_its_name(cx: &mut TestAppContext) 
     let top = two_worktrees(dir.path(), &"a-branch-name-".repeat(11), "bar.rs");
     let (mut harness, code) = with_bar(&top, cx);
     let visual = &mut harness.visual;
-    // Beside the column the bar has the whole name, and needs the room for it, or
-    // the button is out of reach.
-    resize(2600.0, &code, visual);
-    press("code-files-button", &code, visual);
     resize(1000.0, &code, visual);
+    press("code-files-button", &code, visual);
     let worktree = width_of("code-worktree", visual);
     assert!((worktree - px(240.0)).abs() < px(1.0), "{worktree:?}");
     let repository = width_of("reader-title", visual);
@@ -410,6 +448,23 @@ fn a_long_worktree_name_leaves_the_repository_its_name(cx: &mut TestAppContext) 
     press("code-files-button", &code, visual);
     let worktree = width_of("code-worktree-name", visual);
     assert!(worktree > px(300.0), "{worktree:?}");
+    harness.finish();
+}
+
+/// The bar names the worktree, and no file, while the column stands beside the code.
+#[gpui::test]
+fn a_long_worktree_name_leaves_the_buttons_their_place_beside_the_column(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = two_worktrees(dir.path(), &"a-branch-name-".repeat(11), "bar.rs");
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    resize(900.0, &code, visual);
+    let [bar, name, last] = ["reader-bar", "reader-writer", "code-more"]
+        .map(|part| visual.debug_bounds(part).expect(part));
+    let end = bar.right() - px(tokens().space.s10) + px(0.5);
+    assert!(last.right() <= end, "{last:?} in {bar:?}");
+    // It has what the buttons and the way back leave.
+    assert!(name.size.width > px(500.0), "{name:?}");
     harness.finish();
 }
 

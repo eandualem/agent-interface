@@ -5,10 +5,12 @@ Cargo keeps every artifact it has ever built, so a checkout's target/ grows
 without limit. This runs `cargo fmt --check`, `cargo clippy --all-targets
 -- -D warnings`, builds the tests and `cargo build`, notes every artifact
 cargo reports for them, whether it was rebuilt or still fresh, and removes
-every other hashed artifact from target/debug. That keeps exactly the latest
-build warm. Of the object files rustc leaves in target/debug/deps, it keeps
-those a unit's output names: each rebuild of a unit writes a new set under
-the same hash. It removes target/debug/incremental once that passes 1 GiB,
+every other unit's folder, target/debug/build/PACKAGE/HASH. That keeps exactly
+the latest build warm. Of the object files rustc leaves in a unit's folder, it
+keeps those the unit's output names: each rebuild writes a new set beside the
+earlier ones. Whatever a Cargo before 1.100 left in target/debug goes too:
+deps/, .fingerprint/, build/PACKAGE-HASH/ and the hashed files in examples/.
+It removes target/debug/incremental once that passes 1 GiB,
 which keeps target/ within 5 GB, and names Zig's cache in .native/zig-cache
 once that passes 2 GiB.
 Every step builds Ghostty's core with LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
@@ -41,94 +43,86 @@ import sys
 import time
 from pathlib import Path
 
-# A unit's metadata hash, as cargo writes it after the unit's name.
-HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
+# The hash that names a unit's folder, in the path of a file inside it.
+UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/)")
+# A name that ends with a hash, as only a Cargo before 1.100 gives it to a
+# folder in build/ or to a file in examples/.
+EARLIER = re.compile(r"-[0-9a-f]{16}(?=\.|$)")
 INCREMENTAL_LIMIT = 1024**3
 ZIG_CACHE_LIMIT = 2 * 1024**3
-SWEPT = ("deps", ".fingerprint", "build", "examples")
+SWEPT = ("build", "examples", "deps", ".fingerprint")
 LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
 
 
 def unit_hashes(message):
-    """The unit hashes in the paths a cargo message names."""
-    paths = list(message.get("filenames") or [])
-    for key in ("executable", "out_dir"):
-        if message.get(key):
-            paths.append(message[key])
-    return {
-        match.group(1)
-        for path in paths
-        for part in Path(path).parts
-        if (match := HASH.search(part))
-    }
+    """The hashes of the units whose folders a cargo message names."""
+    paths = [*(message.get("filenames") or []), message.get("executable"), message.get("out_dir")]
+    return {unit for path in paths if path for unit in UNIT.findall(path)}
 
 
 def copied_hashes(message):
-    """The hash of an artifact cargo copied out under a plain name, such as
-    the app's binary, found as the hashed file beside it or in deps/ with
-    the same content. Cargo reports only the plain name."""
+    """The unit of a program cargo copied out of its folder, such as the
+    app's binary, found by the same content. Cargo reports only the copy."""
     found = set()
     if message.get("reason") != "compiler-artifact":
         return found
     for name in message.get("filenames") or []:
         path = Path(name)
-        if HASH.search(path.name) or not path.is_file():
+        if UNIT.search(name) or not path.is_file():
             continue
-        stem = path.name.replace("-", "_")
-        for folder in (path.parent / "deps", path.parent):
-            if not folder.is_dir():
-                continue
-            for candidate in folder.iterdir():
-                match = HASH.search(candidate.name)
-                if (
-                    match
-                    and candidate.name == f"{stem}-{match.group(1)}"
-                    and candidate.is_file()
-                    and candidate.stat().st_size == path.stat().st_size
-                    and filecmp.cmp(candidate, path, shallow=False)
-                ):
-                    found.add(match.group(1))
+        debug = path.parent.parent if path.parent.name == "examples" else path.parent
+        for candidate in debug.glob(f"build/*/*/out/{path.name.replace('-', '_')}"):
+            if candidate.stat().st_size == path.stat().st_size and filecmp.cmp(
+                candidate, path, shallow=False
+            ):
+                found |= set(UNIT.findall(str(candidate)))
     return found
 
 
-def unused(entries, hashes):
-    """The entries no unit of the latest build owns."""
-    for entry in entries:
-        match = HASH.search(entry)
-        if match and match.group(1) not in hashes:
-            yield entry
+def entries(folder):
+    return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
-def unnamed_objects(deps):
-    """The object files in deps/ that their unit's output does not name.
+def unused(debug, hashes):
+    """The folders of the units that are not in `hashes`, and what a Cargo
+    before 1.100 left."""
+    for package in entries(debug / "build"):
+        if EARLIER.search(package.name):
+            yield package
+        else:
+            yield from (unit for unit in entries(package) if unit.name not in hashes)
+    yield from (path for path in entries(debug / "examples") if EARLIER.search(path.name))
+    yield from (debug / name for name in ("deps", ".fingerprint") if (debug / name).is_dir())
+
+
+def unnamed_objects(out):
+    """The object files in a unit's folder that the unit's output does not name.
 
     Rustc names a unit's object files after the invocation that wrote them,
-    so a rebuilt unit leaves the previous set beside the new one, under the
-    same hash. The unit's library or executable names the object files of
-    the build it came from, which a debugger still reads for an executable.
-    A unit whose output names none of its object files, or cannot be read,
-    keeps them all.
+    so a rebuilt unit leaves the previous set beside the new one. The unit's
+    library or executable names the object files of the build it came from,
+    which a debugger still reads for an executable. A unit whose output names
+    none of its object files, or cannot be read, keeps them all.
     """
-    objects, outputs = {}, {}
-    for entry in deps.iterdir():
-        if match := HASH.search(entry.name):
-            kind = objects if entry.name.endswith(".rcgu.o") else outputs
-            kind.setdefault(match.group(1), []).append(entry)
-    for unit, entries in objects.items():
-        pattern = re.compile(rb"-%s\.[\w.-]+?\.rcgu\.o" % unit.encode())
-        named = set()
-        try:
-            for output in outputs.get(unit, ()):
-                if not output.is_file() or not output.stat().st_size:
-                    continue
-                with open(output, "rb") as handle:
-                    with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                        named.update(name.decode() for name in pattern.findall(data))
-        except (OSError, ValueError):
-            continue
-        unnamed = [e for e in entries if e.name[e.name.index(f"-{unit}") :] not in named]
-        if len(unnamed) < len(entries):
-            yield from unnamed
+    objects, outputs = [], []
+    for path in entries(out):
+        (objects if path.name.endswith(".rcgu.o") else outputs).append(path)
+    if not objects:
+        return []
+    crates = {re.escape(path.name.split(".")[0].encode()) for path in objects}
+    pattern = re.compile(rb"(?:%s)\.[\w.-]+?\.rcgu\.o" % b"|".join(crates))
+    named = set()
+    try:
+        for output in outputs:
+            if not output.is_file() or not output.stat().st_size:
+                continue
+            with open(output, "rb") as handle:
+                with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    named.update(name.decode() for name in pattern.findall(data))
+    except (OSError, ValueError):
+        return []
+    unnamed = [path for path in objects if path.name not in named]
+    return unnamed if len(unnamed) < len(objects) else []
 
 
 def take_locks(debug):
@@ -150,12 +144,13 @@ def take_locks(debug):
 
 
 def written_since(debug, moment):
-    """Whether anything swept was written after `moment`, by another build."""
+    """Whether anything swept was written after `moment`, by another build.
+    One that builds a unit again writes only inside the unit's folder, so
+    every file counts."""
     return any(
-        entry.lstat().st_mtime > moment
+        path.lstat().st_mtime > moment
         for folder in SWEPT
-        if (debug / folder).is_dir()
-        for entry in (debug / folder).iterdir()
+        for path in (debug / folder).rglob("*")
     )
 
 
@@ -170,6 +165,19 @@ def remove(path):
         shutil.rmtree(path)
     else:
         path.unlink()
+
+
+def sweep(debug, hashes):
+    """Remove what `unused` names and the package folders left empty, and
+    say how many bytes that was."""
+    freed = 0
+    for path in list(unused(debug, hashes)):
+        freed += size(path)
+        remove(path)
+    for package in entries(debug / "build"):
+        if package.is_dir() and not entries(package):
+            package.rmdir()
+    return freed
 
 
 def stop_group(process, first):
@@ -306,19 +314,15 @@ def main(test_args):
     if held is None:
         print("Nothing removed: another build is using target/.", file=sys.stderr)
     else:
-        freed = 0
-        for folder in SWEPT:
-            if (debug / folder).is_dir():
-                for entry in unused(sorted(p.name for p in (debug / folder).iterdir()), hashes):
-                    path = debug / folder / entry
+        if (debug / "deps").is_dir():
+            print("Removing what a Cargo before 1.100 left in target/debug too.")
+        freed = sweep(debug, hashes)
+        for out in debug.glob("build/*/*/out"):
+            for path in unnamed_objects(out):
+                # An object file the incremental cache also links frees nothing.
+                if path.stat().st_nlink == 1:
                     freed += size(path)
-                    remove(path)
-        deps = debug / "deps"
-        for path in list(unnamed_objects(deps)) if deps.is_dir() else ():
-            # An object file the incremental cache also links frees nothing.
-            if path.stat().st_nlink == 1:
-                freed += size(path)
-            remove(path)
+                remove(path)
         incremental = debug / "incremental"
         if size(incremental) > INCREMENTAL_LIMIT:
             freed += size(incremental)

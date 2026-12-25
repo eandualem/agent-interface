@@ -99,10 +99,12 @@ terminal at it. That terminal keeps its last screen until the next session
 opens. The move is no new input, so whichever window saved it, the keys stay
 where they are in the tab. A session that still runs is never taken away: the
 first read after its end decides. An open terminal follows only the
-registration it was attached to; one not attached since the app started knows
-its agent by name alone, as the layout saves no registration. All windows share
+registration it was attached to, or was opened for; a saved pane that has had no
+terminal since the app started knows its agent by name alone, as the layout saves
+no registration. All windows share
 the saved attachment, so a pane moves only if every window with a terminal for
-it allows it by these rules, and by name alone only if none has one. Shells,
+it, or a note of the agent that it is to open (`expected_agents`), allows it by these
+rules, and by name alone only if none has either. Shells,
 sign-ins, run views and sessions on another tmux server stay where they are.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
 HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
@@ -169,7 +171,32 @@ and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
-opening the terminal.
+opening the terminal. A home may also list such an agent as `unknown` with `online`
+false until its machine has reported it: that is read the same way. With `online`
+true the machine reported a session and cannot tell its state, so it is only unknown.
+`agent.state` in the stream has no `online`; it comes of a report, so the roster then
+has the agent online unless the state is `offline`, and drops the source `default`.
+Plans, the card of what an agent is on, Team and an agent's menu ask
+`LiveAgents::known`, which gives such an agent the state unknown and the pane's
+words for why (`Silence::words`), so none of them calls it stopped. Only the menu may
+offer to start it, where `LiveAgents::unheard` says so: the home itself lists the agent
+as `unknown` with `online` false, and its machine is connected (`Silences::connected`).
+That can last, and the home may list an agent of its own so too, for which there is no
+`Silence`: the menu, and its pane once tmux says that there is no such session, then say
+`silence::UNHEARD`. While Core says that the tmux server and the tmux program on its
+computer do not fit together (`BoundRosterUpdate::tmux_mismatch`), a start there could not
+see whether the agent runs, so `LiveAgents::may_start_unheard` leaves it out for the agents
+of that computer; one that is `offline` keeps it. The agents panel alone shows the sentence,
+as Core wrote it (`sidebar/tmux_line.rs`); nothing compares its text.
+A state that Core marks as stale stays as it is, with those words beside it
+only while the home lists the agent's machine as offline: an old report can also be
+the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
+gives its state the same reading, but only while the roster has that registration under
+the name, and a change of the roster alone draws the card anew. Core starts and
+restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
+while the roster has another registration under it. The agents panel and a new pane's
+list place, fold, order and count each agent by the home's state, and take only its mark
+and its word from `known`. Jump lists no agent that the home calls offline.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -196,8 +223,9 @@ known and differ was it the agent's machine that is stopping, and the pane goes 
 trying as at the home. Otherwise, and for every run view, the refusal is final.
 An open answered with 502, 503 or 504 found the home or the agent's machine out of
 reach or too slow, and is tried again. One answered with 500 failed in the service
-itself: it is tried again too, but after five in a row the pane says what the
-service said and waits for a person. Any other outcome starts that count anew.
+itself, as while its database is away: it is tried again too, with the same growing
+wait, and after five in a row the pane also says what the service said, with
+**Open again**, until one opens. Any other outcome starts that count anew.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -205,7 +233,42 @@ registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
 person's **Open again** goes to the agent that has the name now. While it lists
 nobody under the name, a session found under it may be that of an agent not listed
-yet, so a pane that knows its registration leaves that one to a person too.
+yet, so a pane that knows its registration leaves that one to a person too, unless
+Core has checked whose it is.
+A person opens the agent whose row they pressed, or none. The row's registration
+goes with the press: in `AgentTarget` from the sidebar, an agent's menu and Jump, in
+`NewPaneEvent::Remote` from the finder, whose rows are chosen by it too, and for a
+swarm's tab as the roster gives it at the press. A pane gets its terminal only once
+its save has landed, or its tab is shown, so `Browser::expected_agents` holds the
+registration until then, by pane and for the attachment it was chosen with. The
+terminals that a profile resolved again drops leave there what they go by, for the
+next ones: their registration, or that a person opened whoever has the name, or that
+only a person opens the next session, which a new terminal says at once and asks for
+nothing. A swarm's tab that is there already is given only what the press named, so
+a pane beside the swarm keeps its agent.
+A row without a registration, a run's view and a pane of the saved layout that no row
+led to name none, and local panes attach over tmux by the name.
+The roster may be older than the open. So a remote open also carries the
+registration that its pane knows (`expected_registration_id`), if the service listed
+`terminal_registration_v1` in the read of the profile right before it. Core then
+opens nothing for another agent, nor when nobody has the name, and answers 409
+`registration_changed`. The pane says that its agent is no longer registered under
+the name, and names another agent only while a roster lists one. It opens by itself
+only once a roster lists its own agent under the name again, as after a rename and
+back, whatever state that gives the agent: Core checks the open and says the rest. A
+roster read before the refusal still lists that agent, so the pane remembers the
+registration refused (`LiveTerminal::refused`) until a roster lists someone else or
+nobody, or a read begun after the refusal lists the agent. Until then no card offers
+to start a stopped agent, as the roster that lists it is the older one and a start
+goes by the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
+itself, whatever Core refused. If it loses a session that a person opened so before
+a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
+person opens the next one. `blocks_an_open` is the one answer that the retry, the
+roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
+is shown whatever the roster lists, as that is older: an agent just registered may
+not be in it yet. An older service is not told the registration.
+There only the check after the open stands between the pane and the other agent, and
+what it drops is left to a person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -220,6 +283,65 @@ terminal. A 503 with the code `unavailable` may mean that the machine knows no s
 views, or that the open took too long. It is final for a view that its pane has not
 shown yet, and counts like a 500 after that. An expired view stays ended.
 
+### The app's own tmux
+
+`crates/tmux/src/own.rs` has the choice of the tmux program and the way the
+app's own gets to its place. `tmux_binary` looks on `PATH`, then on macOS in the
+folders of Homebrew, MacPorts and Nix, which an app opened from the Dock does not
+have on its `PATH`, then at `~/.local/lib/agent-interface-tools/tmux`, and takes
+the first of 3.4 or newer. If none is, it takes the first it found, and whoever
+uses that one says what is wrong with it. A person's own tmux, if it is the only
+one here, is taken without a question. Otherwise each is asked with `-V` and has
+15 seconds, since macOS checks a file at its first start. A good answer holds as long as the file keeps its path, inode and
+modification time. Any other answer, or none, is asked for again after 30
+seconds, because a version manager's shim stays the same file while the tmux
+behind it changes. Whoever creates or recovers a shell asks before taking a lock
+file that other windows wait for. Opening a library does not ask in advance, so
+its first content waits for no tmux; only one without a record whose shells may
+still run asks, and then under the lock.
+
+At each start, once the Terms are accepted, a worker calls `bring` with the
+tmux of the running bundle. A person whose own tmux is new enough keeps it, and
+nothing is written. Otherwise, under a lock on the folder, the app writes its
+file beside the place, runs it, and renames it there; it never writes into the
+present file. The bytes are written anew, since a copy by the system would take
+the mark of a download along. A present one of another version is kept as
+`tmux-VERSION`, because a running server only talks to a client close to its
+own version. A present one that gives no answer in time stops all of it until
+the next start: its version is unknown, and a server may still need it. A link
+in the place counts as no tmux and is replaced. What fails leaves the present
+file as it was and is logged; [first run](#first-run-setup) also puts it on its
+screen. A build without `Helpers/tmux`, such as `cargo run` or a Linux package,
+brings nothing.
+
+`tmux_binary` is for starting a server. One that runs already gets its tmux from
+`crates/tmux/src/server.rs`, because an update of tmux leaves the server as it
+was, and a client gets into a server only close to its own version. Without the
+folder `agent-interface-tools` it is that of `tmux_binary`, without a question.
+With it, the newest tmux here asks the server for its version, for up to three
+seconds, and the tmux of exactly that version is used. Else it is the next older
+one, if the server answers it, or the next newer one: a server drops an older
+tmux unheard or fits it, which shows at once, while a newer one is always
+answered and may still not get in. All of the person's own, the app's and the
+kept ones count. The choice is remembered for
+as long as the socket keeps its device, inode and modification time and the
+chosen file is the same. A socket nobody listens on has no server.
+
+Where a tmux and a server lie on different sides of tmux 3.6, one of two things
+happens. A server older than the client answers every command and even lists the
+control client, but that never says a byte, so `connect` takes a client for
+attached only once it is listed and has said something. If the client is still
+silent after three seconds, though listed, the same tmux asks for the
+server's version. A server newer than the client drops each command unheard. Both
+rule out that tmux when the versions differ, with all that are further from the
+server's version on the same side. Once none is left, that is an error of its own
+(`server::mismatched`). The next opening says it at once, and only a new or
+changed file is tried. A client that ended by itself or was never listed, or a
+server too busy to answer, is not remembered. The error passes unchanged through session discovery and the start of
+a shell. Once it is known, no shell is started on such a server; the first pane
+after the app's start can still start one. A local agent's pane shows
+Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
+
 ## Crate boundaries
 
 | Crate | Responsibility |
@@ -231,15 +353,15 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
-| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`, which nothing uses yet), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
+| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
 | `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, picture-in-picture, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
 
-`app` connects the product crates. `store` also depends on `core`, and
-`install` on `release`; the other product libraries do not depend on one
-another. `install` has no GPUI, so the installer tests build it alone. GPUI
+`app` connects the product crates. `store` also depends on `core`, `install`
+on `release`, and on macOS `code` and `code-text` on `native-fs`; the other
+product libraries do not depend on one another. `install` has no GPUI, so the installer tests build it alone. GPUI
 stays inside `app` and terminal-engine types stay inside `term`. The
 dependency constraints are encoded in [`deny.toml`](deny.toml).
 
@@ -367,7 +489,8 @@ command-line modes, keep their environment.
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
 into the window records. It checks the server and session identity on both
-replies and verifies the new control client after attachment. Bounded tmux
+replies and verifies the new control client after attachment, as
+[above](#the-apps-own-tmux). Bounded tmux
 command captures drain stdout and stderr via event-driven OS polling (`poll` on
 Unix) instead of a sleep loop.
 
@@ -560,9 +683,10 @@ and do not count as completed setup. An explicit `--data-dir` launch opens that
 library directly.
 
 First run is the person's first profile. A profile is where agents, sign-ins,
-skills and policies live, so first run makes one with New profile's own screens
-and asks for nothing it can check or default instead. On a ready computer it
-takes two presses: Continue on the name, then Start on the orchestrator.
+skills and policies live, so first run makes one with New profile's own screens,
+or joins one another machine is home to, and asks for nothing it can check or
+default instead. On a ready computer a new one takes three presses: the
+question, Continue on the name, then Start on the orchestrator.
 
 On a fresh launch the Terms window plays the opening scene before showing
 Accept. A skip advances the scene and leaves acceptance pending. Replay is
@@ -598,20 +722,77 @@ window gets no frames. A script's cursor and a running review's pulse still
 redraw the view that shows them.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
-`tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the
-screen says which version it found. Git and the Agent Interface Core CLI are looked up after the user's
+[`tmux_binary` resolver](#the-apps-own-tmux) and version check: one older than 3.4 counts as missing, and the
+screen says which version it found. A package with a tmux of its own puts that in
+place first (`place` in `desktop/own_tmux.rs`). The folder's lock makes this wait
+for the `bring` of the app's start, so on a Mac without tmux nothing is said about
+it. What counts is whether there is a tmux to use afterwards, not what `bring`
+said, since it does not run a file again that is there already. If there is none,
+the screen gives the reason before anybody clicks, and its button is Try again.
+Git and the Agent Interface Core CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
 shells can supply PATH too. Standard installation directories, including
 OpenCode's `~/.opencode/bin`, are appended without overriding the shell's PATH
-order. The shell has an eight-second deadline; its output goes to a temporary
+order, also those that aren't there yet: the PATH is kept, and a program that
+comes later is found by it. Agent Interface Core refuses every start in a sandbox
+over a folder in PATH that it can't follow, so a missing one is left out where a
+file, a link to nowhere or a folder that can't be listed or entered is in its way
+(`can_come`), and Homebrew's `/opt/homebrew/bin` on any computer but a Mac.
+The shell has an eight-second deadline; its output goes to a temporary
 file instead of a pipe, with positional reads limited to 256 KiB. Agent Interface Core
 counts as answering when the first profile it serves (after setup, the one
 setup named) lists, shows, connects and returns its roster; these reads change
 nothing. While waiting for the check, the app shows the icon and
 “Getting things ready…” above the workspace.
 
-Nothing is set up before the person names the first profile. Its Continue
+Which of the two it is, is asked once nothing is missing
+(`desktop/onboarding/new_or_join.rs`), and nothing is sent while it is asked. The
+question shows where Core lists no profile at all, or no list can be read: on a
+fresh computer Core's service doesn't run, and a stopped one with a profile
+looks the same. A new profile then keeps the one there is, and a join is
+answered by Core. A list with a profile in it, also a failed or locked one, asks
+nothing. Once the question shows, no later check changes the way; only the
+person does. Back from the name screen drops the flow, while nothing was sent
+(`Flow::unsent`).
+
+These screens are built inside `components::Stops`, which makes every ready
+button of the shared makers a tab stop of GPUI's, also those of the Pro card.
+GPUI walks the stops of the whole window, so Tab passes over what lies under
+first run, and it scrolls nothing, so the stop reached scrolls itself into view.
+It presses a focused button as the key is let go, if it went down there, and a
+repeat counts for that too. So a screen drops a held Enter or Esc, and a held Space
+where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
+press of its own, so `desktop::held` says which press is none: it notes the three
+keys for the whole app, by the releases GPUI tells and by asking the X server
+whether the key is down, at a release and as a window of ours gets the keys. The
+guards of first run, the Terms and the profile's screens ask it. When a focused button or field goes,
+the window gives the keys to the closest element around it that is still drawn
+(`Browser::keep_lost_focus`): the Join page, or first run itself, which
+therefore holds its focus also while it gets things ready. The Terms window is
+built inside `Stops` too, and takes lost keys back itself. What a press brings
+comes into view by `components::Reveal`, as a stop does: a layer over the button and
+all under it scrolls the stage when it is drawn next. While the button works, the
+layer follows what is added, as the reason for a refusal comes with a second look at
+the computer. It stops once the stage isn't where it put it; where the content got
+shorter and GPUI scrolled back for that, the stage still is.
+
+Join shows the Join page's own component (`profile_join::Pane`, below) and never
+sends `initialize`. Once Core has joined, first run saves the profile's ID as
+`setup_profile`, as it does for one it made, and opens it without a press and
+without a guide, since it has its agents (`desktop/onboarding/joined.rs`): the
+service is started if the list can't be read, the profile is waited for up to 30
+seconds, and a workspace is bound to it. First run ends, and forgets the saved
+ID, only once the saved library has that workspace, so closing the app before
+then carries on with the join. If the profile doesn't answer, its home is away,
+Core doesn't serve it here yet or the workspace can't be saved, the screen says
+so with Try again and Continue with terminals; the name screen never follows a
+join. A profile this computer only joined is told by `home: false` in Core's
+list, whatever its state: found without a saved ID, where the app closed before
+it heard of the join, or read for a saved one, it takes this same way. Where Core
+says nothing of its home, it is carried on with as this computer's own.
+
+Nothing is set up before the person names a new profile. Its Continue
 runs Agent Interface Core's own setup, `agent-interface setup --file REQUEST --jsonl` with
 a schema-4 `initialize` request (`profile_name` as typed, `service: user` and
 the `core-v1` starter), which decides what the computer is: it keeps a profile
@@ -636,6 +817,14 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
+An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
+does not look where the app puts its tmux, so its setup stops with
+`runtime_missing`. If its message is about tmux and terminals use the app's, first
+run asks that Core for its `--version`, and says that it is too old instead of
+repeating that there is no tmux. This holds for `initialize` and for the
+`start_service` below, where the sentence stands in the screen's line, not under
+Details, and for a join (`desktop/profile_join.rs`, below). Terminals go on in both cases.
+
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
 is unavailable, first run sends setup's `start_service`, which starts this
@@ -649,25 +838,32 @@ two seconds, which first run doesn't use: `discovered` and
 shown in setup's own words. Try again sends the same action under the same ID
 while setup says `same_request` may follow, or when its answer was lost, and
 else begins with a new `start_service`. First run uses only the local list to
-find the saved ID. Once that list shows the ID is gone, first run asks for a
-name and sends `initialize`
-with the person's choice. If the saved profile still doesn't answer,
+find the saved ID. Once that list shows the ID is gone, first run reads the
+computer anew and begins as above: with the question if it has no profile, else
+with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
-screen says so. Installs run off the UI thread with a fifteen-minute deadline,
+screen says so. Where the app has its own tmux and that can't be used, a screen before
+this one says why, whether Git is missing or not. Its Try again is the check itself,
+which puts the app's tmux in place and takes any other that works; it installs
+nothing. The check also looks for Homebrew then, whose command the screen only
+offers to copy. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
-line. First run checks again when an install ends and every few seconds while a
+line. Apple's installer opens behind the app, so first run brings it forward:
+it looks for that program every 200 ms for five seconds, asks macOS to activate
+it as an agent's Chrome is, and stops once it is the active app. Another click
+brings one that is still open forward instead of starting it again.
+First run checks again when an install ends and every few seconds while a
 system installer it opened is running. GitHub CLI is not checked: nothing in
 the app depends on it.
 
 The first profile's screens are New profile's `Flow` in first-run mode
 (`profile_management/flow.rs`): "Name your first profile", with Personal
-selected so typing replaces it, and no way back, since there is nothing to go
-back to. Under the name, a line shows the Git name and email the profile's
+selected so typing replaces it. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
 another profile's. Change is available when adding a separate profile.
 On a computer without both, the
@@ -700,18 +896,47 @@ read arrives.
 Start waits for that read, which the guide makes anew whenever it reads its
 tools (`Form::needs`). An empty `capabilities.managed_modes` means that no
 agent can start in the tool: Core's `reason` stands under the cards, and
-another tool is chosen while the person hasn't picked one. When the tool has
-no account and `capabilities.sign_in` says the app can add one, the main
-button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
+another tool is chosen while the person hasn't picked one. A tool the
+catalogue has while Core says that it isn't installed, or hasn't looked yet, is
+`Needs::Look`: a machine reports its tools to Core about once a minute, so one
+just installed is reported late. After an install that ended well the form asks
+Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
+guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
+and the main button say that it is being checked. After two minutes Core's
+reason stands there like any other. Where that is `not_installed`, though the app
+finds the tool, it is `Needs::Missed`: Core looks only in the PATH its service was
+started with. `SandboxHelp::missed` then shows the two commands that give the
+service a terminal's PATH, for one that starts at login and one that doesn't, and
+the app runs neither. What was copied there is kept apart from the sandbox's
+command, which the main button follows. A tool just installed is `Needs::Look` too
+while the accounts can't be read (`Form::unread`), for the same two minutes.
+Where the reason is `unsupported_version`, or `native_executable_required` for a
+tool that is a script, which never runs in the sandbox whatever `managed_modes`
+lists, and the app knows the tool's official installer, it is `Needs::Update`:
+the main button and Enter run that installer, as Install does, and never by
+themselves. Core may go on naming the old version after it, so a tool just updated
+(`Form::updated`) is `Needs::Look` until neither reason is given, or for those two
+minutes. One that nobody updated is said to be too old at once, and Check tools
+again doesn't begin the wait anew. An installer that ends chooses its tool
+(`Form::wanted`), unless the person chose another one, signed in or pressed Start
+meanwhile.
+When the tool has no account and `capabilities.sign_in` says the app can add
+one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it
 ends; behind another workspace it opens no page and leaves the clipboard and
 the keyboard alone (`Flow::shown`). In every other case Start stays, because an
 agent without an account signs in in its terminal: after a read that failed,
-or in a tool the app can't sign in to.
+unless a tool just installed still waits for it, or in a tool the app can't
+sign in to. A start that setup refuses with
+`account_required` reads the accounts again like every stopped start. While the
+button then offers the sign-in, setup's sentence stands under it. It goes once
+the tool is signed in to and isn't shown under another tool, but no other edit
+takes it away (`Form::shown_failure`). The person starts the agent.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
-official installer and the login shell's PATH; OpenCode, which setup can't
-start, is not offered. While Claude Code or Codex shows as not installed, Check again
+official installer and the login shell's PATH, without the folders that aren't
+there (`installer_path`): an installer names its own folder in the shell's
+startup files only where the PATH lacks it. OpenCode, which setup can't start, is not offered. While Claude Code or Codex shows as not installed, Check tools again
 reads the login shell's PATH again and reloads the tools, so one installed
 outside the app is found. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
@@ -726,10 +951,75 @@ status line under the button, and as soon as setup says its CLI runs
 (`agent_ready`), its pane opens: a sign-in, trust or terms screen may still
 wait in that terminal. The layer fades over `reveal_ms` while the panel
 eases in. The transition uses the last measured card bounds and the focused
-pane's bounds. Skip for now on either step continues to the workspace without starting an agent. A start
+pane's bounds. Skip for now on either step continues to the workspace without starting an agent:
+an empty one gets a tab with the New pane page. Continue with terminals, and Use a terminal
+instead where the orchestrator couldn't open, give it a tab with a running terminal and the keys:
+tab and terminal are one save (`Browser::open_first_terminal`), and first run fades meanwhile.
+Neither touches a workspace that has tabs, or one of an upgrade. A start
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
+
+What the computer lacks for the sandbox is Core's to say: `agent-interface
+sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
+off the main thread by the app's module of that name. `desktop/sandbox_help.rs`
+asks, holds the answers and draws the help, for any page that needs it; the
+guide's `choices/sandbox.rs` ties the main button to it. It is asked
+as the step loads, on Check again, after a start refused for want of a sandbox,
+and after a restart; only the latest answer counts. The app shows the answer's
+command and never runs it: the main button copies it, and only then asks again.
+The answer looks at the machine, while the running
+service looked only as it started, so the service is asked at the same time:
+`cannot_confine` in `GET /health` on the profile's socket is its own reason
+(`Connection::health`), left out where it can sandbox an agent. Until then it says
+that no account can be signed in to, so the accounts are read again as soon as the
+reason is gone (`Event::Served`), whoever restarted it. While it
+gives one on a computer that is ready, the main button runs `agent-interface
+service restart` instead of a start, after asking where `Client::agents_running`
+finds agents on this computer in any profile, or can't tell. Where Core has no
+such command, or a restart changed nothing, nothing starts either: the step shows
+that reason, and the main button asks again. A profile that service doesn't
+serve has no answer there: `profiles show` then gives its reason, which holds the
+start before all of these, with a sandbox or without, as setup's refusal
+wouldn't name it. The main button waits for these answers, 15 seconds at most
+and 8 more for that reason, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without any answer the
+start goes ahead.
+The same answer of the service carries `tools_missing`, the tools a sandboxed agent
+on this computer wouldn't find for GitHub. The app keeps each entry's `name`, `found`
+version, `restart` and `message`, and leaves out one that can't be read, which costs
+no other field; no list and an empty one look the same. It holds no start. Only
+once one was refused for want of a sandbox, and nothing above is found, the step
+shows the `message` of each entry without a `found` version, which may be the cause
+and needn't. The main button then restarts the service if every one has `restart`,
+else asks again once, and after that starts.
+A new start forgets the refusal, and a changed choice hides what it brought up.
+Setup's result can say more on such a refusal: `reason` `tool_unusable` beside the code
+`sandbox_unavailable` means that the machine can make a sandbox, but a tool that agents
+need there is missing or can't be used as installed. Any other value, or none, changes
+nothing. `Event::tool_unusable` carries it, and `SandboxHelp` holds it until the next
+start, over a restart too: the step then says so in a sentence of its own, without How
+to fix it, and offers no start without a sandbox until a choice changes. The setup
+journal never keeps it: an app from before the field can't read a record that has it,
+and one such record holds back every new start. So `setup::Pane` puts it back onto the
+result it reads there right after the run, and a request opened later shows none of it.
+Add agent's form asks the same as it opens and shows the help under Start
+(`Form::sandbox_place`) while this computer is chosen. There nothing missing holds
+Start: whether an agent starts is Core's to say, which can let OpenCode run
+without a sandbox. Only a restart of the service begun in the form does
+(`Form::restarting`), also for another machine, as that start goes through this
+service. Core refuses a start for want of a sandbox with the code of any other
+conflict (409 `conflict`), so the cause is never read off its answer: after a
+refusal on this computer (`Answer::Refused`) the page asks again and shows what is
+missing under Core's reason (`setup/sandbox.rs`). The form is kept behind that page:
+Try again brings it back, and its next start has a request ID of its own. It then
+reads the profile's agents again, as Core keeps the agent of a start it refused.
+Settings' page is what scrolls, so `SettingsWindow` hands its `ScrollHandle` down to
+`Management`: the profile's page comes back where it was before a setup took its
+place.
+Each connection the form makes reads the profile's entry anew first
+(`profile_management::connect_anew`), as Machines and Open shell do: a restart, from the form or
+in a terminal, gives the service another `instance_id`.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from
@@ -739,7 +1029,12 @@ machines shown but not choosable. On another machine the agent works in a
 repository (`owner/name`, sent as `repo`) or a folder there (sent as `dir`),
 checked as text only and never made on this machine; the start names the
 machine by its full ID, and its tools come from
-`GET /api/profile/machines/{id}/runtimes`. A service without that route, or a
+`GET /api/profile/machines/{id}/runtimes`. A name is taken there while its agent is
+on another machine than the one chosen, or on one that isn't known (`Form::taken`),
+since that start would move the agent. A start on this computer names no machine, so
+Core moves nothing: it gives the new agent a number, or refuses while the machine
+that has the name is off. The form says so (`Form::used_elsewhere`) and holds
+nothing. A service without that route, or a
 machine whose Agent Interface Core is too old to list its tools (a 503 `unavailable`
 naming that machine), starts the profile's default tool. No pane opens here
 for an agent on another machine: it appears in the panel with that machine's
@@ -749,10 +1044,26 @@ The layer offers the same persistent interface-size setting as the workspace,
 including during the opening scene. Changes in the Terms window apply at
 once and are saved with acceptance. Progress is saved as `[setup]` in
 `settings.toml`: an interrupted first run resumes without the scene, and a
-profile made before the app closed (`profile`) goes straight to its orchestrator.
+profile made before the app closed (`profile`) goes straight to its orchestrator,
+a joined one to its workspace.
 **New Profile…** in the application menu shows the same two screens in the
-content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
+content area, titled "New profile" and "Start your orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
+
+A workspace without tabs offers the guide alone, by a button in its finder
+(`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
+the newest roster read succeeded, is still fresh and lists nobody, and this
+computer is the profile's Home. The profile's page in Settings offers it too, by
+the roster that page reads while it is open, and leaves Settings for it
+(`StartOrchestrator`). `Browser::open_orchestrator` goes to the profile's
+workspace, the one shown before any other, connects it again if that failed,
+reads the profile and opens
+`Flow::guide_for` over that workspace, for as long as it is on the profile. A
+profile without a workspace has the guide over the one shown, and gets its own
+with its agent. Skip for now then makes no tab. The agent's tab opens in that
+workspace too (`Flow::own`), while it is there and on the profile, else in the
+profile's first. New profile or a guide that shows in any workspace of the window
+is gone to instead, never replaced.
 
 Before any of this, and before the workspace window exists, `desktop::terms`
 asks for acceptance of the Terms of Service and Privacy Policy in a window of
@@ -761,7 +1072,8 @@ service is not started, and New Window, New Profile, Open Library and Settings
 only bring that window forward. Accept saves `[terms]` (`version`,
 `accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
 succeeded, opens the app as a launch normally would; a failed save is shown on
-the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
+the screen and Accept tries again. Enter accepts too, while no other button has
+the keys. Because the check compares the saved version with
 `core::TERMS_VERSION` (re-exported as `terms::VERSION` and shared with `bench`), an install that predates the screen and a changed version
 both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
@@ -796,8 +1108,8 @@ Subsequent settings saves include the accepted terms as usual.
   App and sign in from **Access › GitHub** (below), or run `gh auth login` in a
   profile shell if needed.
 - First run's setup makes the person's first profile (named on its first
-  screen, Personal unless they change it), or keeps the one this computer
-  already has, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
+  screen, Personal unless they change it), keeps the one this computer
+  already has or joins another machine's, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
   `/etc/wsl.conf`; without it setup can't start the login service and first run
   offers Continue with terminals. WSL has not been verified with this flow.
 
@@ -868,7 +1180,15 @@ calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until
 the app quits, a few kilobytes each; the editor applies only on save. Terminals
 take their colours and font from the theme when they are created and when
-appearance changes, never per cell. Files are saved atomically, and a theme
+appearance changes, never per cell. They take a see-through colour as it is seen
+on the pane; local ones tell their programs that ground too. What a cell's text
+lacks in contrast with its ground is made up where the grid builds a row
+(`view/readable.rs`), by look-ups in place of powers and without a memo, which
+would not help where every colour is new. The cells, what is copied and the
+accessibility tree stay as they are. The rule adds 1.7 ms to a frame of 29 ms
+with a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
+colours: medians at 240x80 in a release build, frames with and without the rule
+alternating in one loop. Files are saved atomically, and a theme
 that fails to read leaves Dark in use with the reason shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light
 or dark type together. It refreshes those previews on opening Settings and
@@ -911,8 +1231,12 @@ ID, decision notes with non-empty text plus pending decision batch replays
 (including option-only siblings), and live connection `Form::Revise` notes. All
 other fields—including setup briefs, secrets, tokens, codes, identities,
 `Form::Connect`, one-line inputs, terminals, and browser views—do not opt in
-and never reach disk. Drafts live beside desktop settings in one owner-only
-(`0600`) atomic file per `profile_id` inside a `0700` directory
+and never reach disk. A discussion about code is keyed by a hash of its worktree's
+Git directory and folder, as text is taken before Core has given it an ID, and its
+drafts lie in a file of their own (`drafts::code_store`), so that an app from before
+them still reads the others. Such a draft also keeps its place: the file's path in the
+worktree, the lines, their side and commit, never what stands there. Drafts live
+beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
 storing only current text and minimal recovery metadata (monotonic per-profile
 `edit_gen`, original revision and anchor metadata, and basename-only
@@ -971,15 +1295,16 @@ lowest Agent Interface Core the app works with, by semantic-version precedence. 
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.2: Agent Interface Core and Agent
+treated as compatible. The minimum is 0.5.6: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
 Interface Core of its own release or newer.
 
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
 every service start, so later checks on the same connection compare only the
-profile and the machine; the machine ID fills the identity's installation and
-lifecycle fields used in profile-scoped view keys. A saved workspace binds by
+profile and the machine, and tell by it that another run answers; the machine
+ID fills the identity's installation and lifecycle fields used in
+profile-scoped view keys. A saved workspace binds by
 profile ID. A create checkpoint records the profile and machine IDs. The shell reply names
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
@@ -987,8 +1312,18 @@ refresh must not present an old agent state as current. The core does not
 depend on Agent Interface Core. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes and quick views.
 
-The verified connection keeps the capabilities from that handshake until
-reconnect. A missing or malformed list enables none. Core 0.5.2 advertises
+The verified connection keeps the capabilities and `home` from that handshake for
+as long as that run of Core serves it (`roster::profiles::answers`). All its clones
+share them, so an app left open while Core is upgraded goes by the new one's answers
+in every window, on the same connection: no pane closes. `Connection::health_within`
+notices the new run by `started` in `GET /health`, new at each start, and asks
+`GET /api/profile` once, within the same wait. The roster's passes and setup's Check
+again call it. `started` is always read before the answers it stands for and noted only
+once they came, so a restart between the two, or a failed read, has them asked for
+again. Any verified reply of another run, a terminal's check too, replaces them as a
+whole, so a capability that is gone goes; a reply to an earlier question than the last
+one answered is left out. The machine's name stays as first read. A missing or malformed
+list enables none. Core 0.5.2 advertises
 `review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
 `development_access_v1` on the profile's home machine. A joined machine
 advertises none because it forwards requests to a potentially older home.
@@ -1013,6 +1348,10 @@ route: a grant, a revocation by grant ID, a capability, one of the CLI's
 extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
+target scope of a team names everyone in it (`agents`) and, from a Core that
+tells, those who are in because they stand below the agent (`placed`, swarm
+members too). Core refuses to take these out by hand, so the pane offers no way
+to; without the field nobody is in by place. Neither list is cut short. The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
@@ -1268,9 +1607,50 @@ top card until it is saved or discarded. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
-which the card shows (unless a newer read is already shown) with a notice,
-naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. Each machine's default
+which the card shows (unless a newer read is already shown) with a line that
+the switch was not made. A stale refusal it can't read
+leaves those limits waiting for a fresh read. Orders to the browsers, their
+sign-ins and the site requests don't share the lock of the changes to agents.
+Agent Interface Core gives the browsers of one machine one order at a time, and
+can take minutes for one, longer than a view, a window or a connection may last.
+So `app::desktop::browser_orders` keeps them, one `BrowserOrders` for each
+profile as reached from this machine (`profile_id` and `installation_id`), for
+as long as the app runs: at most one order for each machine, the holds taken
+back, which are over however long a list read before shows them, and what is
+left to say. It only holds data: an order goes over the connection it was
+pressed with, and every list of browsers or requests that Access or
+`site_requests` reads whole tells it what is gone. Access, in any window, and
+Waiting on You send through it and draw from it, so an order pressed in one is
+under way in all. Orders to two machines, and a change to an agent, run side by
+side. Declining a request doesn't take its machine's turn (`DELETE
+/api/browser-requests/{id}` changes only Agent Interface Core's own record), so
+it goes by the request: it waits for an order about that request alone, such as
+its **Sign in**, and nothing else waits for it. The machine's other browsers and
+requests rest meanwhile and say **Waits for** the one it is about, whose card
+says in its head what is being done. Every view takes an answer into what it
+shows. Only the pane it was pressed in (`views/access/browsers/orders.rs`) knows
+the draft it was sent from, and closes that; it opens a card only if the person
+opened none since the press, and never touches the notice on top, which belongs
+to the agents' changes. A refusal, or a take-back that the machine has not
+confirmed, stands in the form it was sent from while that is drawn, else on the
+browser's card or the request's line, until the next order there. The new
+browser's sheet stands for its browser's card and says the same; why a browser
+was not made is the sheet's own. Those about a browser that nobody has seen are
+counted beside Access in the status row, and Access then opens on its browsers;
+a request's are not, as the request is counted beside Decisions. What was seen
+is dropped when Access closes, and what is said of a browser once a whole list
+no longer has it. That a machine is busy with another client's order is a
+refusal like any other: Core's words are shown and nothing is sent again.
+Without an answer in time, or with `outcome_unknown`, the order may still have
+been carried out: the same place then says that this is not known, but for a
+site added always the browser's card, as its line is not drawn while a sign-in
+is under way. **Take it back** ends the hold it was pressed on (`DELETE
+/api/browsers/{id}/hold`), which has to be listed still.
+With `browser_release_expected_holder_v1` in the profile's capabilities it
+carries that hold's start as Core gave it (`expected_holder_since`), so Core
+answers `409 conflict` and ends nothing once another hold stands: the view says
+why, and the read that follows shows that hold with a button of its own. A
+service without the capability ends whatever hold it finds. Each machine's default
 signed-in browser (`is_default`), and a named browser once it has a
 `sites_revision`, is given site by site, never whole: its card lists its
 sites with the agents of each, sent per host with the `sites_revision` the
@@ -1348,9 +1728,10 @@ selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
-Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
-own. An `agent.state` (state, reason, since and the issue the agent works
-on) or `agent.changed` (what an agent waits on, its background counts and its
+Server-Sent Events. One reader (`Frames` in `profiles/stream.rs`) takes every such
+stream of the service apart, and a line or a frame's data over 64 KiB ends the stream.
+`Connection::watch_with_cancel` follows this one on a worker of its own.
+An `agent.state` (state, reason, since and the issue the agent works on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
@@ -1419,7 +1800,12 @@ shown; the 30 seconds run from the roster read that the last good list
 read followed, so the runs stop showing when the roster does. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
 runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
-and the agent card read.
+and the agent card read. Between the roster and the runs, a good pass asks
+`GET /health` anew for `tmux_mismatch`, for at most two seconds: a slow answer
+never holds back the roster, one that fails leaves what was said before, and
+the windows are woken only when that changes, or when another run of Core
+answers (`BoundRosterUpdate::core_run`): what it can do may differ, so
+`LiveAgents` raises its revision and each view is drawn anew.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
@@ -1444,10 +1830,10 @@ status to readers. Authored records and historical events never update this mode
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,
 Team, Policies, Skills and Activity reads to `roster::views::bound`.
-`connect()` records whether the connected Core lists `document_streams_v1` in
-`/api/profile` and keeps that answer until reconnect. Without it, and for any
-peer-shared revision (`origin` present), Document reads use the single-JSON
-route with its wire limit and digest validation; with it, non-share Documents
+The connection knows whether the Core that runs now lists `document_streams_v1`
+in `/api/profile`. Without it, and for any peer-shared revision (`origin`
+present), Document reads use the single-JSON route with its wire limit and
+digest validation; with it, non-share Documents
 stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
@@ -1517,13 +1903,31 @@ Markdown nesting beyond 32 containers falls back to the complete source text,
 bounding parsing, element-tree rendering and destruction. URL recognition scans
 forward and closes each link by replacing only entries within its own label.
 Parsed blocks are kept by source text in a per-thread cache bounded at 8 MiB of
-source, dropping the entries used longest ago when full, so a frame that draws
-unchanged text parses nothing: a 40 KB document costs about 18 µs to look up
-against 555 µs to parse (release build, measured 13 Nov 2026 with a
-since-removed test). Table columns share the width by their longest cell.
+source, dropping the entries used longest ago when full. The cache skips a text
+over 2 MB, so most readers parse it for every frame. A hit in the cache skips
+parsing: a 40 KB document costs about 18 µs to look up against 555 µs to parse
+(release build, measured 13 Nov 2026 with a since-removed test). Table columns
+share the width by their longest cell.
+The colours of code are made with the blocks and kept with them
+(`views/markdown/code.rs`), so blocks used again bring their colours along.
+`code-text`'s `Language::named` takes the language from the words after the
+fence. This runs on the interface thread before a text is first drawn, so at
+most 16 KB of the code in one text is coloured (`COLOURED`), a block whole or
+not at all. Code without a known language stays plain, and so do indented code,
+HTML shown as its source and a source nested too deeply to draw. The code of a
+text over 2 MB stays plain because it would be coloured for every frame, and it
+does so in a conversation too, which keeps the blocks of a message of any size
+itself. An answer that Core sends as blocks has plain code as well, since those
+are made again for every frame. The cache counts only the source; each coloured
+piece takes 24 bytes more. GPUI lays out every change of colour as a run of its
+own, and on a Mac that made the first frame of a block of 16 KB some 20 ms
+longer. So code is laid out without its colours, as plain code is, and
+`views/markdown/painted.rs` gives them to the letters in sight when it paints.
 `views/reading.rs` names the colours of tables, code, quotes, rules, links and
 selection once; native Markdown draws from it and the stylesheet for HTML
 documents is generated from it, so both surfaces show the same element alike.
+Its `colour` says what colour a word of code has, for Markdown and for the code
+view; an HTML document's code is not coloured by it.
 WebKit handles those selectors through the macOS responder chain, without a
 clipboard JavaScript bridge.
 
@@ -1617,8 +2021,8 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
-membership use indexed lookup. The connection captures `runtime_skills_v1`
-from `GET /api/profile` at the same handshake as `document_streams_v1`.
+membership use indexed lookup. The connection keeps `runtime_skills_v1`
+from `GET /api/profile` as it does `document_streams_v1`.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from
@@ -1737,20 +2141,24 @@ Settings). A native document page under the panel, under Settings, or under an o
 document bar menu (**Versions**, **Headings**, **More**, or **Share**) is not
 hidden: the overlying rectangle (when more than one is open, the one rectangle
 spanning them, which can hide page between them) is cut out of it
-(`Surface::cut` united with the menu's prepainted rectangle in
-`Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
+(`Placing::cut` united with the menu's prepainted rectangle in
+`Placing::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
 a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
 the rest of the page stays live and the panel or menu shows and takes the
-pointer where it lies over the page. Opening a bar menu releases the page's
-focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
-and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+pointer where it lies over the page. A tooltip is cut out of the pages it
+reaches in the frame that draws it: every tooltip's card is made with
+`components::over_pages`, which notes where it lies as GPUI lays it out, and
+the window hands that to its pages (`Placing::cut_tip`) as it paints. Opening
+a bar menu releases the page's focus (`Placing::release_focus`) so Escape and
+reader keys stay with the menu, and a press on the visible page
+(`ViewEvent::Focus`) closes any open bar menu.
 In a document pane narrower than `conversation_width + conversation_page_min`,
 an open conversation covers the pane on `surface` without a resize handle and
 uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
 `artifact_web::canvas`) so the page keeps its bounds underneath.
 On an X server without XFixes 2 or input shapes (Shape 1.1), or one that
 refuses the shape, `set_hole` fails and the page is hidden while the panel or
-menu lies over it, as before pages were cut (`Surface::uncut`). The
+menu lies over it, as before pages were cut (`Placing::uncut`). The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 menu of the quick view (Access's role and superior choices, the filters of
@@ -1769,8 +2177,12 @@ active window, so a report from a page in a window not in use never takes
 another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings takes the native keyboard
-back from the page as it opens (`focus_native`), and so does a press
-in the quick view after a press on a page (`release_native`).
+back from the page as it opens (`focus_native`), and as it asks about those edits,
+whatever wanted it closed, and as it is left (`release_native`). The last two
+happen by themselves too, once a setup is done: the window does not come forward
+for them. Every press the window hears takes it back as well, since one in a page
+reaches the page alone; it is heard on the window, as Settings and a quick view
+keep presses from the elements under them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
@@ -1922,7 +2334,27 @@ service's opaque `older` cursor. Every set the contract may grow decodes an
 unknown value to its stated reading (an unknown state is closed, an unknown
 block kind is drawn as one this version cannot show, and an unknown link kind
 shows its title and opens nothing), so a newer service never makes the queue
-unreadable. A document link reads only the document's metadata history for
+unreadable. A decision's details and an answer's blocks are read one by one: a
+known kind in a broken form is drawn as one this version cannot show, and costs
+neither the other blocks nor the record. The bytes of a picture in a decision
+(`views/decisions/pictures.rs` in the roster crate) come from the Document's own
+media route at the revision the block names, or from the still of the version of a
+Video it names, with that still's digest as `If-Match`. At most 32 MiB are
+read; a block that says more is refused before anything is sent. A 404, a 412
+and a 409 that says `changed` mean the picture is gone; anything else, as a
+machine that is offline or a refused profile binding, may pass and can be
+tried again. The app reads and decodes the pictures of the decisions that are open
+(`desktop/views/decisions/pictures.rs`), at most two at once and each on a thread
+of its own, before the pane is drawn, for the size its frame has at the window's
+scale; drawing only looks them up. They are held by where they lie, which names bytes
+that never change, so a poll of the queue reads none again. A Video's still goes
+the same way; its room takes the shape the block gives the Video, an image's
+room follows the width of the text, and neither waits for the picture. A card folded, its
+context hidden, another section or the pane leaving the layout stops the reads and
+lets go of the pixels, on the graphics card too. The large view is read anew at
+its own size, is drawn by the conversation's viewer, and closes when the keys go
+elsewhere or its picture is no longer among those open, so native pages, hidden
+while it is open, never stay hidden behind nothing. A document link reads only the document's metadata history for
 its newest revision and leaves the reader to read and check the HTML once; an
 issue or pull request link opens on GitHub only when its repository is a
 plain `owner/name`. Only the last link chosen opens, and only while Waiting
@@ -2079,6 +2511,72 @@ current provider, then the `artifact_id` that `/api/skills` or `/api/policies`
 lists for its source path. Without a maintainer, a message names the agent the
 person chose.
 
+A conversation about code (`roster::conversations::code`) belongs to a worktree. Core
+is told of it, by its machine, Git directory, folder, branch and name, when somebody
+first asks there (`PUT /api/code/worktrees`), and answers with the ID of its
+conversation, always the same one. That the profile's Core keeps such conversations it
+says by `code_conversations_v1`. A joined machine cannot say it, so there the list of
+worktrees is asked for first, and a 404 means that it does not. A message names a file,
+or lines of it with the commit they are counted in, and never has text of a file.
+`conversation/code.rs` is the view's part. The worktree is registered when the panel
+is first open, and again every 5 seconds until Core answers. Until then, and while the
+worktree's folder is gone, nothing is sent, retried or redelivered (`is_held_back`), but
+the message box takes and keeps text. The repository can list a worktree whose folder is
+gone until it is read again, so `Repositories::is_worktree_gone` keeps what the last reads
+of the worktree itself have found. The place is that of the next message only, and
+comes back with one taken back to edit. An agent the person chose is kept by its ID and
+gets the message though another is responsible by then; once it takes part no more, the
+person chooses again. The choice lies in the draft, so after a restart it holds for text that
+was not sent. The agents to choose from are shown while nobody is responsible, or once the
+name in the header is pressed and as long as there is another one (`is_choosing`). Then
+Escape puts them away first, wherever the keys are in the conversation, and the
+conversation only with a second press, not while the key is held.
+
+Once Git has a worktree no more, Core is told that as well
+(`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
+also if another is open by then (`Code::tell_of_removed`). That goes by the last read
+of the repository. It waits while that failed or the folder of any worktree is away, as Git can
+list that one under another path, and it leaves out the main worktree, which is not always
+listed. Core is told once, and if it does not answer, again with the next read that brings
+something new. What was said there can still be read. If the worktree comes back, it is
+registered again before anything is sent, also where Core did not answer, as it can have
+heard it. One that is removed while the app is closed, or once the pane has let its
+conversation go, is not told.
+
+`views/code/asking.rs` has the conversations of a pane, one for each worktree that
+somebody asked about there, made by the first press of the key or the pill. Until then
+nothing is registered or read. Only the open worktree's reads Core. `File::chosen` says
+what is asked about, by the file on screen and not by the one still to come: its path,
+the lines selected and the commit at `HEAD`, or for lines taken out the base commit and
+the path the file had there. It is taken as somebody asks and does not follow the
+selection. As the agent reads the disk, lines of a text with unsaved changes are only
+offered. `Code::follow_place` takes them back once the file named is typed in, and names
+those selected by then once it is saved. Text written before keeps its place where the
+panel is opened without new lines. The body measures the room that the panel leaves,
+which the files column goes by, and the bar goes by the pane. Nothing is typed into code
+that the panel covers: `Code::focus_file`, through which every control gives the file the
+keys, closes it, and in a pane that becomes too narrow for both the message box takes
+them.
+
+A click on what a sent message points at leads back there (`Code::go_to_place`), with the
+keys left in the conversation unless that lies over the code. For lines taken out, whose
+message has the path before the changes, the file that came from it is opened, and the
+changes alone are shown if they still count from the same commit. `File::point_at` keeps
+the place until the changes of the file are known, as no fold can open before: a text that
+is there sooner is shown from the line on, and goes there once more with its marks, also
+if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
+counted in, or in the current one if the file is as it was in that commit again. In any
+other the file begins at its top. The `changed_files` of an agent's message lead there in
+the same way, as places without lines. A file that such a place opens begins at its first
+change, as after a step to the next file, and one that is open already stays where it is.
+
+An open conversation is drawn with every frame of the code beside it. With 200 messages
+in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
+(release build, the median of 200 frames on a GitHub runner). So it costs 1.1 ms, a tenth
+over the 1 ms allowed for it. Holding it with `cached()` saves nothing: its pane is a
+cached view itself, and GPUI draws all that is in one anew when it draws that one. A
+thread that is cheaper to draw would help, beside documents and sheets as well.
+
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
 record. Both verify that the record belongs to the same profile and machine
@@ -2224,7 +2722,10 @@ listed twice.
 Pictures (`desktop::views::pictures`) are what a pinned document's card
 shows: one PNG of the top of the page per document, in `pictures/` beside
 `pins.json`, listed in `pictures.json` by profile and `document_id` with the
-`content_sha256` of the revision pictured. The reader's web view reports when
+`content_sha256` of the revision pictured and the page's main colours then
+(`reading::page_colours`). A card shows it only while a page has those colours,
+so none stands in another theme; one listed without colours, as before 0.5.6,
+shows in any. The reader's web view reports when
 its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
 handler); 700 ms later, so the page's own scripts have drawn, the reader asks
 the page how far it is scrolled and, only while it is at its top, the view
@@ -2562,7 +3063,13 @@ Stored HTML is not rewritten; the script changes the page in memory:
   placed as far from the page as the authored colour was: a pale tint stays a
   tint, a deep badge under light text stays deep. Text, borders and other
   foregrounds reach the full theme colour by halfway to the text colour, where
-  most text colours sit. The mapper keeps authored alpha so the browser
+  most text colours sit. A sheet over the body that holds most of the text, as a
+  white `main` on a grey body, takes the theme's page. The fills and borders near it
+  move up in step, the body behind it at most to a light tint, so that no two
+  become one; no text moves. Without such a sheet a fill beyond the body is a raised
+  card. A dark body with darker text, as one that names no text colour, says nothing
+  about the text the document shows: it is read as a light document, from white to
+  black. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
@@ -2649,6 +3156,10 @@ panel meets only the card's outer bottom corner and handles that one; only a
 view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
+Under the page lies the theme's page colour, which shows through the track of
+its scroll bar. WebKitGTK lays its own white or near-black there each time a
+page turns light or dark, so `Surface::ground_last` lays the theme's again
+after it: once a page has loaded, and after the script of another theme has run.
 Where a view stands is `desktop::views::web_placing`, which knows nothing of
 the page: its place in the pane, those corners, what is cut out of it, whether
 it is hidden, parked or has the keyboard. `artifact_web::Surface` holds one.
@@ -2779,13 +3290,21 @@ build-time advisory exception are described below.
   bound values; serialization writes the initial database through an open file handle.
 - **`libc` 0.2.191:** Unix constants for nonblocking configuration reads in the app,
   the existing process integration, and resident-memory readings in
-  the terminal tests and the benchmark; `native-fs` uses its system types.
+  the terminal tests and the benchmark; `native-fs` uses its system types, and
+  on a Mac the bench of `crates/code`'s watch its clock and counters.
   MIT OR Apache-2.0.
 - **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
   The [local patches](native/wry/PATCH.md) enable the Linux process sandbox
   before view construction and adapt native embedding, focus and input.
   Wry does not render terminals or supply a bundled browser engine.
+- **`cosmic-text` 0.19.0:** lays out text on Linux for GPUI. MIT OR Apache-2.0.
+  The release shapes a character that no font has with every face of the system,
+  each time it comes, and neither it nor GPUI has a way to change that from
+  outside. The [local copy](native/cosmic-text/PATCH.md) passes over the faces
+  that have none of the missing characters. What it reads of each face is kept
+  until the fonts change. The copy goes when upstream first asks a font which
+  characters it has. The app's tests also use it directly.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
   and GTK event dispatch. `soup3` 0.5.0, also MIT and one that `webkit2gtk`
@@ -2915,7 +3434,8 @@ build-time advisory exception are described below.
   `objc2` 0.6.5 (MIT) were already in the graph through GPUI.
 - **`objc2-core-services` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned
   exactly, macOS only, with only `FSEvents` of the frameworks it covers.
-  `native-fs` hears of changed files through it. With it `native-fs` uses
+  `native-fs` hears of changed files through it, for `crates/code`. With it
+  `native-fs` uses
   `dispatch2` 0.3.1 and `objc2-core-foundation` 0.3.2 (each Zlib OR Apache-2.0
   OR MIT), which were already in the graph through GPUI.
 - **`chrono` 0.4.45:** MIT OR Apache-2.0, pinned exactly with only its `clock`
@@ -2941,6 +3461,10 @@ build-time advisory exception are described below.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
   line stand before they are shaped, and breaks lines by it.
+- **`unicode-linebreak` 0.1.5:** Apache-2.0, on Linux only, pinned exactly to the
+  version `cosmic-text` brings. The code view cuts a line into words with it as
+  `cosmic-text` does, to add up their widths. With two versions the cuts could
+  differ, so `cargo deny` allows only one.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -2978,6 +3502,21 @@ build-time advisory exception are described below.
   windows with ScreenCaptureKit and list windows and post key events through
   Core Graphics. They are the versions GPUI's macOS backend uses, so they add
   no second copies.
+
+The tmux inside the macOS package is C code outside Cargo's graph, so
+`packaging/tmux/sources.json` pins it and its libraries, all linked statically:
+
+- **tmux 3.8a:** the terminal multiplexer. ISC, with BSD-licensed stand-ins for
+  functions a system may lack.
+- **libevent 2.1.13:** its event loop. BSD-3-Clause; built without OpenSSL.
+- **utf8proc 2.12.0:** the width of wide characters and emoji. MIT, with data
+  under the Unicode licence.
+- **jemalloc 5.4.0:** memory for the whole process. BSD-2-Clause. On macOS 26
+  tmux could crash, as the system's allocator returned memory that was not zero
+  (tmux issue 5385), and tmux recommends jemalloc there.
+  jemalloc takes the system allocator's place in `zone.o`, which nothing refers
+  to, so the build has the linker take in the whole archive and stops if that
+  part is missing.
 
 `deny.toml` ignores eight advisories, each for an unmaintained crate with no
 known vulnerability: `proc-macro-error` (RUSTSEC-2024-0370, through GTK, above),
@@ -3032,9 +3571,23 @@ packages embedded UI assets, the app icon from `packaging/icon/`, dependency
 notices and source/build metadata.
 macOS receives an ad-hoc-signed `Agent Interface.app` bundle; Linux receives a glibc
 binary linked to the system desktop libraries. Neither package includes a
-language runtime, build toolchain, tmux server or application daemon. The
+language runtime, build toolchain or application daemon. The
 installer then installs Agent Interface Core from its signed release, as described
 below; first run finds the `agent-interface` command and runs its own setup.
+
+The macOS bundle also carries tmux 3.8a, at `Contents/Helpers/tmux`, for a Mac
+that has none; [the app's own tmux](#the-apps-own-tmux) says how it gets to
+its place. `scripts/build_tmux.py` builds it on the
+Mac that builds the package, for that Mac's processor, from the archives that
+`packaging/tmux/sources.json` pins by SHA-256. It is one file, linked against
+the system's libraries alone, for the app's own minimum of macOS 11.0, and
+signed ad hoc under an identifier that stays the same between builds. The build
+stops if one of these does not hold, if another memory page size than the
+processor's was chosen, or if the file names the folder it was built in. The
+parts inside it are listed under [Dependencies](#dependencies-and-licences).
+`scripts/check_package.py` unpacks the finished archive and checks that this
+tmux runs, that both signatures hold and that every part's licence is there.
+The Linux packages have no tmux.
 
 Archive transfers use curl's progress bar; quiet commands emit elapsed-time
 updates from a shell helper that is stopped and reaped when the command
@@ -3130,15 +3683,17 @@ the real window with a terminal fixture on a private X11 desktop
 while retaining a screenshot, and runs `scripts/test-linux-documents.py` across
 four zoom and DPI pairs (`100/96`, `150/96`, `100/144`, `100/192`) to verify
 Document rendering, WebRTC and network isolation, WebKit process sandboxing,
-and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
-sandbox-override refusal; this does not establish WSLg hardware compatibility.
+and (at `100/96`) file-chooser, navigation and popup denial, fail-closed
+sandbox-override refusal, and that an Escape that ends a word of ibus leaves the
+Document open; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
 simdutf and Highway against the hashes in `packaging/native-licenses.json`.
 Ghostty's licence comes from the prepared source, the X11 color table notice
 from `packaging/extra-notices.txt` and the Zig and musl notices from the
-installed Zig toolchain. The package retains Lucide's ISC notice and SQLite's
+installed Zig toolchain. The notices of tmux and its libraries come from the
+sources it was built from. The package retains Lucide's ISC notice and SQLite's
 public-domain dedication.
 The manual package workflow (`.github/workflows/packages.yml`) leaves
 `upload_artifacts` off by default; when enabled, it uploads archives with
@@ -3208,10 +3763,13 @@ unpacks `agent-interface` into a new folder in `~/.local/bin` that only this
 account can open (mode 0700), with mode 0600 until it is made 0755, runs it
 there with `--version` and refuses it unless it reports the release's version,
 then renames that same file over `~/.local/bin/agent-interface`, so nothing
-partial, and no program that cannot run, is ever in place. If
-`agent-interface service status` then says the login service is running, it
-runs `agent-interface service restart`, so the service runs the new program; a
-stopped service stays stopped. Before anything is
+partial, and no program that cannot run, is ever in place. The new program then
+runs `agent-interface service restart --if-running`: the service that runs,
+whoever started it, goes on with the new program, and a stopped one stays
+stopped. The command's exit status 0 says that Core is installed. A service that
+Core can't restart changes nothing about that: the version stands on stdout as
+ever, and on stderr a sentence says that the service needs a look, in Core's own
+words. Before anything is
 made in it, `~/.local/bin` must belong to this account and not be writable by
 other accounts; the same rule holds for `~/.local/bin`, `~/Applications`, and
 `<Core folder>/bin` on macOS. Group write is refused on macOS and accepted on
@@ -3265,10 +3823,12 @@ order, `install`:
 5. renames any previous bundle aside, renames the new `Agent Interface Core.app`
    into place (restoring the previous bundle if the rename fails), renames a
    new symbolic link over `~/.local/bin/agent-interface`, syncs the
-   directories, sweeps stale `.agent-interface-core.*` staging folders, and if
-   `~/Library/LaunchAgents/dev.agent-interface-core.plist` exists runs
-   `agent-interface service install` so the login service points at the
-   current bundle.
+   directories, and sweeps stale `.agent-interface-core.*` staging folders;
+6. runs `agent-interface service restart --if-running`, as on Linux. A login
+   service's entry stays as it is, running or stopped, with the `PATH` and the
+   database server it was made with: its paths lead to the launcher and the
+   program just put in place. One made without the bundle goes on running the
+   program it names.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
@@ -3479,8 +4039,9 @@ player and the keyboard from the press on, while its record is read
   `Browser::end_closed_videos` looks for them when a layout arrives. On Linux
   nothing tells a minimised window, and a video in one plays on.
 - On Linux the video doesn't fill the screen: WebKitGTK has that switched off, as in
-  a Document. The app's shortcuts reach it with the pointer over the page, by the
-  same way as from a Document (`linux_shortcut`).
+  a Document. Until it is pressed, its page leaves every key to the app, as a
+  Document's does; pressed, it hands on the app's shortcuts (`linux_shortcut`) and
+  says itself when Escape is to leave the video.
 
 Each read runs on a thread of its own and a still is decoded there, so a Core
 that hangs holds neither the interface nor the workers other views share.
@@ -3524,15 +4085,16 @@ diff. `diff.orderFile` is left out: it changes only the order of the list.
 nothing else: it reads no file and no difference. Each call names files and
 folders (a folder stands for everything in it), says whether Git's own records
 changed (`git`: a commit, a branch, the index or the rules on what is ignored)
-or that track was lost (`all`). The first call comes when every folder is
-watched; from then on each change is followed by a call that comes after it, so
+or that track was lost (`all`). The first call comes when all of the worktree
+is watched; from then on each change is followed by a call that comes after it, so
 a read begun on that call sees it. Calls are at least 40 ms apart, the first
 follows 40 ms after the change, and changes without a pause do not hold them
 back. A paused `Watch` calls nobody and tells what it missed when it goes on.
 Where `complete()` is false (the first look has not ended, the system watches
-no more folders, or the worktree is gone) the caller has to look by itself;
-going on after a pause tries again. On any system but Linux nothing is watched
-yet, and `complete()` is always false.
+no more, or the worktree is gone) the caller has to look by itself; going on
+after a pause tries again. What is still to be told and still to be asked of Git
+is kept on one desk for each watch (`watch/desk.rs`), and which of Git's own
+files count is in `watch/records.rs`, the same for both systems.
 
 On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
 watches of the process share one instance and one thread that reads it, since a
@@ -3552,18 +4114,78 @@ written there before. One that may not be read is passed over, and watched when
 its permissions change. Of a repository inside the worktree only its folder is
 watched, for whether it stays one. Of Git's own folders those are watched that
 hold what `repository::stamp` looks at, the index, `info/exclude`, and the
-`HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
+`HEAD`, its log and the index of each submodule. Not
 noticed are writes through a memory map, changes made by another machine on a
 network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
 
-For macOS there is `native-fs`'s `fsevents::Stream` so far, and nothing uses it
-yet. It names the files and folders that changed below its roots, says when
-changes were lost or a root was replaced, and reads no file. The system can leave
-up to eight folders out of it, such as `target/`; whatever else Git ignores is
-for the caller to drop. The library `notify` 9.0.1 (CC0-1.0) was tried beside it
+On macOS each watch has one FSEvents stream over the whole worktree, and over
+Git's folders where they lie elsewhere. `native-fs`'s `fsevents::Stream` names
+the files and folders that changed below its roots, says when changes were lost
+or a root was replaced, and reads no file; `watch/mac.rs` puts it under
+`watch/whole.rs`, which knows nothing of macOS, so that its tests run on Linux
+too with a stream in the test's hand. Its parts:
+
+- `whole/ear.rs` hears the stream, on a thread of the system. It drops what lies
+  in an ignored folder or in another repository and notes the rest, with no look
+  at the disk or at Git. A loss or a replaced root is noted before anything is
+  dropped.
+- `whole/teller.rs` is a thread that lets what was noted gather for 40 ms and
+  tells it. A name Git was asked about before is told without Git, so a slow
+  answer holds up only names that are new.
+- `whole/judge.rs` asks Git, on a thread of its own, which names count and which
+  folders are left out: ignored ones that hold nothing tracked. Of a new folder
+  only the outermost is asked about and told. While the rules or the index
+  change, the folders left out so far stay so until Git has answered, and one
+  that is ignored no more is then named whole. The list of all of them, for which
+  Git walks the worktree, is asked for only at a start and when the rules change.
+- `whole/system.rs` holds the stream. The system leaves out eight folders at
+  most: Git's `objects`, then the ignored ones nearest to the top, such as
+  `target/`; the ear drops what is below the others. A folder keeps its place
+  while it is gone, so a clean and a new build cost nothing. Another set needs
+  another stream, which has not heard what was written just before it began: the
+  new one starts, the old one ends, everything is asked anew, and then one `all`
+  is told.
+  As each brings an `all`, one that only leaves out more folders starts once a
+  minute at most; one that has to hear a folder ignored no more starts at once.
+  If the system refuses the first kind, the stream that runs stays, as the ear
+  drops the rest. If it refuses the second, one that leaves out nothing but
+  Git's `objects` is tried, and only if that is refused too is the watch no
+  longer complete.
+
+A loss is one `all`, with everything asked anew. When a root is moved or replaced
+the watch is not complete until a new stream runs and all was gone through again,
+which ends with one `all`; if the worktree is gone, `all` is told once and the
+next activation tries again. The same holds where no stream can start, and
+`refused()` says why. At most 16 worktrees are watched at a time. A paused watch
+goes on listening and keeps up to 4,096 names, past which it tells `all`. What a
+program writes to a file it keeps open is told only once the file is closed: seen
+on a Mac (macOS 27.3), 53 ms after it was closed, and so it stands in Apple's
+kernel source. So on a Mac the app also reads an old worktree again when it is
+shown. A name with `é` is told as the disk has it, with the `é` as one character
+or as two. Git, as it is set up on a Mac, names it with one either way, so an open
+file whose name has two on the disk follows only after the next read of the
+changes; this last is read in the code, not seen. Not noticed, as on Linux, are
+another machine's writes on a network folder and a changed `core.excludesFile`. A
+pull request runs no tests on a Mac, so `python3 scripts/watch_on_mac.py` runs
+those that need one, and measures the watch in a process of its own (`watch_bench
+--mac-run`): the time from each kind of change to its call, what an ignored build
+costs, and what Apple's documentation leaves open. It ends by itself within five
+minutes after the build.
+
+It gave these numbers on one Mac (Apple silicon, macOS 27.3), in a worktree of
+10,000 tracked files in 200 folders. Times are medians of 3 to 10 turns, from the
+end of a change to the watch's call; reading and drawing come on top. With the
+Mac quiet an edit took 49 ms if Git was asked about the file before, else 74 ms;
+`git add` 44 ms and `git commit` 39 ms, each with one run of Git and no `all`; a
+file in a folder just deleted and made again 58 to 65 ms, and with every core
+busy 85 to 110 ms. While a build wrote into `target/` an edit took 66 ms. 5,000
+files written into `target/`, and two idle seconds, cost 0.0 ms of processor time
+and no run of Git. The process, which does nothing but watch, held 3 MB.
+
+The library `notify` 9.0.1 (CC0-1.0) was tried beside it
 and not taken. Neither missed a change, and neither was steadily told sooner. On
 one Mac (Apple M5, macOS 27.3), each alone, `Stream` took 107 ms of processor
 time for a checkout of 11,000 files and `notify` 184 ms, and for 1,000 ignored
@@ -3674,8 +4296,9 @@ its tree is shown also when the store has moved on, or steady writes would keep
 every tree from the screen. It has the marks of its own changes: with newer ones a
 path that was put back as deleted could stand there as a file. What is decided
 beside it goes by the newest changes. The first tree applied settles which file is
-chosen. Whether the open file is still there is said by the disk
-(`desktop::views::code::reading`), never by a tree.
+chosen, unless the person has chosen one or types in the one shown. Whether the
+open file is still there is said by the disk (`desktop::views::code::reading`),
+never by a tree.
 Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
@@ -3693,7 +4316,8 @@ anew. It is off at the start, and goes with a chosen file, Escape, a press besid
 column, the list, another section and a pane that gets wide. `Code::shows_files` alone
 says whether the column is drawn: with no file open there would be nothing to choose
 one from, so then it is there all the same, beside the code. Escape closes the menu of
-the bar, else the column (`Code::close_top`), and one of them only while it is held.
+the bar, else the column (`Code::close_top`), and one of them only while it is held. It
+does so before the text hears the key, so a caret stays where it is.
 How far down the column is belongs to `Opened`, so it comes back where it was, and
 steps to another file scroll it also while it is away. The bar names the worktree and
 the open file meanwhile (`reader_bar::Reader::names`, made in `code::bar::names`), and
@@ -3716,7 +4340,7 @@ alone says whether the changes are read, and from when on. If something changed
 that no read has seen, `turn::Turn` says when: one read at a time, with a pause
 after each. A read of another pane or of a scan counts as well. If nothing
 changed, a good read stays for as long as the watch is complete, however old it
-is, and where it is not, for 30 s. That holds for the reads the pane itself
+is, and where it is not, and always on a Mac, for 30 s. That holds for the reads the pane itself
 begins: the scan that showing a pane starts goes by age as before, also for the
 worktree that is open. A read that fails while something is written
 changes nothing on screen, and the next one decides; a second failure in a row is
@@ -3748,8 +4372,9 @@ comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
 it was in the base commit (`agent_interface_code::blob::text_at`), under the
 name it had there, nothing for a new file, and the text itself for one that has
 not changed. Before there is a `WorktreeRead` nobody knows, and the text comes
-alone. Of texts with the same bytes only the one already shown is kept, so
-versions tell what changed.
+alone. Of texts with the same bytes only the one already known is kept, so
+versions tell what changed. Words in place of a text come with the reason, for
+somebody who has typed in it.
 
 Where most lines of the file end in CRLF and Git keeps LF for it, the base is given
 CRLF once, as it is read (`agent_interface_code::endings`), and nothing after that
@@ -3781,10 +4406,12 @@ is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
 text from the screen: a read goes to its end, and what changed meanwhile asks for
 exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
-what is there; a second failure in a row is shown. A newer text
-goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line, or the same screen line of it, and as far
-sideways, and all views of a pane
+what is there; a second failure in a row is shown. The view that is there is asked
+for a number before each read, and what the file holds goes to it with that
+number (`Surface::news`), also if it is the text of the read before: one that
+came while a save ran did not count. So a newer text goes into the same view. A
+newer base or the first one makes a new view at the same line, or the same screen
+line of it, and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3819,22 +4446,50 @@ text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
-stands, so only those in sight are shaped. In other text the shaped pieces
-before it say so, for the first 8 of a line, and an estimate past those.
+stands, so only those in sight are shaped. In other text the widths of the
+pieces before it say so, for the first 8 of a line, and an estimate past those.
+Those with only Chinese, Japanese, Korean and ASCII characters are not shaped for
+that while they are out of sight. On Linux they are cut into words as
+`cosmic-text` does, which shapes each by itself, so every word is measured once
+(`surface/widths.rs`) and a piece is as wide as its words together. macOS shapes a
+line as a whole, and a character can come from the font of one before it there: a
+sign is narrower behind a Korean syllable than alone. So each character is
+measured instead, and a piece adds up only if all in it but ASCII come from the
+same font alone. If not, it is still shaped, and so is one with Japanese kana
+there. So are all with other characters.
+A jump down far to the right, in lines of 1,500 different Chinese characters and
+with 351 font faces, took 52 ms in the middle, and 112 ms when all those pieces
+were shaped: in one process, on one of GitHub's Linux machines. That is no bound,
+as over four runs there the same jump took 36 to 52 ms in the middle. In two of
+those runs a jump sideways took 5 to 8 percent longer than it did then.
+The font of the code has kerning off, so on Linux each character keeps its full
+width: other fonts may move letters closer together that this one lacks, such as
+Japanese kana. On macOS kana stand closer together all the same.
 The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
 on macOS.
 
-The background takes the newest text from the disk (`Surface::arrived`), compares
-the text with its base and then looks for its longest line, and beside that
-reads the colours, of the text before those of the base.
+What a read has found goes to `code-text`'s `unsaved`, which the view keeps in
+`views/code/saving.rs`, and only a text that may be shown is prepared for that.
+If something is typed until it is ready, it does not go in. The background
+compares the text with another base, if one has come, prepares the newest text,
+compares the text with its base and then looks for its longest line, and beside
+that reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
 to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
+
+After an edit only the lines around it are compared, up to the unchanged ones on
+both sides and before the next frame (`diff::follow`). More than 1,000 lines, or
+64 KiB, stand as one change until the background has compared all.
+`diff::put_back` gives the edit that puts the lines of the base back in the
+place of one change, whole and with their endings. `follow` knows such an edit
+by its bytes, and then compares nothing: this change goes and the others only
+move, however long they are.
 
 In Markdown and plain text, which `File` tells by the language and the name,
 lines are broken to fit the view (`surface/wrap.rs`), unless the person has said
@@ -3855,10 +4510,61 @@ followed on the window, so a release anywhere ends a drag. Held past an edge, it
 scrolls with the next frame, which is asked for only while something still
 moves, the view is drawn and its window is the active one.
 
+Who only reads has no caret, so Space and the arrows scroll and a letter does
+nothing, also right after some lines were selected to be copied. A caret
+(`surface/caret.rs`) comes with a click that selects nothing, when the button is
+released, or with Enter, and goes with Escape. Every press in a pane takes the
+focus from the text, also one on a button that gives it back with the click, so
+without the focus the caret stays where it is: it is not drawn, no key goes to
+it, and what was composed is no longer marked. Once another file is opened, the
+view that stays on screen until that one can be drawn has none any more. With a
+caret the text takes its keys first (`surface/typing.rs`), and `Code` uses none
+of those it leaves, which are for the input method. The letters of that come
+through `surface/input.rs`, which finds a place counted in UTF-16 units without
+reading what is before it. What is composed is put in as it changes, and all of
+it is one step of Undo, which passes over what was given up again. Every change
+of the person goes through `Surface::type_with`. The next frame has the caret in
+sight: down by `Open::show_cursor`, by no more than that takes from less than a
+view away, and sideways by the shaped text.
+
+The commands for whole lines are `code-text`'s (`lines`), and one that has
+nothing to do gives no edits: no step comes of it, and the file is not claimed.
+A line that was cut as a whole is put in above another one, and not into it.
+That it is one stands beside the text in the clipboard (`surface/typing.rs`), so
+for other programs it is a text, and one from them goes in where the caret is.
+
+A file without a letter has no view, as nothing is drawn of it. `File` keeps the
+text that was read, and makes the view when somebody clicks on the words or
+presses Enter (`File::type_in_empty`), but not on the words of the file before,
+which stay until the next one is read. The view then has the file read once
+more, as it was not there to be told of it. Without a caret, and with nothing
+typed, it is blank, and the words are there again.
+
 A row that stands for hidden lines says how many, and the innermost name that
 goes on in the line after them. A click opens it. It is a click until the
 pointer has moved 4 pixels, and from then on a drag that selects, also if it
 comes back.
+
+While the pointer is over a line of a change, `surface/back.rs` draws **Undo
+change** at the first of its screen lines in sight. Two things are asked of the
+pointer: over which change it is, by its height alone, which shows the button,
+and whether it is on the button. On the button it is over the change that has
+it, whatever line lies below, so that one of which hardly a pixel is in sight
+keeps its button on the way there. A frame finds this in `Open::sight` like all
+else, and only looks once for a change whether its lines in the base are text:
+signs for broken bytes would not be the bytes there were. The button names its
+change by the lines and by the versions of both texts, and a release where
+either is another one does nothing. Whether it can be put back now is asked in
+one place by the frame that draws the button and by the click
+(`Surface::to_put_back`): not in the whole file, not in a new one, and not while
+the text or another base waits to be compared. The pointer only goes by where
+the button was drawn last. So a press on one that can do nothing any more is
+still a press on it, and none on the text below. The click goes the way of a
+letter, but for the caret: it claims the file, is one step of Undo
+(`diff::put_back`) and settles. The line that was put back then stands where the
+change stood. The next step, by F7 or the arrows, goes by the cursor, which
+stands there and is moved along by what an agent writes, until the reader
+scrolls or puts it elsewhere (`Stepped::Back`).
 
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
@@ -3884,19 +4590,24 @@ whole file, nor before the first comparison.
 `Surface::first_line` says which one is there, to come back to it in another view
 of the file. This and `Surface::go_to_change` can be asked for right after the
 file was opened: the last of them waits for the changes and the first frame.
+`Surface::point_at` does as `Surface::go_to_line` for a line that somebody asked to see,
+of either text, and opens the fold that hides it. One that is only come back to opens
+none. It puts the line itself at the top, where `Surface::go_to_line` shows what was taken
+out above the first one, and waits also while the text is compared with another base.
 
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its
 height, and changing back at once leads to where the reader was.
 
-`code-text`'s `write` saves the person's text. No view calls it yet. An agent can
-write the same file at any moment and its tools would honour no lock, so the
-file is replaced only if it still holds the text that was shown, from which the
-person's was made, and whether it did is found out from the file that gave way:
+`code-text`'s `write` saves the person's text. An agent can write the same file
+at any moment and its tools would honour no lock, so the file is replaced only
+if it still holds the text that was shown, from which the person's was made, and
+whether it did is found out from the file that gave way:
 
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
-2. A file with more than one name, or one that is read-only for us, is refused.
+2. Refused are a text larger than what `reading` gives back, as the file could not be
+   opened again, and a file with more than one name or one that is read-only for us.
 3. A new file is made in the same folder, for nobody but us. A folder can hand
    an access list on to the files in it. On Linux that one is taken off and lets
    in nobody before. On macOS it counts at once, so if the old file has another
@@ -3933,6 +4644,19 @@ the file system cannot exchange two names, saving is refused. `Written` also say
 when the folder could not be synced, so that the old text can be back after a
 power failure, and which name could not be removed.
 
+A file that is gone is made anew only when the person says so (`write/anew.rs`). The
+text goes into a new file in the folder here too, which nobody else can open, and is
+synced. Then a rename that replaces nothing gives it the name. If something has that
+name by then it stays, and the answer says what it is, as with any change by another
+program. If the rename is said to have failed, what counts is the name our file has. No
+folder is made: that it is missing is an error and not news of the file, or nobody would
+hear why nothing was saved. Of the old file one thing is known, whether its owner could
+run it when it was read last. So the new one has the mode `0700` or `0600` and the group
+of any new file, and one that held secrets does not come back open to others. Where the
+folder of a Mac hands on an access list it is refused. Once our file has its name it is
+not taken away again: if the folder was moved just then, the text counts as not saved,
+and the file is where the folder went.
+
 What stays open: a program that writes into the old file during or after the last
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
@@ -3946,11 +4670,12 @@ list then, the two change back, but until they have, our file stands at the path
 with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
-program writes the file. No view calls it yet, and but for a save nothing in it
-reads the disk: the view hands over what came of each read, and a read that began
-before the one taken last does not count. `Disk` keeps the text that was shown, from which the
-person's was made, and the newest news that nobody has dealt with. From these two
-and the person's text `Disk::weigh` gives the one answer there is:
+program writes the file, and the code view does nothing but by it. But for a
+save nothing in it reads the disk: the view hands over what came of each read,
+and a read that began before the one taken last does not count. `Disk` keeps the
+text that was shown, from which the person's was made, and the newest news that
+nobody has dealt with. From these two and the person's text `Disk::weigh` gives
+the one answer there is:
 
 - The file reads like the person's text: nothing is unsaved.
 - It reads like the text that was shown: whatever was asked before has an end.
@@ -3958,10 +4683,17 @@ and the person's text `Disk::weigh` gives the one answer there is:
 - It has another text and something is unsaved: the person is asked. They type on
   meanwhile, and answer with `Disk::keep_mine` or `Disk::use_new`.
 - It is gone or cannot be read: with nothing unsaved there is no text to show,
-  else the person is told, and has no choice but to wait for another text or to
+  else the person is told. One that is gone they can have made anew with their text
+  (`Disk::save_anew`). Else there is no choice but to wait for another text or to
   copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
   be read: the signs in the place of its broken bytes are never compared with
   what the person typed.
+
+Another base, as after a commit, can take the place of the one there is under a
+text that is open (`Open::rebase`). The text, its colours and steps, the
+selection and the line at the top stay. What was kept in lines of the old base
+goes: the folds that were opened, but for the one the cursor is in, and the
+count of its screen lines.
 
 A text is prepared in the background, and `Disk::put_in` shows it if nothing is
 unsaved by then and neither this news nor a newer one was dealt with. It counts
@@ -3999,6 +4731,12 @@ text is read, written or compared.
   being written. If the file then has the person's text or the one shown, that is
   settled, and any other text asks.
 
+`Disk::save_anew` begins a save like any other but for its first write, which makes the
+file. It begins only if the file is still gone as far as is known. A text that is to be
+saved meanwhile is written into the new file by an exchange. Nothing is stored of the
+person's answer: after a crash the draft finds the new file with their text, or finds
+that it is still gone.
+
 While a save runs no news counts, and after each one, however it ended, the file
 is to be read once more (`Disk::wants_read`). Nor does a read count that began
 before that end. A save that is taken back has our file at the path for a moment:
@@ -4008,21 +4746,25 @@ have, `Save::run` hands back: names that could not be removed, and whether the
 folder was synced after each text that was saved. Without that a power failure can
 bring back the text of before.
 
-A program that had the file open before a save writes into the one that gave way.
-What it wrote stands nowhere else, and it is never taken for what is at the path.
-`Disk::look` finds it, and is to be asked for with the read after each save, with
-all news and when the file is left or closed. A look finds what is there when it
-runs, and nothing while another look, or what that one found, has the files. So
-the last one is asked for before `Unsaved::new` and run if that gives nothing,
-once the look before it is through and what it found is stored: a save can end
-between the two calls, and nobody else has the file that gave way to it. A look
-hands out bytes, which need not be text. Once they are stored in a file of their
-own they are known, and no look finds them again as long as the file holds just
-these. But the old file does not go with that: the program may only have paused,
-and what it writes next is found with all that stood before it. Only looks let a
-file go. The last one is kept as long as the file is open. One before it goes
-once two looks have found nothing in it. Which one is the last is told by the
-number that the end of its save took, as looks can come back in any order.
+A program that had the file open before a save writes into the one that gave
+way. What it wrote stands nowhere else, and it is never taken for what is at the
+path. `Disk::look` finds it, and is to be asked for with the read after each
+save, with all news and when the file is left or closed. A look finds what is
+there when it runs, and nothing while another look, or what that one found, has
+the files. So the last one runs once the look before it is through and what it
+found is stored, and not before the last save has ended: nobody else has the
+file that gave way to it. When that is nobody has to work out. `Disk::accompany`
+has something go along with what is known of the file, into `Unsaved` and back
+and with each save until that has run, and it is dropped after the last of them.
+A look hands out bytes, which need not be text. Once they are stored in a file
+of their own they are known, and no look finds them again as long as the file
+holds just these. But the old file does not go with that: the program may only
+have paused, and what it writes next is found with all that stood before it.
+`Found::of` tells which file it was, and `Found::goes_on` whether all that was
+stored of it last is in there. Only looks let a file go. The last one is kept as
+long as the file is open. One before it goes once two looks have found nothing
+in it. Which one is the last is told by the number that the end of its save
+took, as looks can come back in any order.
 
 A program can write into such a file without an end, a log for one. So a look
 reads the first 16 MiB and says whether the file goes on behind them. What stands
@@ -4047,6 +4789,119 @@ until the file was read, as after a save that failed: the app can have died in a
 save, with either text in the file. The stored form starts with a name and a
 number. One with a higher number, and one that is cut short or broken, are two
 errors, and the app keeps the file in both cases.
+
+The app's place for them is `views/code/saving/store.rs`: a folder `code-drafts`
+beside the settings, `0700` with files of `0600`, as these texts can hold secrets.
+There is one draft for each path, and a path is the worktree and the path in it. The
+name of the file is a hash of both, and the file says them itself, as bytes, so that
+all of them are found after a restart. `Store::put` never waits. One thread writes,
+for each path only the newest draft, beside the old one and renamed, with file and
+folder synced. What could not be written stays in memory, and `Store::read` answers
+from that and not with the older draft on the disk. `Store::retry` puts it once
+more, but not where something newer waits or is being written. A file that cannot be
+read is never written over or deleted, so the thread looks at the one there before
+each `put`. The store is also told which one the person could not be shown: that one
+can be read again a moment later, but nobody has seen it, so it is neither written
+over nor deleted before somebody goes on with it. The line that names it goes in the
+same call. A new draft moves it aside first, and what comes of the `put` says where
+to. `Store::keep` gives a text a file of its own for 30 days: what the person gave
+up for the text of the disk, and what another program wrote into a file that had
+given way. Once it stands under its name it is kept: that the folder could not be
+synced after it is only for the log, as after a save. Two copies of the app share
+the folder without a lock, and for one path the last one that writes wins.
+
+In the app the first change in a view claims the file, in the same call
+(`views/code/saving/holders.rs`). While the claim stands no other view of it takes
+a letter, so there is never more than one unsaved text of a file, and that view
+alone stores or deletes its draft. After each change, each news of the disk and
+each end of a save `Surface::settle` asks `Disk::weigh`, and with nothing unsaved
+the claim ends. A draft is stored a second after the last letter and at most five
+after the first one that is not stored, by one timer for each view. What was stored
+is known by the versions of its two texts, so nothing is written twice, and a new
+draft follows where only the text of the disk is another one.
+
+What is unsaved in a file has one holder there: a view, or what a view has left, or
+the store, for a draft of an earlier run whose file nobody has opened since. A view
+hands on what it has when it goes, or when another pane asks for it, as the one in a
+hidden tab stays. `Surface::give_up` is the only way to that: it takes the text, its
+steps and the `Disk` out, and leaves the view empty. The first pane that shows the
+file and was not typed in takes them at once, and else the next one that opens it
+(`saving/left.rs`, `file/stays.rs`). If a save ends while nobody shows the file, what
+follows from it is settled there, with one read of the file if only that can tell.
+Such a view claims the file in the call that makes it, so it hands on what it has
+also if nobody types in it. Until its base is known it shows the whole text without
+marks. The thread that reads a file first asks the store for a draft, until it has
+one answer. Each claim and each release of a file is counted, and a draft that was
+read before the last of them is not used: the text can have been saved since.
+
+At the end of the app `saving/closing.rs` stores all that is unsaved, and nobody is
+asked what is to become of it. Closing the last window and quitting do so before
+that, and ask only if it could not be stored, in the same question as for unsent
+drafts. Where the app is ended from outside, it waits for the saves that run,
+then for one more look for each file that was saved, also of a view that is
+open, and then for the store: two seconds at most for the first two together,
+and two for the store. It waits on the thread of the interface, so the
+background says when a save has run, and what follows is settled by the one who
+waits.
+
+`Save::run` runs in the background and belongs to no view. When it has ended, the
+view that holds the file then settles, and each pane with this worktree reads its
+changes and the file again, as not every system tells of a write. Why a save failed
+is kept for each file and not in the view, which can go before anybody has read
+it. A name under which a text was left stays there until the person closes the
+line, and all else until the next save begins or nothing is unsaved.
+
+What another program wrote into a file that a save had just replaced is looked for
+in `saving/looks.rs`, on a thread of its own, one look after the other. It keeps
+what one has found as a text for 30 days before the next look begins, and nothing
+breaks that off. If that begins with all that was kept of the same file before, the
+program has only written on, and it takes the place of that: the new one is written
+first and the old one deleted then, and the person is not told again. Else the
+program can have begun anew, and both stay. A read of a file asks for a look by its
+path. The last look needs no way out to be named: the first save of a view has a
+ticket go along (`Disk::accompany`), and its drop notes one more look, after which
+nothing is known of the file there any more. The lock is held only to note that, as
+the drop is mostly on the thread of the interface. That thread is only told what
+came of a look. What could not be kept is found again by the next one, and is said
+once.
+
+`saving/strip.rs` says one thing at a time below the text. To use the new text or to
+discard theirs, `Store::keep` writes theirs first. If they have typed on by then, it
+is written anew before the new text goes in, and nothing is discarded. Where the file is
+gone the reason why the last save failed stands below the question, as the question is
+there again after the next read.
+
+`saving/shelf.rs` is the choice **Not saved** in the list of repositories, so that no
+text is on the disk to which nothing leads: of a file that was deleted, of a worktree
+that is gone, or one that was given up. It lists every file that has a holder, and the
+texts that are kept. Those are looked for in the background at the start and each time
+something was kept or deleted (`shelf::look`), by a task of the app and not of a view,
+which can go before that. They stand in the one registry for all panes, so nothing is
+read to draw a row. A look that ends after a later one has begun says nothing. Each
+`File` hears of a change there, and by that its `Code`, also where only the list is
+open. An unsaved file opens as any other, by `Code::open_worktree` and
+`Code::select_file`, and stands where it was typed in (`File::go_to_cursor`). Where
+`Repositories` knows no such worktree its text can be copied and deleted instead. Such a
+deletion goes through the queue of the store (`Store::delete`), also for a draft that
+cannot be read: a view that has it is over first, without a draft of its text
+(`left::end_view`), and the pane that then opens the file again waits for the queue and
+finds none. If it fails, the draft that was stored is there as before, and the row says
+why; what was typed in the last second is in no draft, and goes with the view. Which row
+is asked about, and which one failed, is state of the pane. Whether a kept file is a
+text is told by its first 64 KiB, which are read for its head anyway, and by all of it
+once it is to be copied. One that is none has no button for that and says where it is.
+
+`File` puts no other view in the place of one that has a caret or was typed in, as
+its steps would go with it: a new text goes in by `Disk`, a new base by
+`Surface::rebase`, and the changes alone or the whole file are shown as the person
+chose last. Words take its place only where the disk has no text and nothing is
+unsaved. Where Git says that the file has not changed, the text that was read is the
+base. Right after a save that answer can be older than the save, and the marks of
+what was just saved would go. So the text that was saved here is the base only once
+Git was asked after the end of that save (`holders::knows_last_save`). What Git says
+of a worktree or a file, as that it is deleted, does not stand in the place of
+something unsaved, nor that of a file which was saved since Git was asked. An error of Git or of the tree says nothing of the file, so it
+takes the place of no such view.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
@@ -4240,9 +5095,45 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. The child follows pane bounds, interface zoom, theme and overlay visibility;
+those shortcuts. Within the window that has the keyboard, X gives a key to the
+innermost window under the pointer that selects keys. A page's windows select
+them only from a press in the page until the app takes the keyboard back or
+another page is pressed (`give_keys`), so a page nobody pressed takes nothing
+typed for the app. A video's page follows the same rule, by the same code. On Linux alone the reader scrolls such a page itself, by a script
+of its own (`Surface::scroll`). The
+press is heard in GTK: the page's own notice comes late from a busy page, and
+its scripts can send one without a press. The notice, which chooses the page's
+pane, counts only while the page has the keys by a press. A window that comes
+back in front gets X's focus for itself, so its pressed page is given it again
+(`Browser::refocus_page`), as long as its pane is the chosen one and no question
+is open: the app also brings a window forward to focus something else in it.
+One page in the whole app is the pressed one: whoever presses a page in a second
+window and goes back to the first by the keyboard types for the app there.
+While a page has X's focus GPUI knows no active window: the platform wrapper then
+names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
+session, Close window and Settings act on it. X itself is asked which has it, as
+it is before the keyboard is taken back from a pressed page (`release_focus`):
+with another program in front, that page is no longer the pressed one and nothing
+else changes. A pressed page has Escape too. WebKit
+passes a key its page did not use on to the view's parent widget, where
+`on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+since it may close the page. An Escape that ends a word of an input method stays with
+the page, and the next one leaves it. Wry has WebKit show no word under way, so nothing
+tells of one, but ibus and fcitx5 write it before they hand the Escape on: text that
+came no earlier than the key was pressed keeps that key from the app. X's time for the
+key is compared with this computer's clock, so with an X server elsewhere one Escape too
+many can stay, or one that ends a word can leave. An input method that drops the word
+and still hands the Escape on writes nothing, so that one leaves too.
+WebKit also calls the Escape unused that closes a
+page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
+keypress after it, which makes it used. A page that closes something of its
+own on Escape without preventing the key, or a dialog or popover inside a
+shadow root, which the script does not see, also leaves the document at the same
+press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
-until the pane is drawn again, and closing the document destroys it. Child placement uses
+until the pane is drawn again, and closing the document destroys it. A page destroyed
+while it has X's focus, as by Close pane or Detach, gives it to the window first: X
+would leave it with nobody. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale and for WebKitGTK's own scaling by the screen's text
 resolution over 96 dpi (`Xft.dpi` without `GDK_SCALE`, as on i3). Teardown, queued GTK event dispatch and the
@@ -4278,6 +5169,13 @@ policy and without changing global sysctls or granting userns to writable app
 paths. Its child profile restricts capabilities. This optional system setup
 requires sudo; refusal or failure does not block installing native views. `LIBGL_ALWAYS_SOFTWARE=1` selects
 WebKitGTK's nonaccelerated drawing policy for headless/software environments.
+WebKitGTK also draws that way by itself where GTK gets no GL context. With GTK's X
+input method (`xim`) the view then has a window of X's own, for which GDK does not flush
+what was drawn, and letters typed into the page stayed unseen; so the app flushes after
+each draw (`show_what_is_drawn`). This was seen on a screen without GLX but with EGL and
+Vulkan whole, not on a machine whose GLX fails in another way. GTK takes `xim` by itself
+only for its own languages, such as Korean, where nothing names another input method
+(`GTK_IM_MODULE`, the desktop's setting); ibus' module installed there did not change it.
 
 ### Profile Connections
 
@@ -4816,9 +5714,12 @@ moves with the button held, and the wheel at the pointer go as
 `Input.dispatchMouseEvent`. A right or middle press, a Ctrl-click, which is
 a right click on macOS, or a Cmd-click could open Chrome's own menu or a
 link in a new tab in a browser window the view never shows, so those
-presses are not sent to the page. A right or middle press changes nothing
-else; a Ctrl- or Cmd-click, like any left click on a pane, selects it and
-gives the keyboard back to the app. Presses and releases carry no
+presses are not sent to the page. Nor is the second or a later of quick
+presses when the page did not get the one before (`browser_view::pointing`):
+the first press on **Not now** takes the notice away and the page moves up
+under the pointer, so the next one would click there. A right or middle press
+changes nothing else; a Ctrl- or Cmd-click, like any left click on a pane,
+selects it and gives the keyboard back to the app. Presses and releases carry no
 modifiers at all, since a Shift-click opens a link in a new window and an
 Option-click downloads it; moves carry Shift and Option, and the wheel
 Shift, which scrolls across;
@@ -4832,7 +5733,7 @@ the window, with no button held moves once just outside the page, so its
 hover ends.
 
 Hover and the wheel reach the page whenever the pointer is over the frame in
-the active window. A press in the frame gives the view the keyboard and a
+the active window. A press the page gets gives the view the keyboard and a
 1-point focus ring; a press anywhere else, or a shortcut that moves to
 another pane, takes it back; without a page shown, a press in the view does
 not take it. In an expanded pane, Escape first restores the layout, as for a
@@ -5417,7 +6318,8 @@ agent is up, which closes and goes to the agent.
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
-adds this machine to a profile another machine is home to. The join itself runs
+adds this machine to a profile another machine is home to. First run shows the
+same page, with its title and line (`profile_join/words.rs`) on the stage. The join itself runs
 as `agent-interface setup` requests, which the roster crate's `profiles::setup::join`
 module builds and reads: `join_profile` names the profile by a join code
 (`{"by":"code","code":…}`), and
@@ -5431,14 +6333,64 @@ from the profile's name in the code (`named_in`, base64url of a JSON object with
 `v` 2; a code of another form is sent as it is), until the person types or
 chooses one, even the suggested one. A chosen folder whose path can't be sent
 exactly (not UTF-8, a space at its end, a control character) is refused with a
-note, as setup cuts the space around a root off. The app never makes that
-folder. Core
+note, as setup cuts the space around a root off. Core makes that folder before
+it asks the profile's home. One from before 0.5.6 joins without it, so after
+`joined`, never after `already_joined`, the app makes it where nothing is there,
+with what is missing above it and for this user alone (0700,
+`profile_join/joined.rs`). For that the app asks for no version: only where Core
+stops for want of a tmux does the page run `agent-interface --version` (below). If it can't be made, the page says that the join went
+through and which folder is missing, and first run waits there for the person to
+go on. Beside each join it sends, the page asks `sandbox check --json`
+(`Client::sandbox_check`), which can take 15 seconds the first time, and the join
+waits for none of it. First run stops at the joined page only where the answer is
+in by then and something is missing; ready, no answer or a later one stop
+nothing. The page shows the answer with `desktop/sandbox_help.rs`, as a new
+profile's guide does, but under Open, which stays the main button: the help has a
+button of its own there. Open waits for a restart of the service begun on this
+page and for nothing else (`Pane::opens`): a workspace opened meanwhile can't
+reach its profile, and doesn't try again by itself. Once Core serves the profile
+here, and unless first run goes on, its service is asked for `cannot_confine`
+too, over a connection made for that question. Core
 refuses a join over a root with the result codes `dedicated_root_required`
 (`data.profile` is the profile that lacks one on `data.machine_name`, or null
 when it is the joined profile here), `workspace_root_invalid` and
 `core_internal_path`, each failed with `new_request`: the page asks for another
-folder, or says where a root is missing, and starts the join anew under a new
-ID with what was typed. Each result is read by its code, and its
+folder, in Core's own words where the root is invalid, or says where a root is missing, and starts the join anew under a new
+ID with what was typed. In Settings the page also reads this machine's own `GET /api/profiles`
+(`Machine::profiles`) and, where the one profile is `unused` and on the machine
+user's accounts, offers to remove it (`profile_join/unused.rs`,
+`DELETE /api/profiles/{id}`, up to two minutes). Where only something
+that passes by itself stands in the way, the entry has `unused_but_for` instead, a
+list of `terminal` and `busy`: the page says which, a terminal before busy, and
+reads the list again only when asked (Look again). An entry with
+neither reads as used, after one more look, and so does one where they are odd or a
+code is unknown; a list that can't be read offers nothing, so an
+older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
+gone, and any other answer is settled by the list, in a read that may take as long
+as the removal: a profile being removed is listed as failed until its folder is set
+aside, so that is followed for up to two minutes, gone is removed, and served is
+kept. Meanwhile every window knows of the removal (`being_removed`): a workspace on
+the profile and the profile picker say that it is being removed, not that it
+failed, the workspace's menu offers no other profile for it, and one that is kept
+is looked for again. What the
+removal leaves is put right even where the page is gone by then
+(`workspace_profiles/removed.rs`): its workspaces lose the profile and keep their
+tabs, New profile's screens on it close, and first run goes back to its question.
+For the default library `setup_core` is cleared before the removal is sent, so
+closing Settings, or the next start, asks a computer that joined nothing, in
+the window Settings was over last and in no other. A 409, or a join on that page, sets
+it again. The
+joined profile opens in the workspace the removed one left, bound as Choose
+profile binds one. Where it can't be reached at that moment, the workspace gets it
+by its ID alone and says why, with Retry connection, as any saved one; no other is
+made beside it. Every open window of the library remembers which that was, for
+Open and for a join from first run's question alike, but nothing is saved of it:
+a join after a restart makes a workspace beside it. Where the app ends before the
+workspace has lost the profile, it stays on one that is gone and offers **Change
+profile…**, as any profile that can't be reached does. The app doesn't guess
+from an empty list: it can't tell a removed profile from one of another Core
+folder, or in a state it doesn't know.
+Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
@@ -5463,19 +6415,32 @@ change that arrives while a request runs is kept and asked about once it ends.
 A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
-stream already showed is not shown again.
+stream already showed is not shown again; a cancellation without one waits as
+long whatever arrived while it ran. The page's line then says that this
+machine hasn't joined yet, or that the join isn't cancelled yet, and that the app
+keeps trying; the note under it has the reason. From Cancel until its answer the
+line says that it cancels, whatever the join's own request still brings.
 Where no login service can run, as in WSL without systemd, Core answers a join
 with `service_unavailable` and `new_request`: nothing began, so the join ends
 with Core's own sentence, which says how to start its service, and **Start
 again** sends a new request. That holds also where Cancel or Back was pressed
 before the answer came: there is nothing to cancel.
+A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
+before it begins a join too. The page then says that it is too old and neither
+follows the join nor asks again by itself. Try again reads the login shell's PATH
+anew (`probe::login_path`), as a tmux may have come since in a folder that only
+the shell's startup files name, and sends the same request with it; the page keeps
+that PATH. Meanwhile and before, Cancel, Back or closing the page sends nothing. A join that came to wait for
+approval was begun, so there the answer is one that is asked again.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
 Cancel, and Back while a join is in progress, record that the person gave the
 join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
-shows; Back again leaves at once. Esc goes
+shows; Back again leaves at once. After a cancellation that came back without an
+answer, however it was asked for, one Back leaves, and the note says so: the join
+is given up in the background, as for a page that closed. Esc goes
 back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
@@ -5816,7 +6781,18 @@ is followed without a stream. Changes go one at a time, and a read that started 
 a change's reply is dropped rather than shown over it. A start opens Core's page
 itself; `credential_exists` turns into a replace confirmation naming the existing App
 or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
-and `home_only` hides every action and names the home machine. The same read carries
+and `home_only` hides every action and names the home machine.
+The tools that agents here can't use for GitHub yet are not GitHub's to say but the
+service's on this computer: the tab shows every entry of `tools_missing`, the list
+that a refused first agent brings up too (`Connection::health`). Core looks at the
+tools to answer, which may take seconds, so
+`views/access/github/tools.rs` reads it apart from the rest of the tab, begun with
+each of the tab's reads, one at a time and for 15 seconds at most; the roster's own
+pass gives up after two and doesn't carry it. A read that fails keeps the lines. A
+restart (`Client::restart_service`, after `Client::agents_running`) is one of the
+tab's changes, so nothing else is sent meanwhile. Until it ends neither the tab nor,
+while the tab is shown, the pane reads, as the service is away and that is no
+error; an answer asked for before it is dropped. The identity's read carries
 `git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
 set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),
@@ -6091,9 +7067,10 @@ otherwise restrictive ACLs. Opening an existing journal syncs its parent too,
 so an interrupted directory initialization cannot bypass that durability step.
 
 The MIT `native-fs` workspace crate keeps Darwin ACL and FSEvents FFI, and the
-signal-mask reset for processes the app starts, outside the safe app and
-`code-text` crates. On macOS `code-text` uses it to keep the access list of a
-file it writes: it reads, sets and clears a list and refuses nothing itself.
+signal-mask reset for processes the app starts, outside the safe app, `code` and
+`code-text` crates. On macOS `code` hears through it of changed files, and
+`code-text` uses it to keep the access list of a file it writes: it reads, sets
+and clears a list and refuses nothing itself.
 The lists and the reset use the existing MIT/Apache-2.0 `libc` dependency for
 system types; FSEvents adds the one crate `objc2-core-services`. No additional
 service is introduced.
@@ -6141,9 +7118,12 @@ Native recovery controls retain the original record key and revision while invok
 this controller off the UI thread.
 
 New workspace is one popover: a name, the profiles to bind it to, and New
-profile. Without Agent Interface Core the name is typed in place. Choosing a profile runs
-the authenticated selection before the workspace is saved; the workspace takes the
-typed name, or the profile's when none was typed.
+profile. Without Agent Interface Core the name is typed in place. Where Core is
+installed but its service can't be reached (`Error::NotRunning`, exit code 3 of its
+command), the popover says so and leads to Core's setup, as Settings › Profiles
+does; Core answers the same whether it was never set up or is stopped. Choosing a
+profile runs the authenticated selection before the workspace is saved; the
+workspace takes the typed name, or the profile's when none was typed.
 
 Settings › Profiles opens one profile at a time. Opening it captures the
 selected library location once and opens a private lifecycle journal; it runs
@@ -6164,7 +7144,8 @@ New profile runs as two screens across its workspace's content area: name, then
 its orchestrator. It shows in one workspace only: the one it was opened from,
 and once it has connected to its profile the one made for that, which it knows
 by its ID from before the save that makes it (`Flow::workspace_proposed`), for
-as long as that is on this profile: Change profile keeps the ID. Another
+as long as that is on this profile: Change profile keeps the ID. If that save
+is discarded, it goes on where it was opened from. Another
 workspace on the same profile shows its own content. If the workspace it was
 opened from is deleted before that, in this window or another, it goes on in
 the one shown then, with what was typed. Once the profile's own workspace is
@@ -6211,7 +7192,8 @@ readiness does not authorize account access or open an ambient terminal.
 Fresh setup admission validates existing durable setup records and inserts the
 new intent under one journal lock. An open request blocks every other first-agent
 request of the same profile, whatever agent it adds, since it may still make the
-profile's first agent; an orchestrator's Start waits while one is open. A request closes
+profile's first agent; an orchestrator's Start waits while one is open, and the step
+says so beside Earlier setups. A request closes
 on confirmed readiness, safe cancellation, a cancellation answered
 `request_expired` (the request never runs now; what came of it before stays
 unknown and listed), or a result whose retry policy says this same request can
@@ -6233,7 +7215,8 @@ check, and the bounded scan has a read budget. Catalog-facing pending reads are
 observations only: actual admission repeats the check atomically. This local
 journal rule does not replace the provider's own request serialization.
 
-First run makes the person's first profile with New profile's steps and binds a
+First run makes the person's first profile with New profile's steps, or joins
+one, and binds a
 workspace to it through the same handshake as any profile. A first profile
 this computer already has is kept rather than made again. tmux-only use, with no Agent Interface Core, stays
 unbound.

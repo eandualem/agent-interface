@@ -8,6 +8,7 @@ pub mod controller;
 pub mod join;
 pub mod journal;
 pub mod lifecycle;
+pub mod sandbox;
 pub mod selection;
 mod service;
 pub mod setup;
@@ -27,6 +28,8 @@ use std::{
 };
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+/// What a command exits with when Core's service can't be reached.
+const NOT_RUNNING: i32 = 3;
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Signing in waits on the website, through Agent Interface Core.
 const PRO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -40,6 +43,9 @@ pub enum Error {
     Unavailable,
     /// A command exited unsuccessfully without an acceptable durable receipt.
     CommandFailed,
+    /// Nothing answers for Agent Interface Core on this computer: its service was
+    /// never set up, or it is stopped. Core doesn't say which.
+    NotRunning,
     /// The read exceeded its deadline.
     TimedOut,
     /// The command output exceeded the discovery limit.
@@ -199,6 +205,13 @@ impl Client {
         self.core_installation().map(|(_, id)| id)
     }
 
+    /// The PATH Core is run with.
+    pub(crate) fn path_env(&self) -> String {
+        let path = self.environment.iter().rfind(|(key, _)| key == "PATH");
+        path.map(|(_, value)| value.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     /// Every invocation uses the executable, effective environment and directory
     /// captured together, including delayed retries and read-only discovery.
     fn command(&self) -> Command {
@@ -278,7 +291,7 @@ impl Client {
             return Err(ProFailure::Refused(refusal));
         }
         Err(match code {
-            Some(3) => ProFailure::Unreachable,
+            Some(NOT_RUNNING) => ProFailure::Unreachable,
             Some(4) => ProFailure::Unknown,
             _ => ProFailure::Failed(Error::CommandFailed),
         })
@@ -417,7 +430,10 @@ impl Client {
                 if let Some(status) = status {
                     code = status.exit_status();
                     if code != Some(0) && !drain {
-                        return Err(Error::CommandFailed);
+                        return Err(match code {
+                            Some(NOT_RUNNING) => Error::NotRunning,
+                            _ => Error::CommandFailed,
+                        });
                     }
                     exited = true;
                     progressed = true;

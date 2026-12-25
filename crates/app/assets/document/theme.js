@@ -16,6 +16,9 @@
     'revert-layer', 'none', 'auto',
   ]);
   const COLOR = /(?:^|-)color$|^background-image$/;
+  // Properties that draw a line, and the kind `mapped` takes their colour as.
+  const LINES = /^(?:border|outline|column-rule)/;
+  const LINE = 'line';
   // Colour functions up to three parentheses deep, as with nested fallbacks.
   const TOKEN =
     /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)|\b[a-z]+\b/gi;
@@ -151,16 +154,18 @@
     [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
-  // Page lightness and distance to text, measured before mapping.
-  let page = { from: 1, span: -1 };
+  // Page lightness and distance to text, measured before mapping, and where a
+  // sheet over the page that holds the text sits; 0 without one.
+  let page = { from: 1, span: -1, sheet: 0 };
 
-  // `color` in the theme. `fill` says whether it is a background (true), a
-  // foreground such as text or a border (false), or unknown (null), as in a
-  // custom property, where a colour close to the page is taken as a fill.
+  // `color` in the theme. `fill` says whether it is a background (true), a line
+  // such as a border (LINE), another foreground such as text (false), or unknown
+  // (null), as in a custom property, where a colour close to the page is taken as
+  // a fill.
   const mapped = (color, fill) => {
     const { l, c, h } = oklch(color);
     // Map the colour only. The browser composites it over the actual backdrop.
-    const at = Math.min(1, (l - page.from) / page.span);
+    let at = Math.min(1, (l - page.from) / page.span);
     if (c >= 0.045 && hues.length) {
       const turn = (d) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
       const hue = hues.reduce((best, next) => (turn(next.h - h) < turn(best.h - h) ? next : best));
@@ -168,10 +173,17 @@
       // colour was, so a deep badge under light text stays deep and dark text
       // on a pale badge stays dark. A foreground reaches the full colour by
       // halfway to the text colour, where most text colours sit.
-      const asFill = fill === null ? at < 0.35 : fill;
+      const asFill = fill === null ? at < 0.35 : fill === true;
       const reach = asFill ? hue.at : Math.min(hue.at, 0.55);
       const amount = Math.min(1, Math.max(0.16, at / reach));
       return css(mix(theme.page, hue.color, amount), color.a);
+    }
+    // A sheet that holds the text takes the theme's page. The fills from there to
+    // the first fifth of the way to the text move up in step, the body at most to
+    // the tint, and so do lines, which would vanish in them; no text does.
+    if (page.sheet < -0.005 && fill !== false && at < 0.2) {
+      const body = Math.min(0.07, (0.2 * page.sheet) / (page.sheet - 0.2));
+      at = at < 0 ? Math.max(0, body * (1 - at / page.sheet)) : body + at * (1 - body / 0.2);
     }
     // Lighter than a light page, or darker than a dark one: a raised card.
     if (at < -0.005) return css(theme.raised, color.a);
@@ -388,7 +400,7 @@
           next = recolor(value, null);
         }
       } else if (COLOR.test(name) || (SHORTHAND.test(name) && value.includes('var('))) {
-        next = recolor(value, name.startsWith('background'));
+        next = recolor(value, name.startsWith('background') || (LINES.test(name) && LINE));
       }
       if (next && next !== value) changes.push([name, value, style.getPropertyPriority(name), next]);
     }
@@ -498,6 +510,27 @@
     return out;
   };
 
+  // The elements that have words of their own.
+  const texts = () => {
+    const says = (node) => node.nodeType === Node.TEXT_NODE && node.data.trim();
+    const parts = document.body?.querySelectorAll(':not(script, style, noscript, svg, svg *)') ?? [];
+    return [...parts].filter((part) => [...part.childNodes].some(says));
+  };
+
+  // The elements that each hold the middle half of the document's text, the
+  // innermost first. A sheet laid over the page, as `main { background: #fff }` on
+  // a grey body, is one of them; a card among others is not.
+  const holders = () => {
+    const parts = texts();
+    const first = Math.floor(parts.length / 4);
+    const last = parts[parts.length - 1 - first];
+    const found = [];
+    for (let at = parts[first]; at && at !== document.body; at = at.parentElement) {
+      if (at.contains(last)) found.push(at);
+    }
+    return found;
+  };
+
   const measure = () => {
     const solid = (element, property) => {
       const color = element && parse(getComputedStyle(element)[property]);
@@ -512,12 +545,20 @@
       solid(document.documentElement, 'backgroundColor') ??
       (text > 0.6 ? black : white);
     const from = oklch(fill).l;
-    // Text too close to its page says nothing about which end is which.
-    page = Math.abs(text - from) < 0.2
+    // Text too close to its page says nothing about which end is which, nor does
+    // text darker than a dark page: the black of a body that names no text colour.
+    const unread = text < from && from < 0.5 && contrast(fill, ink ?? black) < 3;
+    page = unread || Math.abs(text - from) < 0.2
       ? text > 0.5
         ? { from: 0, span: 1 }
         : { from: 1, span: -1 }
       : { from, span: text - from };
+    // The sheet lies beyond the page, seen from the text.
+    const at = holders().map((element) => {
+      const own = solid(element, 'backgroundColor');
+      return own ? (oklch(own).l - page.from) / page.span : 0;
+    });
+    page.sheet = Math.min(0, ...at);
   };
 
   const host = () => {
@@ -837,13 +878,16 @@
     }
   };
 
-  // Computed page colours; catches selectors such as :has() or a changed selectorText.
-  const surface = () =>
-    [document.documentElement, document.body].map((element) => {
+  // Computed page colours; catches selectors such as :has() or a changed selectorText,
+  // and a sheet that a script has laid over the page since.
+  const surface = () => [
+    ...[document.documentElement, document.body].map((element) => {
       if (!element) return '';
       const style = getComputedStyle(element);
       return `${style.color}|${style.backgroundColor}|${style.backgroundImage}`;
-    });
+    }),
+    ...holders().map((element) => getComputedStyle(element).backgroundColor),
+  ];
 
   // Whether a skippable pass ('load' or 'resize') sees the same rules, sheets
   // and effective page colours as at the end of the last pass.
@@ -866,7 +910,7 @@
       return false;
     }
     const now = surface();
-    return now.every((value, i) => colors[i] === value);
+    return now.length === colors.length && now.every((value, i) => colors[i] === value);
   };
 
   const apply = (mode) => {

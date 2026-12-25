@@ -3,6 +3,10 @@
 # so neither waits for the other to compile the app. Compiling the tests and
 # running them all takes longer than the five minutes a job may take on Linux:
 # there the first job only compiles them, and two more run half of them each.
+# A pull request gets no macOS test job: GitHub has few Macs, and one takes
+# nine minutes for it. Clippy and the build compile the code for macOS there,
+# and the tests run on a developer's Mac before it lands (CONTRIBUTING.md). A
+# push to develop compiles them, for the cache the build starts from.
 # Every Action is pinned by full commit SHA, with its tag and licence beside it.
 name: Build and test
 
@@ -12,6 +16,11 @@ on:
       os:
         required: true
         type: string
+      # Whether the tests run. Off, a push only compiles them and a pull
+      # request leaves them out. Linux always runs them.
+      tests:
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -26,7 +35,8 @@ env:
 
 jobs:
   test:
-    name: ${{ startsWith(inputs.os, 'ubuntu') && 'Compile tests' || 'Tests' }}
+    name: ${{ (startsWith(inputs.os, 'ubuntu') || !inputs.tests) && 'Compile tests' || 'Tests' }}
+    if: inputs.tests || github.event_name != 'pull_request'
     runs-on: ${{ inputs.os }}
     timeout-minutes: 15
     # Without the workspace's own line tables its test binaries compile about
@@ -93,9 +103,11 @@ jobs:
             target
             .native/zig-cache
             .zig-cache
-          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
-          # A new lockfile starts from the last build of this kind, not from nothing.
-          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          # A new lockfile starts from the last build of this kind by the same Rust. A
+          # new Rust starts from nothing: it could use none of that, and Cargo would
+          # never remove it.
+          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
 
       # The app's build script runs `git status`, which rewrites a fresh
       # checkout's index; that made the next Cargo command rebuild the app.
@@ -107,7 +119,7 @@ jobs:
 
       - name: Test (macOS)
         if: runner.os == 'macOS'
-        run: cargo nextest run --workspace --locked --timings
+        run: cargo nextest run --workspace --locked --timings ${{ !inputs.tests && '--no-run' || '' }}
 
       # Outside the checkout: the app's build script asks `git status`, and a
       # new file there would make the next Cargo command rebuild the app.
@@ -164,7 +176,7 @@ jobs:
             target
             .native/zig-cache
             .zig-cache
-          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
 
   # Runs the tests that the job above compiled. Every second test of each
   # module goes to the other half, so both take about the same time.
@@ -252,8 +264,8 @@ jobs:
             target
             .native/zig-cache
             .zig-cache
-          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
-          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Prepare patched terminal source
         run: python3 scripts/prepare-native.py

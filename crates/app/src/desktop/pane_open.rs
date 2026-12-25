@@ -8,7 +8,8 @@ use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*};
 
 use super::{
     Attaching, AttachmentEdit, Beside, Browser, Choice, Owed, Selection, SessionChooser, Target,
-    agent_status, navigation_origin, settings, split_resize, views, workspace, workspace_profiles,
+    agent_status, layout_edit::Create, navigation_origin, settings, split_resize,
+    terminal::Expected, views, workspace, workspace_profiles,
 };
 use crate::library::{Library, WindowLayout};
 
@@ -31,6 +32,39 @@ pub(super) fn profile_attachment(
 }
 
 impl Browser {
+    /// Note which `agent` the pane `id`, attached as `attachment`, is to open. None
+    /// leaves what is noted, as a terminal does that is there. Only a remote pane that
+    /// has no terminal: one that has knows its agent itself, and a local one goes over
+    /// tmux.
+    pub(super) fn expect_agent(
+        &mut self,
+        id: &str,
+        attachment: Attachment,
+        agent: Option<Expected>,
+    ) {
+        let opens = attachment.remote_profile.is_some() && !self.terminals.contains_key(id);
+        if let Some(agent) = agent.filter(|_| opens) {
+            self.expected_agents
+                .insert(id.to_owned(), (attachment, agent));
+        }
+    }
+
+    /// [`Self::expect_agent`] for every pane of the tab selected in `layout` whose
+    /// agent has a `registration` by its name.
+    pub(super) fn expect_agents(
+        &mut self,
+        layout: &Layout,
+        registration: impl Fn(&str) -> Option<String>,
+    ) {
+        let leaves = layout.tab().map(|tab| tab.tree.leaves());
+        for leaf in leaves.unwrap_or_default() {
+            if let Some(attachment) = leaf.attachment.clone() {
+                let agent = registration(&attachment.session).map(Expected::Registered);
+                self.expect_agent(&leaf.id, attachment, agent);
+            }
+        }
+    }
+
     /// Open a terminal from an empty pane's chooser, only if the pane is
     /// still empty once shared changes are applied.
     pub(super) fn open_terminal_in_empty(
@@ -64,6 +98,36 @@ impl Browser {
             self.save_notice = Some("The pane changed. Choose again.".into());
             cx.notify();
         }
+    }
+
+    /// First run's Continue with terminals: the empty workspace's first tab,
+    /// with a terminal in its pane, in one save. Without a shell environment
+    /// the pane offers what to open instead, and the reason is said.
+    pub(super) fn open_first_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(Err(error)) = &self.shell_environment {
+            let notice = format!("Cannot open terminal: {error}");
+            let target = self.creation_target();
+            self.create_from(Create::Tab, target.as_ref(), window, cx);
+            self.save_notice = Some(notice);
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let (Some(cwd), Some(layout)) = (self.launch_directory(), &self.layout) else {
+            return;
+        };
+        let (base, mut proposed) = layout.save_snapshot();
+        // Another window may have filled the workspace meanwhile.
+        if proposed.tab().is_some() || !proposed.add_tab(None, cwd, false) {
+            return;
+        }
+        self.creation_from = Some(Selection::capture(layout.model()));
+        self.shell_after_save = proposed.pane().cloned();
+        self.save_edit((base, proposed), window, cx);
     }
 
     pub(super) fn open_terminal(
@@ -398,12 +462,15 @@ impl Browser {
     /// Open a session setup points at, such as the agent first-run setup added, in
     /// a workspace bound to that setup's profile. On first run, a fresh window's
     /// untouched workspace takes the binding; reconcile then verifies the connection,
-    /// and the pane attaches once it is. `label` names a workspace this creates.
+    /// and the pane attaches once it is. `own` is the workspace setup was started
+    /// from, if any, and `label` names a workspace this creates.
     /// The window stays where it is: the person may be in another one by now.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open_setup_agent(
         &mut self,
         name: &str,
         profile_id: &str,
+        own: Option<&str>,
         label: &str,
         first_run: bool,
         window: &mut Window,
@@ -420,7 +487,7 @@ impl Browser {
         };
         let claim_untouched = first_run && self.onboarding_first_run;
         let Some((base, proposed)) =
-            setup_agent_layout(layout, name, profile_id, label, claim_untouched)
+            setup_agent_layout(layout, name, profile_id, own, label, claim_untouched)
         else {
             // Already shown: go to it.
             let shown = layout
@@ -882,11 +949,13 @@ pub(super) fn in_profile(
 }
 
 /// The saved change that shows `name` in `profile_id`'s workspace, or `None` when
-/// that workspace already shows it. Only first run takes over an untouched window.
+/// one already shows it. Of several, that is `own` while it is there and on that
+/// profile, else the first. Only first run takes over an untouched window.
 pub(super) fn setup_agent_layout(
     layout: &WindowLayout,
     name: &str,
     profile_id: &str,
+    own: Option<&str>,
     label: &str,
     first_run: bool,
 ) -> Option<(Document, Layout)> {
@@ -911,11 +980,15 @@ pub(super) fn setup_agent_layout(
     if shows_agent {
         return None;
     }
-    let existing = layout
+    let mut spaces = layout
         .model()
         .workspaces
         .iter()
-        .find(|space| bound(space))
+        .filter(|space| bound(space));
+    let first = spaces.clone().next();
+    let existing = spaces
+        .find(|space| own == Some(space.id.as_str()))
+        .or(first)
         .map(|space| space.id.clone());
     let untouched = first_run
         && layout.model().workspaces.len() == 1

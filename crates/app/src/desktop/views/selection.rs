@@ -513,7 +513,18 @@ pub(super) fn linked<V: Selectable>(
     links: &[Link],
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
-    block(view, text, marks, links, false, cx)
+    block(view, text, marks, links, false, cx, |text| text)
+}
+
+/// [`text`] within an element that `dress` puts around it, such as one that
+/// paints code in its colours. Selecting needs only that it lays the text out.
+pub(super) fn dressed<V: Selectable, E: IntoElement>(
+    view: &V,
+    text: &str,
+    cx: &Context<V>,
+    dress: impl FnOnce(StyledText) -> E,
+) -> gpui::Stateful<gpui::Div> {
+    block(view, text, &[], &[], false, cx, dress)
 }
 
 /// Let a click on the text reach the row. The row ignores drags.
@@ -522,16 +533,17 @@ pub(super) fn row_text<V: Selectable>(
     text: &str,
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
-    block(view, text, &[], &[], true, cx)
+    block(view, text, &[], &[], true, cx, |text| text)
 }
 
-fn block<V: Selectable>(
+fn block<V: Selectable, E: IntoElement>(
     view: &V,
     text: &str,
     marks: &[(Range<usize>, Mark)],
     links: &[Link],
     in_row: bool,
     cx: &Context<V>,
+    dress: impl FnOnce(StyledText) -> E,
 ) -> gpui::Stateful<gpui::Div> {
     let index = view.selection().borrow_mut().register(text, links);
     let selected = view.selection().borrow().range(index);
@@ -584,7 +596,7 @@ fn block<V: Selectable>(
                 cx.notify();
             }),
         )
-        .child(styled)
+        .child(dress(styled))
         .child(
             canvas(
                 |_, _, _| (),
@@ -732,13 +744,51 @@ pub(super) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
             });
         },
     )
+    // It listens to the whole window, so it needs no size. With one, a page with
+    // padding would have as much to scroll to: GPUI adds the padding to what
+    // the children span.
     .absolute()
-    .size_full()
+    .size_0()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page 400 wide and tall that scrolls, with a little in it.
+    #[derive(Default)]
+    struct Page {
+        selection: std::cell::RefCell<Selection>,
+        scroll: gpui::ScrollHandle,
+    }
+
+    impl Selectable for Page {
+        fn selection(&self) -> &std::cell::RefCell<Selection> {
+            &self.selection
+        }
+    }
+
+    impl gpui::Render for Page {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .id("page")
+                .w(gpui::px(400.))
+                .h(gpui::px(400.))
+                .p(gpui::px(20.))
+                .overflow_scroll()
+                .track_scroll(&self.scroll)
+                .child(gpui::div().h(gpui::px(100.)))
+                .child(events(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_page_whose_text_can_be_selected_is_no_larger_for_it(cx: &mut gpui::TestAppContext) {
+        let (page, cx) = cx.add_window_view(|_, _| Page::default());
+        cx.run_until_parked();
+        let most = page.read_with(cx, |page, _| page.scroll.max_offset());
+        assert_eq!(most, gpui::Point::default());
+    }
 
     #[test]
     fn only_a_drag_started_on_row_text_suppresses_a_mouse_click() {

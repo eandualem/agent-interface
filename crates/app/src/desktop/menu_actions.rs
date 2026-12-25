@@ -5,21 +5,20 @@ use std::rc::Rc;
 use gpui::{Context, Window};
 
 use super::{
-    AgentAction, AgentMenu, Browser, TabAction, TabMenu,
-    agent_status::{AgentState, LiveAgents},
+    AgentAction, AgentMenu, Browser, TabAction, TabMenu, agent_status::LiveAgents,
     navigation_origin, workspace_profiles,
 };
 use crate::library::Library;
 
 /// Whether a question to stop `name` still stands: not once the roster shows
-/// the agent offline, gone, or replaced under its name.
+/// the agent stopped, gone, or replaced under its name.
 pub(super) fn stop_stands(agents: &LiveAgents, name: &str, registration: Option<&str>) -> bool {
     match agents.registered(name) {
         // An unread roster says nothing about the agent.
         None => true,
         Some(registered) => {
             registered
-                && agents.get(name).state != AgentState::Offline
+                && !agents.stopped(name)
                 && agents.registration_id(name).as_deref() == registration
         }
     }
@@ -104,7 +103,9 @@ impl Browser {
         let Some(agents) = self.active_agents() else {
             return;
         };
-        let status = agents.get(name);
+        let status = agents.known(name);
+        let unheard = agents.unheard(name);
+        let may_start_unheard = agents.may_start_unheard(name);
         let machine = agents
             .machine(name)
             .filter(|machine| machine.is_remote(connection.identity()))
@@ -126,6 +127,11 @@ impl Browser {
             state: status.state,
             stale: status.stale,
             stale_reason: status.stale_reason.clone(),
+            silence: status
+                .silence
+                .clone()
+                .or_else(|| unheard.then(|| super::silence::UNHEARD.into())),
+            may_start_unheard,
             machine,
             in_flight,
             confirming_stop: false,

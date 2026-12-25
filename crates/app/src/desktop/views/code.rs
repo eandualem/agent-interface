@@ -23,6 +23,7 @@ use crate::desktop::{
     name::{NameEvent, NameField},
 };
 
+mod asking;
 mod bar;
 mod file;
 mod files;
@@ -33,6 +34,7 @@ mod next_file;
 mod open;
 mod reading;
 mod repositories;
+mod saving;
 mod surface;
 #[cfg(test)]
 mod test_support;
@@ -40,11 +42,15 @@ mod watch;
 mod workers;
 mod worktrees;
 
-use file::{File, Step};
+use file::{File, Saved, Step};
 use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
+#[cfg(test)]
+pub(in crate::desktop) use saving::closing::leave_unsaved_for_test;
+pub(in crate::desktop) use saving::closing::{edit_generation, finish_saves, store_unsaved};
+use saving::shelf::NotSaved;
 use workers::*;
 
 // ---------------------------------------------------------------- Code pane
@@ -60,7 +66,11 @@ pub(super) struct Code {
     shown: bool,
     clock: super::Clock,
     list: listing::Filter,
+    not_saved: NotSaved,
     search: Entity<NameField>,
+    /// How wide the pane is.
+    pane: listing::Width,
+    /// What the conversation beside it leaves of that to an open repository.
     width: listing::Width,
     reveal: listing::Reveal,
     open: Option<Opened>,
@@ -71,6 +81,7 @@ pub(super) struct Code {
     files_over: bool,
     menu: bar::Menu,
     file: Entity<File>,
+    asking: asking::Asking,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
     /// Remembered per-worktree state ((common, top) -> mode, file, line, open dirs).
@@ -102,6 +113,8 @@ impl Code {
             window,
             |code: &mut Self, _, event: &NameEvent, window, cx| match event {
                 NameEvent::Changed(query) => {
+                    // It finds repositories.
+                    code.not_saved = NotSaved::default();
                     code.list.query = query.clone();
                     code.list.cursor = None;
                     code.reveal.to_top();
@@ -116,13 +129,18 @@ impl Code {
         );
         let observed = cx.observe(&repos, |code: &mut Self, _, cx| {
             code.sync_from_repos(cx);
+            // Also of one that is not open, and while nobody looks.
+            code.tell_of_removed(cx);
             if code.shown && code.visible.get() {
                 cx.notify();
             }
         });
         let file = cx.new(File::new);
         let observed_file = cx.observe(&file, |code: &mut Self, _, cx| {
-            if code.shown && code.visible.get() && code.is_open() {
+            // Also where only the list is open: each file hears of all that is unsaved.
+            code.look_at_not_saved(cx);
+            code.follow_place(cx);
+            if code.shown && code.visible.get() {
                 cx.notify();
             }
         });
@@ -131,6 +149,9 @@ impl Code {
             window,
             |code: &mut Self, _, step: &Step, window, cx| code.step(*step, window, cx),
         );
+        let saved = cx.subscribe(&file, |code: &mut Self, _, Saved(at): &Saved, cx| {
+            code.saved(*at, cx);
+        });
         let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
             while let Some(event) = open_rx.next().await {
@@ -155,7 +176,9 @@ impl Code {
             shown: false,
             clock: super::Clock::default(),
             list: listing::Filter::default(),
+            not_saved: NotSaved::default(),
             search,
+            pane: listing::Width::default(),
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
             open: None,
@@ -163,6 +186,7 @@ impl Code {
             files_over: false,
             menu: bar::Menu::default(),
             file,
+            asking: asking::Asking::default(),
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
             next_job_token: 0,
@@ -174,7 +198,7 @@ impl Code {
             #[cfg(test)]
             watches: false,
             _open_pump: open_pump,
-            _subscriptions: vec![searched, observed, observed_file, stepped],
+            _subscriptions: vec![searched, observed, observed_file, stepped, saved],
         }
     }
 
@@ -217,20 +241,21 @@ impl Code {
         self.files_over = false;
         self.close_menu(cx);
         if self.open.take().is_some() {
+            self.follow_open(cx);
             self.file.update(cx, File::clear);
             self.text_selection.borrow_mut().forget();
             cx.notify();
         }
     }
 
-    /// Up one level: close an open menu or the files column over the code, or
-    /// close the open repository back to the list. Returns `false` on the plain
-    /// list.
+    /// Up one level: close an open menu, the files column over the code or a
+    /// question over the list, or close the open repository back to the list.
+    /// Returns `false` on the plain list.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.close_top(false, cx) {
             return true;
         }
-        if self.list.menu.take().is_some() {
+        if self.list.menu.take().is_some() || self.close_question() {
             cx.notify();
             return true;
         }
@@ -242,9 +267,9 @@ impl Code {
     }
 
     /// Pane was shown or woken: retry a failed tree job, go on watching the
-    /// open worktree, reread it if it has changed or, where not every change is
-    /// told, if its last read is older than [`WORKTREE_FRESH`], and sync with
-    /// the store while keeping file, scrolls, and open folders.
+    /// open worktree, reread it if it has changed or, on a Mac and where not
+    /// every change is told, if its last read is older than [`WORKTREE_FRESH`],
+    /// and sync with the store while keeping file, scrolls, and open folders.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.open.as_mut()
             && open.failed_tree_of.is_some()
@@ -254,6 +279,9 @@ impl Code {
         self.go_on_watching(cx);
         self.start_read_if_stale(cx);
         self.sync_from_repos(cx);
+        if let Some(chat) = self.chat().cloned() {
+            chat.update(cx, |chat, cx| chat.read_now(cx));
+        }
         cx.notify();
     }
 
@@ -265,10 +293,12 @@ impl Code {
         if !shown {
             if was_shown {
                 self.list.reset();
+                self.not_saved = NotSaved::default();
                 self.search.update(cx, |field, cx| field.clear(cx));
                 self.clock = super::Clock::default();
                 self.close_menu(cx);
                 self.close_files_over(cx);
+                self.follow_open(cx);
                 cx.notify();
             }
         } else if !was_shown {
@@ -290,12 +320,21 @@ impl Code {
     /// What the text of a file does not use itself comes here as well.
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.ask_by_key(key, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let command = if cfg!(target_os = "macos") {
             key.modifiers.platform
         } else {
             key.modifiers.control
         };
         let in_file = self.is_in_file(window, cx);
+        if in_file && self.file.read(cx).has_caret(cx) {
+            // The text had the key first. What it left is for the input method.
+            return;
+        }
         if !in_file && !self.focus.is_focused(window) {
             return;
         } else if key.key == "escape" && !key.modifiers.modified() {
@@ -313,6 +352,7 @@ impl Code {
             self.text_selection.borrow().copy(cx);
         } else if !self.list_key(key, window, cx)
             && !(self.is_open() && self.file.update(cx, |file, cx| file.key(key, cx)))
+            && !(in_file && self.enter_in_empty(event, window, cx))
         {
             return;
         }
@@ -320,10 +360,25 @@ impl Code {
         cx.stop_propagation();
     }
 
+    /// Enter where words say that the file is empty: the same as a click on them.
+    fn enter_in_empty(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        // One that is still held from opening the file asks for nothing.
+        let is_enter = key.key == "enter" && !key.modifiers.modified() && !event.is_held;
+        let file = self.file.clone();
+        is_enter && file.update(cx, |file, cx| file.type_in_empty(window, cx))
+    }
+
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
         let body = if self.is_open() {
-            self.open_body(window, cx)
+            let body = self.open_body(window, cx);
+            self.beside_chat(body, window, cx)
         } else {
             self.catalog_body(window, cx)
         };
@@ -339,11 +394,11 @@ impl Code {
                 }
             }))
             // What lies over the code closes first, whatever the text does with
-            // Escape.
+            // Escape. The conversation is not under it.
             .capture_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 let is_escape = key.key == "escape" && !key.modifiers.modified();
-                if is_escape && code.close_top(event.is_held, cx) {
+                if is_escape && !code.is_in_chat(window, cx) && code.close_top(event.is_held, cx) {
                     code.focus_file(window, cx);
                     window.prevent_default();
                     cx.stop_propagation();
@@ -355,6 +410,7 @@ impl Code {
             .flex()
             .flex_col()
             .bg(c.surface)
+            .child(listing::measure(&self.pane, &cx.entity()))
             .child(body)
             .child(super::selection::events(cx))
     }

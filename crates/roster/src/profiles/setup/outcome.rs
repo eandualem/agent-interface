@@ -16,7 +16,9 @@ impl Prepared {
     /// Store a validated terminal observation with setup's message as one
     /// bounded line and without other provider details. The executor must
     /// first verify the matching process exit; this model validates
-    /// semantics only and grants no connection or account access.
+    /// semantics only and grants no connection or account access. That a tool
+    /// is unusable isn't stored: an app from before that field couldn't read
+    /// the record, and one such record holds back every new start.
     pub fn outcome_checkpoint(&self, event: &Event) -> Result<Vec<u8>, Error> {
         if event.step.is_some() {
             return Err(Error::Invalid);
@@ -36,7 +38,10 @@ impl Prepared {
             "message":event.message.as_deref().unwrap_or(""),"retry":event.retry,"completed_steps":[],"data":data,
         }))
         .map_err(|_| Error::Invalid)?;
-        let validated = self.decode_outcome(event.action, &result)?;
+        let validated = Event {
+            tool_unusable: event.tool_unusable,
+            ..self.decode_outcome(event.action, &result)?
+        };
         if &validated != event {
             return Err(Error::Invalid);
         }

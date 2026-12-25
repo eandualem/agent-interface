@@ -1,0 +1,18 @@
+{
+  "text": "Why is the width read twice here?",
+  "author": null,
+  "recipient": null,
+  "anchor": {
+    "revision_id": null,
+    "label": "render.rs, lines 838–851",
+    "code": {
+      "path": "src/render.rs",
+      "first_line": 838,
+      "last_line": 851,
+      "side": "current",
+      "commit": "4f2c8e1b7a9d3c5e6f708192a3b4c5d6e7f80912"
+    }
+  },
+  "in_reply_to": null,
+  "resulting_revision_id": null
+}

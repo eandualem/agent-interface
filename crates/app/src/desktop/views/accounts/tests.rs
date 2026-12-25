@@ -2767,7 +2767,9 @@ fn a_cli_takes_the_article_its_name_sounds_like() {
 
 #[test]
 fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words() {
-    use agent_interface_roster::profiles::runtime_accounts::{SignIn, SignInState};
+    use agent_interface_roster::profiles::runtime_accounts::{
+        CodeFormat, NextAction, SignIn, SignInState,
+    };
     let fixture = |json: &str| -> SignIn { serde_json::from_str(json).unwrap() };
     let device = fixture(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-enter-on-site.json"
@@ -2789,6 +2791,20 @@ fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words(
         words::sign_in_body(&unhinted, "Claude")
             .ends_with("bring the code it shows you back here.")
     );
+    // Whether a browser opened the page isn't known, so none is said to be open.
+    let approve = SignIn {
+        next_action: NextAction::OpenUrl,
+        ..paste.clone()
+    };
+    let address = SignIn {
+        code_format: Some(CodeFormat::CodeOrCallbackUrl),
+        ..paste.clone()
+    };
+    for asked in [&device, &paste, &unhinted, &approve, &address] {
+        let said = words::sign_in_body(asked, "Claude");
+        assert!(said.contains("in your browser"), "{said}");
+        assert!(!said.contains("open"), "{said}");
+    }
     // Waiting with no page yet: nothing to approve.
     let mut starting = paste.clone();
     starting.url = None;

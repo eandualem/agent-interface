@@ -344,6 +344,12 @@ impl NameField {
         self
     }
 
+    /// The same field drawn without its frame, inside one of the caller's.
+    pub fn without_frame(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
     /// Keep edits open when focus moves to another control (such as a paired
     /// field or Apply button), while still emitting [`NameEvent::Cancel`] on Escape.
     pub fn without_cancel_on_blur(mut self) -> Self {

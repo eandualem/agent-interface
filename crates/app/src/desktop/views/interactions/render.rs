@@ -141,11 +141,13 @@ pub(super) fn duration(seconds: f64) -> String {
 }
 fn radio(id: String, label: &str, on: bool) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
+    let selector = id.clone();
     ui::segment(
         SharedString::from(id),
         SharedString::from(label.to_owned()),
         on,
     )
+    .debug_selector(move || selector)
     .role(gpui::accesskit::Role::RadioButton)
     .aria_selected(on)
     .aria_label(label.to_owned())
@@ -344,8 +346,11 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
         })
         .child(div().flex_1())
         .child(
+            // Wider than a slim view: its choices then stand on two lines.
             ranges(view, cx)
-                .flex_shrink_0()
+                .flex_shrink(1.)
+                .min_w_0()
+                .flex_wrap()
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(span.clone())).into()),
         )
         // Narrower, refresh is on the toolbar under it.

@@ -71,7 +71,7 @@ impl Browser {
         )
         .child(div().w(px(0.)).h(px(line)))
         .children(summary_parts);
-        let heading = section_toggle("CONNECTIONS", self.connections_collapsed)
+        let heading = section_toggle("CONNECTIONS", self.connections_collapsed, false)
             .child(summary_line)
             .on_click(cx.listener(|b, _, _, cx| {
                 b.connections_collapsed = !b.connections_collapsed;
@@ -260,7 +260,7 @@ impl Browser {
                 let current = model.selected == id;
                 let needs_you = self.workspace_slot_needs_you(space, cx);
                 let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
-                let color = if current { c.accent } else { c.muted };
+                let color = if current { c.accent_text } else { c.muted };
                 let dragged = WorkspaceDrag {
                     browser: cx.entity_id(),
                     workspace: id.clone(),

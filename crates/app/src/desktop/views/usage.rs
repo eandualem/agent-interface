@@ -37,12 +37,7 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
             })
         },
     );
-    // Narrow, the controls wrap under the title as a unit.
     ui::quick_header("Usage")
-        .flex_wrap()
-        .h_auto()
-        .min_h(px(tokens().size.quick_header))
-        .py(px(tokens().space.s4))
         .children(machine)
         .child(div().flex_1())
         .children(actions)

@@ -7,7 +7,7 @@ use agent_interface_roster::{
     joining::Machine,
     profiles::setup::join::{Action, Event, Request},
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// How long one join run may take. A join that waits on a person ends its
 /// run with `action_required`; the next run asks again.
@@ -17,7 +17,7 @@ const JOINING: Duration = Duration::from_secs(300);
 /// same bytes and ID, which is the join's ID.
 pub struct Join {
     client: Client,
-    request: Request,
+    request: Arc<Request>,
 }
 
 impl Join {
@@ -25,7 +25,15 @@ impl Join {
     pub fn new(client: &Client, request: Request) -> Self {
         Self {
             client: client.clone(),
-            request,
+            request: Arc::new(request),
+        }
+    }
+
+    /// The same join, with what is sent from now on run by `client`.
+    pub fn with_client(&self, client: &Client) -> Self {
+        Self {
+            client: client.clone(),
+            request: self.request.clone(),
         }
     }
 

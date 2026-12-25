@@ -41,10 +41,18 @@ pub(crate) fn insert(
 }
 
 /// Text from elsewhere, in the place of what is selected. Its lines end as
-/// those of the file do there.
+/// those of the file do there. A file without any, as one that was cut as a whole
+/// to be put in again, says nothing of that: then all end as the first of them does.
 pub fn paste(text: &Text, selection: Selection, pasted: &str) -> Typed {
     let bytes = selection.bytes();
-    let ending = indent::ending(text, text.line_of(bytes.start));
+    let known = indent::known_ending(text, text.line_of(bytes.start));
+    let ending = known.unwrap_or_else(|| {
+        let first = pasted.find(['\r', '\n']).unwrap_or(pasted.len());
+        match pasted[first..].starts_with("\r\n") {
+            true => "\r\n",
+            false => "\n",
+        }
+    });
     let lines = pasted.replace("\r\n", "\n").replace('\r', "\n");
     replace(bytes, lines.replace('\n', ending), Kind::Command)
 }

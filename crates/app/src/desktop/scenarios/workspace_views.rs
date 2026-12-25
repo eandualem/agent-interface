@@ -1278,6 +1278,7 @@ fn open_sign_in_from_setup_opens_usage_accounts(cx: &mut TestAppContext) {
                 Open::SignIn {
                     profile_id: profile.clone(),
                 },
+                None,
                 Some("Work".into()),
                 window,
                 cx,
@@ -1728,6 +1729,129 @@ fn two_quick_presses_on_a_control_in_a_views_bar_do_not_expand_the_pane(cx: &mut
         assert!(!is_expanded(window, &vcx), "press {clicks}");
         assert_eq!(feed, Some(Section::Sheets), "press {clicks}");
     }
+    close_browser(window, &mut vcx);
+}
+
+/// The keys that scroll an open document are its reader's only while the reader
+/// has the keyboard: the field of the chat beside it keeps its spaces.
+#[gpui::test]
+fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
+    let core = FakeCore::start("chat-spaces");
+    route_default_core(&core);
+    let document: Value =
+        serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
+    core.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(json!({ "items": [&document], "has_more": false, "next_before_id": null })),
+    );
+    core.route("GET", "/api/documents/41", FakeReply::ok(&document));
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let view = browser.views.get(&pane);
+        view.is_some_and(|(view, _)| view.read(cx).shown_reports_count() == 1)
+    });
+    let view = window
+        .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
+        .expect("read browser");
+    view.update(&mut vcx, |pane, cx| {
+        assert!(pane.open_first_report_for_test(cx));
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        view.read(cx).open_document_served_html().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let navigation = browser.navigation.clone().expect("navigation");
+            window.focus(&navigation, cx);
+        })
+        .expect("give the reader the keyboard");
+    // On Linux alone the reader scrolls the page.
+    for key in ["space", "shift-space"] {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        let taken = view.update_in(&mut vcx, |pane, window, cx| pane.key(&key, window, cx));
+        assert_eq!(taken, cfg!(target_os = "linux"), "{key}");
+    }
+    view.update_in(&mut vcx, |pane, window, cx| {
+        let space = gpui::Keystroke::parse("space").unwrap();
+        pane.focus_page_for_test();
+        let taken = pane.key(&space, window, cx);
+        assert!(!taken, "the reader took a key a pressed page had");
+        pane.focus_native();
+        pane.occlude_web(true);
+        let taken = pane.key(&space, window, cx);
+        assert!(!taken, "the reader scrolled a hidden page");
+        pane.occlude_web(false);
+    });
+
+    vcx.simulate_keystrokes("c");
+    vcx.refresh().expect("draw the chat");
+    vcx.simulate_keystrokes("a space b");
+    let draft = view.read_with(&vcx, |pane, cx| pane.chat_draft_for_test(cx));
+    assert_eq!(draft.as_deref(), Some("a b"));
+    close_browser(window, &mut vcx);
+}
+
+/// The app brings its window forward for a pane or a question too. A page pressed
+/// before then leaves them the keys: it goes on with them in the chosen pane alone.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_pressed_page_goes_on_with_the_keys_in_the_chosen_pane_alone(cx: &mut TestAppContext) {
+    let core = FakeCore::start("pressed-page");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    let right = agent_interface_model::Direction::Right;
+    let other = super::split_current_pane(window, &mut vcx, right, true);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let view = browser.views[&pane].0.clone();
+            view.read(cx).focus_page_for_test();
+            let choose = |browser: &mut super::Browser, pane: &str| {
+                let layout = browser.layout.as_mut().unwrap();
+                assert!(layout.navigate_mut(|model| model.choose_pane(pane)));
+            };
+            choose(browser, &other);
+            let page = browser.page_to_refocus(window, cx);
+            assert!(page.is_none(), "a page took the keys from the chosen pane");
+            choose(browser, &pane);
+            let page = browser.page_to_refocus(window, cx);
+            assert!(
+                page == Some(&view),
+                "the pressed page was left without keys"
+            );
+            // GPUI draws the question itself, as it does where X11 has none.
+            cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+            let _answer = window.prompt(gpui::PromptLevel::Warning, "Sure?", None, &["Yes"], cx);
+            let page = browser.page_to_refocus(window, cx);
+            assert!(page.is_none(), "a page took the keys from a question");
+        })
+        .expect("ask which page goes on with the keys");
     close_browser(window, &mut vcx);
 }
 

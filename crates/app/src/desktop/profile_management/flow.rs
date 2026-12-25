@@ -44,7 +44,9 @@ pub(in crate::desktop) enum Event {
     Bind(Box<Selected>),
     /// The guide is up: open its pane in that workspace.
     Open(Open),
-    /// No guide for now: leave the workspace on a terminal.
+    /// No guide for now: leave the workspace on the New pane page.
+    Skip,
+    /// First run's setup is stalled: open a terminal instead.
     Terminal,
     /// Cancelled, or finished; whatever was made stays.
     Close,
@@ -136,11 +138,15 @@ pub(in crate::desktop) struct Flow {
     directory: Option<PathBuf>,
     /// The name the person gave the workspace, empty for the profile's own.
     pub workspace: String,
-    /// The workspace it was opened from, where it shows until it has connected
-    /// to its profile.
+    /// The workspace it was opened from, where it shows until its profile has
+    /// one.
     pub home: Option<String>,
-    /// The workspace made for its profile, where it shows from then on.
-    own: Option<String>,
+    /// The workspace made for its profile, or the one that had it already,
+    /// where it shows from then on.
+    pub own: Option<String>,
+    /// Its profile was there before: only the guide is shown, and leaving it
+    /// changes nothing in the workspace.
+    pub existing: bool,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every
     /// profile after the first needs; empty to send none.
@@ -276,6 +282,7 @@ impl Flow {
             workspace,
             home,
             own: None,
+            existing: false,
             name,
             root,
             _fields: fields,
@@ -328,6 +335,23 @@ impl Flow {
             field.set_value(FIRST_NAME, cx);
             field.select_all(cx);
         });
+    }
+
+    /// Show only the guide, for `profile`, which was there before and is
+    /// connected to.
+    pub fn guide_for(
+        &mut self,
+        profile: Profile,
+        connection: Connection,
+        library: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.existing = true;
+        self.library = Some(library);
+        self.profile = Some(profile);
+        self.connection = Some(connection);
+        self.screen = Screen::Guide;
+        self.guide(cx);
     }
 
     /// Carry on with the first profile made before, once it is read. Only a
@@ -486,16 +510,20 @@ impl Flow {
         self.connection.as_ref().and_then(|_| self.profile_id())
     }
 
-    /// Whether it shows in `space`: where it was opened from until it has
-    /// connected, then in its profile's own workspace, for as long as that is
-    /// on this profile.
+    /// Whether it shows where it was opened from: until its profile, once
+    /// connected to, has a workspace of its own.
+    pub fn at_home(&self) -> bool {
+        self.connected_profile().is_none() || self.own.is_none()
+    }
+
+    /// Whether it shows in `space`: at home, or else in its profile's own
+    /// workspace, for as long as that is on this profile.
     pub fn shows_in(&self, space: &agent_interface_model::Workspace) -> bool {
-        match self.connected_profile() {
-            Some(profile) => {
-                space.profile_id.as_deref() == Some(profile) && self.own.as_ref() == Some(&space.id)
-            }
-            None => self.home.as_ref() == Some(&space.id),
+        if self.at_home() {
+            return self.home.as_ref() == Some(&space.id);
         }
+        space.profile_id.as_deref() == self.connected_profile()
+            && self.own.as_ref() == Some(&space.id)
     }
 
     /// `workspace` is about to be saved with `profile`, beside those in
@@ -511,6 +539,15 @@ impl Flow {
         let there = |own: &String| layout.workspaces.iter().any(|space| space.id == *own);
         if self.connected_profile() == Some(profile) && !self.own.as_ref().is_some_and(there) {
             self.own = Some(workspace.to_owned());
+        }
+    }
+
+    /// The save of `workspace` was discarded, which leaves `layout`: one that
+    /// isn't there now never will be.
+    pub fn workspace_discarded(&mut self, workspace: &str, layout: &agent_interface_model::Layout) {
+        let there = layout.workspaces.iter().any(|space| space.id == workspace);
+        if self.own.as_deref() == Some(workspace) && !there {
+            self.own = None;
         }
     }
 
@@ -904,7 +941,7 @@ impl Flow {
             }
             match event {
                 choices::Event::Back => {
-                    cx.emit(Event::Terminal);
+                    cx.emit(Event::Skip);
                     flow.close(cx);
                 }
                 choices::Event::Opened(open) => {
@@ -981,12 +1018,7 @@ impl Flow {
             },
             Screen::Guide => Parts {
                 key: "guide",
-                title: if self.first {
-                    "Start your orchestrator"
-                } else {
-                    "Start its orchestrator"
-                }
-                .into(),
+                title: "Start your orchestrator".into(),
                 line: "Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one.".into(),
                 body: match (&self.setup, &self.form) {
                     (Some((setup, _)), _) => div()
@@ -1055,7 +1087,7 @@ impl Flow {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .text_color(c.faint)
+                                .text_color(c.muted)
                                 .child("Profile name, such as Client work"),
                         )
                     }),
@@ -1074,6 +1106,21 @@ impl Flow {
         {
             window.focus(&self.focus, cx);
         }
+        // As high from the start as it is once that is read, with an action in it or
+        // not, so nothing under it moves as it comes.
+        let git_line = || {
+            ui::text(
+                div()
+                    .pt(px(t.space.s12))
+                    .h(px(t.space.s12 + t.size.revision_step))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(t.space.s8))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+        };
         let git = if self.git.open && sent.is_none() {
             let field = |entity: &Entity<NameField>, hint: &'static str| {
                 let empty = entity.read(cx).value().is_empty();
@@ -1092,7 +1139,7 @@ impl Flow {
                                     .h_full()
                                     .flex()
                                     .items_center()
-                                    .text_color(c.faint)
+                                    .text_color(c.muted)
                                     .child(hint),
                             )
                         }),
@@ -1145,80 +1192,65 @@ impl Flow {
         {
             // A computer without a Git name and email: first run asks for
             // none, and offers to add them.
-            ui::text(
-                div()
-                    .pt(px(t.space.s12))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(t.space.s8))
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            .child("Git name and email, optional")
-            .when(!locked, |el| {
-                el.child(ui::text_action("git-add", "Add").on_click(cx.listener(
-                    |flow, _, window, cx| {
-                        flow.git.open = true;
-                        window.focus(&flow.git.name.read(cx).focus.clone(), cx);
-                        cx.notify();
-                    },
-                )))
-            })
-            .into_any_element()
-        } else if let Some((name, email)) = sent.as_ref().or(self.git.computer.as_ref()) {
-            ui::text(
-                div()
-                    .pt(px(t.space.s12))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(t.space.s8))
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .whitespace_nowrap()
-                    .child(div().flex_shrink_0().child("Git commits as"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_color(c.text)
-                            .child(name.clone()),
+            git_line()
+                .child("Git name and email, optional")
+                .when(!locked, |el| {
+                    el.child(
+                        ui::text_action("git-add", "Add")
+                            .debug_selector(|| "git-add".into())
+                            .on_click(cx.listener(|flow, _, window, cx| {
+                                flow.git.open = true;
+                                window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                                cx.notify();
+                            })),
                     )
-                    .when(!email.is_empty(), |el| {
-                        el.child(
+                })
+                .into_any_element()
+        } else if let Some((name, email)) = sent.as_ref().or(self.git.computer.as_ref()) {
+            git_line()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s4))
+                        .whitespace_nowrap()
+                        .debug_selector(|| "git-commits-as".into())
+                        .child(div().flex_shrink_0().child("Git commits as"))
+                        .child(
                             div()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(email.clone()),
+                                .text_color(c.text)
+                                .child(name.clone()),
                         )
-                    }),
-            )
-            // The first profile shares this computer's existing Git identity.
-            .when(!locked && !self.first, |el| {
-                el.child(
-                    ui::text_action("git-change", "Change")
-                        .debug_selector(|| "git-change".into())
-                        .on_click(cx.listener(|flow, _, window, cx| {
-                            flow.git.open = true;
-                            window.focus(&flow.git.name.read(cx).focus.clone(), cx);
-                            cx.notify();
-                        })),
+                        .when(!email.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(email.clone()),
+                            )
+                        }),
                 )
-            })
-            .into_any_element()
+                // The first profile shares this computer's existing Git identity.
+                .when(!locked && !self.first, |el| {
+                    el.child(
+                        ui::text_action("git-change", "Change")
+                            .debug_selector(|| "git-change".into())
+                            .on_click(cx.listener(|flow, _, window, cx| {
+                                flow.git.open = true;
+                                window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element()
         } else {
-            div().into_any_element()
+            git_line().into_any_element()
         };
         let body = div()
             .id("profile-name")
@@ -1257,7 +1289,7 @@ impl Flow {
                                             .h_full()
                                             .flex()
                                             .items_center()
-                                            .text_color(c.faint)
+                                            .text_color(c.muted)
                                             .child("Folder for its work, as a full path"),
                                     )
                                 }),
@@ -1317,7 +1349,14 @@ impl Flow {
                     "Skip for now"
                 },
             )
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
+            .debug_selector(|| "terminals-only".into())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(if stalled {
+                    Event::Terminal
+                } else {
+                    Event::Skip
+                })
+            }))
         } else {
             ui::text_action("profile-flow-cancel", "Cancel")
                 .debug_selector(|| "profile-flow-cancel".into())
@@ -1354,11 +1393,25 @@ impl Flow {
             return false;
         }
         match event.keystroke.key.as_str() {
+            // The press that led here may still be held: only a new one is
+            // Cancel or Continue.
+            "enter" | "escape" if crate::desktop::held::is_held(event) => {}
             "escape" if !self.first => self.close(cx),
             "enter" => self.create(cx),
             _ => return false,
         }
         true
+    }
+
+    /// Whether the name screen shows and nothing was asked of Core for it, so
+    /// first run can still go back.
+    pub fn unsent(&self, cx: &gpui::App) -> bool {
+        self.screen == Screen::Name
+            && !self.locked()
+            && self.stalled.is_none()
+            && ![&self.name, &self.git.name, &self.git.email]
+                .iter()
+                .any(|field| field.read(cx).composing())
     }
 
     /// Whether a create is under way or its outcome is pending, so nothing
@@ -1409,12 +1462,14 @@ impl Flow {
         true
     }
 
-    /// A screen's words and body, cross-faded in as the screen arrives.
+    /// A screen's words and body, cross-faded in as the screen arrives, with
+    /// `foot` under them.
     pub fn stage(
         &mut self,
         id: &'static str,
         top: f32,
         mark: impl IntoElement,
+        foot: Option<gpui::Div>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> crate::desktop::components::Scrolls {
@@ -1447,22 +1502,28 @@ impl Flow {
             window.request_animation_frame();
         }
         let fade = |element: AnyElement| div().w_full().opacity(shown).child(element);
+        let form = self.form.as_ref();
+        let scroll = form.map(|(form, _)| form.read(cx).scroll.clone());
         ui::setup_stage(
             id,
             top,
             mark,
             fade(ui::setup_title(title).into_any_element()),
             fade(ui::setup_line(line).into_any_element()),
-            fade(body).relative().when(self.first, |el| {
-                let card = self.card.clone();
-                el.child(
-                    gpui::canvas(move |bounds, _, _| card.set(Some(bounds)), |_, (), _, _| {})
-                        .absolute()
-                        .inset_0()
-                        .size_full(),
-                )
-            }),
+            div()
+                .w_full()
+                .child(fade(body).relative().when(self.first, |el| {
+                    let card = self.card.clone();
+                    el.child(
+                        gpui::canvas(move |bounds, _, _| card.set(Some(bounds)), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                    )
+                }))
+                .children(foot),
         )
+        .when_some(scroll, |stage, scroll| stage.track_scroll(&scroll))
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
                 && flow.tab(event.keystroke.modifiers.shift, window, cx);
@@ -1604,8 +1665,8 @@ fn typed_identity(connection: &Connection, name: &str, email: &str) -> Result<()
         })
         .ok_or("the temporary folder's path needs quoting")?;
     let command = format!("exec /bin/sh {path}");
-    let tmux =
-        agent_interface_tmux::connection::tmux_binary().map_err(|error| error.to_string())?;
+    let tmux = agent_interface_tmux::server::tmux_for(connection.tmux_socket())
+        .map_err(|error| error.to_string())?;
     let target = format!("={session}:");
     for keys in [["-l", command.as_str()], ["Enter", ""]] {
         let mut command = std::process::Command::new(&tmux);
@@ -1858,7 +1919,7 @@ impl Render for Flow {
         };
         crate::desktop::design::with_lifted(|| {
             crate::desktop::design::Lifted(
-                self.stage("profile-flow", top, mark, window, cx)
+                self.stage("profile-flow", top, mark, None, window, cx)
                     .into_any_element(),
             )
         })
@@ -1887,6 +1948,7 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 pub(in crate::desktop) mod tests {
     use super::*;
 
+    mod git_line;
     pub(in crate::desktop) mod plans;
     pub(in crate::desktop) mod title_bar;
     mod workspaces;
@@ -2668,7 +2730,9 @@ exit 2
     }
 
     fn settle(cx: &mut gpui::VisualTestContext) {
-        cx.refresh().unwrap();
+        // The context's own refresh waits for the next update. Where nothing else
+        // is to be done that is a look at the window, which finds the old frame.
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
 

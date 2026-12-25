@@ -393,6 +393,16 @@ pub(super) const SECTIONS: [SectionChoice; 4] = [
     },
 ];
 
+/// The agent that a row of the tree names, so that a same-name agent listed again on
+/// another machine, or registered under the name since, never takes its place.
+#[derive(Default)]
+pub(super) struct Whose {
+    /// The ID of its machine.
+    pub(super) machine: String,
+    /// None for a row that is no agent's own, as a run's.
+    pub(super) registration: Option<String>,
+}
+
 pub(super) enum Row {
     Heading(&'static str, String),
     /// A terminal in this pane.
@@ -400,10 +410,8 @@ pub(super) enum Row {
     /// Inside a group: search everything for the text instead.
     Everything,
     /// A line of the agents tree; whether it can be chosen, as a review
-    /// whose output this pane cannot show cannot; and the ID of the machine
-    /// of the agent it names, so a same-name agent listed again on another
-    /// machine never takes its place.
-    Tree(Box<agent_groups::Row>, bool, String),
+    /// whose output this pane cannot show cannot; and whose it is.
+    Tree(Box<agent_groups::Row>, bool, Whose),
     /// A connection or request, or with none, all of them.
     Connection(Option<Selection>),
     Session(String),
@@ -904,7 +912,7 @@ pub(super) fn row_key(row: &Row) -> String {
         Row::Heading(label, _) => format!("heading:{label}"),
         Row::Terminal => "terminal:open".to_owned(),
         Row::Everything => "search:everything".to_owned(),
-        Row::Tree(row, _, machine) => tree_key(row, machine),
+        Row::Tree(row, _, whose) => tree_key(row, whose),
         Row::Connection(None) => "connections:all".to_owned(),
         Row::Connection(Some(Selection::Peer(generation))) => {
             format!("connection:{}", generation.generation)
@@ -918,13 +926,17 @@ pub(super) fn row_key(row: &Row) -> String {
     }
 }
 
-/// A tree row's identity, with the ID of the machine of the agent it names.
+/// A tree row's identity, with that of the agent it names.
 /// Names never hold a slash or a colon, so these cannot collide.
-pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
+pub(super) fn tree_key(row: &agent_groups::Row, whose: &Whose) -> String {
+    let machine = &whose.machine;
+    let registration = whose.registration.as_deref().unwrap_or_default();
     match row {
-        agent_groups::Row::Agent { name, .. } => format!("agent:{name}:{machine}"),
+        agent_groups::Row::Agent { name, .. } => {
+            format!("agent:{name}:{machine}:{registration}")
+        }
         agent_groups::Row::Member { swarm, name, .. } => {
-            format!("member:{swarm}/{name}:{machine}")
+            format!("member:{swarm}/{name}:{machine}:{registration}")
         }
         // By its view, so a review ending above it never moves the selection.
         agent_groups::Row::Review {

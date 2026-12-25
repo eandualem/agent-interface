@@ -213,20 +213,22 @@ pub(super) fn spawn_read_worker(
                     if cancel.load(Ordering::Acquire) {
                         return;
                     }
-                    let error = if err == ChangesError::MissingWorktree {
-                        "This worktree is no longer there".to_owned()
+                    let outcome = if err == ChangesError::MissingWorktree {
+                        // It went just now. What is new in the repository can wait for
+                        // the next read of that.
+                        ReadOutcome::FolderGone {
+                            read_seq,
+                            repo: Some(repo),
+                        }
                     } else {
-                        err.to_string()
-                    };
-                    let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer {
-                        token,
-                        outcome: ReadOutcome::WorktreeError {
+                        ReadOutcome::WorktreeError {
                             repo_update,
                             read_seq,
                             repo,
-                            error,
-                        },
-                    }));
+                            error: err.to_string(),
+                        }
+                    };
+                    let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer { token, outcome }));
                 }
             }
         });

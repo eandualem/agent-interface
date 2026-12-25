@@ -1,8 +1,12 @@
 use std::{fs, time::Instant};
 
-use gpui::{Render, TestAppContext, VisualTestContext, Window, div, px, size};
+use agent_interface_code::git::fixtures::git;
+use agent_interface_code_text::unsaved::{Question, Stand};
+use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, Window, div, px, size};
 
 use super::*;
+
+mod pointed;
 
 /// The part of a pane that shows a file.
 struct Pane {
@@ -39,6 +43,8 @@ type Reader = mpsc::UnboundedSender<Answer>;
 
 /// A file view in a window. The test gives the answers of the reader itself.
 fn pane(cx: &mut TestAppContext) -> (Entity<Pane>, Entity<File>, &mut VisualTestContext) {
+    // A thread of its own stores what is typed.
+    cx.executor().allow_parking();
     let (pane, cx) = cx.add_window_view(|_, cx| {
         let file = cx.new(File::new);
         file.update(cx, |file, _| file.by_hand = Some(Vec::new()));
@@ -114,7 +120,14 @@ fn tell(reader: &Reader, answers: impl IntoIterator<Item = Answer>, cx: &mut Vis
 }
 
 fn both(text: &Text, base: &Text) -> [Answer; 2] {
-    [Answer::Text(text.clone()), Answer::Base(Some(base.clone()))]
+    [
+        Answer::Text(text.clone().into()),
+        Answer::Base(Some(base.clone())),
+    ]
+}
+
+fn words(words: &str) -> Answer {
+    Answer::failed(words, io::Error::other("a test"))
 }
 
 fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
@@ -200,7 +213,7 @@ fn nothing_late_of_the_file_before_touches_the_open_one(cx: &mut TestAppContext)
 
     // One answer is on its way when the other file is opened, others come after.
     let late = refresh(&file, commit("two"), cx);
-    late.unbounded_send(Answer::Text(lines("late", |_| false)))
+    late.unbounded_send(Answer::Text(lines("late", |_| false).into()))
         .unwrap();
     let reader = open(&file, "b", commit("two"), Begin::Line(0), cx);
     let nothing_came = |cx: &mut VisualTestContext| {
@@ -214,7 +227,7 @@ fn nothing_late_of_the_file_before_touches_the_open_one(cx: &mut TestAppContext)
     };
     tell(&late, [Answer::Base(Some(lines("late", many)))], cx);
     nothing_came(cx);
-    tell(&late, [Answer::Words("gone".to_owned())], cx);
+    tell(&late, [words("gone")], cx);
     nothing_came(cx);
 
     // The file before is still on screen, and so are its steps.
@@ -241,6 +254,35 @@ fn nothing_late_of_the_file_before_touches_the_open_one(cx: &mut TestAppContext)
     assert_eq!(steps(&pane, cx).last(), Some(&Step::Next));
 }
 
+/// It stays on screen until the other one can be drawn, and has the keyboard until then.
+#[gpui::test]
+fn no_letter_goes_into_the_file_before_once_another_is_opened(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let text = Text::new("one\n");
+    let reader = open(&file, "a", Base::Same, Begin::Line(0), cx);
+    tell(&reader, both(&text, &text), cx);
+    let before = surface(&file, cx);
+    let typed = |cx: &mut VisualTestContext| {
+        before.read_with(cx, |view, _| {
+            let [typed, _] = view.texts();
+            (view.has_caret(), typed.slice(0..typed.end()).into_owned())
+        })
+    };
+    cx.update(|window, cx| window.focus(&file.focus_handle(cx), cx));
+    cx.simulate_keystrokes("enter x");
+    // The same one opened again is no other.
+    open(&file, "a", Base::Same, Begin::Line(0), cx);
+    cx.simulate_keystrokes("y");
+    assert_eq!(typed(cx), (true, "xyone\n".to_owned()));
+
+    // Nothing is read of this one yet.
+    open(&file, "b", Base::Same, Begin::Line(0), cx);
+    cx.run_until_parked();
+    assert_eq!(surface(&file, cx), before);
+    cx.simulate_keystrokes("z backspace");
+    assert_eq!(typed(cx), (false, "xyone\n".to_owned()));
+}
+
 #[gpui::test]
 fn one_file_gives_way_to_another_without_an_empty_frame(cx: &mut TestAppContext) {
     let (pane, file, cx) = pane(cx);
@@ -252,7 +294,7 @@ fn one_file_gives_way_to_another_without_an_empty_frame(cx: &mut TestAppContext)
         let text = lines(name, many);
         let reader = open(&file, name, commit("one"), Begin::Line(0), cx);
         wait(100, cx);
-        tell(&reader, [Answer::Text(text.clone())], cx);
+        tell(&reader, [Answer::Text(text.clone().into())], cx);
         let base = lines(name, |_| false);
         tell(&reader, [Answer::Base(Some(base))], cx);
         frames.push(whole(&text));
@@ -275,7 +317,7 @@ fn what_takes_long_comes_step_by_step(cx: &mut TestAppContext) {
     wait(1, cx);
     assert_eq!(message(&file, cx).as_deref(), Some(READING));
     assert!(file.read_with(cx, |file, _| file.surface().is_none()));
-    tell(&reader, [Answer::Text(text.clone())], cx);
+    tell(&reader, [Answer::Text(text.clone().into())], cx);
     assert_eq!(message(&file, cx), None);
     assert_eq!((mode(&file, cx), position(&file, cx)), (Mode::Whole, 98));
     let plain = surface(&file, cx);
@@ -284,7 +326,7 @@ fn what_takes_long_comes_step_by_step(cx: &mut TestAppContext) {
     key("f7", &file, cx);
     let reader = refresh(&file, commit("one"), cx);
     key("f7", &file, cx);
-    tell(&reader, [Answer::Text(text.clone())], cx);
+    tell(&reader, [Answer::Text(text.clone().into())], cx);
     key("f7", &file, cx);
     assert_eq!(steps(&pane, cx), []);
     assert_eq!(surface(&file, cx), plain);
@@ -304,7 +346,7 @@ fn a_step_leads_to_a_change_that_was_not_known_yet(cx: &mut TestAppContext) {
         let begin = Begin::Change(GoTo::Last);
         file.update(cx, File::clear);
         let reader = open(&file, "a", Base::Pending, begin, cx);
-        tell(&reader, [Answer::Text(text.clone())], cx);
+        tell(&reader, [Answer::Text(text.clone().into())], cx);
         wait(150, cx);
         assert_eq!(position(&file, cx), 0);
         if has_scrolled {
@@ -324,7 +366,7 @@ fn a_text_without_a_base_leads_on_at_once(cx: &mut TestAppContext) {
     let (pane, file, cx) = pane(cx);
     let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
     let text = lines("a", many);
-    tell(&reader, [Answer::Text(text), Answer::Base(None)], cx);
+    tell(&reader, [Answer::Text(text.into()), Answer::Base(None)], cx);
     assert_eq!(mode(&file, cx), Mode::Whole);
     key("f7", &file, cx);
     key("shift-f7", &file, cx);
@@ -533,11 +575,7 @@ fn words_in_place_of_a_text_keep_the_line_and_let_a_step_through(cx: &mut TestAp
     tell(&reader, both(&text, &base), cx);
     go_to_line(98, &file, cx);
     let reader = refresh(&file, commit("one"), cx);
-    tell(
-        &reader,
-        [Answer::Words("This file is empty".to_owned())],
-        cx,
-    );
+    tell(&reader, [words("This file is empty")], cx);
     assert_eq!(message(&file, cx).as_deref(), Some("This file is empty"));
     assert!(file.read_with(cx, |file, _| file.surface().is_none()));
     assert_eq!(position(&file, cx), 98);
@@ -590,7 +628,7 @@ fn a_text_stays_when_its_read_fails_while_it_is_written(cx: &mut TestAppContext)
     tell(&reader, both(&text, &base), cx);
     go_to_line(98, &file, cx);
 
-    let gone = || [Answer::Words("This file is no longer there".to_owned())];
+    let gone = || [words("This file is no longer there")];
     for is_written_on in [true, false] {
         let (view, before) = (surface(&file, cx), reads(&file, cx));
         let reader = refresh(&file, commit("one"), cx);
@@ -620,6 +658,39 @@ fn a_text_stays_when_its_read_fails_while_it_is_written(cx: &mut TestAppContext)
         tell(&reader, both(&text, &base), cx);
         assert_eq!((message(&file, cx), position(&file, cx)), (None, 98));
     }
+}
+
+/// A save has a hand on the file, so what is read meanwhile says nothing.
+#[gpui::test]
+fn a_text_that_was_read_during_a_save_is_told_again(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let (text, base) = (lines("a", many), lines("a", |_| false));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    let view = surface(&file, cx);
+    cx.update(|window, cx| window.focus(&file.focus_handle(cx), cx));
+    cx.simulate_keystrokes("enter x");
+    let save = view.update(cx, |view, _| {
+        let [typed, _] = view.texts();
+        view.saving.disk.save(&typed).unwrap()
+    });
+    let stand = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| {
+            let [typed, _] = view.texts();
+            view.saving.disk.weigh(&typed)
+        })
+    };
+
+    let other = lines("a", |line| line % 5 == 1);
+    let reader = refresh(&file, commit("one"), cx);
+    tell(&reader, both(&other, &base), cx);
+    assert!(matches!(stand(cx), Stand::Unsaved));
+    // It is broken off.
+    drop(save);
+    let reader = refresh(&file, commit("one"), cx);
+    tell(&reader, both(&other, &base), cx);
+    assert!(matches!(stand(cx), Stand::Ask(Question::Changed(..))));
+    assert_eq!(surface(&file, cx), view);
 }
 
 #[gpui::test]
@@ -703,7 +774,7 @@ fn an_empty_text_says_so_before_its_base_is_there_and_until_it_is_written(cx: &m
     let (empty, base) = (Text::new(""), lines("a", |_| false));
     let reader = open(&file, "a", Base::Pending, Begin::Line(0), cx);
     set_mode(Mode::Whole, &file, cx);
-    tell(&reader, [Answer::Text(empty.clone())], cx);
+    tell(&reader, [Answer::Text(empty.clone().into())], cx);
     wait(150, cx);
     assert_eq!(said(&file, cx).as_deref(), Some("This file is empty"));
     key("f7", &file, cx);
@@ -722,6 +793,92 @@ fn an_empty_text_says_so_before_its_base_is_there_and_until_it_is_written(cx: &m
     assert_eq!(said(&file, cx), None);
     let drawn = pane.read_with(cx, |pane, _| pane.frames.last().cloned());
     assert_eq!(drawn, Some(whole(&text)));
+}
+
+/// The words of the one before stay for a moment, and nobody has clicked there to type
+/// in this one.
+#[gpui::test]
+fn the_words_of_an_empty_file_bring_no_caret_to_the_next_one(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let types = |cx: &mut VisualTestContext| {
+        let types = file.update_in(cx, |file, window, cx| file.type_in_empty(window, cx));
+        cx.run_until_parked();
+        types
+    };
+    let says_empty = |file: &Entity<File>, cx: &mut VisualTestContext| {
+        let reader = open(file, "a", Base::Same, Begin::Line(0), cx);
+        let empty = Answer::Words(reading::EMPTY.to_owned(), Ok(Text::new("").into()));
+        tell(&reader, [empty], cx);
+        assert_eq!(said(file, cx).as_deref(), Some(reading::EMPTY));
+    };
+    says_empty(&file, cx);
+    let reader = open(&file, "b", Base::Same, Begin::Line(0), cx);
+    assert_eq!(said(&file, cx).as_deref(), Some(reading::EMPTY));
+    assert!(!types(cx));
+    tell(&reader, [words("Not a text file")], cx);
+    assert!(!types(cx), "it has other words");
+
+    says_empty(&file, cx);
+    let before = reads(&file, cx);
+    assert!(types(cx));
+    assert_eq!(said(&file, cx), None);
+    // The view is told what the disk has, which can be another text by now.
+    assert_eq!(reads(&file, cx), before + 1);
+    let text = Text::new("one\n");
+    tell(&newest(&file, cx), both(&text, &text), cx);
+    let view = surface(&file, cx);
+    let [shown, _] = view.read_with(cx, |view, _| view.texts());
+    assert_eq!(shown.slice(0..shown.end()), "one\n");
+}
+
+/// Git keeps LF for the file and writes CRLF, and an agent has put in a line with LF.
+#[gpui::test]
+fn a_change_put_back_has_the_line_endings_of_the_checkout(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let worktree = folder.path().canonicalize().unwrap();
+    let at = worktree.join("a");
+    git(&worktree, &["init", "-q"]);
+    fs::write(worktree.join(".gitattributes"), "a text eol=crlf\n").unwrap();
+    fs::write(&at, "one\ntwo\nthree\nfour\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-qm", "first"]);
+    fs::remove_file(&at).unwrap();
+    git(&worktree, &["checkout", "--", "a"]);
+    let checkout = fs::read(&at).unwrap();
+    assert_eq!(checkout, b"one\r\ntwo\r\nthree\r\nfour\r\n");
+    fs::write(&at, "one\r\nother\nthree\r\nfour\r\n").unwrap();
+
+    let (_, file, cx) = pane(cx);
+    let base = Base::At {
+        commit: git(&worktree, &["rev-parse", "HEAD"]),
+        path: "a".to_owned(),
+    };
+    let target = Target {
+        worktree,
+        path: "a".to_owned(),
+    };
+    file.update(cx, |file, cx| {
+        file.by_hand = None;
+        file.open(target, base, Mode::Changed, Begin::Line(0), cx);
+    });
+    let settle = |is_done: &dyn Fn() -> bool, cx: &mut VisualTestContext| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !is_done() || !file.read_with(cx, |file, _| file.is_idle()) {
+            assert!(Instant::now() < deadline, "it takes too long");
+            std::thread::sleep(Duration::from_millis(2));
+            cx.run_until_parked();
+        }
+    };
+    settle(&|| true, cx);
+    let view = surface(&file, cx);
+    let places = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.places_of(0));
+    let [line, _] = places(cx);
+    cx.simulate_mouse_move(line.unwrap(), None, Modifiers::none());
+    cx.run_until_parked();
+    let [_, button] = places(cx);
+    cx.simulate_click(button.unwrap(), Modifiers::none());
+    cx.simulate_keystrokes("secondary-s");
+    settle(&|| fs::read(&at).unwrap() == checkout, cx);
 }
 
 #[gpui::test]

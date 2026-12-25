@@ -373,10 +373,14 @@ impl Videos {
             Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
             Told::Said(page::Word::Escape) => self.back(window, cx),
             Told::Said(page::Word::Pressed) => {
-                // Said late, when something hides it, it must not count.
+                // Said late, when something hides it, it must not count. On
+                // Linux the press itself set `focused`, as for a Document.
                 let placing = self.placing.borrow();
+                #[cfg(target_os = "macos")]
                 if placing.shown() {
                     placing.focused().set(true);
+                }
+                if placing.shown() && placing.focused().get() {
                     cx.emit(Pressed);
                 }
             }

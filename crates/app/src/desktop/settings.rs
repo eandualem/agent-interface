@@ -814,6 +814,14 @@ pub fn path() -> Option<PathBuf> {
     )
 }
 
+/// The folder a save writes in: that of the file a linked [`path`] leads to,
+/// or its own where the links can't be followed.
+pub(super) fn saved_in() -> Option<PathBuf> {
+    let path = path()?;
+    let target = link_target(&path).unwrap_or(path);
+    target.parent().map(Path::to_owned)
+}
+
 /// The settings path from these variables; the account's home directory is
 /// used only when HOME is unset, as the library lookup does.
 fn path_from(

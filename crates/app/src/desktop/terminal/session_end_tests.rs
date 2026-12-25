@@ -2,8 +2,9 @@
 //! session is gone, or its repaint stalls.
 
 use super::*;
-use crate::desktop::tests::{FakeCore, FakeReply, allow_external_wakes};
+use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, allow_external_wakes};
 use agent_interface_model::Attachment;
+use agent_interface_roster::{Snapshot, profiles::Change};
 use agent_interface_test_support::{TmuxServer, short_temp_dir};
 use gpui::TestAppContext;
 use std::{
@@ -259,6 +260,156 @@ fn a_session_that_is_gone_ends_its_pane(cx: &mut TestAppContext) {
     }
 }
 
+const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
+
+/// What the Core `label` lists of `worker`, an agent of its machine: it cannot say
+/// what the agent does, nor, unless that is `online`, whether it runs.
+fn listed(label: &str, online: bool) -> Snapshot {
+    let agents = serde_json::json!({ "items": [{
+        "name": "worker", "registration_id": REGISTRATION,
+        "state": "unknown", "state_source": "default", "online": online,
+        "machine": { "id": format!("machine-{label}"), "name": "laptop" },
+    }] });
+    let mut snapshot = Snapshot::default();
+    snapshot.update(agents.to_string().as_bytes());
+    snapshot
+}
+
+/// A window with the pane of `worker`, of which the Core `label` does not know
+/// whether it runs. There is no session: no tmux server listens at Core's socket.
+fn without_a_session(
+    label: &str,
+    cx: &mut TestAppContext,
+) -> (BrowserHarness, gpui::VisualTestContext) {
+    let (harness, mut vcx) = BrowserHarness::start(Some(label), false, listed(label, false), cx);
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                model.attach(Some(Attachment {
+                    remote_profile: None,
+                    session: "worker".into(),
+                    source_socket: None,
+                }))
+            });
+            cx.notify();
+        })
+        .unwrap();
+    until(&harness, &mut vcx, "word that the session is gone", missed);
+    (harness, vcx)
+}
+
+/// Draw the window with what it knows by now. After `refresh` alone the next look at
+/// a mark still finds the drawing before: the new one is made once that look is over.
+fn draw(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext) {
+    let window = harness.window;
+    window.update(vcx, |_, _, cx| cx.notify()).unwrap();
+}
+
+/// Let the window read `snapshot` of its Core, and draw it.
+fn read(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext, snapshot: Snapshot) {
+    harness.agents.as_ref().unwrap().update(snapshot);
+    draw(harness, vcx);
+}
+
+fn missed(terminal: &LiveTerminal, _: &gpui::App) -> bool {
+    terminal.missing && !terminal.connecting
+}
+
+/// Wait for work already under way until `check` holds for the window's pane.
+#[track_caller]
+fn until(
+    harness: &BrowserHarness,
+    vcx: &mut gpui::VisualTestContext,
+    what: &str,
+    check: impl Fn(&LiveTerminal, &gpui::App) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        vcx.run_until_parked();
+        draw(harness, vcx);
+        let holds = harness.window.read_with(vcx, |browser, cx| {
+            let mut panes = browser.terminals.values().map(|pane| pane.read(cx));
+            panes.any(|pane| check(pane, cx))
+        });
+        if holds.unwrap() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Core may not have learned yet whether an agent of this machine runs. Its pane
+/// then says so without alarm, and how to start it. The trouble of one that runs
+/// stays as it is, and one that has stopped gets its card.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
+    cx: &mut TestAppContext,
+) {
+    let label = "pane-unheard";
+    let (harness, mut vcx) = without_a_session(label, cx);
+    let agents = harness.agents.clone().unwrap();
+    let mut shows = |snapshot: Snapshot| {
+        read(&harness, &mut vcx, snapshot);
+        [
+            "ended-without-alarm",
+            "unheard-agent",
+            "unheard-agent-waits",
+            "stopped-card",
+            "resume-agent",
+            "start-agent",
+        ]
+        .map(|name| vcx.debug_bounds(name).is_some())
+    };
+    let unheard = [true, true, false, false, false, false];
+    let mut stopped = listed(label, false);
+    assert_eq!(shows(stopped.clone()), unheard);
+    assert_eq!(shows(listed(label, true)), [false; 6], "it runs");
+    assert_eq!(shows(stopped.clone()), unheard, "Core started anew");
+    // Its menu offers no start then, so the pane names none.
+    agents.set_tmux_mismatch(Some("The tmux server here is of another version.".into()));
+    let waits = [true, false, true, false, false, false];
+    assert_eq!(shows(stopped.clone()), waits, "tmux does not fit");
+    agents.set_tmux_mismatch(None);
+    assert_eq!(shows(stopped.clone()), unheard, "tmux fits again");
+    assert!(stopped.apply(&Change::State {
+        agent: "worker".into(),
+        registration_id: REGISTRATION.into(),
+        state: "offline".into(),
+        reason: None,
+        since: None,
+        issue: None,
+    }));
+    assert_eq!(shows(stopped), [false, false, false, true, true, true]);
+    harness.close(&mut vcx);
+}
+
+/// By the time somebody starts such an agent from its menu, its pane tries only
+/// every half minute. It opens at its next tick, once Core says that the agent runs.
+#[gpui::test]
+fn a_pane_opens_at_once_when_the_agent_nobody_knew_about_runs(cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, "worker");
+    let label = "pane-heard";
+    let (harness, mut vcx) = without_a_session(label, cx);
+    // The tries after 1, 2, 4, 8 and 16 ticks; the next one comes 15 ticks later.
+    for _ in 0..16 {
+        vcx.executor().advance_clock(TICK);
+        until(&harness, &mut vcx, "end of a try", missed);
+    }
+    let core = harness.server.as_ref().unwrap().connection();
+    std::os::unix::fs::symlink(server.socket().unwrap(), core.tmux_socket()).unwrap();
+    read(&harness, &mut vcx, listed(label, true));
+    vcx.executor().advance_clock(TICK);
+    until(&harness, &mut vcx, "session after one tick", attached);
+    harness.close(&mut vcx);
+}
+
 /// The missing repaint is simulated: this is how a pane takes a stall, not a
 /// claim about what causes one.
 #[gpui::test]
@@ -298,4 +449,57 @@ fn a_new_pane_left_to_a_person_before_it_opens_is_opened_by_one(cx: &mut TestApp
     pane.terminal
         .update(cx, |terminal, cx| terminal.reopen_remote(cx));
     pane.wait("open that a person asked for", NO_TICK, cx, attached);
+}
+
+/// Core refuses the agent that the pane had before. That is no answer to a person
+/// who chose, while that open was under way, whichever has the name now.
+#[gpui::test]
+fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContext) {
+    let core = FakeCore::start_listing("chosen-meanwhile", &["terminal_registration_v1"]);
+    core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
+    core.register("worker", Some("another"));
+    let profile = core.profile_id().to_owned();
+    let pane = show(core, "worker", Some(profile), cx);
+    pane.wait("first open", NO_TICK, cx, attached);
+    let first = pane.view(cx);
+    pane.terminal.update(cx, |terminal, cx| {
+        terminal.registration = Some("own".into());
+        terminal.start(cx);
+        // Nothing is listed yet, so this goes by the name.
+        terminal.reopen_remote(cx);
+        assert!(terminal.connecting && terminal.registration.is_none());
+    });
+    pane.wait("open of the one chosen", NO_TICK, cx, attached_again(first));
+    let asked = pane.core.requests();
+    let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
+    let expected: Vec<_> = opens
+        .map(|open| open.json().get("expected_registration_id").cloned())
+        .collect();
+    assert_eq!(expected, [None, Some("own".into()), None]);
+}
+
+/// Core and the pane look at the same tmux: one reason is enough.
+#[gpui::test]
+fn an_agents_pane_gives_cores_reason_alone_for_a_tmux_that_does_not_fit(cx: &mut TestAppContext) {
+    let (harness, mut vcx) = without_a_session("pane-tmux", cx);
+    let agents = harness.agents.clone().unwrap();
+    let own = "This terminal runs on tmux 3.5.";
+    let said = "The tmux server here is of another version.";
+    let pane = harness.window.read_with(&vcx, |browser, _| {
+        browser.terminals.values().next().unwrap().clone()
+    });
+    let pane = pane.unwrap();
+    let mut says = |core: Option<&str>| {
+        pane.update(&mut vcx, |pane, _| {
+            pane.error = Some(own.into());
+            pane.mismatched = true;
+        });
+        agents.set_tmux_mismatch(core.map(str::to_owned));
+        read(&harness, &mut vcx, listed("pane-tmux", false));
+        vcx.run_until_parked();
+        pane.read_with(&vcx, |pane, _| pane.says().unwrap().to_owned())
+    };
+    assert_eq!(says(Some(said)), said);
+    assert_eq!(says(None), own);
+    harness.close(&mut vcx);
 }

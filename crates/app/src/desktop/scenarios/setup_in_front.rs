@@ -100,7 +100,7 @@ impl Setup {
                 let profiles = settings.update(cx, |settings, cx| {
                     settings.open_profiles_with_client(client, cx)
                 });
-                profiles.update(cx, |profiles, cx| profiles.open_for_test(window, cx))
+                profiles.update(cx, |profiles, cx| profiles.open_for_test(None, window, cx))
             })
             .unwrap()
     }

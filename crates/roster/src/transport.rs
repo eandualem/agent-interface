@@ -23,17 +23,20 @@ pub(super) mod tests {
     /// own replies.
     pub(crate) fn served_connection()
     -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
-        served_connection_with_capabilities(None)
+        served_connection_with(true, None)
     }
 
     /// As [`served_connection`], with `document_streams_v1` listed in
     /// `GET /api/profile`'s `capabilities`.
     pub(crate) fn served_streamed_connection()
     -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
-        served_connection_with_capabilities(Some(&["document_streams_v1"]))
+        served_connection_with(true, Some(&["document_streams_v1"]))
     }
 
-    fn served_connection_with_capabilities(
+    /// The same for a machine that is the profile's home or one that joined it, with
+    /// what it lists there.
+    pub(crate) fn served_connection_with(
+        home: bool,
         capabilities: Option<&[&str]>,
     ) -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
         let (directory, listener, socket) = local_listener();
@@ -41,7 +44,7 @@ pub(super) mod tests {
             "state": "serving", "protocol_version": 2,
             "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
             "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
+            "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": home,
             "socket": &socket,
             "tmux_socket": directory.path().join("tmux.sock"),
             "credential_reference": {"type": "socket"}

@@ -26,7 +26,7 @@ use crate::{
 
 /// Let `window` ask a command line that names the profile `core` serves. Its
 /// files last as long as the folder returned.
-fn find_profile_at(
+pub(super) fn find_profile_at(
     core: &FakeCore,
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
@@ -82,7 +82,10 @@ fn choose_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext
 }
 
 /// The connection the only workspace is bound to.
-fn binding(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> Option<ConnectionKey> {
+pub(super) fn binding(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+) -> Option<ConnectionKey> {
     window
         .read_with(vcx, |browser, _| {
             let space = browser.layout.as_ref().unwrap().model().workspace()?;
@@ -152,6 +155,52 @@ fn a_profile_served_from_another_socket_is_chosen_again_in_the_menu(cx: &mut Tes
     close_browser(window, &mut vcx);
 }
 
+/// While its profile is being removed, that is why it can't be reached, and the
+/// menu has no other to offer for it.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn the_menu_offers_no_other_profile_while_this_one_is_being_removed(cx: &mut TestAppContext) {
+    let library = tempfile::tempdir().unwrap();
+    seed_library(library.path(), &[("Workspace", Some("profile-old"), true)]);
+    let client = crate::profiles::Client::for_test(
+        "/usr/bin/false".into(),
+        library.path().to_owned(),
+        Vec::new(),
+    );
+    let (window, mut vcx) = open_browser(
+        Some(library.path().to_owned()),
+        Err("no standalone tmux source".into()),
+        Some(client),
+        cx,
+    );
+    wait_for_browser_loaded(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.profile_failure().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_workspace_menu(point(px(600.0), px(400.0)), window, cx);
+        })
+        .unwrap();
+    // The page behind the menu has a button of the same name.
+    let offered = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let menu = vcx.debug_bounds("popover").expect("the workspace's menu");
+        let change = vcx.debug_bounds("change-profile");
+        change.is_some_and(|change| menu.contains(&change.center()))
+    };
+    assert!(offered(&mut vcx));
+    TestAppContext::update(&vcx, |cx| {
+        crate::desktop::workspace_profiles::removal_began("profile-old", "Work", cx)
+    });
+    assert!(!offered(&mut vcx));
+    close_browser(window, &mut vcx);
+}
+
 /// Choose the workspace's own profile again, once `core` says `identity` of
 /// itself, and see that nothing the workspace shows is made anew.
 fn choose_the_own_profile_again(
@@ -205,21 +254,57 @@ fn choosing_a_workspaces_own_profile_after_a_restart_of_core_closes_no_pane(
     choose_the_own_profile_again("core-restarted", restarted, cx);
 }
 
+/// Let the workspace resolve its profile anew, as it does once the profile's service
+/// refused the check of an open.
+fn expire_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+    let connection = binding(window, vcx).expect("a bound workspace");
+    window
+        .update(vcx, |browser, _, cx| {
+            browser.workspace_profiles.expire_connection(&connection);
+            cx.notify();
+        })
+        .unwrap();
+}
+
+/// Show the tab at `index` of the only workspace, as a click on it does.
+pub(super) fn show_tab(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, index: usize) {
+    window
+        .update(vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let tab = model.workspace().unwrap().tabs[index].id.clone();
+            assert!(model.choose_tab(&tab));
+            cx.notify();
+        })
+        .unwrap();
+}
+
+/// Resolve the workspace's profile anew while its first tab is shown, which has only an
+/// empty pane. The panes of its other tabs then have no terminal until they are shown.
+pub(super) fn resolve_the_profile_unseen(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+) -> tempfile::TempDir {
+    show_tab(window, vcx, 0);
+    let cli = find_profile_at(core, window, vcx);
+    expire_the_profile(window, vcx);
+    wait_until(vcx, window, |browser, _| {
+        browser.terminals.is_empty() && browser.active_agents().is_some()
+    });
+    cli
+}
+
 /// Resolve the workspace's profile anew, as after a refused check of any of its
 /// panes, and wait until `pane` has its next terminal.
-fn resolve_the_profile_again(
+pub(super) fn resolve_the_profile_again(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
     pane: &str,
 ) {
-    let connection = binding(window, vcx).expect("a bound workspace");
     let last = window
-        .update(vcx, |browser, _, cx| {
-            browser.workspace_profiles.expire_connection(&connection);
-            cx.notify();
-            browser.terminals[pane].entity_id()
-        })
+        .read_with(vcx, |browser, _| browser.terminals[pane].entity_id())
         .unwrap();
+    expire_the_profile(window, vcx);
     wait_until(vcx, window, |browser, cx| {
         browser.terminals.get(pane).is_some_and(|terminal| {
             terminal.entity_id() != last && !terminal.read(cx).is_connecting()
@@ -331,14 +416,15 @@ fn a_pane_outlasts_opens_that_core_does_not_manage(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
-/// A Core that fails at every open will not mend by itself. After five in a row
-/// the pane says what Core said, and leaves the next one to a person.
+/// A Core that fails at every open may do so for long, as while its database is
+/// away. After five in a row the pane says what Core said, and goes on trying, so
+/// it comes back without a person.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
-fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext) {
+fn a_pane_whose_opens_fail_says_why_and_comes_back_by_itself(cx: &mut TestAppContext) {
     let core = FakeCore::start("failing-opens");
     route_default_core(&core);
     place_worker(&core, "other-machine", "busy");
@@ -347,9 +433,25 @@ fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext)
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
     let before = terminal_opens(&core);
+    let pass_until = |vcx: &mut VisualTestContext, opens: usize| {
+        for _ in 0..200 {
+            if terminal_opens(&core) - before >= opens {
+                break;
+            }
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            vcx.run_until_parked();
+        }
+        assert_eq!(terminal_opens(&core) - before, opens);
+    };
+    // Its reason and the way in, in place of the last screen that only waits.
+    let says_why = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, _| window.refresh());
+        vcx.debug_bounds("reopen-remote").is_some()
+    };
 
     core.withdraw_remote_terminal("worker");
-    let failed = FakeReply::refused(500, "internal", "The terminal could not be opened.");
+    let failed = FakeReply::refused(500, "internal", "The database is away.");
     for _ in 0..4 {
         core.enqueue("POST", OPEN, failed.clone());
     }
@@ -359,22 +461,38 @@ fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext)
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
-    for _ in 0..5 {
+    pass_until(&mut vcx, 9);
+    assert!(
+        !says_why(&mut vcx),
+        "four, one that found the machine away, four"
+    );
+    pass_until(&mut vcx, 10);
+    assert!(says_why(&mut vcx), "five in a row");
+
+    for _ in 0..10 {
         pass_a_minute(&mut vcx);
     }
-    assert_eq!(
-        terminal_opens(&core) - before,
-        10,
-        "four, one that found the machine away, and five in a row"
-    );
+    assert!(terminal_opens(&core) - before > 20, "it goes on trying");
+    assert!(says_why(&mut vcx), "and saying why");
     assert_eq!(
         pane_error(window, &vcx, &pane).as_deref(),
-        Some("The terminal could not be opened.")
+        Some("The database is away.")
     );
+    // Pressed, it tries at once, and begins anew.
+    let tried = terminal_opens(&core);
+    press_open_again(&mut vcx);
+    vcx.run_until_parked();
+    assert_eq!(terminal_opens(&core) - tried, 1, "pressed");
+    assert!(!says_why(&mut vcx), "it only reconnects again");
+    for _ in 0..10 {
+        pass_a_minute(&mut vcx);
+    }
+    assert!(says_why(&mut vcx), "five in a row again");
 
     core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
-    press_open_again(&mut vcx);
+    pass_a_minute(&mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert!(!says_why(&mut vcx));
     close_browser(window, &mut vcx);
 }
 
@@ -426,7 +544,7 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
     for _ in 0..3 {
         pass_a_minute(&mut vcx);
     }
-    assert_eq!(terminal_opens(&core) - before, 5, "open before");
+    assert!(terminal_opens(&core) - before > 5, "open before");
     assert_eq!(pane_error(window, &vcx, &pane).as_deref(), unavailable);
 
     // The same when Core fails at saying whose view it is.
@@ -438,12 +556,12 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
-    for _ in 0..4 {
+    for _ in 0..3 {
         pass_a_minute(&mut vcx);
     }
     let asked = core.requests().split_off(before);
     let lookups = asked.iter().filter(|request| request.path == lookup);
-    assert_eq!(lookups.count(), 5, "of its run");
+    assert!(lookups.count() > 5, "of its run");
     assert_eq!(
         pane_error(window, &vcx, &pane).as_deref(),
         Some("Run service returned 500")
@@ -497,7 +615,7 @@ pub(super) fn drawn(
     vcx: &mut VisualTestContext,
     pane: &str,
 ) -> (bool, Option<String>) {
-    vcx.refresh().unwrap();
+    vcx.update(|window, _| window.refresh());
     let painted = window
         .read_with(vcx, |browser, cx| {
             let view = browser.terminals[pane].read(cx).terminal_view();
@@ -666,7 +784,7 @@ fn a_pane_whose_agent_exited_waits_for_the_roster_before_it_says_so(cx: &mut Tes
 
 /// Let the open terminal print 60 more lines, which push its first screen and
 /// 40 of them above its 20 rows.
-fn print_older_lines(
+pub(super) fn print_older_lines(
     core: &FakeCore,
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,

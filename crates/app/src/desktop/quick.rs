@@ -1087,6 +1087,7 @@ impl Browser {
     fn hide_quick(&mut self, cx: &mut Context<Self>) -> Option<Quick> {
         if let Some(shown) = self.quick.shown() {
             shown.read(cx).set_visible(false, true, cx);
+            shown.update(cx, |pane, cx| pane.release_pictures(cx));
         }
         let hidden = self.quick.open.take();
         // A press on its header, as on its close, ends with it: no release
@@ -1313,31 +1314,35 @@ impl Browser {
 
     /// What the status row counts beside `kind`: the decisions, the
     /// machines asking to join and the agents asking for a site, a command or
-    /// your help in a browser that wait on you, the unread responses, or what the accounts need of you.
+    /// your help in a browser that wait on you, the unread responses, what the
+    /// accounts need of you, or the browsers of which Access has something to
+    /// say that you haven't seen.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
             return 0;
         };
+        let space = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace());
+        let sites = space
+            .and_then(|space| self.site_requests.get(&space.id))
+            .filter(|(key, _, _)| *key == counts.owner)
+            .map(|(_, requests, _)| requests.read(cx));
         match kind {
             Quick::Decisions => {
-                let space = self
-                    .layout
-                    .as_ref()
-                    .and_then(|layout| layout.model().workspace());
                 let joining = space
                     .and_then(|space| self.join_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).waiting.len());
-                let asking = space
-                    .and_then(|space| self.site_requests.get(&space.id))
-                    .filter(|(key, _, _)| *key == counts.owner)
-                    .map_or(0, |(_, requests, _)| requests.read(cx).count());
+                let asking = sites.map_or(0, |requests| requests.count());
                 let commands = space
                     .and_then(|space| self.command_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).count());
                 counts.open + joining + asking + commands
             }
+            Quick::Access => sites.map_or(0, |requests| requests.orders.read(cx).unseen()),
             Quick::Responses => counts.unread(),
             Quick::Usage => counts.attention.get(),
             _ => 0,
@@ -1550,6 +1555,8 @@ impl Browser {
                 let _ = pane.update(cx, |pane, cx| pane.wake(cx));
             });
         }
+        // A button takes its colours when it is made, so it is made in the view's.
+        let close = design::with_quick(|| ui::icon_button("quick-close", "chevron-down"));
         let actions = div()
             .absolute()
             .top_0()
@@ -1559,7 +1566,7 @@ impl Browser {
             .items_center()
             .gap(px(t.space.s4))
             .child(
-                ui::icon_button("quick-close", "chevron-down")
+                close
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.close_quick(cx))),
             );
@@ -1793,11 +1800,6 @@ impl Browser {
                     }
                     browser.save_keys_for_quick(window, cx);
                     browser.quick.keyed = true;
-                    // A page pressed before holds the native keyboard (X11
-                    // gives it to the page's own window): take it back.
-                    for (view, _) in browser.views.values() {
-                        view.read(cx).release_native();
-                    }
                     if let Some(focus) = &browser.navigation {
                         window.focus(focus, cx);
                     }

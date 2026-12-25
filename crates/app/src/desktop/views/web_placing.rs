@@ -4,107 +4,17 @@
 
 use gpui::{Bounds, Pixels, Window};
 
-#[cfg(target_os = "linux")]
-thread_local! {
-    static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether any view is neither parked nor gone.
-#[cfg(target_os = "linux")]
-pub(super) fn any_live() -> bool {
-    LIVE_VIEWS.with(|count| count.get() != 0)
-}
-
-/// A page's view, and whether it is parked: a parked view is not live.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-struct NativeView(Option<wry::WebView>, Parked);
+mod native;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-impl NativeView {
-    fn new(view: wry::WebView, parked: Parked) -> Self {
-        #[cfg(target_os = "linux")]
-        LIVE_VIEWS.with(|count| count.set(count.get() + 1));
-        Self(Some(view), parked)
-    }
-
-    /// Hide or show it again for its parking.
-    fn park(&self, parked: bool) {
-        if self.1.get() != parked {
-            self.1.set(parked);
-            #[cfg(target_os = "linux")]
-            LIVE_VIEWS.with(|count| {
-                count.set(if parked {
-                    count.get() - 1
-                } else {
-                    count.get() + 1
-                })
-            });
-        }
-    }
-}
-
-/// Whether a surface's page is parked, which its focus notifications read.
-pub(super) type Parked = std::rc::Rc<std::cell::Cell<bool>>;
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-impl std::ops::Deref for NativeView {
-    type Target = wry::WebView;
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().expect("view is present until teardown")
-    }
-}
-
-/// GDK may process queued property changes after GPUI closes a foreign X11
-/// parent. Immediate destruction, later main-loop dispatch and a late resize,
-/// show, hide or focus can then encounter BadWindow; none should terminate
-/// unrelated native windows.
+use native::NativeView;
+pub(super) use native::Parked;
 #[cfg(target_os = "linux")]
-pub(super) struct LinuxXErrorTrap {
-    display: Option<gdkx11::X11Display>,
-    event: &'static str,
-}
-
+pub(in crate::desktop) use native::window_of_focused_page;
 #[cfg(target_os = "linux")]
-impl LinuxXErrorTrap {
-    pub fn new(event: &'static str) -> Self {
-        use gtk::prelude::Cast;
-        let display = gtk::gdk::Display::default()
-            .and_then(|display| display.downcast::<gdkx11::X11Display>().ok());
-        if let Some(display) = &display {
-            display.error_trap_push();
-        }
-        Self { display, event }
-    }
-}
-
+pub(super) use native::{LinuxXErrorTrap, any_live};
 #[cfg(target_os = "linux")]
-impl Drop for LinuxXErrorTrap {
-    fn drop(&mut self) {
-        if let Some(display) = &self.display {
-            let error = display.error_trap_pop();
-            if error == 3 {
-                tracing::debug!(
-                    event = self.event,
-                    code = error,
-                    "document X window already closed"
-                );
-            } else if error != 0 {
-                tracing::warn!(event = self.event, code = error);
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for NativeView {
-    fn drop(&mut self) {
-        let _trap = LinuxXErrorTrap::new("document_teardown_x_error");
-        drop(self.0.take());
-        if !self.1.get() {
-            LIVE_VIEWS.with(|count| count.set(count.get() - 1));
-        }
-    }
-}
+use native::{give_keys_once_pressed, has_focus, take_keys};
 
 /// Where a view is to stand in its window, in the system's coordinates.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -206,8 +116,10 @@ impl Place {
 /// A web view and where it stands, until it is cleared.
 #[derive(Default)]
 pub(super) struct Placing {
+    /// The page has no other owner: without it here, it is torn down at once. A
+    /// weak pointer to it is upgraded for one question or one call, never kept.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    view: Option<NativeView>,
+    view: Option<std::rc::Rc<NativeView>>,
     bounds: Option<Bounds<Pixels>>,
     /// The bottom corners last rounded, left and right, and their radius.
     #[cfg(target_os = "macos")]
@@ -221,6 +133,8 @@ pub(super) struct Placing {
     over: Option<Bounds<Pixels>>,
     /// The open bar menu's outer rectangle for this frame, united with `over`.
     menu: Option<Bounds<Pixels>>,
+    /// The tooltip shown over the window, wherever it lies.
+    pub(super) tip: Option<Bounds<Pixels>>,
     /// The page's size and the part of it cut out, from its top-left, as
     /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -237,8 +151,9 @@ pub(super) struct Placing {
     scale: f32,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
-    /// Whether the page was given keyboard focus, by a press in it or by
-    /// [`Self::focus`], since focus last went back to its window.
+    /// Whether the page was given keyboard focus, by a press in it or, on
+    /// macOS, by [`Self::focus`], since focus last went back to its window or,
+    /// on Linux, to another page pressed.
     focused: Parked,
     /// Whether a live WebView was visible on the previous paint; cleared on
     /// hide, park, occlusion, or `clear()` so reveal transitions are detected.
@@ -263,7 +178,7 @@ impl Placing {
     /// The view, while there is one.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn view(&self) -> Option<&wry::WebView> {
-        self.view.as_deref()
+        self.view.as_ref().map(|view| &***view)
     }
 
     /// Whether its page is parked, for its notices to look at.
@@ -341,10 +256,30 @@ impl Placing {
             && !self.away()
             && let Some(view) = &self.view
         {
+            // On Linux this moves GTK's focus alone: X gives the page no key
+            // until it is pressed.
+            #[cfg(target_os = "macos")]
             self.focused.set(true);
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus();
+        }
+    }
+
+    /// Whether the page has the keyboard by a press in it, and is still shown.
+    #[cfg(target_os = "linux")]
+    pub fn pressed(&self) -> bool {
+        self.focused.get() && self.shown()
+    }
+
+    /// Give a [pressed](Self::pressed) page X's focus again: its window came
+    /// back in front, and only the window was given the focus.
+    #[cfg(target_os = "linux")]
+    pub fn focus_again(&self) {
+        if let Some(view) = &self.view {
+            use wry::WebViewExtUnix;
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            let _ = view.focus_window();
         }
     }
 
@@ -377,34 +312,28 @@ impl Placing {
         if let Some(view) = &self.view {
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            #[cfg(target_os = "linux")]
+            take_keys(view);
             let _ = view.focus_parent();
         }
     }
 
-    /// Give focus back to the window only if the page may hold it: a hidden
-    /// page in an inactive window must not pull focus to that window. On X11
-    /// that would take the keys from another application, so GTK is asked.
+    /// Take the keyboard back from the page if it was pressed. On Linux a page
+    /// stays pressed while another window is in front, another program's too: its
+    /// own window gets X's focus from the page alone, never from that one.
     pub fn release_focus(&self) {
-        if !self.focused.get() {
+        if self.away() || !self.focused.replace(false) {
             return;
         }
         #[cfg(target_os = "linux")]
-        if !self.has_keyboard() {
-            self.focused.set(false);
+        if let Some(view) = &self.view
+            && !has_focus(view)
+        {
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            take_keys(view);
             return;
         }
         self.focus_parent();
-    }
-
-    /// Whether the keys go to the page now.
-    #[cfg(target_os = "linux")]
-    fn has_keyboard(&self) -> bool {
-        use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
-        use wry::WebViewExtUnix;
-        self.view()
-            .and_then(|view| view.webview().toplevel())
-            .and_then(|window| window.downcast::<gtk::Window>().ok())
-            .is_some_and(|window| window.has_toplevel_focus())
     }
 
     #[cfg(test)]
@@ -516,6 +445,16 @@ impl Placing {
         self.apply_hole();
     }
 
+    /// Cut the `tip` shown over the window in this frame out of the page,
+    /// where it lies over it. Told as the window paints, after its panes.
+    pub fn cut_tip(&mut self, tip: Option<Bounds<Pixels>>) {
+        if self.tip != tip {
+            self.tip = tip;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.apply_hole();
+        }
+    }
+
     /// Record the open bar menu's rectangle for this frame, releasing page
     /// focus when a menu opens so Escape and reader keys stay with it.
     pub fn set_menu(&mut self, menu: Option<Bounds<Pixels>>) {
@@ -547,13 +486,13 @@ impl Placing {
         let scale = self.scale;
         // The cut is made against the rounded page's size: a page sized again
         // needs it again, even with the hole where it was.
-        let cut = self.cut_bounds().and_then(|over| {
-            let over = Bounds::new(
+        let native = |over: Bounds<Pixels>| {
+            Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),
                 gpui::size(over.size.width * scale, over.size.height * scale),
-            );
-            page_hole(page, over)
-        });
+            )
+        };
+        let cut = hole_with_tip(page, self.cut_bounds().map(native), self.tip.map(native));
         if self.hole == cut && !self.stale {
             return;
         }
@@ -627,14 +566,20 @@ impl Placing {
             && place.bounds.size.height > gpui::px(0.)
     }
 
-    /// Take `view`, made at its place.
+    /// Take `view`, made at its place in `window`. On Linux the keys stay with
+    /// the app until the page is pressed.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn put(&mut self, view: wry::WebView) {
+    pub fn put(&mut self, view: wry::WebView, window: &Window) {
         #[cfg(target_os = "macos")]
         {
             self.home = window_of(&view);
         }
-        self.view = Some(NativeView::new(view, self.parked.clone()));
+        let view = std::rc::Rc::new(NativeView::new(view, self.parked.clone()));
+        #[cfg(target_os = "linux")]
+        give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
+        #[cfg(target_os = "macos")]
+        let _ = window;
+        self.view = Some(view);
     }
 
     /// Whether a paint at `place` moves the view or shows it again.
@@ -749,6 +694,21 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
     CARDS.with(|cards| {
         cards.borrow_mut().insert(key, inside);
     });
+}
+
+/// What [`page_hole`] cuts out of `page` for what lies `over` it and for the
+/// `tip` shown in the window: the one rectangle spanning both. One of them
+/// beside the page widens no cut.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hole_with_tip(
+    page: Bounds<Pixels>,
+    over: Option<Bounds<Pixels>>,
+    tip: Option<Bounds<Pixels>>,
+) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
+    let over = (over.into_iter().chain(tip))
+        .filter(|over| page_hole(page, *over).is_some())
+        .reduce(|a, b| a.union(&b))?;
+    page_hole(page, over)
 }
 
 /// The rounded page's size and the part of it cut out by `over`, relative to

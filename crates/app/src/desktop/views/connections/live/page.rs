@@ -1210,11 +1210,7 @@ impl Pane {
         }
         // A thread that no longer carries anything reads as past.
         let dim = |el: Div| {
-            if connected {
-                el
-            } else {
-                el.opacity(c.pane_dim)
-            }
+            if connected { el } else { el.opacity(c.off_dim) }
         };
         let now = Local::now();
         let mut day: Option<Local> = None;
@@ -1430,12 +1426,11 @@ fn expired_request(r: &api::Invitation, today: chrono::NaiveDate) -> ExpiredRequ
 /// callout's title and what it says.
 fn ending(peer: &api::Peer, name: &str) -> Option<(&'static str, String)> {
     match peer.state.as_str() {
-        "revocation_pending" => peer.revocation_failure.as_ref().map(|failure| {
+        "revocation_pending" => peer.revocation_failure.as_ref().map(|_| {
             (
                 "The disconnect didn\u{2019}t go through",
                 format!(
-                    "Agent Interface Core refused it ({}), so {name} may not learn of it.",
-                    failure.code
+                    "Delivery stopped here, but {name} may not learn of it. Tell them yourself that you disconnected."
                 ),
             )
         }),
@@ -1620,7 +1615,10 @@ mod tests {
         });
         let (title, line) = ending(&peer, "Northwind").unwrap();
         assert_eq!(title, "The disconnect didn\u{2019}t go through");
-        assert!(!line.to_lowercase().contains("the relay"));
+        assert_eq!(
+            line,
+            "Delivery stopped here, but Northwind may not learn of it. Tell them yourself that you disconnected."
+        );
     }
 
     #[test]

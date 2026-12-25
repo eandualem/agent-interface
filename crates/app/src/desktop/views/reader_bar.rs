@@ -11,7 +11,7 @@ use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, p
 use super::{Shown, ViewPane, listing, reports};
 use crate::desktop::{
     components as ui,
-    design::{colors, tokens},
+    design::{TextStyle, colors, tokens},
 };
 
 /// What an opened document or sheet puts in its bar.
@@ -80,22 +80,26 @@ impl Room {
         (width, shift)
     }
 
-    /// The same for a menu that hangs from the left edge of its button, and how far
-    /// left of that it moves: only as far as the pane's right side asks for.
-    fn fit_left(&self, id: &'static str, width: f32) -> (f32, f32) {
+    /// The same for a menu that hangs from the left edge of its button: how wide it
+    /// is at least and at most, and how far left of that edge it moves, only as far
+    /// as its least width asks for. Beyond that it has the room up to the pane's
+    /// right side.
+    fn fit_left(&self, id: &'static str, least: f32, most: f32) -> (f32, f32, f32) {
         let margin = tokens().space.s8;
         let (left, right) = self.0.across.get();
         if right <= left {
-            return (width, 0.0);
+            return (least, most, 0.0);
         }
-        let width = width.min(right - left - 2.0 * margin).max(0.0);
+        let room = (right - left - 2.0 * margin).max(0.0);
+        let least = least.min(room);
         let Some((_, start)) = self.0.button.get().filter(|(open, _)| *open == id) else {
-            return (width, 0.0);
+            return (least, most.min(room), 0.0);
         };
-        let shift = (start + width - (right - margin))
+        let shift = (start + least - (right - margin))
             .max(0.0)
             .min((start - left - margin).max(0.0));
-        (width, shift)
+        let most = most.min(right - margin - (start - shift)).max(least);
+        (least, most, shift)
     }
 
     /// Whether the menu `id` was opened last and it is known where its button is, so
@@ -201,6 +205,29 @@ impl Room {
     }
 }
 
+/// A name in the bar that is cut where there is no room for it, all of it in its
+/// tip.
+pub(super) fn name(
+    id: &'static str,
+    words: impl Into<SharedString>,
+    tip: impl Into<SharedString>,
+    style: &TextStyle,
+) -> gpui::Stateful<gpui::Div> {
+    let tip = tip.into();
+    ui::text(
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap(),
+        style,
+    )
+    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+    .child(words.into())
+}
+
 /// Whether the pane is too narrow for the bar's full form.
 pub(super) fn narrow(pane: &ViewPane) -> bool {
     pane.reports.width.slim()
@@ -218,30 +245,13 @@ pub(super) fn frame(
     }
     let (t, c) = (tokens(), colors());
     let narrow = narrow(pane);
-    let tip = SharedString::from(reader.title.clone());
-    let title = ui::text(
-        div()
-            .id("reader-title")
-            .debug_selector(|| "reader-title".into())
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_color(c.text),
-        &t.text.reader_title,
-    )
-    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-    .child(reader.title);
+    let title = SharedString::from(reader.title);
+    let title = name("reader-title", title.clone(), title, &t.text.reader_title).text_color(c.text);
     let writer = (!narrow).then(|| {
-        ui::text(
-            div()
-                .flex_shrink_0()
-                .ml(px(t.space.s4))
-                .whitespace_nowrap()
-                .text_color(c.muted),
-            &t.text.status,
-        )
-        .child(reader.writer)
+        let writer = SharedString::from(reader.writer);
+        name("reader-writer", writer.clone(), writer, &t.text.status)
+            .ml(px(t.space.s4))
+            .text_color(c.muted)
     });
     let bar = div()
         .debug_selector(|| "reader-bar".into())
@@ -270,7 +280,11 @@ pub(super) fn frame(
                     .children(names.worktree.map(|name| name.flex_shrink(GIVES_WAY)))
                     .children(names.file),
             ),
-            None => bar.child(title).children(writer).child(div().flex_1()),
+            // The title gives way before the writer, as it does before the names.
+            None => bar
+                .child(title.flex_shrink(GIVES_WAY))
+                .children(writer)
+                .child(div().flex_1()),
         })
         .child(ui::keep_double_click(reader.controls.flex_shrink_0()));
     div()
@@ -539,42 +553,42 @@ pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> ui::Scrolls
     let (width, shift) = room.fit(id, width);
     let corner = tokens().size.hairline + tokens().size.menu_padding;
     let mark = room.watch(id, shift - corner);
-    menu_frame(id, width, room, |menu, mark_at| {
+    menu_frame(id, room, |menu, mark_at| {
         let mark = mark_at.right(px(tokens().size.menu_padding)).child(mark);
-        menu.right(px(-shift)).child(mark)
+        // The width fitted, not the popovers' least.
+        menu.min_w_0().w(px(width)).right(px(-shift)).child(mark)
     })
 }
 
-/// [`bar_menu`] for a button at the start of the bar, at its left edge; in a
-/// narrow pane moved left to stay in it. As long as it is not known where the
-/// button is it can be past the pane's edge, and does not show yet.
-pub(super) fn name_menu(id: &'static str, width: f32, room: &Room) -> ui::Scrolls {
-    let (width, shift) = room.fit_left(id, width);
+/// [`bar_menu`] for a button at the start of the bar, at its left edge, as wide as
+/// its widest row from `least` to `most`: one that does not draw all its rows gives
+/// one width for both, or it would change as it is scrolled. In a narrow pane it is
+/// moved left to stay in it. As long as it is not known where the button is it can
+/// be past the pane's edge, and does not show yet.
+pub(super) fn name_menu(id: &'static str, least: f32, most: f32, room: &Room) -> ui::Scrolls {
+    let (least, most, shift) = room.fit_left(id, least, most);
     let corner = tokens().size.hairline + tokens().size.menu_padding;
     let mark = room.watch(id, corner - shift);
-    let menu = menu_frame(id, width, room, |menu, mark_at| {
+    let menu = menu_frame(id, room, |menu, mark_at| {
         let mark = mark_at.left(px(tokens().size.menu_padding)).child(mark);
+        let menu = menu.min_w(px(least)).max_w(px(most));
         menu.left(px(-shift)).child(mark)
     });
     menu.when(!room.knows(id), |menu| menu.opacity(0.0))
 }
 
-/// What both have in common. `hang` gives it its side, and a place for the mark at
-/// the corner of its rows: what lies in its padding would count as something to
-/// scroll to.
+/// What both have in common. `hang` gives it its width and its side, and a place for
+/// the mark at the corner of its rows: what lies in its padding would count as
+/// something to scroll to.
 fn menu_frame(
     id: &'static str,
-    width: f32,
     room: &Room,
     hang: impl FnOnce(gpui::Div, gpui::Div) -> gpui::Div,
 ) -> ui::Scrolls {
     let t = tokens();
-    // The width fitted, not the popovers' least.
     let menu = ui::menu()
-        .min_w_0()
         .absolute()
         .top(px(t.size.reader_control + t.space.s8))
-        .w(px(width))
         .max_h(px(room.menu_height()));
     let mark_at = div().absolute().top(px(t.size.menu_padding));
     hang(menu, mark_at)

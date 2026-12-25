@@ -359,7 +359,7 @@ impl Pane {
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
             )
         })
-        .when(unchoosable, |row| row.opacity(c.pane_dim))
+        .when(unchoosable, |row| row.opacity(c.off_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
             pane.select_agent(name.clone(), window, cx);
         }))
@@ -774,11 +774,7 @@ impl Pane {
     /// A control that sends a change, dimmed while any change is under way:
     /// until it settles, another is not sent.
     pub(super) fn busy<E: Styled>(&self, element: E) -> E {
-        if self.sending.is_some() {
-            element.opacity(colors().pane_dim).cursor_default()
-        } else {
-            element
-        }
+        resting_unless(self.sending.is_none(), element)
     }
 
     /// A grant revocation switch, clickable when revocable and dimmed otherwise.
@@ -797,7 +793,7 @@ impl Pane {
                 pane.send(key.clone(), change.clone(), cx);
             })))
         } else {
-            switch.opacity(colors().pane_dim).cursor_default()
+            switch.opacity(colors().off_dim).cursor_default()
         }
     }
 
@@ -817,7 +813,7 @@ impl Pane {
             return div()
                 .relative()
                 .flex_shrink_0()
-                .child(button.opacity(colors().pane_dim).cursor_default());
+                .child(button.opacity(colors().off_dim).cursor_default());
         }
         let open = self.menu == Some(menu);
         let items = if open {
@@ -826,7 +822,7 @@ impl Pane {
                 return div()
                     .relative()
                     .flex_shrink_0()
-                    .child(button.opacity(colors().pane_dim).cursor_default());
+                    .child(button.opacity(colors().off_dim).cursor_default());
             }
             Some(built)
         } else {
@@ -1911,7 +1907,10 @@ impl Pane {
                         ui::mono(super::browsers::sites(browser)).text_color(c.muted),
                         &t.text.key,
                     ))
-                    .children(browser_machine.map(ui::machine_chip))
+                    .children(
+                        browser_machine
+                            .map(|label| super::machine_chip(&browser.id, effective_id, label)),
+                    )
                     .children(granted.map(status_tag))
                     .child(status_detail(self, cx, granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
@@ -1940,7 +1939,7 @@ impl Pane {
                                         pane.send(switch_key.clone(), change.clone(), cx);
                                     }))
                                 }
-                                None => switch.opacity(c.pane_dim).cursor_default(),
+                                None => switch.opacity(c.off_dim).cursor_default(),
                             }
                         }))
                     }),
@@ -2101,7 +2100,7 @@ impl Pane {
                     .child(self.busy({
                         let switch = ui::switch(SharedString::from(key), on);
                         if !changeable {
-                            switch.opacity(c.pane_dim).cursor_default()
+                            switch.opacity(c.off_dim).cursor_default()
                         } else {
                             switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 let (key, agent) = (switch_key.clone(), agent_name.clone());
@@ -2367,6 +2366,15 @@ fn trailing_meta(text: impl IntoElement) -> Div {
 pub(super) fn meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.muted), &t.text.meta).child(text)
+}
+
+/// `element` as it is while its change can be sent, else dimmed.
+pub(super) fn resting_unless<E: Styled>(ready: bool, element: E) -> E {
+    if ready {
+        element
+    } else {
+        element.opacity(colors().off_dim).cursor_default()
+    }
 }
 
 /// A repository access level in words.

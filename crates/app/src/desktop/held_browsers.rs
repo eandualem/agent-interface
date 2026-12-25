@@ -96,15 +96,16 @@ impl Held {
     }
 }
 
-/// The signed-in browsers that agents hold, by name, read at once for every
-/// machine; none when they cannot be read.
-pub(super) fn held(c: &Connection) -> Option<Vec<Held>> {
+/// The signed-in browsers that agents hold, by name, and all there are, unless
+/// the service doesn't show them, read at once for every machine; none when they
+/// cannot be read.
+pub(super) fn held(c: &Connection) -> Option<(Vec<Held>, Option<Vec<browsers::Browser>>)> {
     let local = &c.identity().installation_id;
     let browsers = match c.browsers(None) {
         Ok(browsers) => browsers,
         // A service without browsers, or one that doesn't show them to this
         // app, has none held here.
-        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
+        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Default::default()),
         Err(_) => return None,
     };
     // An entry that could not be read may be a hold: without it the list
@@ -114,15 +115,15 @@ pub(super) fn held(c: &Connection) -> Option<Vec<Held>> {
     }
     let mut held: Vec<Held> = browsers
         .items
-        .into_iter()
-        .filter_map(|browser| Held::of(browser, local))
+        .iter()
+        .filter_map(|browser| Held::of(browser.clone(), local))
         .map(|held| Held {
             handover: held.handover.filter(|_| c.browser_handovers_listed()),
             ..held
         })
         .collect();
     held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-    Some(held)
+    Some((held, Some(browsers.items)))
 }
 
 /// The key the pages of the named browser `id` of `profile` are kept
@@ -176,6 +177,12 @@ impl Browser {
             .and_then(|layout| layout.model().workspace())
             .and_then(|space| self.site_requests.get(&space.id))
             .map_or(&[], |(_, requests, _)| requests.read(cx).held.as_slice())
+    }
+
+    /// Those of them whose agent asks the person to take the browser over.
+    pub(super) fn asking_browsers<'a>(&self, cx: &'a gpui::App) -> impl Iterator<Item = &'a Held> {
+        let held = self.held_browsers(cx).iter();
+        held.filter(|held| held.asking().is_some())
     }
 
     /// Show the signed-in browser `id` that an agent of the active

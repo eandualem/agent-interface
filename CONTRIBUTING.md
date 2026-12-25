@@ -10,7 +10,7 @@ together.
 You need:
 
 - **Rust**, installed with [rustup](https://rustup.rs). The repository's
-  `rust-toolchain.toml` pins Rust 1.99.1 with rustfmt and clippy. Recent
+  `rust-toolchain.toml` pins Rust 1.100.1 with rustfmt and clippy. Recent
   rustup versions install it the first time you run `cargo` here; otherwise
   run `rustup toolchain install` in the repository.
 - **Zig 0.15.2**, exactly. The terminal engine builds Ghostty's terminal core
@@ -108,6 +108,14 @@ draw a Browser view of a stand-in browser at that scale; add `ZOOM=200` to see
 them as on a 2x screen. From another computer, run either in a copy of your
 checkout on a Linux host with `scripts/on-linux.sh HOST FOLDER COMMAND`.
 
+`change:library`, `change:document`, `change:terminal`, `change:code` and
+`change:panel`, drawn only when named, ask whether an open view keeps a colour
+of the theme before. Each is drawn from a start in every one of `THEMES`, then
+changed in Settings to the next, the last to the first, and each theme is
+compared with itself. The places that differ are framed in `change-VIEW-SIZE/`,
+and the script exits 1. `THEMES="dark nord light catppuccin-latte"` changes
+within dark and within light too.
+
 ### Before you submit
 
 Run focused tests while a change grows. Before submitting it, run the local
@@ -141,7 +149,13 @@ The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --al
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
-parallel in `.github/workflows/ci-test.yml`. On Linux one job compiles the
+parallel in `.github/workflows/ci-test.yml`. A pull request for `develop` runs
+no tests on macOS: GitHub has few Macs, and one takes nine minutes to compile
+and run them. Clippy and the build compile the code for macOS there, so a green
+`Build and test (macos-15)` does not say that the tests pass on a Mac: run
+`cargo nextest run --workspace --locked` on one before the change lands. CI runs
+them on macOS for `main`, for pull requests to it, and in a run started by hand;
+a push to `develop` compiles them for the cache. On Linux one job compiles the
 tests (`cargo nextest archive`) and two more run half of them each
 (`--partition slice:1/2` and `slice:2/2`). Once both Linux targets finish,
 the graphical checks run in parallel using the debug apps from those builds.
@@ -155,7 +169,8 @@ package lists and downloaded archives in the Actions cache, so a job usually
 installs offline. Once a week it renews them from the network; when a slow
 mirror makes that fail, it installs offline from the older entry. Its time
 limits end a slow update or download within about three minutes instead of
-holding the job for its whole limit, and a new entry that a slow mirror cannot
+holding the job for its whole limit, a package the mirror has replaced is
+fetched in the same run from renewed lists, and a new entry that a slow mirror cannot
 fill in one job is filled over the next runs. On Linux it also runs the release-mode GLib regression test
 (`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
 and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
@@ -164,8 +179,10 @@ a private terminal fixture (`scripts/test-linux-desktop.py`), and Documents
 (`scripts/test-linux-documents.py`) across four interface zoom and display DPI
 settings (`100%/96`, `150%/96`, `100%/144`, `100%/192`), checking WebRTC and
 network isolation, the WebKit process sandbox, and (at `100%/96`) file-chooser,
-navigation and popup denial and fail-closed sandbox override refusal. Record
-local verification in the pull request alongside hosted CI.
+navigation and popup denial, fail-closed sandbox override refusal, and that an
+Escape that ends a word of an input method leaves the Document open, which needs
+`ibus`, `ibus-gtk3` and `ibus-hangul`. Record local verification in the pull
+request alongside hosted CI.
 
 ## The terminal engine's native build
 
@@ -282,11 +299,14 @@ python3 scripts/package.py
 The script builds for the host architecture, explicitly using Cargo's release
 profile and Ghostty `ReleaseFast` with the portable `baseline` CPU target. It
 produces an archive and adjacent SHA-256 file under `dist/`. macOS archives
-contain an ad-hoc-signed `.app`; Linux archives contain the binary and notices.
+contain an ad-hoc-signed `.app` with a tmux built from pinned sources; Linux
+archives contain the binary and notices.
 No compiler or Python runtime is included or required by the installed app.
-The script needs network access for hash-pinned native notices and upstream
-Rust licence texts. Linux packaging also needs `strip` and `readelf` from
-`binutils`. `cargo-about` is a build-only MIT/Apache-2.0 tool.
+The script needs network access for hash-pinned native notices, upstream
+Rust licence texts and, on macOS, the sources of tmux and its libraries. Linux
+packaging also needs `strip` and `readelf` from `binutils`. `cargo-about` is a
+build-only MIT/Apache-2.0 tool. On a Mac, `python3 scripts/check_package.py
+dist/ARCHIVE` checks the finished archive.
 
 The manual **Native packages** workflow runs this script for Apple silicon,
 Intel macOS, and ARM64/x86-64 Ubuntu 24.04. It builds without uploading by default.

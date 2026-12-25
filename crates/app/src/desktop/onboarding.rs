@@ -1,11 +1,13 @@
 //! First run, as a layer over the workspace window. The app's face winks,
 //! then settles at the top of one column where each question appears in turn:
-//! the person's first profile, then its guide, the same screens as New
-//! profile. The agent service starts quietly while the face plays; tmux or
+//! a new profile or one to join, then the new one's name and its guide, the
+//! same screens as New profile. The agent service starts quietly while the face plays; tmux or
 //! Git, when missing, is one Install button. When the guide's pane opens the
 //! layer fades and the workspace is there.
 
 pub(super) mod install;
+mod joined;
+mod new_or_join;
 pub(super) mod probe;
 mod resume;
 pub(super) mod scene;
@@ -18,16 +20,18 @@ use std::{
 use agent_interface_roster::profiles::{Connection, Item as Listed};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use self::{
+    joined::{Carried, Joined, carry_on},
+    new_or_join::Way,
     probe::{Core, Probe},
-    resume::{Resume, resume_profile},
 };
 use super::{
     components as ui,
     design::{colors, tokens},
+    own_tmux,
     profile_management::{
         Open,
         flow::{self, Flow},
@@ -38,11 +42,21 @@ use super::{
 use crate::profiles::Client;
 
 const TAGLINE: &str = "Your agents. Working together. On your machine.";
+/// What tmux is for, on a page that stands because there is none.
+const TMUX_LINE: &str = "Agent Interface keeps your terminals running with tmux.";
+/// For the person to type where the app's own tmux can't be used.
+const BREW_TMUX: &str = "brew install tmux";
+/// The room Interface size takes in its corner, with a little to spare.
+const CORNER: f32 = 216.;
 /// How often first run checks again while a system installer it opened runs.
 const WATCH: Duration = Duration::from_secs(4);
+/// How often, and how many times, a system installer that opened is looked for
+/// to bring it forward: its window comes a moment after its opener has ended.
+const RAISE_POLL: Duration = Duration::from_millis(200);
+const RAISE_LOOKS: usize = 25;
 /// How long the agent service gets to answer after the app starts it.
-const SERVICE_WAIT: Duration = Duration::from_secs(30);
-const SERVICE_POLL: Duration = Duration::from_secs(1);
+const SERVICE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+const SERVICE_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 
 /// Whether this launch opens with first run: only a completed setup with no
 /// unfinished resumed profile skips it.
@@ -89,6 +103,18 @@ pub(super) fn mark_core_ready() {
     remember(|settings| {
         settings.setup_core = true;
     });
+}
+
+/// The next start looks at this computer anew, as its only profile is about to
+/// be removed. Where a profile answers then, that is noted again.
+pub(super) fn check_at_next_start() {
+    remember(|settings| settings.setup_core = false);
+}
+
+/// The profile `id` was removed: no start carries on with it.
+pub(super) fn forget_removed(id: &str) {
+    let id = id.to_owned();
+    remember(|settings| forget_profile(settings, &id));
 }
 
 /// The window is drawn by a software renderer, such as lavapipe on WSL.
@@ -201,7 +227,9 @@ pub(in crate::desktop) enum Event {
     Bind(Box<FirstBind>),
     /// The guide is up: open its pane.
     Open(Open),
-    /// No guide for now: the workspace opens on a terminal.
+    /// No guide for now: the workspace opens on the New pane page.
+    Skip,
+    /// Continue with terminals: the workspace opens on a running one.
     Terminal,
     /// The layer has faded away.
     Done,
@@ -222,6 +250,8 @@ enum Stage {
     Scene,
     /// Something needs the person, or the service is still starting.
     Needs,
+    /// A new profile or one to join is asked, or the join's page shows.
+    Way,
     /// The first profile and its guide.
     Profile,
 }
@@ -247,6 +277,11 @@ enum NeedsScreen {
         open: Open,
         reason: &'static str,
     },
+    /// The tmux the app brings can't be used, and why, in sentences.
+    OwnTmuxFailed {
+        reason: String,
+        brew: bool,
+    },
     Missing {
         names: Vec<&'static str>,
         allows_terminals: bool,
@@ -265,7 +300,9 @@ enum NeedsChoice {
     OpenFailedTerminals,
     InstallMissing,
     CheckMissingAgain,
+    CopyBrewTmux,
     ContinueWithTerminals,
+    Skip,
     CheckCoreAgain,
     RetryService,
     ToggleDetails,
@@ -300,14 +337,27 @@ pub(in crate::desktop) struct Onboarding {
     service: Service,
     installing: Option<Installing>,
     watching: bool,
+    /// Brings the system installer that opened to the front; dropping it stops that.
+    raising: Option<Task<()>>,
     /// The opening scene's clock; Skip moves it to the handoff.
     clock: scene::Clock,
     focus: FocusHandle,
     /// The flow's client, waiting for a window to make the flow in.
     pending_flow: Option<Client>,
     flow: Option<(Entity<Flow>, Subscription)>,
+    /// The question whether to make a profile or join one, or the join's page.
+    way: Option<Way>,
+    /// That question was asked: Back from the name screen returns to it.
+    asked: bool,
+    /// A profile this computer joined, which is opened without a guide.
+    joined: Option<Joined>,
+    /// What the keyboard reaches on the question, the join's page and the
+    /// screen for a joined profile that can't be opened yet.
+    stops: ui::Stops,
     /// The service's technical reason is shown.
     details: bool,
+    /// Homebrew's command was copied since the last Try again.
+    copied: bool,
     /// The layer began to fade.
     leaving: Option<Instant>,
     /// A first profile made before the app last closed, to carry on with.
@@ -317,6 +367,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
+    /// That start, until it is answered; dropping it drops the answer.
+    starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
@@ -345,15 +397,22 @@ impl Onboarding {
             service: Service::Checking,
             installing: None,
             watching: false,
+            raising: None,
             clock: Default::default(),
             focus,
             pending_flow: None,
             flow: None,
+            way: None,
+            asked: false,
+            joined: None,
+            stops: Default::default(),
             details: false,
+            copied: false,
             leaving: None,
             resume,
             resume_identity,
             repaired: false,
+            starting: None,
             setup_request: None,
             opening: None,
             directory,
@@ -449,6 +508,9 @@ impl Onboarding {
     /// What takes the keys once nothing is over it any more; `None` while
     /// the profile's screen has them.
     pub(super) fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        if let (Stage::Way, Some(Way::Joining((pane, _)))) = (self.stage, &self.way) {
+            return pane.read(cx).wants_keys(window, cx);
+        }
         let Some((flow, _)) = self.flow.as_ref().filter(|_| self.stage == Stage::Profile) else {
             return Some(self.focus.clone());
         };
@@ -516,6 +578,7 @@ impl Onboarding {
         if self.leaving.is_some() {
             return;
         }
+        self.raising = None;
         // Global first-run setup progress belongs only to the default library;
         // recovery started inside an explicit `--data-dir` library must not
         // overwrite default-library resumption state.
@@ -539,6 +602,10 @@ impl Onboarding {
     /// The workspace says whether the guide's pane opened: first run ends
     /// only once it has.
     pub fn opened(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
+        // Its profile was removed meanwhile, and the question is back.
+        if self.opening.is_none() {
+            return;
+        }
         match result {
             Ok(()) => {
                 self.opening = None;
@@ -579,8 +646,13 @@ impl Onboarding {
     }
 
     fn apply_probe(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        // First run was left while the check ran: nothing starts any more.
+        if self.leaving.is_some() {
+            return;
+        }
         if self.installing != Some(Installing::Running) && missing(&probe).is_empty() {
             self.installing = None;
+            self.raising = None;
         }
         let start = matches!(self.service, Service::Checking | Service::Ready);
         self.probe = Some(probe);
@@ -602,6 +674,13 @@ impl Onboarding {
             });
         }
         let probe = self.probe.as_ref()?;
+        // Before Git, which has its page once this is cured.
+        if let Some(reason) = &probe.tmux_failed {
+            return Some(NeedsScreen::OwnTmuxFailed {
+                reason: reason.clone(),
+                brew: probe.brew,
+            });
+        }
         let names = missing(probe);
         if !names.is_empty() {
             // Terminals need only tmux: without Git, they can still go on.
@@ -621,7 +700,7 @@ impl Onboarding {
         }
         let outdated = match &probe.core {
             Core::Outdated(note) => Some(note.clone()),
-            _ => None,
+            _ => (reason == own_tmux::CORE_TOO_OLD).then(|| reason.clone()),
         };
         Some(NeedsScreen::ServiceFailed {
             reason: reason.clone(),
@@ -642,9 +721,26 @@ impl Onboarding {
                 self.leave(cx);
             }
             NeedsChoice::InstallMissing => self.install(cx),
-            NeedsChoice::CheckMissingAgain => self.check(cx),
+            NeedsChoice::CheckMissingAgain => {
+                self.raising = None;
+                self.copied = false;
+                // What the last click came to may be cured, or of something else.
+                if matches!(self.installing, Some(Installing::Failed(_))) {
+                    self.installing = None;
+                }
+                self.check(cx);
+            }
+            NeedsChoice::CopyBrewTmux => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(BREW_TMUX.into()));
+                self.copied = true;
+                cx.notify();
+            }
             NeedsChoice::ContinueWithTerminals => {
                 cx.emit(Event::Terminal);
+                self.leave(cx);
+            }
+            NeedsChoice::Skip => {
+                cx.emit(Event::Skip);
                 self.leave(cx);
             }
             NeedsChoice::CheckCoreAgain => {
@@ -684,20 +780,22 @@ impl Onboarding {
             self.service = Service::Failed(reason.clone());
             return;
         }
+        // A profile this computer only joined is opened, not made again.
+        if let Some(id) = probe.joined.as_ref().filter(|_| self.undecided()) {
+            self.keep_joined(id);
+            self.service = Service::Checking;
+        }
+        let (saved, joined) = (self.resume.clone(), self.joined.is_some());
         // Once the profile carried on with answers, it is ready.
-        let Some(saved) = self
-            .resume
-            .clone()
-            .filter(|_| self.service != Service::Ready)
-        else {
+        if self.service == Service::Ready || (saved.is_none() && !joined) {
             self.service = Service::Ready;
-            // The flow takes the computer as it is once nothing is missing.
-            if self.flow.is_none() && missing(&probe).is_empty() {
-                self.pending_flow = probe.client();
+            // What follows takes the computer as it is once nothing is missing.
+            if missing(&probe).is_empty() {
+                self.choose_way(&probe);
             }
             cx.notify();
             return;
-        };
+        }
         // Repair runs once; if the service still doesn't answer, say so.
         if self.repaired {
             self.service = Service::Failed(match &probe.core {
@@ -714,19 +812,28 @@ impl Onboarding {
         self.service = Service::Starting;
         let mut request = self.setup_request.take();
         let work = cx.background_executor().spawn(async move {
-            let result = resume_profile(&probe, &mut request, &saved);
+            let result = carry_on(&probe, &mut request, saved.as_deref(), joined);
             (result, request)
         });
-        cx.spawn(async move |view, cx| {
+        self.starting = Some(cx.spawn(async move |view, cx| {
             let (result, request) = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
+                // The person went on with terminals meanwhile: nothing it
+                // found is carried on with, or saved to be.
+                if view.leaving.is_some() {
+                    return;
+                }
                 match result {
-                    Ok(resume) => {
-                        if resume == Resume::Gone
+                    Ok(Carried::Joined(bind)) => view.reached(*bind, cx),
+                    Ok(carried) => {
+                        if let Carried::Gone(now) = carried
                             && let Some(id) = view.resume.take()
                         {
                             view.resume_identity = None;
+                            // What follows is decided by what is there now.
+                            view.probe = Some(*now);
+                            view.repaired = false;
                             if view.directory.is_none() {
                                 remember(|settings| forget_profile(settings, &id));
                             }
@@ -734,7 +841,10 @@ impl Onboarding {
                         view.service = Service::Ready;
                         view.start_service(cx);
                     }
-                    Err(reason) => {
+                    Err((reason, joined)) => {
+                        if joined {
+                            view.joined.get_or_insert_default();
+                        }
                         // The reason may be the service's own words, which stay out of the log.
                         tracing::warn!(event = "setup_service_failed", "Agent service not started");
                         view.service = Service::Failed(reason);
@@ -742,8 +852,7 @@ impl Onboarding {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Make the first profile's flow, or carry on with the one made before.
@@ -819,10 +928,8 @@ impl Onboarding {
                     view.opening = Some((open.clone(), None));
                     cx.emit(Event::Open(open.clone()));
                 }
-                flow::Event::Terminal => {
-                    cx.emit(Event::Terminal);
-                    view.leave(cx);
-                }
+                flow::Event::Skip => view.apply_choice(NeedsChoice::Skip, cx),
+                flow::Event::Terminal => view.apply_choice(NeedsChoice::ContinueWithTerminals, cx),
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
                     if view.directory.is_none() {
@@ -856,6 +963,7 @@ impl Onboarding {
         }
         let path_env = probe.path_env.clone();
         self.installing = Some(Installing::Running);
+        self.raising = None;
         let work = cx.background_executor().spawn(async move {
             let mut outcome = install::Outcome::Done;
             for name in names {
@@ -868,20 +976,37 @@ impl Onboarding {
         });
         cx.spawn(async move |view, cx| {
             let outcome = work.await;
-            let _ = view.update(cx, |view, cx| {
-                view.installing = match outcome {
-                    install::Outcome::Done => None,
-                    install::Outcome::Opened => {
-                        view.watch(cx);
-                        Some(Installing::Opened)
-                    }
-                    install::Outcome::Failed(reason) => Some(Installing::Failed(reason)),
-                };
-                view.check(cx);
-            });
+            let _ = view.update(cx, |view, cx| view.installed(outcome, cx));
         })
         .detach();
         cx.notify();
+    }
+
+    fn installed(&mut self, outcome: install::Outcome, cx: &mut Context<Self>) {
+        self.installing = match outcome {
+            install::Outcome::Done => None,
+            install::Outcome::Opened => {
+                self.watch(cx);
+                self.raise(install::in_front, cx);
+                Some(Installing::Opened)
+            }
+            install::Outcome::Failed(reason) => Some(Installing::Failed(reason)),
+        };
+        self.check(cx);
+    }
+
+    /// Bring the system installer that opened to the front. `in_front` asks for
+    /// that and says whether it is there. The first time it is ends this for
+    /// good, so a person who then returns to the app stays in it.
+    fn raise(&mut self, mut in_front: impl FnMut() -> bool + 'static, cx: &mut Context<Self>) {
+        self.raising = Some(cx.spawn(async move |_, cx| {
+            for _ in 0..RAISE_LOOKS {
+                if in_front() {
+                    break;
+                }
+                cx.background_executor().timer(RAISE_POLL).await;
+            }
+        }));
     }
 
     /// While a system installer first run opened is running, check now and
@@ -924,8 +1049,49 @@ impl Onboarding {
         match (&self.service, &self.flow) {
             (Service::Failed(_), _) => Some(Stage::Needs),
             (Service::Ready, Some(_)) => Some(Stage::Profile),
+            (Service::Ready, None) if self.way.is_some() => Some(Stage::Way),
             _ => None,
         }
+    }
+
+    /// Homebrew's tmux as a command to copy. The app never runs it.
+    fn brew_tmux(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, c) = (tokens(), colors());
+        let copy = if self.copied { "Copied" } else { "Copy" };
+        ui::text(
+            div()
+                .mt(px(t.space.s10))
+                .px(px(t.space.s10))
+                .py(px(t.space.s8))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .rounded(px(t.radius.row))
+                .bg(c.field)
+                .border(px(t.size.hairline))
+                .border_color(c.line)
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child("Homebrew is on this Mac. Run this in a terminal, then try again.")
+                .child(
+                    div()
+                        .text_color(c.code)
+                        .font_family(t.font.mono.clone())
+                        .child(BREW_TMUX),
+                ),
+        )
+        .child(
+            ui::text_action("own-tmux-copy", copy)
+                .debug_selector(|| "own-tmux-copy".into())
+                .on_click(
+                    cx.listener(|view, _, _, cx| view.apply_choice(NeedsChoice::CopyBrewTmux, cx)),
+                ),
+        )
     }
 
     /// A screen that needs the person: an install, or a service that won't
@@ -971,6 +1137,37 @@ impl Onboarding {
                     body,
                 ))
             }
+            NeedsScreen::OwnTmuxFailed { reason, brew } => {
+                // The check itself puts the app's tmux in place.
+                let busy = self.checking;
+                let label = if busy {
+                    "Checking\u{2026}"
+                } else {
+                    "Try again"
+                };
+                let again = ui::setup_button("own-tmux-again", label, true, busy)
+                    .debug_selector(|| "own-tmux-again".into())
+                    .when(!busy, |button| {
+                        button.on_click(cx.listener(|view, _, _, cx| {
+                            view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                        }))
+                    });
+                let body = ui::setup_card(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(again)
+                        .child(note(reason.into(), true))
+                        .when(brew, |card| card.child(self.brew_tmux(cx))),
+                )
+                .into_any_element();
+                Some((
+                    "Terminals can\u{2019}t start yet".into(),
+                    TMUX_LINE.into(),
+                    body,
+                ))
+            }
             NeedsScreen::Missing {
                 names,
                 allows_terminals,
@@ -981,7 +1178,7 @@ impl Onboarding {
                     .collect::<Vec<_>>()
                     .join(" and ");
                 let line = match names.as_slice() {
-                    ["tmux"] => "Agent Interface keeps your terminals running with tmux.",
+                    ["tmux"] => TMUX_LINE,
                     ["git"] => "Your agents use Git for their work.",
                     _ => {
                         "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
@@ -1006,15 +1203,15 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label, true, busy).on_click(
-                                cx.listener(|view, _, _, cx| {
+                            ui::setup_button("install-missing", label.clone(), true, busy)
+                                .debug_selector(|| "install-missing".into())
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::InstallMissing, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
-                                "Finish the installer that opened. This screen moves on by itself."
+                                format!("Finish Apple’s installer. If you don’t see it, choose {label} again. This screen moves on by itself.")
                                     .into(),
                                 false,
                             )),
@@ -1036,15 +1233,18 @@ impl Onboarding {
                         // Installed from a terminal meanwhile: found
                         // without running the installer again.
                         .when(!busy, |row| {
-                            row.child(ui::text_action("missing-again", "Check again").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
-                                }),
-                            ))
+                            row.child(
+                                ui::text_action("missing-again", "Check again")
+                                    .debug_selector(|| "missing-again".into())
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
+                                    })),
+                            )
                         })
                         .when(allows_terminals, |row| {
                             row.child(
                                 ui::text_action("terminals-only", "Continue with terminals")
+                                    .debug_selector(|| "terminals-only".into())
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
                                     })),
@@ -1080,6 +1280,9 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::ServiceFailed { reason, outdated } => {
+                if let Some(parts) = self.unreached(&reason, cx) {
+                    return Some(parts);
+                }
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1207,31 +1410,68 @@ impl Onboarding {
             if let Some((flow, _)) = self.flow.as_ref().filter(|_| next == Stage::Profile) {
                 window.focus(&flow.read(cx).focus_handle(cx), cx);
             }
+            if next == Stage::Way {
+                window.focus(&self.focus, cx);
+            }
         }
+        let by_keys = self.goes_by_keys(next);
+        // The keys stay with first run while it gets things ready, for what
+        // comes next.
+        let waits = next.is_none() && self.stage != Stage::Scene && self.leaving.is_none();
+        let back = self.can_ask_again(cx).then(|| self.back_control(cx));
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
         let caption = window_controls::caption_height(window, cx);
         let setup_top = ui::setup_top(height, caption);
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
-        let content: AnyElement = match (&scene, next, flow) {
+        let stops = self.stops.clone();
+        let narrow = !corner_is_clear(window);
+        // The screen, and whether Interface size is in its column.
+        let build = |cx: &mut Context<Self>| match (&scene, next, flow) {
             // After the scene, the flow draws its own screens.
-            (None, Some(Stage::Profile), Some(flow)) => flow
-                .update(cx, |flow, cx| {
-                    flow.stage("first-run", setup_top, settled(), window, cx)
-                })
-                .into_any_element(),
+            (None, Some(Stage::Profile), Some(flow)) => {
+                let foot = narrow.then(size_in_column);
+                let stage = flow.update(cx, |flow, cx| {
+                    flow.stage("first-run", setup_top, settled(), foot, window, cx)
+                });
+                (stage.into_any_element(), narrow)
+            }
             (scene, next, flow) => {
                 let parts = match next {
                     Some(Stage::Needs) => self.needs(cx),
+                    Some(Stage::Way) => self.way_parts(cx),
+                    None => self.opening_joined(),
                     Some(Stage::Profile) => flow.map(|flow| {
                         let parts = flow.update(cx, |flow, cx| flow.parts(window, cx));
                         (parts.title, parts.line, parts.body)
                     }),
                     _ => None,
                 };
-                opening_content("first-run", height, caption, *scene, parts, waiting)
+                let scroll = by_keys.then_some(&self.stops.scroll);
+                // Over the scene, and with no column, the corner is clear.
+                let inside = narrow && scene.is_none() && parts.is_some();
+                let parts = parts.map(|(title, line, body)| {
+                    let body = if inside {
+                        over_interface_size(body)
+                    } else {
+                        body
+                    };
+                    (title, line, body)
+                });
+                let content =
+                    opening_content("first-run", height, caption, *scene, parts, waiting, scroll);
+                (content, inside)
             }
+        };
+        let draw = |cx: &mut Context<Self>| {
+            let (content, inside) = build(cx);
+            (content, (!inside).then(interface_size))
+        };
+        let (content, sizes) = if by_keys {
+            stops.draw(cx, draw)
+        } else {
+            draw(cx)
         };
         let skip = scene.map(|s| {
             skip_control(s.controls).on_click(cx.listener(|view, _, _, cx| view.skip(cx)))
@@ -1255,6 +1495,21 @@ impl Onboarding {
                     }))
                     .child(scene::ticker(self.clock.clone()))
             })
+            .when(waits, |root| root.track_focus(&self.focus))
+            .when(by_keys, |root| {
+                root.track_focus(&self.focus)
+                    .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        view.screen_key(event, window, cx)
+                    }))
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        view.main_key(event, window, cx)
+                    }))
+            })
+            .when(back.is_some(), |root| {
+                root.capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    view.back_key(event, window, cx)
+                }))
+            })
             .child(content)
             .when(scene.is_some(), |root| {
                 root.child(div().absolute().inset_0().occlude().on_mouse_down(
@@ -1263,13 +1518,15 @@ impl Onboarding {
                 ))
             })
             .children(skip)
-            .child(interface_size())
+            .children(back)
+            .children(sizes)
     }
 }
 
 /// The opening can settle on Terms or on a setup screen for a returning user.
 /// It stands in a window `height` tall, under a title bar of the app's own that
-/// is `caption` tall.
+/// is `caption` tall. `scroll` is what moves the column, for a screen that
+/// brings a focused control into view.
 pub(super) fn opening_content(
     id: &'static str,
     height: f32,
@@ -1277,6 +1534,7 @@ pub(super) fn opening_content(
     scene: Option<scene::Scene>,
     parts: Option<(SharedString, SharedString, AnyElement)>,
     waiting: bool,
+    scroll: Option<&gpui::ScrollHandle>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let setup_top = ui::setup_top(height, caption);
@@ -1366,6 +1624,7 @@ pub(super) fn opening_content(
         swap(line, tagline, tagline_shown),
         div().child(body),
     )
+    .when_some(scroll, |stage, scroll| stage.track_scroll(scroll))
     .into_any_element()
 }
 
@@ -1394,14 +1653,52 @@ pub(super) fn skip_control(shown: f32) -> gpui::Stateful<gpui::Div> {
         .child(ui::keycap("esc"))
 }
 
+/// Interface size, in the corner beside the column.
 pub(super) fn interface_size() -> gpui::Div {
+    size_steps(corner(false).occlude())
+}
+
+/// Whether the corner is clear of the column: in a narrower window what stands
+/// there would lie over it.
+pub(super) fn corner_is_clear(window: &Window) -> bool {
+    let beside = f32::from(window.viewport_size().width) - tokens().size.setup_column;
+    beside / 2. >= CORNER
+}
+
+/// `body` with Interface size under it, at the column's end.
+pub(super) fn over_interface_size(body: AnyElement) -> AnyElement {
+    div()
+        .w_full()
+        .child(body)
+        .child(size_in_column())
+        .into_any_element()
+}
+
+fn size_in_column() -> gpui::Div {
+    let t = tokens();
+    size_steps(ui::text(
+        div()
+            .w_full()
+            .pt(px(t.space.s16))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(t.space.s10))
+            .text_color(colors().muted),
+        &t.text.status,
+    ))
+}
+
+/// Interface size's words and steps, in `row`.
+fn size_steps(row: gpui::Div) -> gpui::Div {
     let t = tokens();
     let percent = super::zoom::percent();
     let sizes = super::zoom::SIZES;
     let at = sizes.iter().position(|v| *v == percent).unwrap_or(1);
+    // At the end of the sizes a step still keeps the keys it has: they would
+    // fall to the screen, whose main button the next Enter would press.
     let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
-        div()
-            .id(id)
+        ui::stop_quiet(div().id(id))
             .size(px(t.size.revision_step))
             .rounded(px(t.radius.icon_button))
             .flex()
@@ -1423,24 +1720,26 @@ pub(super) fn interface_size() -> gpui::Div {
                     })
             })
     };
-    corner(false).occlude().child("Interface size").child(
-        div()
-            .flex()
-            .items_center()
-            .bg(ui::wash(false))
-            .rounded(px(t.radius.icon_button))
-            .child(step(
-                "setup-smaller",
-                "minus",
-                at.checked_sub(1).map(|i| sizes[i]),
-            ))
-            .child(
-                ui::mono(format!("{percent}%"))
-                    .w(px(t.space.s24 * 2.))
-                    .text_center(),
-            )
-            .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
-    )
+    row.debug_selector(|| "interface-size".into())
+        .child("Interface size")
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .bg(ui::wash(false))
+                .rounded(px(t.radius.icon_button))
+                .child(step(
+                    "setup-smaller",
+                    "minus",
+                    at.checked_sub(1).map(|i| sizes[i]),
+                ))
+                .child(
+                    ui::mono(format!("{percent}%"))
+                        .w(px(t.space.s24 * 2.))
+                        .text_center(),
+                )
+                .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
+        )
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one
@@ -1463,7 +1762,7 @@ fn set_up(
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_core(core, &probe.path_env, request, name)
+    install::initialize_core(core, &probe.path_env, request, name, probe.tmux.as_deref())
         .map_err(failure)?
         .ok_or_else(|| {
             "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
@@ -1533,7 +1832,10 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     #[test]
     fn only_completed_setup_skips_onboarding() {
@@ -1669,6 +1971,158 @@ mod tests {
         });
     }
 
+    /// Where the app brings its own tmux nobody is asked to install one, and the
+    /// page for Git, which is missing too, comes by itself.
+    #[gpui::test]
+    fn the_apps_tmux_that_failed_has_a_page_with_one_button(cx: &mut gpui::TestAppContext) {
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let no_git = Probe::for_test("/usr/bin", Vec::new(), tmux, Core::NotSetUp);
+        let mut failed = Probe::for_test("/usr/bin", Vec::new(), None, Core::NotSetUp);
+        failed.tmux_failed = Some("The disk is full.".into());
+        *probe::FOUND.lock().unwrap() = Some(failed.clone());
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Onboarding::for_test(&Settings::default(), true, cx));
+        view.update(cx, |view, cx| view.apply_probe(failed.clone(), cx));
+        let buttons = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let all = [
+                "own-tmux-again",
+                "own-tmux-copy",
+                "install-missing",
+                "missing-again",
+                "terminals-only",
+            ];
+            all.into_iter()
+                .filter(|&name| cx.debug_bounds(name).is_some())
+                .collect::<Vec<_>>()
+        };
+        let press_on = |button, cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+        };
+        let press = |cx: &mut gpui::VisualTestContext| press_on("own-tmux-again", cx);
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+
+        // It is busy during a check, and a click then asks for no other.
+        view.update(cx, |view, cx| {
+            view.checking = true;
+            cx.notify();
+        });
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+        press(cx);
+        view.update(cx, |view, _| {
+            assert!(!view.recheck);
+            view.checking = false;
+        });
+
+        // The same reason again leaves the page as it was, and nothing is installed.
+        buttons(cx);
+        press(cx);
+        assert_eq!(buttons(cx), ["own-tmux-again"]);
+        view.read_with(cx, |view, _| assert_eq!(view.installing, None));
+
+        // Homebrew's is only a command to copy.
+        failed.brew = true;
+        *probe::FOUND.lock().unwrap() = Some(failed);
+        press(cx);
+        assert_eq!(buttons(cx), ["own-tmux-again", "own-tmux-copy"]);
+        press_on("own-tmux-copy", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("brew install tmux"));
+
+        *probe::FOUND.lock().unwrap() = Some(no_git);
+        press(cx);
+        assert_eq!(
+            buttons(cx),
+            ["install-missing", "missing-again", "terminals-only"]
+        );
+        view.read_with(cx, |view, _| assert_eq!(view.installing, None));
+    }
+
+    #[gpui::test]
+    fn check_again_forgets_why_the_last_click_failed(cx: &mut gpui::TestAppContext) {
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.checking = true;
+            for (before, after) in [
+                (Installing::Failed("The disk is full.".into()), None),
+                (Installing::Opened, Some(Installing::Opened)),
+            ] {
+                view.installing = Some(before);
+                view.apply_choice(NeedsChoice::CheckMissingAgain, cx);
+                assert_eq!(view.installing, after);
+            }
+            assert!(view.recheck);
+        });
+    }
+
+    #[gpui::test]
+    fn an_opened_installer_is_brought_forward_only_until_it_is_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        // How often it was asked, when it comes at `there` and `then` is done
+        // after the second time.
+        let mut asked = |there: usize, then: Option<NeedsChoice>| {
+            let looks = Rc::new(Cell::new(0));
+            let count = looks.clone();
+            onboarding.update(cx, |view, cx| {
+                // One check is under way, so that none is started here.
+                view.checking = true;
+                view.raise(
+                    move || {
+                        count.set(count.get() + 1);
+                        count.get() == there
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            for look in 2..RAISE_LOOKS + 5 {
+                cx.executor().advance_clock(RAISE_POLL);
+                cx.run_until_parked();
+                if look == 2
+                    && let Some(choice) = then.clone()
+                {
+                    onboarding.update(cx, |view, cx| view.apply_choice(choice, cx));
+                }
+            }
+            looks.get()
+        };
+        assert_eq!(asked(3, None), 3);
+        assert_eq!(asked(usize::MAX, None), RAISE_LOOKS);
+        assert_eq!(asked(usize::MAX, Some(NeedsChoice::CheckMissingAgain)), 2);
+        assert_eq!(
+            asked(usize::MAX, Some(NeedsChoice::ContinueWithTerminals)),
+            2
+        );
+    }
+
+    #[gpui::test]
+    fn a_core_too_old_for_the_apps_tmux_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
+        let found = vec![
+            ("git", PathBuf::from("/usr/bin/git")),
+            ("agent-interface", PathBuf::from("/usr/bin/agent-interface")),
+        ];
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let probe = Probe::for_test("/usr/bin", found, tmux, Core::ListUnavailable);
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        onboarding.update(cx, |view, cx| {
+            view.service = Service::Failed(own_tmux::CORE_TOO_OLD.into());
+            // A later check takes nothing away while the service is as it was.
+            view.apply_probe(probe, cx);
+            assert!(matches!(
+                view.needs_screen(),
+                Some(NeedsScreen::ServiceFailed {
+                    outdated: Some(note),
+                    ..
+                }) if note == own_tmux::CORE_TOO_OLD
+            ));
+        });
+    }
+
     #[gpui::test]
     fn missing_tools_core_retries_and_healthy_probe_drive_first_run_transitions(
         cx: &mut gpui::TestAppContext,
@@ -1697,6 +2151,7 @@ mod tests {
                 let kind = match event {
                     Event::Bind(_) => "bind",
                     Event::Open(_) => "open",
+                    Event::Skip => "skip",
                     Event::Terminal => "terminal",
                     Event::Done => "done",
                 };
@@ -1759,6 +2214,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: true,
+                        ..
                     }) if names == vec!["git"]
                 ));
             })
@@ -1905,6 +2361,7 @@ mod tests {
                     Some(NeedsScreen::Missing {
                         names,
                         allows_terminals: true,
+                        ..
                     }) if names == vec!["git"]
                 ));
                 view.apply_choice(NeedsChoice::ContinueWithTerminals, cx);

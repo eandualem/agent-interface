@@ -461,6 +461,8 @@ impl Browser {
         self.first_open = false;
         self.first_open_saving = false;
         self.first_bind = None;
+        self.removed_profile = None;
+        self.unbound_workspace = None;
         self.library_generation += 1;
         self.pending_profile = None;
         self.bind_after_save = None;
@@ -471,6 +473,7 @@ impl Browser {
         self.watched_browsers.clear();
         // Another library's panes may share these IDs.
         self.openings.clear();
+        self.expected_agents.clear();
         self.unsaved_feeds.clear();
         self.section_saving = None;
         self.watched_swarms.clear();
@@ -541,6 +544,8 @@ impl Browser {
         }
         let target = navigation_origin::AgentTarget {
             name: session.to_owned(),
+            // The view is the run's, whoever has the agent's name.
+            registration: None,
             ..agent.clone()
         };
         if self.select_agent_target(&target) || self.open_session_tab(&target, name, window, cx) {
@@ -585,6 +590,7 @@ impl Browser {
             )));
         if opened {
             self.creation_from = Some(Selection::capture(layout.model()));
+            self.expect_agents(&proposed, |_| target.registration.clone());
             self.save_edit((base, proposed), window, cx);
         }
         opened
@@ -985,20 +991,22 @@ impl Browser {
             return;
         };
         let source = self.swarm_source(space);
+        let mut registrations = HashMap::new();
         let wanted: Vec<Attachment> = match self.workspace_profiles.route(space) {
             workspace_profiles::Route::Bound(connection) => std::iter::once(initiator)
                 .chain(members.iter().map(String::as_str))
                 .map(|session| {
-                    let machine = self.agent_target(session);
-                    super::pane_open::profile_attachment(
-                        connection,
-                        session.to_owned(),
-                        machine.and_then(|target| target.remote_profile),
-                    )
+                    let target = self.agent_target(session);
+                    let (remote, registration) = target.map_or((None, None), |target| {
+                        (target.remote_profile, target.registration)
+                    });
+                    registrations.insert(session.to_owned(), registration);
+                    super::pane_open::profile_attachment(connection, session.to_owned(), remote)
                 })
                 .collect(),
             _ => Vec::new(),
         };
+        let registered = |session: &str| registrations.get(session).cloned().flatten();
         // A tab kept from an earlier swarm of the same name, pinned for
         // example, is not this swarm's unless it shows its members.
         let existing = space
@@ -1028,6 +1036,8 @@ impl Browser {
             // Even the tab it was begun from: going there leaves the draft.
             self.draft = None;
             self.reset_focus |= layout.model_mut().choose_tab(&tab);
+            let shown = layout.model().clone();
+            self.expect_agents(&shown, registered);
             cx.notify();
             return;
         }
@@ -1048,6 +1058,7 @@ impl Browser {
         }
         // The new tab is not in the displayed model yet; select it once saved.
         self.creation_from = Some(Selection::capture(layout.model()));
+        self.expect_agents(&proposed, registered);
         self.pending_save = Some((base, proposed));
         self.save(cx);
     }
@@ -1365,6 +1376,13 @@ impl Browser {
                                 browser.openings.remove(&pane);
                             }
                             browser.save_notice = Some("The library changed. Your edit was not saved; repeat it on the latest layout to retry.".into());
+                            // Any of these repeats the binding by itself.
+                            if browser.first_bind.is_none()
+                                && browser.pending_profile.is_none()
+                                && browser.bind_after_save.is_none()
+                            {
+                                browser.first_bind_dropped("Its workspace changed meanwhile.", cx);
+                            }
                         }
                         browser.section_saving = None;
                         if let Some((item, connection, name)) = browser.bind_after_save.take() {
@@ -1402,6 +1420,7 @@ impl Browser {
                             browser.discard_save(cx);
                             browser.first_open_saved(false, cx);
                         }
+                        browser.first_bind_unsaved(cx);
                     }
                 }
                 browser.end_closed_videos(cx);
@@ -1455,8 +1474,9 @@ impl Browser {
         }
         // Discarding the binding's own save drops it; saving it again could
         // fail the same way and leave nothing else to do.
-        self.pending_profile = None;
+        let proposed = self.pending_profile.take();
         self.binding_report = None;
+        self.discard_removed_profile();
         let bind = self.bind_after_save.take();
         self.pending_save = None;
         self.queued_reorder = None;
@@ -1484,6 +1504,10 @@ impl Browser {
             self.reset_focus |= layout.discard_edits();
             if let Some(drag) = &drag {
                 self.reset_focus |= return_unplaced_drag(layout, drag);
+            }
+            if let (Some((id, ..)), Some((flow, _))) = (proposed, &self.profile_flow) {
+                let model = layout.model();
+                flow.update(cx, |flow, _| flow.workspace_discarded(&id, model));
             }
         }
         self.start_reader(cx);
@@ -1857,6 +1881,102 @@ mod tests {
                 Some("Cleared the previous session record for coder.")
             );
             harness.close(&mut vcx);
+        }
+
+        /// The home lists an agent as stopped, or as not known, until its machine
+        /// has reported it. It may run, so its menu says that nobody knows and goes
+        /// on asking whether to stop it. Beside that it offers a start only while
+        /// the home itself says that it does not know, of an agent on a machine
+        /// that is connected: that can last, and the person has no other way.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn the_menu_of_an_agent_that_may_run_offers_a_start_only_on_a_connected_machine(
+            cx: &mut TestAppContext,
+        ) {
+            let (unread, online, offline) = (None, Some("online"), Some("offline"));
+            // The state of the agent, its source, and whether the home has it online.
+            let silent = ("offline", "default", false);
+            let unknown = ("unknown", "default", false);
+            let runs = ("unknown", "default", true);
+            let stopped = ("offline", "push", false);
+            let mut wrong = Vec::new();
+            // Whether it is on the profile's own machine, and how its machine is
+            // listed; then whether its menu offers a start, offers its terminal and
+            // Stop, and says that nobody knows. At the last three, Core says that the
+            // tmux on this machine does not fit together.
+            for (label, own, listed, agent, [start, open, line]) in [
+                ("lc-silent", false, unread, silent, [false, true, true]),
+                ("lc-unread", false, unread, unknown, [false, true, true]),
+                ("lc-unknown", false, online, unknown, [true, true, true]),
+                ("lc-own", true, unread, unknown, [true, true, true]),
+                ("lc-away", false, offline, unknown, [false, true, true]),
+                ("lc-online", true, unread, runs, [false, true, false]),
+                ("lc-stopped", false, unread, stopped, [true, false, false]),
+                ("lc-tmux", true, unread, unknown, [false, true, true]),
+                ("lc-tmux-other", false, online, unknown, [true, true, true]),
+                ("lc-tmux-off", true, unread, stopped, [true, false, false]),
+            ] {
+                let (state, source, online) = agent;
+                let machine = if own {
+                    format!("machine-{label}")
+                } else {
+                    "other-machine".into()
+                };
+                let mut snapshot = Snapshot::default();
+                let agents = serde_json::json!({ "items": [{
+                    "name": "coder", "state": state, "state_source": source, "online": online,
+                    "machine": { "id": machine, "name": "laptop" },
+                }] });
+                snapshot.update(agents.to_string().as_bytes());
+                let machines = listed.map(|listed| {
+                    serde_json::json!({ "machines": [{
+                        "id": machine, "name": "laptop", "home": false, "state": listed,
+                        "last_seen": "2026-01-01T00:00:00Z",
+                    }] })
+                    .to_string()
+                });
+                snapshot.update_machines(machines.as_ref().map(|text| text.as_bytes()));
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let agents = harness.agents.as_ref().unwrap();
+                if label.starts_with("lc-tmux") {
+                    let said = "The tmux server here is of another version.";
+                    agents.set_tmux_mismatch(Some(said.into()));
+                }
+                harness
+                    .window
+                    .update(&mut vcx, |browser, window, cx| {
+                        browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    })
+                    .unwrap();
+                vcx.refresh().unwrap();
+                let drawn = [
+                    "agent-action-resume",
+                    "agent-action-start",
+                    "agent-action-open",
+                    "agent-action-stop",
+                    "agent-menu-silence",
+                ]
+                .map(|selector| vcx.debug_bounds(selector).is_some());
+                if drawn != [start, start, open, open, line] {
+                    wrong.push((label, drawn));
+                }
+                if drawn[3] {
+                    click(&mut vcx, "agent-action-stop");
+                    let asks = harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            browser.follow_agent_stop();
+                            browser.agent_menu.as_ref().unwrap().confirming_stop
+                        })
+                        .unwrap();
+                    assert!(asks, "{label}");
+                }
+                harness.close(&mut vcx);
+            }
+            assert!(
+                wrong.is_empty(),
+                "resume, start, open, stop, line: {wrong:?}"
+            );
         }
 
         /// "Stop agent" takes the place of Stop, under the second press of a

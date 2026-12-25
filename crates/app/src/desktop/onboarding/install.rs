@@ -5,6 +5,7 @@
 //! installation's login service. Every fix runs off the UI thread with a
 //! deadline, and a failure explains itself.
 
+use super::super::own_tmux;
 use agent_interface_roster::profiles::setup::{
     EVENT_LIMIT, LINE_LIMIT, OUTPUT_LIMIT, one_line, token, unique_keys,
 };
@@ -27,6 +28,11 @@ const SETUP_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How often one setup request is sent when what came of it isn't known.
 const SENDS: usize = 3;
 
+/// Apple's installer for the command line tools, which `xcode-select` opens.
+#[cfg(target_os = "macos")]
+const APPLES_INSTALLER: &str =
+    "/System/Library/CoreServices/Install Command Line Developer Tools.app";
+
 /// How a fix ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -39,7 +45,7 @@ pub enum Outcome {
 }
 
 /// Find a command in the PATH setup found, or in the usual system places.
-fn find(command: &str, path_env: &str) -> Option<PathBuf> {
+pub(super) fn find(command: &str, path_env: &str) -> Option<PathBuf> {
     std::env::split_paths(path_env)
         .chain(
             [
@@ -60,6 +66,10 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
     if cfg!(target_os = "macos") {
         if name == "git" {
             // Apple's own installer for the command line tools, which include Git.
+            // One that is open already only has to come forward.
+            if apples_installer().is_some() {
+                return Outcome::Opened;
+            }
             return match run(Command::new("/usr/bin/xcode-select").arg("--install"), path_env) {
                 Ok(()) => Outcome::Opened,
                 Err(_) => Outcome::Failed(
@@ -67,12 +77,13 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
                 ),
             };
         }
-        let Some(brew) = find("brew", path_env) else {
-            return Outcome::Failed(format!(
-                "{name} installs with Homebrew, which isn't on this Mac yet. Install Homebrew from brew.sh, then try again."
-            ));
+        // Asked for only where the package brings no tmux of its own.
+        return match find("brew", path_env) {
+            Some(brew) => finished(run(Command::new(brew).args(["install", "tmux"]), path_env)),
+            None => Outcome::Failed(
+                "tmux installs with Homebrew, which isn't on this Mac yet. Install Homebrew from brew.sh, then try again.".into(),
+            ),
         };
-        return finished(run(Command::new(brew).args(["install", name]), path_env));
     }
     // Linux: the distribution's package manager, behind the desktop's own
     // password prompt. Without that prompt there is no safe way to ask.
@@ -100,6 +111,47 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
     finished(run(&mut command, path_env))
 }
 
+/// The process of Apple's installer while it runs, and whether it is the
+/// active app. Right after a click in our window both may still say they are.
+#[cfg(target_os = "macos")]
+fn apples_installer() -> Option<(u32, bool)> {
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+    let running = NSWorkspace::sharedWorkspace().runningApplications();
+    let installer = running.to_vec().into_iter().find(|app| {
+        app.bundleURL()
+            .and_then(|url| url.path())
+            .is_some_and(|path| path.to_string() == APPLES_INSTALLER)
+    })?;
+    let pid = u32::try_from(installer.processIdentifier()).ok()?;
+    let ours = NSRunningApplication::currentApplication().isActive();
+    Some((pid, installer.isActive() && !ours))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apples_installer() -> Option<(u32, bool)> {
+    None
+}
+
+/// Whether the installer that opened is the active app. If it runs and is
+/// not, it is asked to come forward. Called on the main thread.
+#[cfg(target_os = "macos")]
+pub fn in_front() -> bool {
+    match apples_installer() {
+        Some((_, true)) => true,
+        Some((pid, false)) => {
+            crate::agent_browser::bring_forward(pid);
+            false
+        }
+        None => false,
+    }
+}
+
+/// No other system's installer opens a window of its own.
+#[cfg(not(target_os = "macos"))]
+pub fn in_front() -> bool {
+    true
+}
+
 /// Install an agent tool with its official command. Its download is piped
 /// into a shell, so `pipefail` makes a failed download fail the install.
 pub fn tool(install: &str, path_env: &str) -> Outcome {
@@ -118,19 +170,20 @@ pub fn tool(install: &str, path_env: &str) -> Outcome {
 /// service itself: it can't tell safely whose a login service is, and setup
 /// starts this installation's own. `request` is this run's request: it is
 /// kept while setup says the same request may follow, so Try again sends
-/// it again, and a new one is made otherwise.
+/// it again, and a new one is made otherwise. `tmux` is what terminals use.
 pub fn initialize_core(
     core: &Path,
     path_env: &str,
     request: &mut Option<String>,
     profile_name: &str,
+    tmux: Option<&Path>,
 ) -> Result<Option<FirstProfile>, String> {
     // A request kept from an earlier click reached setup then.
     let reached = request.is_some();
     let request_id = request
         .get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
         .clone();
-    let result = initialize(core, path_env, &request_id, profile_name, reached);
+    let result = initialize(core, path_env, &request_id, profile_name, reached, tmux);
     if !result.as_ref().is_err_and(|stopped| stopped.again) {
         *request = None;
     }
@@ -177,6 +230,7 @@ fn initialize(
     request_id: &str,
     profile_name: &str,
     mut reached: bool,
+    tmux: Option<&Path>,
 ) -> Result<Option<FirstProfile>, Stopped> {
     let request = initialize_request(request_id, profile_name).to_string();
     let deadline = Instant::now() + SETUP_LIMIT;
@@ -216,6 +270,13 @@ fn initialize(
             // to act on: Try again sends the same request when setup says so.
             _ => {
                 let again = answer.retry == "same_request";
+                let old =
+                    own_tmux::core_misses_ours(core, path_env, &answer.code, &answer.message, tmux);
+                let said = if old {
+                    own_tmux::CORE_TOO_OLD.into()
+                } else {
+                    said
+                };
                 return Err(Stopped { said, again });
             }
         }
@@ -581,7 +642,8 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ \"$1 $2 $4\" = 'setup --file --jsonl' ] || exit 9\n\
+                "#!/bin/sh\n[ \"$1\" != --version ] || {{ echo 'agent-interface 0.5.5'; exit; }}\n\
+                 [ \"$1 $2 $4\" = 'setup --file --jsonl' ] || exit 9\n\
                  /bin/cat \"$3\" >> '{root}/sent'; printf '\\n' >> '{root}/sent'\n\
                  n=$(($(/bin/cat '{root}/count' 2>/dev/null || echo 0) + 1)); echo $n > '{root}/count'\n\
                  /bin/cat '{root}/answer-'$n\n\
@@ -653,7 +715,7 @@ mod tests {
 
     /// First run's setup of this computer, under the request `request` holds.
     fn run(core: &Path, request: &mut Option<String>) -> Result<(), String> {
-        initialize_core(core, "/usr/bin:/bin", request, "Default").map(|_| ())
+        initialize_core(core, "/usr/bin:/bin", request, "Default", None).map(|_| ())
     }
 
     #[test]
@@ -690,6 +752,24 @@ mod tests {
         let mut request = None;
         assert!(run(Path::new("/nonexistent/agent-interface"), &mut request).is_err());
         assert_eq!(request, None);
+    }
+
+    #[test]
+    fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
+        let (directory, core) =
+            fake(&[Some(("action_required", "runtime_missing", "same_request"))]);
+        let answer = directory.path().join("answer-1");
+        let said = std::fs::read_to_string(&answer).unwrap();
+        let said = said.replace("the service says runtime_missing", own_tmux::NO_TMUX);
+        std::fs::write(&answer, said).unwrap();
+        let ours = agent_interface_tmux::own::place().unwrap();
+        let mut request = Some(ID.to_owned());
+        assert_eq!(
+            initialize_core(&core, "/usr/bin:/bin", &mut request, "Default", Some(&ours)),
+            Err(own_tmux::CORE_TOO_OLD.into())
+        );
+        // Once Core is updated, Try again goes on with the same request.
+        assert_eq!(request.as_deref(), Some(ID));
     }
 
     #[test]

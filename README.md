@@ -51,8 +51,9 @@ flowchart LR
 
 ## Install
 
-You need macOS or Linux and tmux 3.4 or newer (`brew install tmux` on macOS).
-On Linux, install the [runtime libraries](docs/INSTALL.md#runtime-prerequisites) first.
+You need macOS or Linux. On macOS the app brings its own tmux, and uses yours instead
+if it is 3.4 or newer. On Linux, install tmux 3.4 or newer and the
+[runtime libraries](docs/INSTALL.md#runtime-prerequisites) first.
 
 **1. Install Agent Interface.** The installer downloads the compiled app from the
 [latest release](https://github.com/eandualem/agent-interface/releases) and checks
@@ -61,7 +62,7 @@ from its signed release, unless an earlier one is in the way or the release
 can't be downloaded; see [connecting Agent Interface Core](docs/INSTALL.md#connect-agent-interface-core).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 **2. Open Agent Interface.** Accept the
@@ -69,8 +70,8 @@ curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/inst
 [Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
 Agent Interface Core installed, native onboarding creates your first profile and
 starts your first agent, its orchestrator (the agent's CLI may ask you to sign
-in). Without it, first run says so and **Continue with terminals** opens the
-workspace.
+in), or joins a profile you have on another machine. Without it, first run says so and **Continue with terminals** opens
+a terminal.
 
 The [installation guide](docs/INSTALL.md) covers package architectures, manual
 downloads, Windows 11 / WSL setup, updates and removal.

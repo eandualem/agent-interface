@@ -13,9 +13,9 @@
     "selected": "#323842",
     "line": "#3e4452",
     "line_strong": "#3e4452",
-    "text": "#abb2bf",
-    "text_2": "#a2a8b3",
-    "muted": "#8f949c",
+    "text": "#bac0cb",
+    "text_2": "#b1b6bf",
+    "muted": "#9ba0a7",
     "faint": "#7f8591",
     "accent": "#61afef",
     "accent_text": "#6fb6f0",
@@ -34,6 +34,8 @@
     "code": "#56b6c2",
     "code_string": "#98c379",
     "code_number": "#d29d6b",
+    "added_wash": "#4272032e",
+    "added_strong": "#80a6642e",
     "shadow": "#00000073",
     "mark_from": "#44464c",
     "mark_to": "#2a2b2f",
@@ -41,14 +43,14 @@
     "mark_glyph": "#e7e8eb",
     "mark_eye": "#e8a85f",
     "mark_glow": "#e8a85f8c",
-    "pane_dim": 0.72
+    "pane_dim": 0.85
   },
   "terminal": {
-    "text": "#abb2bf",
+    "text": "#bac0cb",
     "background": "#282c34",
     "cursor": "#528bff",
     "selection": "#404859",
-    "selection_text": "#abb2bf",
+    "selection_text": "#d7dae0",
     "palette": [
       "#3f4451", "#e05561", "#8cc265", "#d18f52", "#4aa5f0", "#c162de", "#42b3c2", "#d7dae0",
       "#4f5666", "#ff616e", "#a5e075", "#f0a45d", "#4dc4ff", "#de73ff", "#4cd1e0", "#e6e6e6"

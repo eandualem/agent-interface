@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Shoot the window, its tabs and agents panel, its popovers, and stopped
-agents' panes (boards 01, 17 and 18) under Xvfb.
+"""Shoot the window, its tabs and agents panel, its popovers, a new tab, and
+stopped agents' panes (boards 01, 17 and 18) under Xvfb.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
-         python3 shell.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+         python3 shell.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
+VIEW: - for these, or change:panel for the first of them over a change of theme (change.py).
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
@@ -14,11 +15,12 @@ then without its connection, one refused, one that never opened. Then Settings,
 an owner's plan in it, its Import menu and its theme editor. Last, Pro in its
 last days, with a sign-in that waits for its one-time code.
 """
-import base64, json, subprocess, sys, tempfile, time
+import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+CHANGE = sys.argv[3:4] == ["change:panel"]
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -26,9 +28,11 @@ for old in OUT.glob("*.png"):
     old.unlink()
 import http.server
 from linux_smoke import (DEFAULT_MACHINE, prepare_profile_env, send_json, start_unix_server, write_library)
+from change import over_a_change
 from window import open_window, window_manager
 
-NOW = time.time()
+# One clock for the runs of one draw.sh: change.py compares two of them.
+NOW = float(os.environ.get("CLOCK", time.time()))
 NOTHING = "No conversation is saved for it, so there is nothing to continue."
 
 # name: (runtime, state, seconds since the state began, lines it printed)
@@ -173,6 +177,8 @@ exit 2
 
     def agent_item(name, runtime, state, since):
         state, machine = moved.get(name, (state, dict(id=served["machine"]["id"], name="linux-build-1")))
+        if CHANGE and state == "busy":
+            state = "idle"  # The arc of one at work turns, so no two pictures are the same.
         return dict(name=name, registration_id="r-" + name, runtime=runtime, model=None, role="main",
                     state=state, online=state != "offline", state_since=NOW - since, dir="/work/" + name,
                     machine=machine)
@@ -202,7 +208,7 @@ exit 2
             path = self.path.partition("?")[0]
             status, body = 200, dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
             if path == "/health":
-                body = dict(status="ok", version="0.5.5")
+                body = dict(status="ok", version="0.5.6")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":
@@ -324,6 +330,10 @@ exit 2
                 tmux("kill-session", "-t", name, check=False)
             time.sleep(4)
 
+            if CHANGE:
+                came = all(ui.wait("Stopped", tries=60, **part) for part in (upper, lower))
+                sys.exit(over_a_change(ui, root, THEME) if came else "the panes of the stopped agents did not come")
+
             def close_popover():
                 ui.key("Escape", settle=1)
 
@@ -438,6 +448,11 @@ exit 2
                 ui.command("xdotool", "type", "no-such-session")
                 if ui.wait("matches", min_x=PANEL):
                     ui.shot("01-attach-no-match")
+                close_popover()
+                # A new tab's list, the pointer on the row between documents and code.
+                ui.key("ctrl+shift+t")
+                if ui.hover("sheets", min_x=PANEL):
+                    ui.shot("01-new-tab-hover", rest=False)
                 close_popover()
             for k, (w, h) in enumerate(((1100, 800), (760, 700)), 1):
                 ui.resize(w, h)

@@ -47,7 +47,7 @@ use source::Source;
 
 mod access;
 mod accounts;
-pub(super) use accounts::{FirstSignIn, SignInEnded, Tab as UsageTab, start_blocked};
+pub(super) use accounts::{FirstSignIn, SignInEnded, Tab as UsageTab, signed_in_as, start_blocked};
 mod activity;
 mod additions;
 mod agent;
@@ -55,7 +55,7 @@ mod archive;
 pub(super) mod artifact_web;
 mod bound_snapshot;
 mod clock;
-mod code;
+pub(super) mod code;
 mod connections;
 pub(super) use connections::clock as local_clock;
 mod decisions;
@@ -85,7 +85,7 @@ mod plans;
 mod policies;
 mod reader;
 mod reader_bar;
-mod reading;
+pub(super) mod reading;
 mod reports;
 mod reviews;
 pub(super) mod seen;
@@ -726,6 +726,12 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn chat_draft_for_test(&self, cx: &gpui::App) -> Option<String> {
+        let chat = self.conversation.as_ref()?.read(cx);
+        chat.panel_is_open().then(|| chat.draft(cx).to_owned())
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn shown_reports_count(&self) -> usize {
         match &self.data {
             Some(Data::Reports(page)) => page.items.len(),
@@ -917,9 +923,15 @@ impl ViewPane {
         (appeared, left)
     }
 
-    /// Let go of its conversations' images, as the pane leaves the layout;
-    /// they are read again when it shows.
+    /// Let go of its decisions' pictures, as a quick view is hidden.
+    pub fn release_pictures(&mut self, cx: &mut Context<Self>) {
+        self.reports.waiting.pictures.release(cx);
+    }
+
+    /// Let go of its conversations' images and its decisions' pictures, as
+    /// the pane leaves the layout; they are read again when it shows.
     pub fn release_images(&mut self, cx: &mut Context<Self>) {
+        self.release_pictures(cx);
         for conversation in self.conversations.values() {
             conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
         }
@@ -929,6 +941,18 @@ impl ViewPane {
         if let Some(sheets) = &self.sheets {
             sheets.update(cx, |sheets, cx| sheets.release_images(cx));
         }
+        for conversation in self.code_chats(cx).cloned().collect::<Vec<_>>() {
+            conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
+        }
+    }
+
+    /// The conversations about code that were opened here.
+    fn code_chats<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> impl Iterator<Item = &'a Entity<conversation::Conversation>> + use<'a> {
+        let code = self.code.as_ref().map(|code| code.read(cx));
+        code.into_iter().flat_map(code::Code::chats)
     }
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
@@ -954,6 +978,9 @@ impl ViewPane {
                 .sheets
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).has_retained_conversations(cx))
+            || self
+                .code_chats(cx)
+                .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
             || self
                 .accounts
                 .as_ref()
@@ -1032,12 +1059,14 @@ impl ViewPane {
     }
 
     /// Whether a conversation shown here, the open record's or an
-    /// interaction's or a workbook's, shows an image over the whole window,
-    /// above which no native page may draw.
+    /// interaction's or a workbook's, or a decision shows an image over the
+    /// whole window, above which no native page may draw.
     pub fn covers_window(&self, cx: &gpui::App) -> bool {
-        self.conversation
-            .as_ref()
-            .is_some_and(|conversation| conversation.read(cx).covers_window())
+        decisions::pictures::cover(self)
+            || self
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.read(cx).covers_window())
             || self
                 .interactions
                 .as_ref()
@@ -1080,6 +1109,24 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
+    #[cfg(test)]
+    pub(super) fn focus_page_for_test(&self) {
+        self.documents
+            .surface
+            .borrow()
+            .placing
+            .set_focused_for_test(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn page_focused_for_test(&self) -> bool {
+        self.documents
+            .surface
+            .borrow()
+            .placing
+            .is_focused_for_test()
+    }
+
     /// Whether a menu of its own is open: drawn over everything, it can
     /// reach past the pane or panel it belongs to.
     pub(super) fn menu_open(&self, cx: &gpui::App) -> bool {
@@ -1113,9 +1160,38 @@ impl ViewPane {
         self.video.borrow_mut().cut(over);
     }
 
+    /// Cut the `tip` shown over the window in this frame out of its page.
+    pub(super) fn cut_tip(&self, tip: Option<gpui::Bounds<gpui::Pixels>>) {
+        self.documents.surface.borrow_mut().placing.cut_tip(tip);
+        self.video.borrow_mut().cut_tip(tip);
+    }
+
+    /// Where the tip its page was last cut for lies in the window.
+    #[cfg(test)]
+    pub(super) fn tip_for_test(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.documents.surface.borrow().placing.tip
+    }
+
     pub fn focus_native(&self) {
         self.documents.surface.borrow().placing.focus_parent();
         self.video.borrow().focus_parent();
+    }
+
+    /// Whether its page has the keyboard by a press, and is still shown.
+    #[cfg(target_os = "linux")]
+    pub(super) fn page_pressed(&self) -> bool {
+        self.documents.surface.borrow().placing.pressed() || self.video.borrow().pressed()
+    }
+
+    /// Give its pressed page the keyboard again.
+    #[cfg(target_os = "linux")]
+    pub(super) fn refocus_native(&self) {
+        let video = self.video.borrow();
+        if video.pressed() {
+            video.focus_again();
+        } else {
+            self.documents.surface.borrow().placing.focus_again();
+        }
     }
 
     /// Take the keyboard back from its page if the page was pressed.
@@ -1384,6 +1460,7 @@ impl ViewPane {
         // Remove this pane's registered workspace folders from the shared Code
         // store on close without starting a new scan.
         cx.on_release(|pane: &mut Self, cx| {
+            pane.reports.waiting.pictures.release(cx);
             if let Some(repos) = &pane.code_repos {
                 let id = pane.code_pane_id;
                 repos.update(cx, |repos, _| repos.unregister_pane(id));
@@ -2037,7 +2114,11 @@ impl ViewPane {
                 .clone()
                 .unwrap_or_else(|| code::shared(origin, cx));
             let visible = self.visible.clone();
-            let code = cx.new(|cx| code::Code::new(repos.clone(), visible, window, cx));
+            let (connection, agents) = (self.connection.clone(), self.agents.clone());
+            let code = cx.new(|cx| {
+                code::Code::new(repos.clone(), visible, window, cx)
+                    .asking_through(connection, agents)
+            });
             self._search.push(cx.observe(&code, |pane, _, cx| {
                 if pane.visible.get() && pane.shown == Shown::Code {
                     cx.notify();
@@ -2587,7 +2668,7 @@ impl ViewPane {
     }
 
     /// Whether leaving would lose work: a conversation's draft or message
-    /// not yet delivered, a document's or a workbook's.
+    /// not yet delivered, a document's, a workbook's or one about code.
     fn unfinished(&self, cx: &gpui::App) -> bool {
         self.conversations
             .values()
@@ -2596,6 +2677,9 @@ impl ViewPane {
                 .sheets
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).unfinished(cx))
+            || self
+                .code_chats(cx)
+                .any(|conversation| conversation.read(cx).unfinished(cx))
     }
 
     /// Close the open record, back to the list it came from, or to
@@ -3013,6 +3097,16 @@ impl ViewPane {
         {
             return true;
         }
+        let document = self.shown == Shown::Records && documents::selected(self).is_some();
+        let menu = document
+            && (self.documents.menu_open()
+                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()));
+        // On Linux the reader scrolls a page nobody pressed; a pressed one has the
+        // keys and scrolls itself. Shift goes with Space.
+        #[cfg(target_os = "linux")]
+        if document && !menu && self.documents.surface.borrow().scroll(key) {
+            return true;
+        }
         if key.modifiers.modified() {
             return false;
         }
@@ -3030,11 +3124,7 @@ impl ViewPane {
         }
         // An open menu of the reader's bar takes the reader's keys: Escape
         // closes it, and the rest wait until it is closed.
-        if self.shown == Shown::Records
-            && documents::selected(self).is_some()
-            && (self.documents.menu_open()
-                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()))
-        {
+        if menu {
             if key.key == "escape" {
                 documents::close_menu(self, cx);
             }
@@ -3100,12 +3190,11 @@ impl ViewPane {
                 }
                 return sheets.update(cx, |sheets, cx| sheets.escape(cx));
             }
-            // An open repository goes back to the Code list first.
-            if let Some(code) = self
-                .code
-                .clone()
-                .filter(|code| self.shown == Shown::Code && code.read(cx).is_open())
-            {
+            // An open repository goes back to the Code list first; an open
+            // question over that list closes.
+            if let Some(code) = self.code.clone().filter(|code| {
+                self.shown == Shown::Code && (code.read(cx).is_open() || code.read(cx).is_asking())
+            }) {
                 if key.key != "escape" {
                     return false;
                 }
@@ -3233,6 +3322,7 @@ impl Render for ViewPane {
 
 impl ViewPane {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        decisions::pictures::settle(self, window, cx);
         let videos = self.videos_shown(cx);
         let document = self.shown == Shown::Records && documents::selected(self).is_some();
         // Only the Document reader sets what the Share menu sends; any other
