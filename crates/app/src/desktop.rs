@@ -56,6 +56,7 @@ mod profile_shells;
 mod quick;
 pub(crate) mod reads;
 mod recent_agents;
+mod sandbox_help;
 mod settings;
 pub(crate) use settings::path as settings_path;
 mod command_requests;

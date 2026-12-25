@@ -1,0 +1,579 @@
+//! What a page does where this computer can't sandbox an agent: it shows what
+//! Core says is missing and the one command that adds it, which the person
+//! runs, asks again, and restarts Core's service where that one is behind,
+//! since it looks at the machine only as it starts. Where the service doesn't
+//! serve the profile at all, its reason comes before all of that. What the page
+//! was about to do, such as starting an agent, stays the page's.
+
+use super::{
+    components as ui,
+    design::{colors, tokens},
+};
+use crate::profiles::Client;
+use agent_interface_roster::profiles::{
+    Connection,
+    sandbox::{Check, Then},
+};
+use gpui::{Context, EventEmitter, SharedString, div, prelude::*, px};
+
+/// What is open where Core doesn't say what is missing, one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Help {
+    /// The commands that find and lift what stops the sandbox.
+    Fix,
+    /// Core's own reason.
+    Details,
+}
+
+/// What is under way for the button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Working {
+    Checking,
+    Restarting,
+}
+
+/// The first of these that holds is what the screen is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    /// The service runs without this profile: no start works, in a sandbox or
+    /// without one.
+    Unserved,
+    /// Something is missing: the person adds it, then asks again.
+    Missing,
+    /// Nothing is, but the service hasn't looked since.
+    Restart,
+    /// The service can't sandbox an agent, and Core doesn't say what to do
+    /// about it: an older one, or after a restart that didn't help.
+    Unexplained,
+}
+
+/// What the page that shows the help hears from it.
+pub(super) enum Event {
+    /// The service was restarted: what it said before holds no more.
+    Restarted,
+    /// The service serves the profile again.
+    Served,
+}
+
+pub(super) struct SandboxHelp {
+    client: Client,
+    /// The profile whose service is asked, by its ID and its connection.
+    profile: String,
+    connection: Option<Connection>,
+    /// Core's latest answer; none while it isn't known.
+    check: Option<Check>,
+    /// Counts the questions: only the latest one's answer is taken.
+    asked: u64,
+    /// Why the running service starts no agent in a sandbox, in its words.
+    pub(super) cannot_confine: Option<String>,
+    /// Why the running service doesn't serve this profile, in its words.
+    unserved: Option<String>,
+    /// The service was restarted since something was last missing, so another
+    /// restart would change nothing.
+    restarted: bool,
+    working: Option<Working>,
+    /// A restart waits for the person's word, with how many agents run here
+    /// where that is known.
+    ask: Option<Option<usize>>,
+    /// The last restart failed.
+    failed: bool,
+    pub(super) help: Option<Help>,
+    /// The command copied last.
+    copied: Option<SharedString>,
+}
+
+impl EventEmitter<Event> for SandboxHelp {}
+
+impl SandboxHelp {
+    pub fn new(client: Client, profile: String, connection: Option<Connection>) -> Self {
+        Self {
+            client,
+            profile,
+            connection,
+            check: None,
+            asked: 0,
+            cannot_confine: None,
+            unserved: None,
+            restarted: false,
+            working: None,
+            ask: None,
+            failed: false,
+            help: None,
+            copied: None,
+        }
+    }
+
+    /// Ask and restart with `client` from now on.
+    pub fn set_client(&mut self, client: Client) {
+        self.client = client;
+    }
+
+    /// What has to happen before an agent starts in a sandbox here.
+    pub fn step(&self) -> Option<Step> {
+        match &self.check {
+            _ if self.unserved.is_some() => Some(Step::Unserved),
+            Some(check) if !check.ready => Some(Step::Missing),
+            _ if self.cannot_confine.is_none() => None,
+            Some(_) if !self.restarted => Some(Step::Restart),
+            _ => Some(Step::Unexplained),
+        }
+    }
+
+    /// What its button says, and whether it is at work.
+    pub fn button(&self) -> Option<(&'static str, bool)> {
+        match self.working {
+            Some(Working::Checking) => return Some(("Checking this computer…", true)),
+            Some(Working::Restarting) => return Some(("Restarting the service…", true)),
+            None => {}
+        }
+        Some(match self.step()? {
+            Step::Unserved | Step::Missing | Step::Unexplained => ("Check again", false),
+            Step::Restart if self.ask.is_some() => ("Restart now", false),
+            Step::Restart => ("Restart the service", false),
+        })
+    }
+
+    /// Do what [`Self::button`] says.
+    pub fn mend(&mut self, cx: &mut Context<Self>) {
+        if self.working.is_some() {
+            return;
+        }
+        match self.step() {
+            Some(Step::Unserved | Step::Missing | Step::Unexplained) => self.check(cx),
+            Some(Step::Restart) => self.restart_service(cx),
+            None => {}
+        }
+    }
+
+    /// The command that adds what is missing, until it was copied.
+    pub fn to_copy(&self) -> Option<&str> {
+        if self.working.is_some() || self.step() != Some(Step::Missing) {
+            return None;
+        }
+        let command = self.check.as_ref()?.command.as_deref()?;
+        (self.copied.as_deref() != Some(command)).then_some(command)
+    }
+
+    /// A new start closes what the last refusal opened.
+    pub fn forget_help(&mut self) {
+        self.help = None;
+        self.copied = None;
+    }
+
+    /// Ask Core what this computer lacks, and its service whether it can
+    /// sandbox an agent. The button waits for both: a start may fail for
+    /// want of a sandbox without saying so, which makes it no way to find out.
+    /// A service that doesn't answer for this profile may say why in its list
+    /// of them; the refusal of a start wouldn't.
+    pub fn check(&mut self, cx: &mut Context<Self>) {
+        self.asked += 1;
+        let asked = self.asked;
+        self.working = Some(Working::Checking);
+        self.copied = None;
+        let (client, connection) = (self.client.clone(), self.connection.clone());
+        let profile = self.profile.clone();
+        let asking = client.clone();
+        let check = cx
+            .background_executor()
+            .spawn(async move { asking.sandbox_check() });
+        let service = cx.background_executor().spawn(async move {
+            match connection.map(|connection| connection.health()) {
+                Some(Ok(health)) => (health.cannot_confine, None),
+                Some(Err(_)) => (None, unserved(&client, &profile)),
+                None => (None, None),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (check, (cannot_confine, unserved)) = (check.await, service.await);
+            let _ = this.update(cx, |sandbox, cx| {
+                if asked != sandbox.asked {
+                    return;
+                }
+                sandbox.working = None;
+                if check.as_ref().is_some_and(|check| !check.ready) {
+                    sandbox.restarted = false;
+                }
+                sandbox.check = check;
+                sandbox.cannot_confine = cannot_confine;
+                let served = unserved.is_none();
+                if std::mem::replace(&mut sandbox.unserved, unserved).is_some() && served {
+                    cx.emit(Event::Served);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Restart the service, after the person's word where agents run or may
+    /// run on this computer.
+    fn restart_service(&mut self, cx: &mut Context<Self>) {
+        let agreed = self.ask.take().is_some();
+        self.working = Some(Working::Restarting);
+        self.failed = false;
+        let (client, connection) = (self.client.clone(), self.connection.clone());
+        let work = cx.background_executor().spawn(async move {
+            let running = client.agents_running(connection.as_ref());
+            if !agreed && running != Some(0) {
+                return Err(running);
+            }
+            Ok(client.restart_service())
+        });
+        cx.spawn(async move |this, cx| {
+            let restarted = work.await;
+            let _ = this.update(cx, |sandbox, cx| {
+                sandbox.working = None;
+                match restarted {
+                    Err(running) => sandbox.ask = Some(running),
+                    Ok(false) => sandbox.failed = true,
+                    Ok(true) => sandbox.service_restarted(cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The service has looked at the machine again.
+    fn service_restarted(&mut self, cx: &mut Context<Self>) {
+        self.failed = false;
+        self.restarted = true;
+        cx.emit(Event::Restarted);
+        self.check(cx);
+    }
+
+    /// What this computer lacks and how to add it, or that the service has to
+    /// restart. Where Core doesn't say what is missing, its service's reason
+    /// and how to look for the cause. The page draws it as a part of its own,
+    /// and says whether its button goes on `without` a sandbox.
+    pub fn help(&self, without: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        Some(shown(match self.step()? {
+            Step::Unserved => self.not_served(),
+            Step::Missing => self.missing(without, cx),
+            Step::Restart => self.restart_due(cx),
+            Step::Unexplained => {
+                let reason = self.cannot_confine.clone().unwrap_or_default();
+                self.unexplained(CANNOT.into(), reason, cx)
+            }
+        }))
+    }
+
+    /// The same for a start that was refused with `reason`, as `said`.
+    pub fn refused(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
+        shown(self.unexplained(said, reason, cx))
+    }
+
+    /// That the service runs without this profile, and its reason, which Core
+    /// writes for a person.
+    fn not_served(&self) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .child(sentence(UNSERVED.into()))
+            .child(
+                panel()
+                    .debug_selector(|| "profile-unserved".into())
+                    .children(self.unserved.clone()),
+            )
+    }
+
+    /// What Core says is missing, in its words, with its one command whole.
+    fn missing(&self, without: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let Some(check) = &self.check else {
+            return div();
+        };
+        let (after, selector) = after(check);
+        // The panel's end can be below the window's edge. A start without a
+        // sandbox needs none of it.
+        let copied = check.command.is_some()
+            && check.command.as_deref() == self.copied.as_deref()
+            && !without;
+        let said = match copied {
+            true => format!("Copied. {after}").into(),
+            false => CANNOT.into(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(sentence(said).when(copied, |el| el.text_color(c.text)))
+            .child(
+                panel()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s10))
+                    .children(check.missing.iter().enumerate().map(|(at, missing)| {
+                        div()
+                            .debug_selector(move || format!("sandbox-missing-{at}"))
+                            .child(div().text_color(c.text).child(missing.title.clone()))
+                            .child(missing.why.clone())
+                    }))
+                    .children(check.command.clone().map(|command| {
+                        self.command("sandbox-copy".into(), None, command.into(), cx)
+                    }))
+                    .child(div().debug_selector(move || selector.into()).child(after)),
+            )
+    }
+
+    /// The service has to restart, and what that takes.
+    fn restart_due(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = tokens();
+        let said = match self.ask {
+            None => "The sandbox works once Agent Interface Core's service restarts.".to_owned(),
+            Some(running) => asks(running),
+        };
+        let actions = || div().pt(px(t.space.s6)).flex().justify_center();
+        div()
+            .flex()
+            .flex_col()
+            .debug_selector(|| "sandbox-restart".into())
+            .child(sentence(said.into()))
+            .when(self.ask.is_some(), |el| {
+                el.child(
+                    actions()
+                        .debug_selector(|| "sandbox-restart-ask".into())
+                        .child(
+                            ui::text_action("sandbox-restart-not-now", "Not now")
+                                .debug_selector(|| "sandbox-restart-not-now".into())
+                                .on_click(cx.listener(|sandbox, _, _, cx| {
+                                    sandbox.ask = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .when(self.failed, |el| {
+                el.child(
+                    panel()
+                        .debug_selector(|| "sandbox-restart-failed".into())
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s10))
+                        .child("It didn't restart. Restart it in a terminal:")
+                        .children(self.rows(
+                            [
+                                ("If it starts when you log in", "{} service restart"),
+                                ("If you started it yourself", "{} down && {} up --detach"),
+                            ],
+                            cx,
+                        )),
+                )
+                .child(
+                    actions().child(
+                        ui::text_action("sandbox-restarted", "I restarted it")
+                            .debug_selector(|| "sandbox-restarted".into())
+                            .on_click(cx.listener(|sandbox, _, _, cx| {
+                                if sandbox.working.is_none() {
+                                    sandbox.service_restarted(cx);
+                                }
+                            })),
+                    ),
+                )
+            })
+    }
+
+    /// What holds the start in `said`, with Core's `reason` and how to look for
+    /// the cause, where Core doesn't say what is missing.
+    fn unexplained(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let toggle = |id: &'static str, label: &'static str, help: Help, cx: &mut Context<Self>| {
+            let open = self.help == Some(help);
+            ui::text_action(id, label)
+                .debug_selector(move || id.into())
+                .child(ui::icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon - t.space.s2,
+                    c.muted,
+                ))
+                .on_click(cx.listener(move |sandbox, _, _, cx| {
+                    sandbox.forget_help();
+                    sandbox.help = (!open).then_some(help);
+                    cx.notify();
+                }))
+        };
+        let actions = div()
+            .pt(px(t.space.s6))
+            .flex()
+            .justify_center()
+            .gap(px(t.space.s12))
+            .child(toggle("sandbox-fix", "How to fix it", Help::Fix, cx))
+            .when(!reason.is_empty(), |el| {
+                el.child(toggle("sandbox-details", "Details", Help::Details, cx))
+            });
+        let opened = self.help.map(|help| match help {
+            Help::Details => panel()
+                .debug_selector(|| "sandbox-reason".into())
+                .font_family(t.font.mono.clone())
+                .child(reason),
+            Help::Fix => panel()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s10))
+                .children(self.rows(
+                    [
+                        ("See what blocks it", "{} doctor"),
+                        ("Once it is fixed", "{} service restart"),
+                    ],
+                    cx,
+                )),
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(sentence(said))
+            .child(actions)
+            .children(opened)
+    }
+
+    /// Commands for the person to run, `{}` standing for Core's program, each
+    /// with when to run it.
+    fn rows(
+        &self,
+        commands: [(&'static str, &'static str); 2],
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Div> {
+        let program = self
+            .client
+            .program()
+            .to_str()
+            .and_then(super::profile_management::quote);
+        // By its whole path: a new terminal may not find it by name.
+        let program = program.unwrap_or_else(|| "agent-interface".into());
+        commands
+            .into_iter()
+            .enumerate()
+            .map(|(at, (when, command))| {
+                let command = command.replace("{}", &program);
+                self.command(format!("sandbox-copy-{at}"), Some(when), command.into(), cx)
+            })
+            .collect()
+    }
+
+    /// A command to copy, shown and copied whole. The app never runs it. Shown,
+    /// what follows a `&&` starts a line with it: gpui breaks a line before any
+    /// `&`, so also between the two.
+    fn command(
+        &self,
+        id: String,
+        when: Option<&'static str>,
+        command: SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let copied = self.copied.as_ref() == Some(&command);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s8))
+            .child(
+                div().flex_1().min_w_0().children(when).child(
+                    div()
+                        .text_color(c.code)
+                        .font_family(t.font.mono.clone())
+                        .child(command.replace(" && ", "\n&& ")),
+                ),
+            )
+            .child(
+                ui::text_action(id.clone(), if copied { "Copied" } else { "Copy" })
+                    .debug_selector(move || id)
+                    .on_click(
+                        cx.listener(move |sandbox, _, _, cx| sandbox.copy(command.clone(), cx)),
+                    ),
+            )
+    }
+
+    pub fn copy(&mut self, command: SharedString, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
+        self.copied = Some(command);
+        cx.notify();
+    }
+}
+
+fn shown(body: gpui::Div) -> gpui::Div {
+    div()
+        .pt(px(tokens().space.s10))
+        .debug_selector(|| "sandbox-help".into())
+        .child(body)
+}
+
+/// What the person does with what is missing, and its name in tests.
+fn after(check: &Check) -> (&'static str, &'static str) {
+    match (&check.command, check.then) {
+        (Some(_), Then::RestartComputer) => (
+            "Run it in a terminal, then restart the computer.",
+            "sandbox-restart-computer",
+        ),
+        (Some(_), _) => (
+            "Run it in a terminal, then choose Check again.",
+            "sandbox-after",
+        ),
+        (None, Then::RestartComputer) => (
+            "Agent Interface Core knows no command for this system. Once it is fixed, restart the computer.",
+            "sandbox-no-command",
+        ),
+        (None, _) => (
+            "Agent Interface Core knows no command for this system.",
+            "sandbox-no-command",
+        ),
+    }
+}
+
+/// What is asked before the service restarts under `running` agents.
+fn asks(running: Option<usize>) -> String {
+    let agents = match running {
+        Some(1) => "1 agent is running".to_owned(),
+        Some(count) => format!("{count} agents are running"),
+        None => "Agents may be running".to_owned(),
+    };
+    format!("{agents} on this computer. They keep running while the service restarts.")
+}
+
+/// The sentence under the button. A test finds it by its words.
+fn sentence(text: SharedString) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let words = text.clone();
+    ui::text(
+        div().w_full().text_center().text_color(c.attention_text),
+        &t.text.meta,
+    )
+    .debug_selector(move || words.to_string())
+    .child(text)
+}
+
+fn panel() -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .mt(px(t.space.s6))
+            .px(px(t.space.s10))
+            .py(px(t.space.s8))
+            .rounded(px(t.radius.row))
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+}
+
+/// Why the service on this computer doesn't serve `profile`, where it lists it
+/// so with a reason. Blocks for a moment; call off the UI thread.
+fn unserved(client: &Client, profile: &str) -> Option<String> {
+    let profile = client.show(profile, &|| true).ok()?;
+    let item = profile.item();
+    (item.state != agent_interface_roster::profiles::State::Ready)
+        .then(|| item.reason.clone())
+        .flatten()
+}
+
+/// Said of a profile the service lists without serving it.
+const UNSERVED: &str = "Agent Interface Core isn't running this profile.";
+
+/// Said before any start, whether or not Core says what is missing.
+const CANNOT: &str = "This computer can't sandbox agents yet.";

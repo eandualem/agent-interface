@@ -347,7 +347,7 @@ fn a_core_without_the_check_gives_commands_that_run_from_any_terminal(
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
     guide.form.update(guide.cx, |form, cx| {
-        form.sandbox.help = Some(Help::Fix);
+        open_help(form, Help::Fix, cx);
         cx.notify();
     });
     let core = guide.root.join("agent-interface");
@@ -413,8 +413,9 @@ fn an_older_core_whose_service_cannot_sandbox_starts_nothing(cx: &mut gpui::Test
     assert!(!guide.shows("sandbox-restart"));
     guide.click("sandbox-details");
     assert!(guide.shows("sandbox-reason"));
-    guide.form.read_with(guide.cx, |form, _| {
-        assert_eq!(form.sandbox.cannot_confine.as_deref(), Some(BEHIND));
+    guide.form.read_with(guide.cx, |form, cx| {
+        let sandbox = form.sandbox.as_ref().unwrap().0.read(cx);
+        assert_eq!(sandbox.cannot_confine.as_deref(), Some(BEHIND));
     });
 
     // Mended and restarted in a terminal: Check again finds out.
@@ -445,6 +446,25 @@ fn a_restart_that_did_not_help_is_not_offered_again(cx: &mut gpui::TestAppContex
     assert!(!guide.shows("sandbox-restart"));
     assert_eq!(guide.enter(), ["sandbox check"]);
     assert_eq!(guide.enter(), ["sandbox check"]);
+}
+
+#[gpui::test]
+fn after_an_install_core_is_asked_and_restarted_with_the_path_since(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!(null), "restart_service");
+    let mut guide = Guide::behind("sandbox-path", Some(check), cx);
+    let path = "/usr/bin:/bin:/example/tools";
+    guide.form.update(guide.cx, |form, cx| {
+        let failed = install::Outcome::Failed("No room.".into());
+        form.installed("claude".into(), failed, path.into(), cx);
+    });
+    let used = |guide: &Guide, command: &str| {
+        std::fs::read_to_string(guide.root.join(format!("path-{command}"))).unwrap()
+    };
+    guide.answers(ready());
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert_eq!(used(&guide, "sandbox"), path);
+    assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
+    assert_eq!(used(&guide, "service"), path);
 }
 
 #[gpui::test]
