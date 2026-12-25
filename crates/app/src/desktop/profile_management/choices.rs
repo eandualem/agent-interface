@@ -1740,7 +1740,7 @@ fn first_choice(catalog: &Catalog, setup: bool) -> Option<String> {
 /// Run a tool's official installer with the PATH a terminal would have: what it
 /// came to, and the PATH since.
 fn run_installer(command: &str) -> (install::Outcome, String) {
-    let outcome = install::tool(command, &probe::login_path());
+    let outcome = install::tool(command, &probe::installer_path(&probe::login_path()));
     // An installer can add a folder to the PATH that wasn't there.
     (outcome, probe::login_path())
 }
