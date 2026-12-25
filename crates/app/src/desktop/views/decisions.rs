@@ -27,12 +27,14 @@ use crate::desktop::{
     name::{NameEvent, NameField, PastedImages},
 };
 
+mod head;
 mod history;
 pub(super) mod pictures;
 mod queue;
 #[cfg(test)]
 mod tests;
 
+use head::head;
 use history::history;
 use queue::queue;
 
