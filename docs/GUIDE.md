@@ -88,10 +88,10 @@ The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the question, the Profile or the
-Orchestrator step to open the workspace without starting an agent. To start
-one later, close the workspace’s tabs and choose **Start your orchestrator**. An
-empty workspace offers it while its profile has no agent, on the computer that is
-the profile’s Home.
+Orchestrator step to open the workspace without starting an agent. Once the
+workspace has a profile, you can start one later: close its tabs and choose
+**Start your orchestrator**. An empty workspace offers it while its profile has no
+agent, on the computer that is the profile’s Home.
 
 When the system asks for reduced motion, the scene and screen fades are
 left out. On WSL, and whenever the
