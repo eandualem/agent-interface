@@ -94,10 +94,10 @@ in the sandbox is missing or can't be used as installed, this computer can make 
 sandbox: put that tool right.
 
 With an Agent Interface Core that supports it, the step then also offers
-**Run without a sandbox**, but not after a start that such a tool stopped, until
-you change a choice. Such an agent runs as you: it can reach every file and
-sign-in you can, and only its tool's own permission settings limit it. The switch
-is off until you turn it on, and it counts for that one start.
+**Run without a sandbox**, but not after a start that such a tool stopped. Such an
+agent runs as you: it can reach every file and sign-in you can, and only its
+tool's own permission settings limit it. The switch is off until you turn it on,
+and it counts for that one start.
 
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
