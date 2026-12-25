@@ -16,6 +16,7 @@ use crate::desktop::{
     settings_pro::ok_pill,
     themes::{BUNDLED, resolve},
 };
+use crate::view::alert_words;
 
 // Each row: the colours, what they are drawn on (see `seen`), the contrast
 // they need there, and the pages where they are: a `pane`, a `lifted` view as
@@ -29,10 +30,14 @@ const WORDS: &str = "
     text, text_2 | window hover, tab well hover | 4.5 | pane
     text | window chosen, tab well chosen, status row hover | 4.5 | pane
     text | row chosen, segment chosen, quiet button | 4.5 | pane, quick
+    text | quiet button on panel | 4.5 | quick
+    text | accent tint | 4.5 | lifted
     text | button hover | 4.5 | pane, lifted, quick
     muted | surface | 4.5 | pane, lifted, quick
     muted | hover, selected, panel, field | 3.5 | pane, lifted, quick
-    muted | chrome, foot, raised, raised_hover, quiet button | 3.5 | pane
+    muted | chrome, foot, raised, raised_hover | 3.5 | pane
+    muted | chrome | 3.5 | lifted
+    muted | quiet button | 3.5 | pane, quick
     accent_text, attention_text, ok, info | surface | 4.5 | pane, lifted, quick
     accent_text, attention_text, ok | raised | 4.5 | pane
     text, text_2, attention_text | outgoing_surface | 4.5 | pane
@@ -53,6 +58,8 @@ const WORDS: &str = "
     accent_text | tint on raised, tint on outgoing_surface | 4.5 | pane
     accent_text | tint on raised_hover, tint in status row | 3.5 | pane
     accent_text | tint on hover | 3.5 | pane, quick
+    accent_text | panel | 4.5 | quick
+    accent_text | field | 4.5 | lifted
     accent_text | selected | 3.5 | pane
     accent_text | tint on chrome, tint on foot, tint on menu | 3.5 | pane
     ok pill words | ok pill | 4.5 | lifted
@@ -70,12 +77,16 @@ const WORDS: &str = "
     code | inline code | 4.5 | pane, lifted, quick
     code | panel | 4.5 | lifted
     code_string | field | 4.5 | lifted
+    faint | panel, field | 2.4 | pane, lifted, quick
+    faint | menu | 2.4 | pane
     terminal text | terminal ground | 4.5 | pane
+    alert words | alert | 4.5 | pane
     selected text | selection | 4.5 | pane
 ";
 
 const SHAPES: &str = "
     accent, attention | surface | 3.0 | pane, lifted, quick
+    accent | panel | 3.0 | quick
     green | surface | 3.0 | pane, quick
     violet | surface | 3.0 | quick
     info | panel | 3.0 | quick
@@ -87,8 +98,6 @@ const SHAPES: &str = "
     faint | surface | 2.4 | lifted, quick
     faint | foot, raised | 2.4 | pane
     faint | added line, removed line | 2.9 | pane
-    faint | panel | 2.4 | pane, lifted, quick
-    faint | menu | 2.4 | pane
     cursor | terminal ground | 3.0 | pane
 ";
 
@@ -101,6 +110,7 @@ const DIMMED: &str = "
     dim accent_text | surface | 3.56 | pane
     dim accent_text | dim selected | 3.03 | pane
     dim attention_text | surface | 3.24 | pane
+    dim attention_text | dim field | 3.00 | pane
     dim muted | surface | 3.20 | pane
     dim muted | dim field | 2.98 | pane
     dim muted | dim selected | 2.79 | pane
@@ -148,7 +158,9 @@ const APART_LEAST: f32 = 5.0;
 /// both themes' errors on their tint in a quick view, and Light's `ok` on a card
 /// there; in Light's status row, the word whose view is open and Decisions'
 /// count while its word is lit. Nord's red stays the one of its palette: a disc,
-/// a bar or a dot in it shows by its hue, and words stand beside it.
+/// a bar or a dot in it shows by its hue, and words stand beside it. One Light's
+/// message over the terminal is white on its red: dark words would have more
+/// contrast there and read worse.
 const KEPT: &str = "
     dark attention_text: menu 4.39, quick attention tint 4.22
     dark muted: added word 2.97
@@ -157,6 +169,7 @@ const KEPT: &str = "
     light attention_text: quick attention tint on panel 4.37
     light ok: quick panel 4.34
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
+    one-light alert words: alert 3.67
 ";
 
 /// A token's colour, or a ground made of several, as it is seen.
@@ -205,6 +218,8 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "terminal text" => terminal.text,
         "terminal ground" => terminal.background,
         "cursor" => terminal.cursor,
+        "alert" => terminal.palette[1],
+        "alert words" => alert_words(terminal.palette[1], terminal.background, terminal.text),
         "selected text" => terminal.selection_text,
         "selection" => terminal.selection,
         "foot" => foot,
@@ -218,6 +233,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "row chosen" => wash(c.wash_strong, c.surface),
         // As `components::button` fills a quiet one.
         "quiet button" => wash(0.08, c.surface),
+        "quiet button on panel" => wash(0.08, c.panel),
         "segment hover" => wash(c.wash, c.panel),
         "segment chosen" => wash(c.wash_strong, c.panel),
         "menu row" => wash(c.wash_strong, c.menu),
