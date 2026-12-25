@@ -779,7 +779,8 @@ that is next, the line has **Restart the service** beside it, below it in a
 narrow pane. While agents run here, or may, a question under the lines takes the
 buttons' place: **Restart now** or **Not now**. The button says Restarting the
 service…, then Checking this computer… until Core was asked again. A restart that
-failed gives the command for a terminal, with Copy.
+failed gives the command for a terminal, with Copy, also where no line is left
+because the service is down.
 
 ## Independent reviews
 

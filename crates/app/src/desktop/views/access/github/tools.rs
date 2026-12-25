@@ -170,9 +170,10 @@ impl GitHub {
         );
     }
 
-    /// The card, where Core names a tool.
+    /// The card, where Core names a tool, or a restart failed: a service that is
+    /// down names none.
     pub(super) fn tools_card(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.tools.missing.is_empty() {
+        if self.tools.missing.is_empty() && !self.tools.failed {
             return None;
         }
         let mut card = ui::group_card();
@@ -266,7 +267,7 @@ impl GitHub {
             program.as_deref().unwrap_or("agent-interface")
         );
         let label = if self.tools.copied { "Copied" } else { "Copy" };
-        part(false)
+        part(self.tools.missing.is_empty())
             .child(selection::text(
                 self,
                 "The service didn't restart. Run this in a terminal:",
