@@ -16,7 +16,8 @@ Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 HOME, XDG and tmux are private to this run; Core is a stand-in, and nothing it
 names is ever run. In a low window each picture has a second one, NAME-end, of
-the same step scrolled to its end.
+the same step scrolled to its end, and a refused start a third, NAME-as-it-comes,
+where Return left the step.
 """
 import http.server, json, sys, tempfile, time
 from pathlib import Path
@@ -83,14 +84,17 @@ UNKNOWN = dict(ready=False, command=None, then="nothing", missing=[
 READY = dict(ready=True, missing=[], command=None, then="nothing")
 
 
-def step(ui, name, word, *, moving=False):
+def step(ui, name, word, *, moving=False, answer=False):
     """Save the step as `name`, and its end apart where the window is too low for all
-    of it. `word` is of what the picture is for. A `moving` step is never still."""
+    of it. `word` is of what the picture is for. A `moving` step is never still. An
+    `answer` is drawn there as it came, too, before anything scrolls."""
     if moving:
         time.sleep(5)
     else:
         ui.still()
     if H < 800:
+        if answer:
+            ui.shot(f"{name}-as-it-comes")
         ui.scroll(W // 2, H // 2, up=True, times=40)
         ui.shot(name)
         ui.scroll(W // 2, H // 2, times=40)
@@ -198,7 +202,7 @@ def why_refused(ui, core):
         "restart the service"))) + "\n")
     health["tools_missing"] = [install]
     ui.key("Return")
-    step(ui, "21-refused-tool-in-the-way", "Install")
+    step(ui, "21-refused-tool-in-the-way", "Install", answer=True)
     # Check again finds none, so the next press starts anew, now refused without that word.
     del health["tools_missing"]
     ui.key("Return")
