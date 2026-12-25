@@ -481,3 +481,37 @@ fn the_form_that_comes_back_knows_the_agent_a_refused_start_left(cx: &mut gpui::
         assert_eq!(adds.can_start(), free, "{name}");
     }
 }
+
+#[gpui::test]
+fn the_form_that_comes_back_keeps_a_machine_gone_offline(cx: &mut gpui::TestAppContext) {
+    // With a folder of this computer chosen first, so a start here could go.
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    adds.choose(Some(REMOTE));
+    adds.form().update(adds.cx, |form, cx| {
+        form.place
+            .update(cx, |place, cx| place.set_value("acme/backend", cx));
+        form.name
+            .update(cx, |name, cx| name.set_value("worker", cx));
+    });
+    adds.settle();
+    let filled = adds.filled();
+    adds.starts();
+    let here = adds.server.connection().identity().installation_id.clone();
+    let machines = json!({"machines": [
+        {"id": here, "name": "laptop", "home": true, "state": "online"},
+        {"id": REMOTE, "name": "build-box", "home": false, "state": "offline"},
+    ]});
+    adds.server
+        .route("GET", "/api/profile/machines", FakeReply::ok(machines));
+    adds.click("setup-try-again");
+    assert_eq!(adds.filled(), filled);
+
+    adds.starts();
+    let requests = adds.server.requests();
+    let sent = requests
+        .iter()
+        .rfind(|one| one.path == "/api/agents/start")
+        .unwrap();
+    let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!((adds.sent(), &sent["machine"]), (2, &json!(REMOTE)));
+}

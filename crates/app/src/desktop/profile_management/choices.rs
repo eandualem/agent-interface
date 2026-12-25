@@ -303,9 +303,11 @@ impl Form {
                 if form.finished || form.guide || !form.ticket.accepts(&ticket) {
                     return;
                 }
-                // A machine no longer listed, or no longer online, is never
-                // kept as the choice: the form goes back to this machine.
-                if form.machine.is_some() && !still_listed(form.machine.as_deref(), &machines) {
+                // The machine chosen stays while it is listed, also offline: the
+                // form never turns a start to this one by itself for that, and
+                // Core says why it can't go. One no longer listed can't stay.
+                let listed = |id: &String| machines.iter().any(|machine| &machine.id == id);
+                if form.machine.as_ref().is_some_and(|id| !listed(id)) {
                     form.machine = None;
                     form.elsewhere = None;
                     form.model = None;
@@ -1503,9 +1505,9 @@ fn machine_choices(mut machines: Vec<ProfileMachine>, local: &str) -> Vec<Profil
     machines.insert(0, this);
     machines
 }
-/// Whether another machine `chosen` can stay chosen with `machines`: still
-/// one of them (after this one, the first) and online, as choosing it
-/// needs. This machine (`None`) always can.
+/// Whether the machine `chosen` can be chosen of `machines`: another is one
+/// of them (after this one, the first) and online. This machine (`None`)
+/// always can.
 fn still_listed(chosen: Option<&str>, machines: &[ProfileMachine]) -> bool {
     chosen.is_none_or(|id| {
         machines
