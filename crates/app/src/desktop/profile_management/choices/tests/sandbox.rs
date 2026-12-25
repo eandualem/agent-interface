@@ -141,6 +141,22 @@ impl<'a> Guide<'a> {
         std::fs::write(self.root.join("setup_reply.json"), refused.to_string()).unwrap();
     }
 
+    /// Every start is refused as on a computer whose service found no Git, with
+    /// `reason` beside it.
+    fn refuses_for(&self, reason: Value) {
+        // Put together until Core's own answer with a reason is recorded here.
+        let mut refused = sandbox_refused();
+        refused["message"] = json!(NO_GIT);
+        refused["reason"] = reason;
+        std::fs::write(self.root.join("setup_reply.json"), refused.to_string()).unwrap();
+    }
+
+    /// Whether Run without a sandbox is there.
+    fn offers(&self) -> bool {
+        let offers = |form: &Form, cx: &gpui::App| form.offers_unsandboxed(cx);
+        self.form.read_with(self.cx, offers)
+    }
+
     /// What the main button says in place of starting.
     fn button(&self) -> Option<&'static str> {
         let button = |form: &Form, cx: &gpui::App| form.sandbox_button(cx);
@@ -842,4 +858,101 @@ fn a_refused_start_without_such_a_tool_is_tried_again(cx: &mut gpui::TestAppCont
     });
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.button(), None);
+}
+
+/// Core's word for a tool that stands in the sandbox's way.
+const UNUSABLE: &str = "tool_unusable";
+
+/// Said of a start refused with that word, and of one without it.
+const IN_THE_WAY: &str = "A tool that agents need in the sandbox is missing or can't be used as installed, so orchestrator didn't start.";
+const CANNOT: &str = "This computer can't sandbox orchestrator, so it didn't start.";
+
+#[gpui::test]
+fn a_tool_in_the_sandboxs_way_leaves_cores_words_and_try_again(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-tool-unusable", Some(ready()), cx);
+    guide.refuses_for(json!(UNUSABLE));
+    for _ in 0..2 {
+        assert_eq!(guide.enter(), START);
+        assert!(guide.shows(NO_GIT));
+        assert!(guide.shows(IN_THE_WAY) && !guide.shows(CANNOT));
+        assert!(!guide.shows("sandbox-fix"));
+        assert!(!guide.offers());
+        assert_eq!(guide.button(), None);
+    }
+
+    // Saved without that word, both can be read, and hold back no new start.
+    let controller = guide.form.read_with(guide.cx, |form, _| form.controller());
+    let controller = controller.unwrap();
+    assert_eq!(controller.pending("0a1b2c3d4e5f", &|| true), Ok(Vec::new()));
+    let saved = controller.ids().unwrap();
+    assert_eq!(saved.len(), 2);
+    for key in saved {
+        let refused = controller.read(&key).unwrap().first_result.unwrap();
+        assert_eq!(refused.message.as_deref(), Some(NO_GIT));
+        assert!(!refused.tool_unusable);
+    }
+}
+
+/// This computer can sandbox an agent, so going without is no way out.
+#[gpui::test]
+fn a_tool_in_the_sandboxs_way_has_its_step_and_no_start_without_a_sandbox(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut guide = Guide::open("sandbox-tool-unusable-step", Some(ready()), cx);
+    guide.refuses_for(json!(UNUSABLE));
+    guide.tools(json!([unfound("git", false, FIRST)]));
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows(NO_GIT) && guide.shows(FIRST));
+    assert_eq!(guide.button(), Some("Check again"));
+    assert!(!guide.offers());
+    assert!(guide.shows(IN_THE_WAY));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert_eq!(guide.button(), None);
+    assert!(!guide.offers());
+
+    guide.tools(json!([unfound("git", true, FIRST)]));
+    assert_eq!(guide.enter(), START);
+    assert_eq!(guide.button(), Some("Restart the service"));
+    assert!(!guide.offers());
+    guide.tools_after(json!([unfound("gh", true, THEN)]));
+    assert_eq!(guide.enter(), RESTART);
+    assert!(guide.shows(THEN));
+    assert_eq!(guide.button(), None);
+    assert!(!guide.offers());
+}
+
+#[gpui::test]
+fn what_is_found_after_a_tool_in_the_sandboxs_way_is_mended_as_ever(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-tool-unusable-found", Some(ready()), cx);
+    guide.refuses_for(json!(UNUSABLE));
+    std::fs::write(guide.root.join("cannot_confine"), BEHIND).unwrap();
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows("sandbox-restart"));
+    assert!(!guide.offers());
+    assert_eq!(guide.enter(), RESTART);
+
+    guide.answers(lacks(json!(null), "nothing"));
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows("sandbox-missing-0"));
+    assert_eq!(guide.button(), Some("Check again"));
+    assert!(!guide.offers());
+    // Another choice ends the refusal. Who can't add what is missing goes on so.
+    guide.form.update(guide.cx, |form, cx| {
+        form.name
+            .update(cx, |field, cx| field.set_value("lead", cx));
+    });
+    assert!(guide.shows("sandbox-missing-0"));
+    assert!(guide.offers());
+}
+
+#[gpui::test]
+fn a_refusal_for_a_reason_the_app_does_not_know_is_like_one_without(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-reason-unknown", Some(ready()), cx);
+    for reason in [json!(null), json!("a_later_word"), json!(3)] {
+        guide.refuses_for(reason);
+        assert_eq!(guide.enter(), START);
+        assert!(guide.shows(CANNOT) && guide.shows(NO_GIT));
+        assert!(guide.shows("sandbox-fix"));
+        assert!(guide.offers());
+    }
 }

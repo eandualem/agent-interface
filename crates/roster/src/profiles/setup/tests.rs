@@ -134,6 +134,29 @@ fn a_machine_that_cannot_sandbox_the_tool_is_read_as_setups_refusal() {
 }
 
 #[test]
+fn a_tool_in_the_sandboxs_way_is_known_by_its_reason_and_its_code_alone() {
+    const UNUSABLE: &str = "tool_unusable";
+    const CODE: &str = "sandbox_unavailable";
+    for (code, reason, marked) in [
+        (CODE, json!(UNUSABLE), true),
+        (CODE, json!(null), false),
+        (CODE, json!("a_later_word"), false),
+        (CODE, json!(3), false),
+        ("account_required", json!(UNUSABLE), false),
+    ] {
+        let mut refused = service(CODE);
+        refused["request_id"] = ID.into();
+        refused["code"] = code.into();
+        refused["reason"] = reason.clone();
+        let mut stream = prepared(guide()).stream(Action::FirstAgent);
+        stream.push(format!("{refused}\n").as_bytes()).unwrap();
+        let event = stream.finish().unwrap();
+        assert_eq!(event.code.as_deref(), Some(code));
+        assert_eq!(event.tool_unusable, marked, "{code}: {reason}");
+    }
+}
+
+#[test]
 fn a_cli_without_a_managed_account_is_read_as_setups_refusal() {
     let mut refused = service("account_required");
     refused["request_id"] = ID.into();

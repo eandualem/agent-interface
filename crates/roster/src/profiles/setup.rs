@@ -405,6 +405,10 @@ pub struct Event {
     /// A result's message as one line of plain text, absent when it said
     /// nothing and on progress.
     pub message: Option<String>,
+    /// The machine can sandbox an agent, but a tool that agents need there is
+    /// missing or can't be used as installed. Known only from the answer itself:
+    /// [`Prepared::outcome_checkpoint`] doesn't keep it.
+    pub tool_unusable: bool,
 }
 
 /// What every line of the setup command's output has. The fields its kind
@@ -684,6 +688,7 @@ impl Decoder {
             ready_agent: None,
             launch_id: None,
             message: None,
+            tool_unusable: false,
         };
         match decoded {
             DecodedLine::Step { step, status, .. } => {
