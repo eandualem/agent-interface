@@ -5,8 +5,8 @@ use super::super::*;
 use crate::desktop::{
     Browser,
     scenarios::{
-        close_browser, open_browser, reload_layout, route_default_core, select_all_chord,
-        wait_until,
+        LibraryShellGuard, close_browser, open_browser, reload_layout, route_default_core,
+        select_all_chord, wait_for_save, wait_until,
     },
     tests::{FakeCore, FakeReply, allow_external_wakes, write_test_script},
 };
@@ -482,6 +482,40 @@ fn enter_held_on_the_question_does_not_name_the_new_profile_too(cx: &mut TestApp
     assert_eq!(machine.actions(), ["initialize"]);
 }
 
+/// Whether first run left a terminal in the workspace, or the New pane page.
+fn first_pane_runs_a_terminal(window: WindowHandle<Browser>, cx: &mut VisualTestContext) -> bool {
+    wait_for_save(window, cx);
+    let runs = |browser: &Browser, _: &gpui::App| {
+        let layout = browser.layout.as_ref().unwrap();
+        layout.model().pane().unwrap().runs_terminal()
+    };
+    window.read_with(cx, runs).unwrap()
+}
+
+/// The new profile's one way out says Skip for now, and Continue with terminals
+/// once setup failed: only the second asks for a terminal.
+#[gpui::test]
+fn the_way_out_of_a_new_profile_opens_a_terminal_only_once_setup_failed(cx: &mut TestAppContext) {
+    for failed in [false, true] {
+        let machine = Machine::fresh();
+        let answer = ("failed", "database_unavailable", "none");
+        machine.answers("initialize", 1, answer, &json!({}));
+        let (library, window, mut vcx) = first_run_on(&machine, cx);
+        let _shells = LibraryShellGuard::new(library.path().to_owned());
+        let cx = &mut vcx;
+        click("first-new", cx);
+        if failed {
+            cx.simulate_keystrokes("enter");
+            wait_until(cx, window, |_, _| !machine.sent().is_empty());
+            settle(cx);
+        }
+        click("terminals-only", cx);
+        first_run_ends(window, cx);
+        assert_eq!(first_pane_runs_a_terminal(window, cx), failed);
+        close_browser(window, cx);
+    }
+}
+
 #[gpui::test]
 fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
@@ -490,6 +524,7 @@ fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mu
     click("first-skip", cx);
     first_run_ends(window, cx);
     assert!(machine.sent().is_empty());
+    assert!(!first_pane_runs_a_terminal(window, cx));
     assert!(
         reload_layout(library.path()).workspaces[0]
             .profile_id
@@ -676,6 +711,7 @@ fn setup_from_settings_offers_git_again_after_terminals(cx: &mut TestAppContext)
     let no_git = Probe::for_test("/usr/bin:/bin", core, tmux, Core::NotSetUp);
     *probe::FOUND.lock().unwrap() = Some(no_git.clone());
     let library = tempfile::tempdir().unwrap();
+    let _shells = LibraryShellGuard::new(library.path().to_owned());
     let source = Err("no standalone tmux source".into());
     let (window, mut vcx) = open_browser(Some(library.path().to_owned()), source, None, cx);
     let cx = &mut vcx;
