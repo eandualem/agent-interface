@@ -1214,6 +1214,7 @@ pub(super) fn body(
         .into_any_element(),
         (true, _) => div()
             .id("plans-quick")
+            .debug_selector(|| "plans-quick".into())
             .flex_1()
             .min_h_0()
             .scrolls_y()
@@ -1297,7 +1298,7 @@ mod tests {
         agent_status::{LiveAgents, start_bound},
         views::{
             Section, TeamAgentAction, ViewPane,
-            team_notices::tests::{lines, listed, roster, take},
+            team_notices::tests::{LONGEST, SMALLEST, lines, listed, roster, take},
             test_core::{
                 FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
                 open_window, test_folders, wait_until,
@@ -1893,6 +1894,37 @@ mod tests {
             let says = h.window.read_with(&h.visual, |pane, _| lines(pane));
             assert_eq!(says.unwrap(), expected);
         }
+        h.finish();
+    }
+
+    /// Even the longest line leaves the plans half of the smallest view.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn what_a_resume_left_leaves_the_plans_their_room(cx: &mut gpui::TestAppContext) {
+        let list = json!({ "items": [listed("builder", BUILDER_ID, "offline")] });
+        let mut h = PlansHarness::open(cx, "plans-notice-room", |core| {
+            core.route("GET", "/api/agents", FakeReply::ok(list));
+            let refused = FakeReply::refused(409, "start_refused", LONGEST);
+            core.route("POST", "/api/agents/builder/start", refused);
+        });
+        h.visual.simulate_resize(SMALLEST);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let resume = TeamAgentAction::Start { resume: true };
+                pane.run_team_action("builder".into(), None, resume, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.team_actions_in_flight.contains("builder")
+        });
+        draw_window(&mut h.visual);
+
+        let plans = h.visual.debug_bounds("plans-quick").unwrap();
+        let room = (SMALLEST.height - px(tokens().size.quick_header)) / 2.;
+        assert!(plans.size.height >= room, "{plans:?}");
         h.finish();
     }
 }

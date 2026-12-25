@@ -195,6 +195,7 @@ pub(super) mod tests {
 
     use crate::desktop::{
         agent_status::{self, Sources},
+        design::tokens,
         views::{
             Data, TeamAgentAction, ViewPane,
             test_core::{BoundViewHarness, FakeCore, FakeReply},
@@ -205,6 +206,12 @@ pub(super) mod tests {
     const HELPER: &str = "019a7b201f007a528b136c4d2e9f0a19";
     const COORD: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const START: TeamAgentAction = TeamAgentAction::Start { resume: false };
+    /// What a quick view has of the smallest window.
+    pub(in crate::desktop::views) const SMALLEST: gpui::Size<gpui::Pixels> =
+        gpui::size(gpui::px(320.), gpui::px(301.));
+    /// The longest sentence known, without the agent's name.
+    pub(in crate::desktop::views) const LONGEST: &str = "The tmux server that runs on this computer is of another version than its tmux \
+         program, so the two cannot talk to each other. Close all agents, then open them again.";
     /// Each read of the roster asks for this once, and nothing else in these
     /// tests does. The agents Team reads for itself too.
     const ONCE_A_READ: &str = "/api/status/services";
@@ -338,6 +345,61 @@ pub(super) mod tests {
 
         harness.click("team-notice-dismiss-worker");
         says(&harness, &["Starting helper…"], "its x");
+        harness.finish();
+    }
+
+    /// In the smallest window the lines of six agents, one of them the longest
+    /// there is, leave the list half of the room under the header.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn many_lines_leave_the_list_its_room_and_the_last_one_is_in_sight(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const NAMES: [(&str, &str); 6] = [
+            ("worker", "team-notice-dismiss-worker"),
+            ("carpet", "team-notice-dismiss-carpet"),
+            ("garden", "team-notice-dismiss-garden"),
+            ("harbor", "team-notice-dismiss-harbor"),
+            ("market", "team-notice-dismiss-market"),
+            ("parcel", "team-notice-dismiss-parcel"),
+        ];
+        let mut harness = open_still(
+            "team-notice-room",
+            |core| {
+                let list = NAMES.iter().zip(0x20..).map(|((name, _), id)| {
+                    listed(
+                        name,
+                        &format!("019a7b201f007a528b136c4d2e9f0a{id:x}"),
+                        "offline",
+                    )
+                });
+                let list = Value::from_iter(list);
+                let list = json!({ "items": list, "agents": list });
+                core.route("GET", "/api/agents", FakeReply::ok(list));
+                for (name, _) in NAMES {
+                    let long = name == "carpet";
+                    let reason = if long { LONGEST } else { "Its folder is gone." };
+                    let refused = FakeReply::refused(409, "start_refused", reason);
+                    core.route("POST", &format!("/api/agents/{name}/start"), refused);
+                }
+            },
+            cx,
+        );
+        harness.visual.simulate_resize(SMALLEST);
+        let header = gpui::px(tokens().size.quick_header);
+        for (name, dismiss) in NAMES {
+            ask(&mut harness, name, START);
+            answered(&mut harness, name);
+            let list = harness.visual.debug_bounds("team-rows").unwrap();
+            let room = (SMALLEST.height - header) / 2.;
+            assert!(list.size.height >= room, "{name}: {list:?}");
+            let x = harness.visual.debug_bounds(dismiss).unwrap();
+            let seen = x.top() >= header && x.bottom() <= list.top();
+            assert!(seen, "{name}: {x:?} over {list:?}");
+        }
         harness.finish();
     }
 
