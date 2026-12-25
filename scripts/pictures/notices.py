@@ -40,22 +40,21 @@ def registration(name):
     return hashlib.sha256(name.encode()).hexdigest()[:32]
 
 
-# What the service says to a start, in the order in which the agents are started.
-# None is a start that it accepts.
+# What the service says to a start. None is a start that it accepts.
 ANSWERS = {
     "harbor": "No saved conversation was found.",
     # The longest sentence known, as in silent.py.
     "parcel": "The tmux server that runs on this computer is of another version than its tmux program, so the two "
               "cannot talk to each other. Close all agents, then open them again.",
-    "garden": None,
-    "market": "The folder of this agent is gone.",
     "carpet": "The account of this agent is signed out.",
+    "market": "The folder of this agent is gone.",
     "marble": "The agent exited before reaching its prompt.",
+    "barn": None,
 }
 WORK = {
+    "barn": "Check the links in the guide",  # first, so that Plans lists it first
     "harbor": "Run the whole suite on the release branch",
     "parcel": "Collect what changed since the last release",
-    "garden": "Check the links in the guide",
     "market": "Compare the two layouts of the start page",
     "carpet": "Take the old samples out of the test data",
     "marble": "Write down how a release is made",
@@ -100,51 +99,52 @@ def drag_edge(ui, before, width):
     ui.command("xdotool", "mouseup", "1")
 
 
-def resume(ui, view, name):
-    """Press Resume in the row of `name`, which stands below the lines that name it."""
-    row = ui.wait(name, tries=30, last=True, **view)
-    line = dict(view, min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14) if row else view
-    if not row or not ui.click("Resume", tries=30, **line):
-        MISSED.append(f"Resume for {name}")
+def resume(ui, name):
+    """Press Resume in the row of `name`, which stands below the lines that name it,
+    or the first one there is."""
+    view = dict(min_x=PANEL + 10, max_y=ui.size[1] - 40)
+    if name:
+        row = ui.wait(name, tries=30, last=True, **view)
+        view = row and dict(view, min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14)
+    if not view or not ui.click("Resume", tries=30, **view):
+        MISSED.append(f"Resume for {name or 'the first'}")
 
 
-def small(ui, name, words):
-    """The picture `name` of the open view in the smallest window, with each of `words`."""
+def small(ui, picture, before, last, word):
+    """Start the agents `before`, then the one `last` in the smallest window. The
+    `picture` there has to show `word` of its line, however many lines there are,
+    and a row of the list."""
+    for name in before:
+        resume(ui, name)
     ui.resize(*SMALLEST)
-    shot(ui, name, [(word, {}) for word in words])
+    resume(ui, last)
+    shot(ui, picture, [(word, {}), ("Resume", {})])
     ui.resize(W, H)
 
 
 def draw(ui):
-    panel, view = dict(max_x=PANEL), dict(min_x=PANEL + 10, max_y=H - 40)
+    panel = dict(max_x=PANEL)
     status = dict(min_x=W // 2, min_y=H - 40, last=True, tries=30)
     ui.wait("offline", tries=60, **panel)
     shot(ui, "1-panel", [("active", panel), ("offline", panel)])
 
     ui.key("ctrl+shift+k")
     ui.command("xdotool", "type", "--delay", "40", TYPED)
-    shot(ui, "2-jump", [("garden", {}), ("harvest", {}), ("reach", {})])
+    shot(ui, "2-jump", [("barn", {}), ("harvest", {}), ("reach", {})])
     ui.key("Escape")
     ui.key("ctrl+shift+d")
     ui.command("xdotool", "type", "--delay", "40", TYPED)
-    shot(ui, "3-new-pane", [("AGENTS", dict(min_x=PANEL)), ("garden", dict(min_x=PANEL))])
+    shot(ui, "3-new-pane", [("AGENTS", dict(min_x=PANEL)), ("barn", dict(min_x=PANEL))])
     ui.key("Escape", "Escape")  # the words typed, then the pane
 
-    # A word of each of the first three lines, which have to be in sight however
-    # many there are. How many of the others are whole is for the eye.
-    names, words = list(ANSWERS), ["conversation", "tmux", "Resuming"]
     ui.click("Team", **status)
-    done = 0
-    for name, count in (("4-team-one", 1), ("5-team-three", 3), ("6-team-six", 6)):
-        for one in names[done:count]:
-            resume(ui, view, one)
-        done = count
-        small(ui, name, words[:count])
+    small(ui, "4-team-one", [], "harbor", "conversation")
+    small(ui, "5-team-three", ["parcel"], "carpet", "signed")
+    small(ui, "6-team-six", ["market", "marble"], "barn", "Resuming")
     ui.key("Escape")
     ui.click("Plans", **status)
-    for one in names[:3]:
-        resume(ui, view, one)
-    small(ui, "7-plans-three", words)
+    # A row of Plans cuts the name short there, so the first one that has Resume.
+    small(ui, "7-plans-three", ["harbor", "parcel"], None, "Resuming")
     ui.key("Escape")
 
     drag_edge(ui, PANEL, NARROWEST - 40)  # it stops at its least
