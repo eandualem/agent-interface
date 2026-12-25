@@ -80,8 +80,12 @@ impl Tools {
 }
 
 impl GitHub {
-    /// Ask Core for the list on an I/O worker, one read at a time.
+    /// Ask Core for the list on an I/O worker, one read at a time, and none
+    /// while its service restarts: the read after that follows an outdated one.
     pub(super) fn read_tools(&mut self, cx: &mut Context<Self>) {
+        if self.tools.restarting() {
+            return;
+        }
         let asked = self.tools.asked;
         if let Some(reading) = self.tools.reading {
             // The tab asks every few seconds; only an outdated read is followed.

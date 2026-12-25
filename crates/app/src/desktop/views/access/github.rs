@@ -1579,7 +1579,12 @@ impl GitHub {
             .pb(px(t.space.s20))
             .child(super::super::listing::measure(&self.width, &cx.entity()));
         let Some(read) = &self.read else {
-            return body.child(meta("Reading GitHub…"));
+            // Nothing is read until a restart from here ends.
+            return body.child(match self.tools.restarting() {
+                true => meta("Restarting the service…")
+                    .debug_selector(|| "access-github-restarting".into()),
+                false => meta("Reading GitHub…"),
+            });
         };
         let body = body.children(self.note.clone().map(|(text, warning)| {
             if warning {
