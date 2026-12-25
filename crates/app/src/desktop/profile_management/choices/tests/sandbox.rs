@@ -475,19 +475,20 @@ fn a_restart_that_did_not_help_is_not_offered_again(cx: &mut gpui::TestAppContex
 fn after_an_install_core_is_asked_and_restarted_with_the_path_since(cx: &mut gpui::TestAppContext) {
     let check = lacks(json!(null), "restart_service");
     let mut guide = Guide::behind("sandbox-path", Some(check), cx);
-    let path = "/usr/bin:/bin:/example/tools";
+    const PATH: &str = "/usr/bin:/bin:/example/tools";
     guide.form.update(guide.cx, |form, cx| {
-        let failed = install::Outcome::Failed("No room.".into());
-        form.installed("claude".into(), failed, path.into(), cx);
+        form.installer = |_| (install::Outcome::Failed("No room.".into()), PATH.into());
+        form.install("claude".into(), cx);
     });
+    settle(guide.cx);
     let used = |guide: &Guide, command: &str| {
         std::fs::read_to_string(guide.root.join(format!("path-{command}"))).unwrap()
     };
     guide.answers(ready());
     assert_eq!(guide.enter(), ["sandbox check"]);
-    assert_eq!(used(&guide, "sandbox"), path);
+    assert_eq!(used(&guide, "sandbox"), PATH);
     assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
-    assert_eq!(used(&guide, "service"), path);
+    assert_eq!(used(&guide, "service"), PATH);
 }
 
 #[gpui::test]
