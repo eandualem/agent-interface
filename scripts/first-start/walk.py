@@ -250,9 +250,17 @@ RESTART = r"restart the computer"
 HELD = r"Installing|Checking|Can.t be used"
 START = (r"^(Start(ing)? \S+|Start a new request|Sign in to .*|Try again)$|can.t sandbox|[Ss]ign.in|browser|https?://"
          r"|didn.t|couldn.t|isn.t free|\(agent_")
-# What shows that it came off: the agent's own terminal, or a sign-in under way.
+# What shows that it came off: the agent's own terminal, or a sign-in whose page there is.
 AGENT = r"Claude Code v\d|Not logged in|bypass permissions"
-SIGN_IN = r"Finish in your browser|sign-in page|Continue in browser|[Ee]nter (this )?code|Copy address|No page opened"
+UNDER_WAY = r"Finish in your browser|Copy address|No page opened"
+# All of a sign-in, also the card before it and its start, which show no page yet.
+SIGN_IN = rf"{UNDER_WAY}|sign-in page|Continue in browser|[Ee]nter (this )?code"
+# Where one that came to no page stands, and what the walk says of it.
+STUCK = [
+    (r"The sign-in (failed|expired|was cancelled)", "the sign-in ended without its page"),
+    (r"Continue in browser", "the sign-in is back at the card before it: its start failed"),
+    (r"Starting|sign-in page", "the sign-in is still starting, and no page of it came"),
+]
 LAST = "orchestrator"
 
 
@@ -344,7 +352,7 @@ class Walk:
         if not (found := self.line(lines, MAIN)):
             return f"no way to start the agent is to be seen. The screen says: {self.under(lines)}"
         self.press(found, MAIN)
-        lines = self.watch("start", f"{START}|{AGENT}|{SIGN_IN}", 240, 45)
+        lines = self.watch("start", f"{START}|{AGENT}|{SIGN_IN}", 240, 45, self.reached)
         if not (why := self.missed(lines)):
             return None
         # Refused: what the page offers then, with its own button, or its commands.
@@ -357,18 +365,19 @@ class Walk:
             lines = self.keep("how-to-fix-it", "pressed How to fix it")
             commands = [line for line in lines if re.search(r"\bCopy$", line["text"].strip())]
             for line in commands:
-                if failed := self.copied(line, r"\bCopy$"):
+                # The first looks for the cause, and may end with an error because it finds one.
+                if failed := self.copied(line, r"\bCopy$", go_on=True):
                     return failed
             lines = self.keep("commands-run", f"{len(commands)} commands copied there and run")
         again = r"^(Try again|Start(?! your\b) \S+|Start a new request)$"
         if not (found := self.line(lines, again)):
             return why
         self.press(found, again)
-        return self.missed(self.watch("tried-again", f"{START}|{AGENT}|{SIGN_IN}", 240, 45))
+        return self.missed(self.watch("tried-again", f"{START}|{AGENT}|{SIGN_IN}", 240, 45, self.reached))
 
-    def copied(self, line, pattern):
+    def copied(self, line, pattern, go_on=False):
         """Press what copies a command and run what it left on the clipboard, in a new terminal, as the
-        page says. Why the walk ends there, if so."""
+        page says. Why the walk ends there, if so: also a command that fails, unless it is to `go_on`."""
         self.screen.clipboard("")
         self.press(line, pattern)
         time.sleep(2)
@@ -377,7 +386,10 @@ class Walk:
         if not command.strip():
             return f"{line['text'].strip()} left nothing on the clipboard"
         # No option: what stops to ask gets a person's yes.
-        if code := shell(command, self.out / "copied-commands.txt", answer="y\n", terminal=(ME.pw_shell, "-ic")):
+        code = shell(command, self.out / "copied-commands.txt", answer="y\n", terminal=(ME.pw_shell, "-ic"))
+        with self.table.open("a") as table:
+            table.write(f"| {self.count} | {now()} | copied-commands.txt | the command ended with {code} |\n")
+        if code and not go_on:
             return f"the command the page copies ended with {code}: copied-commands.txt"
         return None
 
@@ -415,10 +427,16 @@ class Walk:
         button = self.line(lines, rf"{MEND}|{MAIN}|^(Start a new request|Try again)$")
         return " / ".join(line["text"] for line in lines if not button or line["y"] >= button["y"])
 
+    def reached(self, lines):
+        """Whether the agent's terminal shows, or a sign-in with a page to go to."""
+        return bool(self.line(lines, f"{AGENT}|{UNDER_WAY}"))
+
     def missed(self, lines):
         """Nothing if the agent's terminal or a sign-in shows, else what the screen says instead."""
-        if self.line(lines, f"{AGENT}|{SIGN_IN}"):
+        if self.reached(lines):
             return None
+        if self.line(lines, SIGN_IN + "|" + STUCK[0][0]):
+            return next(where for words, where in STUCK if self.line(lines, words))
         return f"neither the agent's terminal nor a sign-in came. The screen says: {self.under(lines)}"
 
     def now(self):
