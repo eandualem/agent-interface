@@ -497,7 +497,7 @@ fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
     guide.click("sandbox-fix");
     assert!(guide.shows("sandbox-copy-0") && guide.shows(WHY));
 
-    refused["message"] = json!(null);
+    refused["message"] = json!("");
     std::fs::write(&reply, refused.to_string()).unwrap();
     assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
     assert!(guide.shows("sandbox-fix"));
