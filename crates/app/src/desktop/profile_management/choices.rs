@@ -134,6 +134,9 @@ pub(super) struct Form {
     installing: BTreeMap<String, Option<String>>,
     /// How an installer is run: [`run_installer`], but in a test.
     installer: fn(&str) -> (install::Outcome, String),
+    /// The tool an installer was last asked for, chosen as that ends: none once
+    /// the person went on with another one.
+    wanted: Option<String>,
     /// Select this tool once the catalog shows it ready, after an install.
     select: Option<String>,
     /// The profile's verified connection, to read which tools are signed in.
@@ -252,6 +255,7 @@ impl Form {
             first: false,
             installing: BTreeMap::new(),
             installer: run_installer,
+            wanted: None,
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
@@ -834,6 +838,7 @@ impl Form {
         }
         if let Some((runtime, _)) = self.update_first(cx) {
             if !self.accounts_due && self.ticket.accepts(expected) {
+                self.pick();
                 self.install(runtime, cx);
             }
             return;
@@ -868,8 +873,15 @@ impl Form {
         );
         self.signing_in = Some((sign_in, ended));
         // Signing in to a tool is choosing it.
-        self.picked = true;
+        self.pick();
         cx.notify();
+    }
+
+    /// The person chose a tool: neither an account read later nor an installer
+    /// that ends moves the choice from now on.
+    fn pick(&mut self) {
+        self.picked = true;
+        self.wanted = None;
     }
 
     /// Choose `model` of the tool chosen, or its default. Choosing a model
@@ -882,7 +894,7 @@ impl Form {
             return false;
         }
         self.model = model;
-        self.picked = true;
+        self.pick();
         true
     }
 
@@ -940,7 +952,7 @@ impl Form {
         if choose_tool(&mut self.runtime, &mut self.model, &ready[next]) {
             self.change();
         }
-        self.picked = true;
+        self.pick();
         cx.notify();
     }
 
@@ -972,14 +984,17 @@ impl Form {
     }
 
     /// Install or update a tool with its official installer, using the PATH a
-    /// terminal would have, then read the profile's tools again and pick it.
+    /// terminal would have, then read the profile's tools again and choose it,
+    /// unless the person went on with another tool meanwhile.
     fn install(&mut self, runtime: String, cx: &mut Context<Self>) {
         let Some(&(_, _, command)) = probe::TOOLS.iter().find(|(id, ..)| *id == runtime) else {
             return;
         };
+        self.wanted = Some(runtime.clone());
         if self.installing.get(&runtime) == Some(&None) {
             return;
         }
+        let too_old = self.too_old(&runtime);
         self.installing.insert(runtime.clone(), None);
         let installer = self.installer;
         let work = cx
@@ -988,37 +1003,47 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.installed(runtime, outcome, path_env, cx);
+                form.installed(runtime, too_old, outcome, path_env, cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    /// What installing the tool `runtime` came to, and the PATH since.
+    /// What installing the tool `runtime`, or updating it as it was `too_old`,
+    /// came to, and the PATH since.
     fn installed(
         &mut self,
         runtime: String,
+        too_old: bool,
         outcome: install::Outcome,
         path_env: String,
         cx: &mut Context<Self>,
     ) {
         self.use_path(path_env, cx);
+        let wanted = self.wanted.as_ref() == Some(&runtime);
         match outcome {
             install::Outcome::Failed(reason) => {
+                if wanted {
+                    self.wanted = None;
+                }
                 self.installing.insert(runtime, Some(reason));
             }
             install::Outcome::Done | install::Outcome::Opened => {
                 if matches!(outcome, install::Outcome::Done) {
                     self.ask_core_to_look(cx);
                     self.unread = Some(runtime.clone());
-                    self.updated = self.too_old(&runtime).then(|| runtime.clone());
+                    if too_old {
+                        self.updated = Some(runtime.clone());
+                    }
                     self.looks = 0;
                 }
                 self.installing.remove(&runtime);
-                self.select = Some(runtime);
-                self.change();
-                self.picked = true;
+                if wanted {
+                    self.pick();
+                    self.select = Some(runtime);
+                    self.change();
+                }
                 self.load(true, cx);
             }
         }
@@ -1327,6 +1352,7 @@ impl Form {
         if !self.ticket.accepts(expected) || !self.can_start(cx) {
             return;
         }
+        self.wanted = None;
         if self.guide {
             self.start_guide(cx);
             return;

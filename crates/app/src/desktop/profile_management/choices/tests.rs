@@ -1594,8 +1594,9 @@ fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
 fn an_installer_that_ends_leaves_the_tool_chosen_meanwhile(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    let refused = sandbox_refused();
     let (server, profile, connection, client) =
-        setup_guide_fixture("choices-chosen-meanwhile", &root, None, &[]);
+        setup_guide_fixture("choices-chosen-meanwhile", &root, Some((3, &refused)), &[]);
     let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
                      "installed_version": "0.1.0", "minimum_version": "0.2.0"});
     server.route(
@@ -1621,6 +1622,19 @@ fn an_installer_that_ends_leaves_the_tool_chosen_meanwhile(cx: &mut gpui::TestAp
         assert_eq!(view.runtime.as_deref(), Some("claude"));
         assert!(view.can_start(cx));
         assert_eq!(view.needs("codex"), Some(Needs::Look));
+    });
+
+    // Start in the tool that was chosen all along is going on with it too.
+    form.update_in(cx, |view, window, cx| {
+        view.install("codex".into(), cx);
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        assert!(view.start.is_some());
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, _| {
+        assert!(view.installing.is_empty(), "it ended");
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
     });
 }
 
@@ -1692,17 +1706,18 @@ fn core_is_asked_once_to_look_at_its_tools_after_an_install(cx: &mut gpui::TestA
             .filter(|r| r.method == "POST" && r.path == refresh);
         asked.count()
     };
-    let path = || "/usr/bin:/bin".to_owned();
+    const PATH: &str = "/usr/bin:/bin";
     form.update_in(cx, |view, _, cx| {
-        let failed = install::Outcome::Failed("No room.".into());
-        view.installed("claude".into(), failed, path(), cx);
+        view.installer = |_| (install::Outcome::Failed("No room.".into()), PATH.into());
+        view.install("claude".into(), cx);
     });
     seconds_go_by(10, cx);
     assert_eq!(asked(), 0, "nothing was installed");
     form.update_in(cx, |view, _, cx| {
         let failed = Some("No room.".to_owned());
         assert_eq!(view.installing.get("claude"), Some(&failed));
-        view.installed("claude".into(), install::Outcome::Done, path(), cx);
+        view.installer = |_| (install::Outcome::Done, PATH.into());
+        view.install("claude".into(), cx);
     });
     seconds_go_by(30, cx);
     assert_eq!(asked(), 1);
@@ -1733,8 +1748,8 @@ fn a_tool_just_installed_waits_for_accounts_that_cannot_be_read_at_first(
     });
     let installed = |form: &Entity<Form>, cx: &mut gpui::VisualTestContext| {
         form.update_in(cx, |view, _, cx| {
-            let path = "/usr/bin:/bin".to_owned();
-            view.installed("claude".into(), install::Outcome::Done, path, cx);
+            view.installer = |_| (install::Outcome::Done, "/usr/bin:/bin".into());
+            view.install("claude".into(), cx);
         });
         settle(cx);
     };

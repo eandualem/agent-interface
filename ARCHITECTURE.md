@@ -782,7 +782,9 @@ installer, it is `Needs::Update`: the main button and Enter run that installer, 
 Install does, and never by themselves. Core may go on naming the old version after
 it, so a tool just updated (`Form::updated`) is `Needs::Look` until it no longer
 does, or for those two minutes. One that nobody updated is said to be too old at
-once, and Check tools again doesn't begin the wait anew.
+once, and Check tools again doesn't begin the wait anew. An installer that ends
+chooses its tool (`Form::wanted`), unless the person chose another one, signed in
+or pressed Start meanwhile.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it

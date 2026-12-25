@@ -504,7 +504,7 @@ impl Form {
                         .any(|r| r.id == id && eligible(r, false))
                     {
                         choose_tool(&mut form.runtime, &mut form.model, &id);
-                        form.picked = true;
+                        form.pick();
                         cx.notify();
                     }
                 })),
@@ -707,7 +707,7 @@ impl Form {
                                 if choose_tool(&mut form.runtime, &mut form.model, &id) {
                                     form.change();
                                 }
-                                form.picked = true;
+                                form.pick();
                                 cx.notify();
                             } else {
                                 form.install(id.clone(), cx);
