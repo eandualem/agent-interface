@@ -114,6 +114,7 @@ impl Browser {
                 .clone()
                 .update(cx, |view, cx| view.profile_removed(id, cx));
         }
+        self.first_bind.take_if(|bind| bind.item.profile_id == id);
         // Each window notes it, as the joined profile may open in any of them.
         self.unbound_workspace = self.layout.as_ref().and_then(|layout| {
             let spaces = &layout.model().workspaces;

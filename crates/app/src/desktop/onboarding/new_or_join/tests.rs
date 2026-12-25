@@ -709,6 +709,90 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     view.read_with(cx, |view, _| assert!(view.resume.is_none()));
 }
 
+/// Nothing still under way for a profile covers the question once it was removed.
+#[gpui::test]
+fn what_is_late_about_a_removed_profile_changes_nothing(cx: &mut TestAppContext) {
+    // Its workspace was still to be saved, or its guide's pane didn't open.
+    let mut covered = Vec::new();
+    for under_way in ["the workspace", "the pane"] {
+        let machine = Machine::fresh();
+        machine.lists(&[machine.team(Some(under_way == "the pane"))]);
+        let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+        view.update(cx, |view, cx| {
+            if under_way == "the pane" {
+                let open = Open::Agent {
+                    profile_id: "profile-team".into(),
+                    name: "orchestrator".into(),
+                };
+                view.opening = Some((open, Some("The profile could not be reached.")));
+            }
+            view.profile_removed("profile-team", cx);
+        });
+        cx.executor().advance_clock(SERVICE_WAIT * 2);
+        settle(cx);
+        if !shows("first-new", cx) {
+            covered.push(under_way);
+        }
+    }
+    assert!(covered.is_empty(), "{covered:?}");
+}
+
+/// Another was joined before the start for the removed one was answered.
+#[gpui::test]
+fn an_answer_about_a_removed_profile_is_not_taken_for_the_next(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, bound, cx) = alone(&machine, None, cx);
+    machine.lists(&[machine.team(Some(false))]);
+    let probe = machine.probe();
+    view.update(cx, |view, cx| {
+        (view.way, view.probe) = (None, Some(probe));
+        view.resume = Some("profile-gone".into());
+        view.service = Service::Checking;
+        view.start_service(cx);
+        assert!(view.service == Service::Starting);
+        view.profile_removed("profile-gone", cx);
+        let joined = crate::desktop::profile_join::Joined {
+            profile: Some("profile-team".into()),
+            name: "team".into(),
+            stay: false,
+        };
+        view.has_joined(&joined, cx);
+    });
+    settle(cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.resume.as_deref(), Some("profile-team"));
+    });
+    let now = Settings::current();
+    assert_eq!(now.setup_profile.as_deref(), Some("profile-team"));
+}
+
+#[gpui::test]
+fn a_joined_profile_removed_before_the_library_is_read_gets_no_workspace(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let mut layout = None;
+    let read = |_: &std::path::Path, browser: &mut Browser| layout = browser.layout.take();
+    let (library, window, mut vcx) = joined_over_a_library(&machine, read, cx);
+    let cx = &mut vcx;
+    wait_until(cx, window, |browser, _| browser.first_bind.is_some());
+    let before = reload_layout(library.path());
+    cx.update(|_, cx| crate::desktop::workspace_profiles::profile_removed("profile-team", cx));
+    window
+        .update(cx, |browser, _, cx| {
+            browser.layout = layout;
+            cx.notify();
+        })
+        .unwrap();
+    settle(cx);
+    assert_asked(cx);
+    wait_until(cx, window, |browser, _| !browser.saving);
+    let now = reload_layout(library.path());
+    assert_eq!(now.workspaces.len(), 1);
+    assert_eq!(now.workspaces[0].name, before.workspaces[0].name);
+    assert!(now.workspaces[0].profile_id.is_none());
+    close_browser(window, cx);
+}
+
 /// The workspace a removed profile left can't take the joined one: first run
 /// says so at once, and Try again puts it there.
 #[gpui::test]

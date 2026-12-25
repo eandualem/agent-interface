@@ -354,6 +354,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
+    /// That start, until it is answered; dropping it drops the answer.
+    starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
@@ -396,6 +398,7 @@ impl Onboarding {
             resume,
             resume_identity,
             repaired: false,
+            starting: None,
             setup_request: None,
             opening: None,
             directory,
@@ -774,19 +777,17 @@ impl Onboarding {
         self.repaired = true;
         self.service = Service::Starting;
         let mut request = self.setup_request.take();
-        let resuming = saved.is_some();
         let work = cx.background_executor().spawn(async move {
             let result = carry_on(&probe, &mut request, saved.as_deref(), joined);
             (result, request)
         });
-        cx.spawn(async move |view, cx| {
+        self.starting = Some(cx.spawn(async move |view, cx| {
             let (result, request) = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
                 // The person went on with terminals meanwhile: nothing it
-                // found is carried on with, or saved to be. Nor is a profile
-                // that Settings removed meanwhile.
-                if view.leaving.is_some() || (resuming && view.resume.is_none()) {
+                // found is carried on with, or saved to be.
+                if view.leaving.is_some() {
                     return;
                 }
                 match result {
@@ -817,8 +818,7 @@ impl Onboarding {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Make the first profile's flow, or carry on with the one made before.

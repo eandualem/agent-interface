@@ -96,7 +96,8 @@ impl Onboarding {
                 .is_some_and(|(flow, _)| flow.read(cx).profile_id() == Some(id));
         if ours && self.leaving.is_none() {
             (self.flow, self.pending_flow, self.resume) = (None, None, None);
-            // What failed was carrying on with it.
+            // What failed, or is still to be answered, is about it.
+            (self.joined, self.starting, self.opening) = (None, None, None);
             self.service = Service::Ready;
             self.asked = true;
             self.way = Some(Way::Asked);
