@@ -2123,6 +2123,176 @@ fn a_refusal_for_want_of_an_account_outlasts_an_edit(cx: &mut gpui::TestAppConte
     });
 }
 
+#[gpui::test]
+fn an_earlier_start_left_open_says_what_holds_the_next_one(cx: &mut gpui::TestAppContext) {
+    const ONE: &str = "An earlier start in this profile didn't finish. Finish or forget it before starting another.";
+    const TWO: &str = "2 earlier starts in this profile didn't finish. Finish or forget them before starting another.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut unanswered = sandbox_refused();
+    unanswered["code"] = json!("service_unavailable");
+    unanswered["message"] = json!("The service did not answer");
+    unanswered["retry"] = json!("same_request");
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-left-open", &root, Some((3, &unanswered)), &[]);
+    let id = profile.item().profile_id.clone();
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    assert!(cx.debug_bounds(ONE).is_none());
+
+    // Its own request can be sent again, which nothing holds.
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(
+            view.start.as_ref().unwrap().0.read(cx).saved_open(),
+            Some(true)
+        );
+        assert!(view.can_start(cx));
+    });
+    assert!(cx.debug_bounds(ONE).is_some());
+    // While it is sent again, it is no earlier one to finish or forget.
+    form.update_in(cx, |view, window, cx| {
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+    });
+    cx.update(|window, _| window.refresh());
+    let shown = cx.debug_bounds(ONE).is_some();
+    form.update_in(cx, |view, _, cx| assert!(view.busy(cx), "it ended"));
+    assert!(!shown, "said of the start under way");
+    settle(cx);
+
+    // To a step opened anew it is an earlier one.
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.busy(cx));
+        view.returned(cx);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(ONE).is_some());
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.can_start(cx));
+        let State::Ready { pending, .. } = &mut view.state else {
+            panic!("the tools were not read");
+        };
+        *pending = 2;
+        cx.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(TWO).is_some());
+
+    form.update_in(cx, |view, _, cx| {
+        let controller = view.controller().unwrap();
+        for open in controller.pending(&id, &|| true).unwrap() {
+            controller.forget(&open.key, Some(open.revision)).unwrap();
+        }
+        view.load(true, cx);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(ONE).is_none() && cx.debug_bounds(TWO).is_none());
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+}
+
+#[gpui::test]
+fn own_instructions_left_empty_are_asked_for(cx: &mut gpui::TestAppContext) {
+    const ASKED: &str =
+        "Write your instructions under More options, or choose Coordinating agent again.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-no-instructions", &root, None, &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    assert!(cx.debug_bounds(ASKED).is_none());
+
+    for (typed, open) in [("", false), ("", true), (" \n", false), ("Go.", false)] {
+        form.update_in(cx, |view, _, cx| {
+            view.custom_brief = true;
+            view.more = open;
+            view.brief
+                .update(cx, |field, cx| field.set_value(typed, cx));
+            cx.notify();
+        });
+        settle(cx);
+        let empty = typed.trim().is_empty();
+        assert_eq!(cx.debug_bounds(ASKED).is_some(), empty, "{typed:?} {open}");
+        form.update_in(cx, |view, _, cx| assert_eq!(view.can_start(cx), !empty));
+    }
+}
+
+#[gpui::test]
+fn a_name_left_empty_is_asked_for(cx: &mut gpui::TestAppContext) {
+    const ASKED: &str = "Give your orchestrator a name.";
+    const WRONG: &str = "Use letters, numbers, - _ or .";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-no-name", &root, None, &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+
+    for (typed, said) in [
+        ("", Some(ASKED)),
+        ("  ", Some(ASKED)),
+        ("lead!", Some(WRONG)),
+        ("lead", None),
+    ] {
+        form.update_in(cx, |view, _, cx| {
+            view.name.update(cx, |field, cx| field.set_value(typed, cx));
+            cx.notify();
+        });
+        settle(cx);
+        for hint in [ASKED, WRONG] {
+            let shown = cx.debug_bounds(hint).is_some();
+            assert_eq!(shown, said == Some(hint), "{typed:?}: {hint}");
+        }
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.can_start(cx), said.is_none(), "{typed:?}");
+        });
+    }
+}
+
+#[gpui::test]
+fn the_step_says_whose_sign_in_an_agent_uses(cx: &mut gpui::TestAppContext) {
+    const OWN: &str = "Agents use their own sign-in, not the one from your terminal.";
+    const NAMED: &str = "Signed in as name@example.com.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-whose-sign-in", &root, None, &[]);
+    // Beside the default there is another account, which is never the one named.
+    let accounts = |hint: Value, state: &str| {
+        let account = |id: &str, hint: Value| {
+            json!({"id": id, "runtime": "codex", "label": "Codex", "hint": hint,
+                   "is_default": id == "a", "quota": {"state": state}})
+        };
+        let items = [account("b", json!("other@example.com")), account("a", hint)];
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1, "machine": "5f2c9e0d1b7a4e38", "revision": 1,
+            "config_revision": 1, "runtimes": [{"runtime": "codex", "default_account_id": "a",
+                "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}, "items": items}]
+        }))
+    };
+    let address = || json!(" name@example.com ");
+    let none = || usable(json!(null));
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    for (row, reply, said) in [
+        ("no account", pools(none(), none()), Some(OWN)),
+        ("an address", accounts(address(), "healthy"), Some(NAMED)),
+        ("no address", accounts(json!(null), "healthy"), None),
+        ("a blank one", accounts(json!("  "), "healthy"), None),
+        ("its login over", accounts(address(), "signed_out"), None),
+    ] {
+        server.route("GET", ACCOUNTS, reply);
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+        form.update_in(cx, |view, _, _| {
+            assert_eq!(view.runtime.as_deref(), Some("codex"), "{row}");
+        });
+        for words in [OWN, NAMED, "Signed in as other@example.com."] {
+            let shown = cx.debug_bounds(words).is_some();
+            assert_eq!(shown, said == Some(words), "{row}: {words}");
+        }
+    }
+}
+
 /// Open `help` under what holds the start.
 fn open_help(form: &Form, help: Help, cx: &mut Context<Form>) {
     let (sandbox, _) = form.sandbox.as_ref().unwrap();
