@@ -760,21 +760,30 @@ impl Form {
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
         {
+            // This step's own start, stopped and still open, holds nothing.
+            let own = self
+                .start
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).saved_open().is_some());
+            let words = if *pending == 1 {
+                "An earlier start in this profile didn't finish. Finish or forget it before starting another.".to_owned()
+            } else {
+                format!(
+                    "{pending} earlier starts in this profile didn't finish. Finish or forget them before starting another."
+                )
+            };
             body = body.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(t.space.s8))
-                    .child(note(
-                        if *pending == 1 {
-                            "An earlier start in this profile didn't finish.".into()
-                        } else {
-                            format!("{pending} earlier starts in this profile didn't finish.")
-                                .into()
-                        },
-                        false,
-                    ))
+                    .child(
+                        note(words.clone().into(), !own)
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || words),
+                    )
                     .child(
                         ui::text_action("recover-pending-setup", "Earlier setups")
                             .on_click(cx.listener(|form, _, _, cx| form.recover(cx))),
