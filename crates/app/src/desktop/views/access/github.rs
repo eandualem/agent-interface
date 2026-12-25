@@ -1015,6 +1015,11 @@ impl GitHub {
         self.reading
     }
 
+    #[cfg(test)]
+    pub(super) fn drawn_width(&self) -> f32 {
+        self.width.get()
+    }
+
     /// Entering or leaving the tab ends a visit: as `stale`, and it also
     /// forgets the notes and a finished sign-in, since the token may be
     /// replaced elsewhere before it is shown again.

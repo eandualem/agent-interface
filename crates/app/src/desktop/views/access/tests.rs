@@ -3260,7 +3260,7 @@ fn the_github_tab_has_nothing_to_scroll_where_all_of_it_fits(cx: &mut gpui::Test
     assert!(row.bottom() < tab.center().y, "it doesn't fit by far");
     // Its padding is measured with it.
     assert_eq!(
-        h.github(|github, _| github.width.get()),
+        h.github(|github, _| github.drawn_width()),
         f32::from(tab.size.width)
     );
     h.visual.simulate_event(gpui::ScrollWheelEvent {
