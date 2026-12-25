@@ -701,12 +701,17 @@ mod tests {
         }
     }
 
-    /// An earlier library under `root`, where the app has no folder yet.
+    /// An earlier library under `root`, where the app has no folder yet. Its
+    /// settings go there too: a choice locks the folder they come into, and that
+    /// of the test's own is locked for as long as the test runs.
     fn earlier(root: &std::path::Path) -> Offer {
+        let config = root.join("config/agent-interface");
+        std::os::unix::fs::symlink(&config, settings::path().unwrap().parent().unwrap()).unwrap();
         let library = root.join("tmux-workspaces");
         std::fs::create_dir(&library).unwrap();
         std::fs::write(library.join("layouts.db"), "").unwrap();
-        Offer::launch_from(None, None, settings::path(), Some(root.into()), None)
+        let settings = Some(config.join("settings.toml"));
+        Offer::launch_from(None, None, settings, Some(root.into()), None)
             .unwrap()
             .expect("an offer")
     }
@@ -740,7 +745,10 @@ mod tests {
         assert!(keys.choice() == Some(Choice::NotNow));
         keys.press("enter", 1);
         save_ends(keys.terms, &mut keys.cx);
-        assert!(keys.opened.get() && !pending());
+        let problem = keys
+            .terms
+            .read_with(&keys.cx, |view, _| view.problem.clone());
+        assert!(keys.opened.get() && !pending(), "{problem:?}");
     }
 
     #[gpui::test]
