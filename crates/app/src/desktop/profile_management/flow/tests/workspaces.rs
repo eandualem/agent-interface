@@ -416,6 +416,8 @@ fn second_workspace(harness: &BrowserHarness, cx: &mut gpui::VisualTestContext) 
                 .workspace_rosters
                 .insert(space.id.clone(), (connection.connection_key(), agents));
             assert!(browser.workspace_profiles.bind(&space, connection));
+            // As where the app makes one: a guide no longer drawn hears no key.
+            browser.reset_focus = true;
             browser.save(cx);
         })
         .unwrap();
@@ -548,6 +550,7 @@ fn the_orchestrator_opens_in_the_workspace_it_was_started_from(cx: &mut gpui::Te
     second_workspace(&harness, cx);
     listed(&harness, serde_json::json!([]), true);
     let flow = press_start(&harness, None, cx);
+    leave_and_return(&flow, false, cx);
     let model = |cx: &mut gpui::VisualTestContext| {
         let model = harness.window.read_with(cx, |browser, _| {
             browser.layout.as_ref().unwrap().model().clone()
