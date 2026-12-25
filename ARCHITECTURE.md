@@ -777,7 +777,11 @@ sign-in dialog in place of the guide's choices and gives them back when it
 ends; behind another workspace it opens no page and leaves the clipboard and
 the keyboard alone (`Flow::shown`). In every other case Start stays, because an
 agent without an account signs in in its terminal: after a read that failed,
-or in a tool the app can't sign in to.
+or in a tool the app can't sign in to. A start that setup refuses with
+`account_required` reads the accounts again like every stopped start. While the
+button then offers the sign-in, setup's sentence stands under it. It goes once
+the tool is signed in to and isn't shown under another tool, but no other edit
+takes it away (`Form::shown_failure`). The person starts the agent.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't

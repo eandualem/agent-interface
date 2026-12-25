@@ -158,6 +158,9 @@ pub(super) struct Form {
     /// The revision of the start's saved request after which the tools and
     /// open setups were last read again.
     refreshed: Option<u64>,
+    /// The tool the last start was in, until it was signed in to after a
+    /// refusal for want of an account.
+    started_in: Option<String>,
     /// Something was changed since the start stopped, so Try again sends the
     /// new choices rather than the same request.
     changed: bool,
@@ -249,6 +252,7 @@ impl Form {
             shown: Rc::new(Cell::new(true)),
             start: None,
             refreshed: None,
+            started_in: None,
             changed: false,
             sandbox: Default::default(),
             without_sandbox: false,
@@ -606,8 +610,17 @@ impl Form {
                 form.accounts_due = false;
                 let (read, held) = read.unwrap_or_default();
                 if !again || held.is_some() {
+                    let refused = form
+                        .refused_in(cx)
+                        .filter(|id| form.needs(id) == Some(Needs::SignIn));
                     form.held = held.filter(|_| form.guide);
                     form.accounts_arrived(asked, read, cx);
+                    // Only an account that came since ends that refusal: one
+                    // that was there all along would hide it unexplained.
+                    let signed_in = Some(&Authentication::Authenticated);
+                    if refused.is_some_and(|id| form.accounts.get(&id) == signed_in) {
+                        form.started_in = None;
+                    }
                 }
                 form.look_again(asked, cx);
                 cx.notify();
@@ -992,12 +1005,42 @@ impl Form {
             }),
         ];
         self.refreshed = None;
+        self.started_in = self.runtime.clone();
         self.start = Some((pane, subscriptions));
         self.changed = false;
         self.sandbox.forget_help();
         self.without_sandbox = false;
         self.error = None;
         cx.notify();
+    }
+
+    /// Why the last start stopped, in words. For want of a sandbox the step
+    /// says more than that, in its own place. For want of an account the main
+    /// button is what to do next. That holds, whatever else is changed, until
+    /// the tool was signed in to, and speaks for that tool alone.
+    fn shown_failure(&self, cx: &gpui::App) -> Option<String> {
+        let pane = self.start.as_ref()?.0.read(cx);
+        if pane.sandbox_refused().is_some() {
+            return None;
+        }
+        let Some(why) = pane.account_required() else {
+            return pane.failure();
+        };
+        if self.started_in.is_none() || self.started_in != self.runtime {
+            return None;
+        }
+        if self.sign_in_first(cx).is_some() {
+            Some(why)
+        } else {
+            pane.failure()
+        }
+    }
+
+    /// The tool the last start was refused in for want of an account, until it
+    /// was signed in to.
+    fn refused_in(&self, cx: &gpui::App) -> Option<String> {
+        self.start.as_ref()?.0.read(cx).account_required()?;
+        self.started_in.clone()
     }
 
     /// Where the agent works, and whether setup makes that folder: the one
