@@ -3625,10 +3625,13 @@ unpacks `agent-interface` into a new folder in `~/.local/bin` that only this
 account can open (mode 0700), with mode 0600 until it is made 0755, runs it
 there with `--version` and refuses it unless it reports the release's version,
 then renames that same file over `~/.local/bin/agent-interface`, so nothing
-partial, and no program that cannot run, is ever in place. If
-`agent-interface service status` then says the login service is running, it
-runs `agent-interface service restart`, so the service runs the new program; a
-stopped service stays stopped. Before anything is
+partial, and no program that cannot run, is ever in place. The new program then
+runs `agent-interface service restart --if-running`: the service that runs,
+whoever started it, goes on with the new program, and a stopped one stays
+stopped. The command's exit status 0 says that Core is installed. A service that
+Core can't restart changes nothing about that: the version stands on stdout as
+ever, and on stderr a sentence says that the service needs a look, in Core's own
+words. Before anything is
 made in it, `~/.local/bin` must belong to this account and not be writable by
 other accounts; the same rule holds for `~/.local/bin`, `~/Applications`, and
 `<Core folder>/bin` on macOS. Group write is refused on macOS and accepted on
@@ -3682,10 +3685,13 @@ order, `install`:
 5. renames any previous bundle aside, renames the new `Agent Interface Core.app`
    into place (restoring the previous bundle if the rename fails), renames a
    new symbolic link over `~/.local/bin/agent-interface`, syncs the
-   directories, sweeps stale `.agent-interface-core.*` staging folders, and if
-   `~/Library/LaunchAgents/dev.agent-interface-core.plist` exists runs
-   `agent-interface service install` so the login service points at the
-   current bundle.
+   directories, and sweeps stale `.agent-interface-core.*` staging folders;
+6. runs `agent-interface service install` if `agent-interface service status`
+   says that the login service is running, so that it points at the current
+   bundle, and `agent-interface service restart --if-running` otherwise, as on
+   Linux. A stopped login service stays stopped, and its entry as it is: the
+   paths in it still lead to the new version. Where `service install` fails, the
+   sentence also names it as the next step, since no login service may be left.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
