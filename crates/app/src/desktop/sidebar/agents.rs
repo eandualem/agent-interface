@@ -312,8 +312,11 @@ impl Browser {
             }
         }
         let body = virtual_rows.unwrap_or_else(|| rows.into_any_element());
+        // While Core does not answer, the list says that alone.
+        let said = entries.and_then(|_| self.active_agents()?.tmux_mismatch());
+        let (said, tall) = said.map(|said| self.tmux_line(said, cx)).unzip();
         let scale = window.scale_factor();
-        let head = t.space.s28;
+        let head = t.space.s28 + tall.unwrap_or_default();
         Some((
             div()
                 .flex()
@@ -321,6 +324,7 @@ impl Browser {
                 .flex_1()
                 .min_h_0()
                 .child(heading)
+                .children(said)
                 .child(body)
                 .into_any_element(),
             head + super::rows_height(count.min(TEAM_MOST), scale),

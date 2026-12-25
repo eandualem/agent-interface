@@ -222,6 +222,9 @@ struct Current {
     not_answering: bool,
     /// What the roster last said about not answering, with the age it gave.
     said: Option<String>,
+    /// What Core says of the tmux on this computer, while its server and its
+    /// program do not fit together.
+    tmux_mismatch: Option<gpui::SharedString>,
     /// Monotonic revision bumped whenever observable state changes.
     revision: u64,
     /// Monotonic counter bumped on every applied roster observation, even when
@@ -258,6 +261,7 @@ impl Default for Current {
             swarm_labels_window: None,
             not_answering: false,
             said: None,
+            tmux_mismatch: None,
             revision: 1,
             observed_seq: 0,
         }
@@ -638,6 +642,30 @@ impl LiveAgents {
         let local = local.map(|origin| origin.installation_id.as_str());
         let away = matches!(current.silences.get(name), Some(Silence::Away { .. }));
         !away && current.silences.connected(details.machine.as_ref(), local)
+    }
+
+    /// Whether an agent that is [`Self::unheard`] may be started. Not on this
+    /// computer while its tmux does not fit together: a start could not see
+    /// whether the agent runs. Core says nothing of the tmux on another one.
+    pub fn may_start_unheard(&self, name: &str) -> bool {
+        self.unheard(name) && !(self.tmux_mismatch().is_some() && self.runs_here(name))
+    }
+
+    /// What Core says of the tmux on this computer, as it wrote it, while the
+    /// server that runs there and its program do not fit together.
+    pub fn tmux_mismatch(&self) -> Option<gpui::SharedString> {
+        self.0.current.borrow().tmux_mismatch.clone()
+    }
+
+    /// Take in what Core says of the tmux on this computer. Whether that changed.
+    pub(super) fn set_tmux_mismatch(&self, said: Option<String>) -> bool {
+        let mut current = self.0.current.borrow_mut();
+        let changed = current.tmux_mismatch.as_deref() != said.as_deref();
+        if changed {
+            current.tmux_mismatch = said.map(Into::into);
+            current.revision = current.revision.wrapping_add(1);
+        }
+        changed
     }
 
     /// The hosting machine from the current profile observation.
@@ -1522,6 +1550,7 @@ impl LiveAgents {
             }
             changed
         };
+        let tmux = self.set_tmux_mismatch(update.tmux_mismatch.take());
         self.0.current.borrow_mut().not_answering =
             update.error == Some(agent_interface_roster::profiles::Error::Unavailable);
         let roster = match update.error {
@@ -1546,7 +1575,7 @@ impl LiveAgents {
             let current = &mut *guard;
             current.revision = current.revision.wrapping_add(1);
         }
-        runs || roster || reworded
+        runs || roster || reworded || tmux
     }
 
     /// What the agents row says while Core is not answering.
@@ -1668,6 +1697,7 @@ mod tests {
             snapshot,
             error: None,
             runs: Runs::default(),
+            tmux_mismatch: None,
         }
     }
 
@@ -1691,6 +1721,26 @@ mod tests {
         let reopened = acquire(&mut sources, identity);
         assert!(!reopened.observed());
         assert!(old_callback.upgrade().is_none());
+    }
+
+    /// Each read brings what Core says of tmux: the windows are drawn anew only
+    /// once that changes.
+    #[test]
+    fn what_core_says_of_tmux_is_news_once() {
+        let identity = origin("a", "1");
+        let agents = LiveAgents::for_identity(identity.clone(), Snapshot::default());
+        let read = |said: Option<&str>| {
+            let mut update = observation(&identity, "idle");
+            update.tmux_mismatch = said.map(str::to_owned);
+            agents.update_bound(update)
+        };
+        read(None);
+        let said = "The tmux server here is of another version.";
+        assert!(read(Some(said)));
+        assert_eq!(agents.tmux_mismatch().as_deref(), Some(said));
+        assert!(!read(Some(said)), "nothing new");
+        assert!(read(None));
+        assert_eq!(agents.tmux_mismatch(), None);
     }
 
     #[test]

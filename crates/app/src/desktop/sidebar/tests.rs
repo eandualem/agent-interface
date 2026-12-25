@@ -800,6 +800,54 @@ fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext
     harness.close(&mut vcx);
 }
 
+/// What Core says of the tmux on this computer stands whole over the agents, and
+/// takes no row of theirs. It is gone once Core no longer says it, and while Core
+/// cannot be read.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn what_core_says_of_tmux_stands_over_the_agents(cx: &mut gpui::TestAppContext) {
+    let (harness, mut vcx) = tabs_and_agents(1, None, 11, cx);
+    let agents = harness.agents.clone().unwrap();
+    let mut shows = |said: Option<&str>, height: f32| {
+        agents.set_tmux_mismatch(said.map(str::to_owned));
+        vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(height)));
+        // Once drawn, it is known how tall it is, and the panel is drawn again.
+        for _ in 0..3 {
+            settle(&mut vcx);
+        }
+        let line = vcx.debug_bounds("tmux-mismatch");
+        let list = harness.window.read_with(&vcx, |browser, _| {
+            (browser.agents_viewport_bounds(), agents_in_sight(browser))
+        });
+        let (list, rows) = list.unwrap();
+        assert!(line.is_none_or(|line| line.bottom() <= list.top()));
+        assert!(list.bottom() <= gpui::px(height));
+        (line.map(|line| line.size.height), rows.len())
+    };
+    let one = "The tmux server here is of another version.";
+    let long = [one; 4].join(" ");
+    assert_eq!(shows(None, 1200.0), (None, 7));
+    let (short, rows) = shows(Some(one), 1200.0);
+    assert_eq!(rows, 7);
+    let (tall, rows) = shows(Some(&long), 1200.0);
+    assert_eq!(rows, 7);
+    assert!(tall > short && short.is_some(), "{short:?}, {tall:?}");
+    let (line, rows) = shows(Some(&long), 480.0);
+    assert_eq!(line, tall, "whole in a short panel too");
+    assert!((1..7).contains(&rows), "{rows}");
+    assert_eq!(shows(None, 1200.0), (None, 7));
+
+    agents.set_tmux_mismatch(Some(one.into()));
+    let mut unread = agent_interface_roster::Snapshot::default();
+    unread.unavailable();
+    agents.update(unread);
+    settle(&mut vcx);
+    settle(&mut vcx);
+    assert!(vcx.debug_bounds("tmux-mismatch").is_none());
+    harness.close(&mut vcx);
+}
+
 #[gpui::test]
 fn in_a_short_panel_the_unpinned_tabs_give_way_first_and_nothing_overlaps(
     cx: &mut gpui::TestAppContext,

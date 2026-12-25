@@ -561,17 +561,33 @@ fn health_says_why_the_service_cannot_sandbox_an_agent() {
         Ok(Health {
             version: version.clone(),
             cannot_confine: Some("the sandbox probe failed: agent-interface confine: the sandbox could not be applied: the new user namespace cannot be set up (/proc/self/setgroups: EACCES: Permission denied)".into()),
+            tmux_mismatch: None,
         })
     );
     let sandboxes = Ok(Health {
         version,
         cannot_confine: None,
+        tmux_mismatch: None,
     });
     assert_eq!(Health::parse(can), sandboxes);
     // Something else there never costs the version.
     assert_eq!(
         Health::parse(br#"{"version": "0.5.5", "cannot_confine": {"later": true}}"#),
         sandboxes
+    );
+}
+
+/// The answer of Agent Interface Core 0.5.5, with the field a later one adds.
+#[test]
+fn health_says_that_tmux_does_not_fit_together() {
+    let body = br#"{"healthy":true,"components":{"home":{"healthy":true},"journal":{"healthy":true},"service":{"healthy":true}},"version":"0.5.5","started":"2026-12-24T23:37:12.743784488Z","tmux_mismatch":"The tmux server here is of another version."}"#;
+    assert_eq!(
+        Health::parse(body),
+        Ok(Health {
+            version: Some("0.5.5".into()),
+            cannot_confine: None,
+            tmux_mismatch: Some("The tmux server here is of another version.".into()),
+        })
     );
 }
 
