@@ -43,13 +43,15 @@ pub(super) fn head(
     let when = asked(&decision.asked_at);
     let gap = t.space.s8;
     let check = t.size.icon - 1.0;
-    // All of it on one line, a gap between two parts.
+    // All of it on one line, a gap between two parts. The check has its room
+    // before it is there: an answer picked must not move the options.
     let whole = t.size.decision_mark
         + gap
         + text_width(who, &t.text.row_selected, window)
         + gap
         + text_width(&decision.about, &t.text.status, window)
-        + if ready { gap + check } else { 0.0 }
+        + gap
+        + check
         + gap
         + text_width(&when, &t.text.status, window)
         + gap
@@ -57,6 +59,13 @@ pub(super) fn head(
     // 0 before the first frame, which measures it.
     let room = pane.reports.waiting.head.get();
     let under = open && room > 0.0 && whole > room;
+    // Text is selected in the order it is built: the name first.
+    let name = div()
+        .debug_selector(|| format!("waiting-who-{id}"))
+        .flex_shrink_0()
+        .text_color(c.text)
+        .font_weight(t.text.row_selected.weight())
+        .child(row_text(pane, who, cx));
     let about = div()
         .debug_selector(|| format!("waiting-about-{id}"))
         // Folded it is one line; opened, the whole subject.
@@ -72,14 +81,7 @@ pub(super) fn head(
         .items_center()
         .gap(px(gap))
         .child(ui::agent_tile(who, t.size.decision_mark))
-        .child(
-            div()
-                .debug_selector(|| format!("waiting-who-{id}"))
-                .flex_shrink_0()
-                .text_color(c.text)
-                .font_weight(t.text.row_selected.weight())
-                .child(row_text(pane, who, cx)),
-        )
+        .child(name)
         .child(beside)
         .children(ready.then(|| {
             div()
