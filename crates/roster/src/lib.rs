@@ -836,6 +836,13 @@ pub fn valid_agent(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
+/// Whether `name` can name a new agent: as [`valid_agent`], without a `.`,
+/// which tmux takes in no session's name, so such an agent never starts. One
+/// that is registered with a `.` is still an agent.
+pub fn valid_new_agent(name: &str) -> bool {
+    valid_agent(name) && !name.contains('.')
+}
+
 // Every false-like configured value means disabled, while an absent
 // configured field defaults to true.
 fn truthy(value: &RawValue) -> bool {

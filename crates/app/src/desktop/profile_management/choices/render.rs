@@ -187,7 +187,7 @@ impl Render for Form {
         let ready = self.can_start(cx);
         // The button says which agent it starts.
         let start = match agent_name(self.name.read(cx).value()) {
-            name if agent_interface_roster::valid_agent(&name) => format!("Start {name}"),
+            name if agent_interface_roster::valid_new_agent(&name) => format!("Start {name}"),
             _ => "Start agent".to_owned(),
         };
         body.track_focus(&self.focus)
@@ -476,8 +476,8 @@ impl Form {
                     el.child(note(self.named_from.into()))
                 } else if name.is_empty() {
                     el
-                } else if !agent_interface_roster::valid_agent(name) {
-                    el.child(attention("Use letters, numbers, - _ or .".into()))
+                } else if !agent_interface_roster::valid_new_agent(name) {
+                    el.child(attention("Use letters, numbers, - or _.".into()))
                 } else if name != typed {
                     el.child(note(format!("Named {name}").into()))
                 } else {
@@ -644,12 +644,12 @@ impl Form {
         let sandbox = self.sandbox_button(cx);
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
-        let valid = agent_interface_roster::valid_agent(&name);
+        let valid = agent_interface_roster::valid_new_agent(&name);
         let mut body = div().w_full().flex().flex_col().gap(px(t.space.s16));
         let hint = if name.is_empty() {
             (!busy).then_some(("Give your orchestrator a name.", false))
         } else {
-            (!valid).then_some(("Use letters, numbers, - _ or .", true))
+            (!valid).then_some(("Use letters, numbers, - or _.", true))
         };
         // Its name, with the agent's mark.
         body = body.child(
