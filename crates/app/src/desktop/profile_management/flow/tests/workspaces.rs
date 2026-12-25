@@ -400,6 +400,28 @@ fn press_start(
         .unwrap()
 }
 
+/// Another workspace on the same profile, which is chosen. It has no tab.
+fn second_workspace(harness: &BrowserHarness, cx: &mut gpui::VisualTestContext) {
+    harness
+        .window
+        .update(cx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let profile = model.workspaces[0].profile_id.clone();
+            model.add_workspace("Second".into());
+            model.workspaces[1].profile_id = profile;
+            let space = model.workspaces[1].clone();
+            let connection = harness.server.as_ref().unwrap().connection();
+            let agents = harness.agents.clone().unwrap();
+            browser
+                .workspace_rosters
+                .insert(space.id.clone(), (connection.connection_key(), agents));
+            assert!(browser.workspace_profiles.bind(&space, connection));
+            browser.save(cx);
+        })
+        .unwrap();
+    harness.wait_for_save(cx);
+}
+
 /// Skip for now ends where the person began: nothing was made meanwhile.
 #[gpui::test]
 fn a_workspace_without_tabs_starts_the_orchestrator_while_its_profile_has_no_agent(
@@ -499,24 +521,7 @@ fn the_orchestrator_starts_again_once_the_workspace_of_its_guide_is_deleted(
     listed(&harness, serde_json::json!([]), true);
     let first = press_start(&harness, None, cx);
     // The profile's second workspace is chosen, and the guide's deleted.
-    harness
-        .window
-        .update(cx, |browser, _, cx| {
-            let model = browser.layout.as_mut().unwrap().model_mut();
-            let profile = model.workspaces[0].profile_id.clone();
-            model.add_workspace("Second".into());
-            model.workspaces[1].profile_id = profile;
-            let space = model.workspaces[1].clone();
-            let connection = harness.server.as_ref().unwrap().connection();
-            let agents = harness.agents.clone().unwrap();
-            browser
-                .workspace_rosters
-                .insert(space.id.clone(), (connection.connection_key(), agents));
-            assert!(browser.workspace_profiles.bind(&space, connection));
-            browser.save(cx);
-        })
-        .unwrap();
-    harness.wait_for_save(cx);
+    second_workspace(&harness, cx);
     press_workspace(1, cx);
     assert!(first.read_with(cx, |flow, _| flow.shown.get()));
     harness
@@ -530,5 +535,47 @@ fn the_orchestrator_starts_again_once_the_workspace_of_its_guide_is_deleted(
     harness.wait_for_save(cx);
     let second = press_start(&harness, Some(&first), cx);
     assert!(second.read_with(cx, |flow, _| flow.shown.get()));
+    harness.close(&mut vcx);
+}
+
+/// The profile's first workspace is not where the person asked for it.
+#[gpui::test]
+fn the_orchestrator_opens_in_the_workspace_it_was_started_from(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-orchestrator-place", &root, cx);
+    let cx = &mut vcx;
+    second_workspace(&harness, cx);
+    listed(&harness, serde_json::json!([]), true);
+    let flow = press_start(&harness, None, cx);
+    let model = |cx: &mut gpui::VisualTestContext| {
+        let model = harness.window.read_with(cx, |browser, _| {
+            browser.layout.as_ref().unwrap().model().clone()
+        });
+        model.unwrap()
+    };
+    let before = model(cx);
+    assert_eq!(before.selected, before.workspaces[1].id);
+
+    flow.update(cx, |flow, cx| {
+        let profile_id = flow.connected_profile().unwrap().to_owned();
+        cx.emit(Event::Open(Open::Agent {
+            profile_id,
+            name: "orchestrator".into(),
+        }));
+    });
+    harness.wait_until(cx, |browser| {
+        let model = browser.layout.as_ref().unwrap().model();
+        !browser.saving && model.workspaces.iter().any(|space| !space.tabs.is_empty())
+    });
+    let after = model(cx);
+    let tabs = |space: usize| -> Vec<_> {
+        let tabs = after.workspaces[space].tabs.iter();
+        tabs.map(|tab| tab.name.clone()).collect()
+    };
+    assert_eq!(tabs(1), ["orchestrator"], "where the button was pressed");
+    assert_eq!(after.selected, before.selected);
+    assert_eq!(after.workspaces.len(), 2);
+    assert!(tabs(0).is_empty());
     harness.close(&mut vcx);
 }
