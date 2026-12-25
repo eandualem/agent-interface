@@ -718,9 +718,8 @@ fn a_profile_not_served_without_a_reason_claims_nothing(cx: &mut gpui::TestAppCo
     assert_eq!(guide.enter()[0], "setup --file");
 }
 
-/// As Core's code words it on a Mac without Apple's developer tools: put
-/// together from there, not heard from such a Mac.
-const NO_TOOLS: &str = "the agent's machine cannot sandbox claude: a sandboxed launch is refused: the service reads where Git's configuration in \"/opt/example\" sends Git with the git the agent runs, and the agent's PATH finds git at \"/usr/bin/git\", which only stands for the one in Apple's developer tools, and they are not installed: install them with `xcode-select --install`, then restart the service";
+/// Core's refusal, word for word, on a Linux computer whose service found no Git.
+const NO_GIT: &str = "the agent's machine cannot sandbox claude: a sandboxed launch is refused: the service reads the system configuration of the git the agent runs, and the service found no git when it started: install it on the service's PATH and restart the service";
 
 /// What Core says to do about a tool.
 const FIRST: &str = "Do the first thing.";
@@ -741,7 +740,7 @@ fn a_refused_start_names_the_step_for_a_tool_the_service_does_not_find(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut guide = Guide::open("sandbox-tools", Some(ready()), cx);
-    guide.refuses(NO_TOOLS);
+    guide.refuses(NO_GIT);
     guide.tools(json!([
         unfound("git", false, FIRST),
         unfound("gh", true, THEN)
@@ -757,14 +756,14 @@ fn a_refused_start_names_the_step_for_a_tool_the_service_does_not_find(
     for _ in 0..2 {
         assert_eq!(guide.enter(), START);
         assert_eq!(guide.button(), Some("Check again"));
-        assert!(guide.shows(NO_TOOLS) && guide.shows(FIRST) && guide.shows(THEN));
+        assert!(guide.shows(NO_GIT) && guide.shows(FIRST) && guide.shows(THEN));
         assert!(!guide.shows("sandbox-fix"));
         let offers = |form: &Form, cx: &gpui::App| form.offers_unsandboxed(cx);
         assert!(guide.form.read_with(guide.cx, offers));
         // It found nothing new, so the next press starts, as it may be mended.
         assert_eq!(guide.enter(), ["sandbox check"]);
         assert_eq!(guide.button(), None);
-        assert!(guide.shows(NO_TOOLS) && guide.shows(FIRST));
+        assert!(guide.shows(NO_GIT) && guide.shows(FIRST));
     }
 
     // Now it finds that a restart is next, and after that another thing.
@@ -774,7 +773,7 @@ fn a_refused_start_names_the_step_for_a_tool_the_service_does_not_find(
     assert_eq!(guide.button(), Some("Restart the service"));
     guide.tools_after(json!([unfound("gh", true, THEN)]));
     assert_eq!(guide.enter(), RESTART);
-    assert!(guide.shows(THEN) && !guide.shows(FIRST) && !guide.shows(NO_TOOLS));
+    assert!(guide.shows(THEN) && !guide.shows(FIRST) && !guide.shows(NO_GIT));
     assert!(!guide.shows("sandbox-restart-failed"));
     assert_eq!(guide.button(), None);
 
@@ -790,7 +789,7 @@ fn a_refused_start_names_the_step_for_a_tool_the_service_does_not_find(
 #[gpui::test]
 fn a_restart_for_a_tool_asks_first_and_says_when_it_failed(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-tools-asks", Some(ready()), cx);
-    guide.refuses(NO_TOOLS);
+    guide.refuses(NO_GIT);
     guide.tools(json!([unfound("git", true, FIRST)]));
     guide.agents(json!([{"name": "worker", "state": "busy", "online": true}]));
     std::fs::write(guide.root.join("restart_fails"), "").unwrap();
@@ -802,7 +801,7 @@ fn a_restart_for_a_tool_asks_first_and_says_when_it_failed(cx: &mut gpui::TestAp
     assert_eq!(guide.enter(), [""; 0]);
     assert_eq!(guide.button(), Some("Restart now"));
     assert_eq!(guide.enter(), ["service restart"]);
-    assert!(guide.shows("sandbox-restart-failed") && guide.shows(NO_TOOLS));
+    assert!(guide.shows("sandbox-restart-failed") && guide.shows(NO_GIT));
     assert_eq!(guide.button(), Some("Restart the service"));
 }
 
@@ -810,13 +809,13 @@ fn a_restart_for_a_tool_asks_first_and_says_when_it_failed(cx: &mut gpui::TestAp
 #[gpui::test]
 fn a_refused_start_without_such_a_tool_is_tried_again(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-tools-none", Some(ready()), cx);
-    guide.refuses(NO_TOOLS);
+    guide.refuses(NO_GIT);
     let mut old = unfound("git", true, FIRST);
     old["found"] = json!("1.9");
     guide.tools(json!([old]));
     assert_eq!(guide.enter(), START);
     assert_eq!(guide.button(), None);
-    assert!(guide.shows(NO_TOOLS) && !guide.shows(FIRST));
+    assert!(guide.shows(NO_GIT) && !guide.shows(FIRST));
     // Opening the commands doesn't forget that a start was refused.
     guide.click("sandbox-fix");
     guide.tools(json!([unfound("git", false, FIRST)]));
