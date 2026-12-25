@@ -959,7 +959,9 @@ command and never runs it: the main button copies it, and only then asks again.
 The answer looks at the machine, while the running
 service looked only as it started, so the service is asked at the same time:
 `cannot_confine` in `GET /health` on the profile's socket is its own reason
-(`Connection::health`), left out where it can sandbox an agent. While it
+(`Connection::health`), left out where it can sandbox an agent. Until then it says
+that no account can be signed in to, so the accounts are read again as soon as the
+reason is gone (`Event::Served`), whoever restarted it. While it
 gives one on a computer that is ready, the main button runs `agent-interface
 service restart` instead of a start, after asking where `Client::agents_running`
 finds agents on this computer in any profile, or can't tell. Where Core has no
