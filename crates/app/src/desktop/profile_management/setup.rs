@@ -2,7 +2,10 @@
 use super::{Back, Open, PAGE_SIZE, Ticket, ui};
 use crate::desktop::components::Scrolling as _;
 use crate::{
-    desktop::design::{colors, tokens},
+    desktop::{
+        design::{colors, tokens},
+        sandbox_help::SandboxHelp,
+    },
     profiles::{
         Client, journal,
         setup_controller::{Controller, Error, Phase, Progress, Snapshot},
@@ -16,7 +19,10 @@ use agent_interface_roster::profiles::{
     },
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
+    prelude::*, px,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -24,6 +30,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+mod sandbox;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -307,13 +315,17 @@ struct Served {
     request: Request,
     /// What the last attempt came to, once it answered.
     answer: Option<Answer>,
+    /// What this computer lacks for the sandbox, for a start on it.
+    sandbox: Option<(Entity<SandboxHelp>, Subscription)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
     /// Running, by the name its pane opens.
     Started(String),
-    /// The service answered that it didn't start, and why: another try is
-    /// a new request.
+    /// Core refused it, and why: another try is a new request.
+    Refused(String),
+    /// It didn't start for another reason, or nothing was sent: another try is
+    /// a new request too.
     Stopped(String),
     /// No answer came, or the service doesn't know what came of it: the
     /// same request is asked again. A later try that couldn't be sent keeps
@@ -382,7 +394,7 @@ fn answer(result: Result<Started, AddError>) -> Answer {
                 || "The CLI exited right after starting, so the agent is not running. Run the CLI in a terminal in the agent's folder to see why, then start it again.".to_owned(),
             ),
         ),
-        Err(AddError::Refused(reason)) => Answer::Stopped(reason),
+        Err(AddError::Refused(reason)) => Answer::Refused(reason),
         Err(AddError::NeedsPro(feature)) => Answer::Stopped(feature.needs_pro().into()),
         Err(AddError::Connection(Error::Refused(status))) => {
             Answer::Stopped(format!("The profile refused the start ({status})."))
@@ -535,6 +547,7 @@ impl Pane {
             served: Some(Served {
                 request,
                 answer: None,
+                sandbox: None,
             }),
             focus: cx.focus_handle(),
         };
@@ -568,6 +581,7 @@ impl Pane {
                 if let Some(served) = &mut pane.served {
                     served.answer = Some(answer);
                 }
+                pane.ask_sandbox(cx);
                 if pane.running() && pane.elsewhere().is_none() {
                     pane.get_started(cx);
                 }
@@ -925,7 +939,7 @@ impl Pane {
         }
         if let Some(served) = &self.served {
             return Some(match &served.answer {
-                Some(Answer::Stopped(why)) => why.clone(),
+                Some(Answer::Refused(why) | Answer::Stopped(why)) => why.clone(),
                 Some(Answer::Unknown(why)) => format!(
                     "{}What came of the start isn't known yet. Try again: it asks about the same start, so {} isn't added twice.",
                     why.as_ref()
@@ -1098,9 +1112,14 @@ impl Pane {
             if let Some((label, after)) =
                 main_button(self.served.as_ref().map(|s| &s.answer), snapshot)
             {
+                let ready = !self.restarting(cx);
                 actions = actions.child(
-                    ui::button("setup-try-again", label, ui::Button::Primary).on_click(
-                        cx.listener(move |pane, _, _, cx| {
+                    ui::button_if(ready, "setup-try-again", label, ui::Button::Primary)
+                        .debug_selector(|| "setup-try-again".into())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            if pane.restarting(cx) {
+                                return;
+                            }
                             if after == Then::Fresh {
                                 pane.finished = true;
                                 cx.emit(Again);
@@ -1109,8 +1128,7 @@ impl Pane {
                             } else {
                                 pane.retry(cx);
                             }
-                        }),
-                    ),
+                        })),
                 );
             }
             actions = actions.child(
@@ -1119,10 +1137,9 @@ impl Pane {
             );
         }
         div()
+            .id("setup-progress")
             .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s10))
+            .scrolls_y()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(move |pane, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key.as_str() == "escape" {
@@ -1133,13 +1150,20 @@ impl Pane {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(ui::step_dot(step))
-                    .child(div().text_color(c.text).child(title)),
+                    .flex_col()
+                    .gap(px(t.space.s10))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(ui::step_dot(step))
+                            .child(div().text_color(c.text).child(title)),
+                    )
+                    .children(note.map(meta))
+                    .child(actions)
+                    .children(self.sandbox_place(cx)),
             )
-            .children(note.map(meta))
-            .child(actions)
             .into_any_element()
     }
 }

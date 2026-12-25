@@ -38,6 +38,11 @@ impl Form {
         self.check_sandbox(cx);
     }
 
+    /// What was asked, for the page that takes over once Add agent started.
+    pub(in super::super) fn sandbox(&self) -> Option<Entity<SandboxHelp>> {
+        self.sandbox.as_ref().map(|(sandbox, _)| sandbox.clone())
+    }
+
     /// Ask again what it lacks.
     pub(super) fn check_sandbox(&mut self, cx: &mut Context<Self>) {
         if let Some((sandbox, _)) = &self.sandbox {

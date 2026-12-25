@@ -1,5 +1,6 @@
 //! Add agent on a computer that can't sandbox an agent: what it lacks stands in
-//! the form and holds nothing. By the profile's page, as a person has it.
+//! the form, and on the page after a start was refused, and holds nothing. By
+//! the profile's page, as a person has both.
 
 use super::*;
 use crate::desktop::{
@@ -128,6 +129,14 @@ impl<'a> Adds<'a> {
         form.update(self.cx, |form, cx| form.can_start(cx))
     }
 
+    /// What the page after a start says of it, once it didn't start.
+    fn failure(&mut self) -> Option<String> {
+        self.page.read_with(self.cx, |page, cx| {
+            let (setup, _) = page.setup.as_ref()?;
+            setup.read(cx).failure()
+        })
+    }
+
     fn shows(&mut self, selector: &'static str) -> bool {
         self.cx.debug_bounds(selector).is_some()
     }
@@ -248,5 +257,72 @@ fn start_waits_while_the_service_restarts_whether_it_does_or_not(cx: &mut gpui::
         assert_eq!(adds.sent(), 0, "sent during the restart");
         assert_eq!(adds.shows("sandbox-restart-failed"), fails);
         assert!(adds.can_start(), "fails: {fails}");
+    }
+}
+
+#[gpui::test]
+fn after_a_refused_start_the_computer_is_asked_again(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    // Something went missing since, or the first answer wasn't in.
+    adds.answers(&lacks());
+    adds.starts();
+    assert_eq!(adds.ran(), ["sandbox check"; 2]);
+    let said = adds.failure();
+    assert_eq!(said.as_deref(), Some(REFUSED), "Core's reason stays");
+    assert!(adds.shows("sandbox-missing-0"));
+    assert!(!adds.shows("without-sandbox"));
+
+    adds.answers(&ready());
+    adds.click("sandbox-mend");
+    assert!(!adds.shows("sandbox-help"));
+    assert_eq!(adds.failure(), said);
+}
+
+#[gpui::test]
+fn try_again_waits_only_while_the_service_restarts(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), true, cx);
+    std::fs::write(adds.root.join("restart_fails"), "").unwrap();
+    adds.starts();
+    click_unanswered("sandbox-mend", adds.cx);
+    click_unanswered("setup-try-again", adds.cx);
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED), "it left");
+    adds.settle();
+    adds.click("setup-try-again");
+    assert_eq!(adds.failure(), None);
+}
+
+#[gpui::test]
+fn a_start_that_failed_with_nothing_missing_here_says_only_why(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    adds.starts();
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+    assert!(!adds.shows("sandbox-help"));
+}
+
+#[gpui::test]
+fn only_a_start_core_refused_here_brings_the_help(cx: &mut gpui::TestAppContext) {
+    let unknown = FakeReply::refused(504, "outcome_unknown", "not known");
+    let ended = FakeReply::ok(json!({
+        "ok": false, "name": "worker", "ready": "ready", "reason": null, "evidence": []
+    }));
+    // Another machine refused it, no answer came, and the CLI ended by itself.
+    for (elsewhere, reply) in [(true, None), (false, Some(unknown)), (false, Some(ended))] {
+        let mut adds = Adds::open(Some(lacks()), false, cx);
+        if elsewhere {
+            adds.choose(Some(REMOTE));
+            adds.form().update_in(adds.cx, |form, _, cx| {
+                form.place
+                    .update(cx, |place, cx| place.set_value("acme/backend", cx));
+                form.name
+                    .update(cx, |name, cx| name.set_value("worker", cx));
+            });
+            adds.settle();
+        }
+        if let Some(reply) = reply {
+            adds.server.route("POST", "/api/agents/start", reply);
+        }
+        adds.starts();
+        assert_eq!(adds.sent(), 1);
+        assert!(adds.failure().is_some() && !adds.shows("sandbox-help"));
     }
 }

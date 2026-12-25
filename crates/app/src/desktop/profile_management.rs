@@ -583,7 +583,12 @@ impl Management {
                         let Some(request) = form.update(cx, |form, _| form.take_served()) else {
                             return;
                         };
-                        Some(cx.new(|cx| setup::Pane::served(request, "Back", cx)))
+                        let sandbox = form.read(cx).sandbox();
+                        Some(cx.new(|cx| {
+                            let mut pane = setup::Pane::served(request, "Back", cx);
+                            pane.keep_sandbox(sandbox, cx);
+                            pane
+                        }))
                     }
                 };
                 pane.choices = None;

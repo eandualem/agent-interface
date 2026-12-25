@@ -909,7 +909,10 @@ Add agent's form shows that help too, under Start NAME and Cancel, standing left
 with its own Secondary button and no Run without a sandbox. As with Open, only a
 restart of the service from there holds Start. The help is about this computer:
 with another machine chosen it is gone, but for a restart under way, which holds a
-start there as well.
+start there as well. Where Agent Interface Core refused a start on this computer,
+the page that says NAME didn't start asks the computer again and shows the help
+under Try again and Back, below Core's reason, without saying that it was the
+reason; there the restart holds Try again. A start that failed otherwise shows none.
 
 When
 something needs the person, the same shape holds the screen for it: under

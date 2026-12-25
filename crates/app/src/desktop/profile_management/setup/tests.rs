@@ -251,7 +251,7 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     request.request_id = "019a7c105c407a108b203c40d5e6f709".into();
     assert_eq!(
         attempt(&request, false),
-        Answer::Stopped("guide is taken".into())
+        Answer::Refused("guide is taken".into())
     );
     let requests = server.join().unwrap();
     let id = |at: usize| {
@@ -354,7 +354,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     ));
     assert_eq!(
         answer(Err(AddError::Refused("bad folder".into()))),
-        Answer::Stopped("bad folder".into())
+        Answer::Refused("bad folder".into())
     );
     assert_eq!(
         answer(Err(AddError::Connection(ProfileError::Refused(422)))),

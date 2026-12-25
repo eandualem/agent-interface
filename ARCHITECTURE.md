@@ -870,7 +870,10 @@ Add agent's form asks the same as it opens and shows the help under Start
 Start: whether an agent starts is Core's to say, which can let OpenCode run
 without a sandbox. Only a restart of the service begun in the form does
 (`Form::restarting`), also for another machine, as that start goes through this
-service.
+service. Core refuses a start for want of a sandbox with the code of any other
+conflict (409 `conflict`), so the cause is never read off its answer: after a
+refusal on this computer (`Answer::Refused`) the page asks again and shows what is
+missing under Core's reason (`setup/sandbox.rs`).
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from
