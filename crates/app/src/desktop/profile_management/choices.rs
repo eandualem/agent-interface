@@ -896,23 +896,34 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.client = form.client.with_path(path_env.into());
-                match outcome {
-                    install::Outcome::Failed(reason) => {
-                        form.installing.insert(runtime, Some(reason));
-                    }
-                    install::Outcome::Done | install::Outcome::Opened => {
-                        form.installing.remove(&runtime);
-                        form.select = Some(runtime);
-                        form.change();
-                        form.picked = true;
-                        form.load(true, cx);
-                    }
-                }
-                cx.notify();
+                form.installed(runtime, outcome, path_env, cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// What installing the tool `runtime` came to, and the PATH since.
+    fn installed(
+        &mut self,
+        runtime: String,
+        outcome: install::Outcome,
+        path_env: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.client = self.client.with_path(path_env.into());
+        match outcome {
+            install::Outcome::Failed(reason) => {
+                self.installing.insert(runtime, Some(reason));
+            }
+            install::Outcome::Done | install::Outcome::Opened => {
+                self.installing.remove(&runtime);
+                self.select = Some(runtime);
+                self.change();
+                self.picked = true;
+                self.load(true, cx);
+            }
+        }
         cx.notify();
     }
 

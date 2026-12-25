@@ -1533,6 +1533,44 @@ fn a_tool_just_installed_is_signed_in_to_once_core_has_seen_it(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn core_is_asked_once_to_look_at_its_tools_after_an_install(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_not_seen_yet("choices-asks-to-look", &root, cx);
+    let asked = || {
+        let requests = server.requests();
+        let refresh = "/api/runtime-accounts/refresh?machine=5f2c9e0d1b7a4e38";
+        let asked = requests
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == refresh);
+        asked.count()
+    };
+    let path = || "/usr/bin:/bin".to_owned();
+    form.update_in(cx, |view, _, cx| {
+        let failed = install::Outcome::Failed("No room.".into());
+        view.installed("claude".into(), failed, path(), cx);
+    });
+    seconds_go_by(10, cx);
+    assert_eq!(asked(), 0, "nothing was installed");
+    form.update_in(cx, |view, _, cx| {
+        let failed = Some("No room.".to_owned());
+        assert_eq!(view.installing.get("claude"), Some(&failed));
+        view.installed("claude".into(), install::Outcome::Done, path(), cx);
+    });
+    seconds_go_by(30, cx);
+    assert_eq!(asked(), 1);
+
+    // Core refused it here: the step goes on as without it.
+    server.route("GET", ACCOUNTS, pools(not_seen(), usable(json!(null))));
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+        assert_eq!(view.sign_in_first(cx), claude);
+        assert_eq!(view.error, None);
+    });
+}
+
+#[gpui::test]
 fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
