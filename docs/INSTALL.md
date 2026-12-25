@@ -330,8 +330,8 @@ whatever name you type. Then it starts your orchestrator in Claude Code, Codex
 or Antigravity CLI, offering to install Claude Code or Codex when it is
 missing; each agent tool signs in inside its own terminal. Without
 Agent Interface Core, Agent Interface works as a native workspace for tmux: first run
-says **Agent Interface Core isn't installed**, **Continue with terminals** opens the
-workspace, and **Check again** continues setup once it is installed. When Agent
+says **Agent Interface Core isn't installed**, **Continue with terminals** opens
+a terminal, and **Check again** continues setup once it is installed. When Agent
 Interface Core is installed but can't be set up, the profile step says why, with
 **Try again** and **Continue with terminals**. **Continue with terminals** is
 also there while setup is still working, which then finishes in the

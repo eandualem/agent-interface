@@ -227,7 +227,9 @@ pub(in crate::desktop) enum Event {
     Bind(Box<FirstBind>),
     /// The guide is up: open its pane.
     Open(Open),
-    /// No guide for now: the workspace opens on a terminal.
+    /// No guide for now: the workspace opens on the New pane page.
+    Skip,
+    /// Continue with terminals: the workspace opens on a running one.
     Terminal,
     /// The layer has faded away.
     Done,
@@ -300,6 +302,7 @@ enum NeedsChoice {
     CheckMissingAgain,
     CopyBrewTmux,
     ContinueWithTerminals,
+    Skip,
     CheckCoreAgain,
     RetryService,
     ToggleDetails,
@@ -736,6 +739,10 @@ impl Onboarding {
                 cx.emit(Event::Terminal);
                 self.leave(cx);
             }
+            NeedsChoice::Skip => {
+                cx.emit(Event::Skip);
+                self.leave(cx);
+            }
             NeedsChoice::CheckCoreAgain => {
                 self.service = Service::Checking;
                 self.repaired = false;
@@ -921,10 +928,8 @@ impl Onboarding {
                     view.opening = Some((open.clone(), None));
                     cx.emit(Event::Open(open.clone()));
                 }
-                flow::Event::Terminal => {
-                    cx.emit(Event::Terminal);
-                    view.leave(cx);
-                }
+                flow::Event::Skip => view.apply_choice(NeedsChoice::Skip, cx),
+                flow::Event::Terminal => view.apply_choice(NeedsChoice::ContinueWithTerminals, cx),
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
                     if view.directory.is_none() {
@@ -2146,6 +2151,7 @@ mod tests {
                 let kind = match event {
                     Event::Bind(_) => "bind",
                     Event::Open(_) => "open",
+                    Event::Skip => "skip",
                     Event::Terminal => "terminal",
                     Event::Done => "done",
                 };

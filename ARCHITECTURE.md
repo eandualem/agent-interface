@@ -940,7 +940,11 @@ status line under the button, and as soon as setup says its CLI runs
 (`agent_ready`), its pane opens: a sign-in, trust or terms screen may still
 wait in that terminal. The layer fades over `reveal_ms` while the panel
 eases in. The transition uses the last measured card bounds and the focused
-pane's bounds. Skip for now on either step continues to the workspace without starting an agent. A start
+pane's bounds. Skip for now on either step continues to the workspace without starting an agent:
+an empty one gets a tab with the New pane page. Continue with terminals, and Use a terminal
+instead where the orchestrator couldn't open, give it a tab with a running terminal and the keys:
+tab and terminal are one save (`Browser::open_first_terminal`), and first run fades meanwhile.
+Neither touches a workspace that has tabs, or one of an upgrade. A start
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
