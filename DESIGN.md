@@ -169,6 +169,11 @@ extending an existing component to drawing a similar one in a view.
   first row with the needs-you mark, to which the names give way and then the
   globe; while the person has its window it is one
   row that ends in a muted `with you`, with the whole sentence as its tooltip.
+  What Core says while the tmux server and the tmux program on this computer do
+  not fit together stands under the heading, over the rows and outside their
+  scrolling: Core's own sentence, whole, in `muted` on as many lines as it takes.
+  It adds its height to the section and takes no row, and it is not there while
+  Core is not answering.
   An agent that asks so sorts with those that need the person, as does the one
   its swarm is under, and keeps a row while it is offline; the row that
   counts its browsers, open or folded, ends with the mark too, before its
@@ -259,7 +264,8 @@ extending an existing component to drawing a similar one in a view.
   profile's own computer the menu's words are **Not known yet whether it runs**. Its
   pane, when there is no session, says the same in `muted` in the place of an error, and
   under it **It opens here once it runs. To start it, use its menu under Agents.**, with
-  **Detach** alone.
+  **Detach** alone. While Core says that the tmux on that computer does not fit together,
+  its menu offers no start and the pane says only **It opens here once it runs.**
   A state marked **stale** stays, and has those words with it while the machine is
   offline.
   Only what needs a person is said in `attention_text` with a filled **Open
@@ -299,7 +305,9 @@ extending an existing component to drawing a similar one in a view.
   (struck when hidden), the panel's Agents and Connections switches and Done.
   A mode (rename, attach) says what it is on the left and takes the centre
   with its keys, which give way whole, the last first. A failed save shows its
-  error on the left with Retry saving and Discard on the right.
+  error on the left with Retry saving and Discard on the right. That error, and a
+  message in the middle, is one line; where the row cuts it, its tip has it whole,
+  `list_tip` wide at most.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
   panes in one frame (`pane` corners, its foot `s12` above the status row; a
   `quick_header` high header with the title in `view_title`, its controls,

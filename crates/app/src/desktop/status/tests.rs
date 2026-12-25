@@ -1,0 +1,53 @@
+//! What the status row says of itself.
+
+use std::time::Duration;
+
+use gpui::{Modifiers, TestAppContext, point, px, size};
+
+use crate::desktop::tests::BrowserHarness;
+
+/// A message that the row cuts says itself whole under the pointer. One that is
+/// there whole says nothing more, for want of words or for all the room it has.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_message_that_the_row_cuts_has_itself_as_its_tip(cx: &mut TestAppContext) {
+    const SHORT: &str = "Not started.";
+    const LONG: &str = "Not started: the tmux server that runs on this computer is of another \
+                        version than its tmux program, so the two cannot talk to each other. Close \
+                        all agents, then open them again.";
+    let snapshot = agent_interface_roster::Snapshot::default();
+    let (harness, mut vcx) = BrowserHarness::start(Some("row-message"), true, snapshot, cx);
+    let mut tip = |message: &'static str, width: f32| {
+        vcx.simulate_resize(size(px(width), px(800.0)));
+        let window = harness.window;
+        window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.save_notice = Some(message.into());
+                cx.notify();
+            })
+            .unwrap();
+        // Once drawn, it is known whether it is cut, and the row is drawn again.
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+        }
+        let words = vcx.debug_bounds("row-message").expect("the message");
+        vcx.simulate_mouse_move(words.center(), None, Modifiers::none());
+        vcx.executor().advance_clock(Duration::from_millis(500));
+        vcx.run_until_parked();
+        let shown = vcx.debug_bounds(message).is_some();
+        vcx.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds(message).is_none(), "the pointer is away");
+        shown
+    };
+    assert!(tip(LONG, 1200.0));
+    assert!(!tip(SHORT, 1200.0), "a short one");
+    assert!(tip(LONG, 1200.0), "the long one again");
+    assert!(!tip(LONG, 3600.0), "a wide window");
+    harness.close(&mut vcx);
+}

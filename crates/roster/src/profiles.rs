@@ -375,7 +375,13 @@ impl Connection {
     /// Ask the service on this computer anew what it says of itself. Runs on
     /// an I/O worker.
     pub fn health(&self) -> Result<Health, Error> {
-        Health::read(&self.socket)
+        self.health_within(HEALTH)
+    }
+
+    /// [`Self::health`], given up after `wait`: for one asked again and again,
+    /// which must not hold up what comes after it.
+    pub fn health_within(&self, wait: Duration) -> Result<Health, Error> {
+        Health::read(&self.socket, wait)
     }
 
     /// Display name from the profile entry used to establish this connection.
@@ -978,6 +984,9 @@ pub fn is_shell(session: &str) -> bool {
         .is_some_and(|id| crate::is_lower_hex(id, 12))
 }
 
+/// How long a service may take to say what it is, where nothing else waits for it.
+const HEALTH: Duration = Duration::from_secs(15);
+
 /// What a service says of itself in `GET /health`, which names no profile.
 /// What it leaves out, or doesn't give as text, is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -987,15 +996,18 @@ pub struct Health {
     /// Why it starts no agent in a sandbox on its machine, as it found when it
     /// started. That holds until it starts again.
     pub cannot_confine: Option<String>,
+    /// While the tmux server that runs on its machine and the tmux program there
+    /// do not fit together: what it says of that, a whole sentence for the person.
+    pub tmux_mismatch: Option<String>,
 }
 
 impl Health {
-    fn read(socket: &Path) -> Result<Self, Error> {
+    fn read(socket: &Path, wait: Duration) -> Result<Self, Error> {
         let response = local::service_response(
             socket.to_str().ok_or(Error::Invalid)?,
             "/health",
             RESPONSE_LIMIT,
-            Duration::from_secs(15),
+            wait,
         )
         .map_err(|_| Error::Unavailable)?;
         // A service without `/health` predates the version check.
@@ -1016,6 +1028,7 @@ impl Health {
         Ok(Self {
             version: text("version"),
             cannot_confine: text("cannot_confine"),
+            tmux_mismatch: text("tmux_mismatch"),
         })
     }
 }
@@ -1023,7 +1036,7 @@ impl Health {
 /// Refuse a service older than [`MINIMUM_CORE`], or one whose [`Health`] gives
 /// no version this app can read.
 fn supported(socket: &Path) -> Result<(), Error> {
-    let version = Health::read(socket)?
+    let version = Health::read(socket, HEALTH)?
         .version
         .and_then(|version| semver::Version::parse(&version).ok())
         .ok_or(Error::VersionUnknown)?;

@@ -21,6 +21,10 @@ use super::{
     workspace_profiles::Route,
 };
 
+mod cut;
+#[cfg(test)]
+mod tests;
+
 /// Why a presence choice failed, shown while its workspace is bound over the
 /// connection it was made on.
 pub(super) struct PresenceNotice {
@@ -834,16 +838,14 @@ impl Browser {
         let clip_left = self.save_failed;
         if self.save_failed {
             left.push(ui::agent_symbol(ui::AgentState::NeedsYou).into_any_element());
+            let error = match &self.error {
+                Some(error) => format!("Changes not saved: {error}"),
+                None => "Changes not saved".to_owned(),
+            };
+            let cut = self.row_cut[0].clone();
             left.push(
-                div()
-                    .min_w_0()
+                self.row_message(error, &cut, window)
                     .text_color(c.attention_text)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(match &self.error {
-                        Some(error) => format!("Changes not saved: {error}"),
-                        None => "Changes not saved".to_owned(),
-                    })
                     .into_any_element(),
             );
             right.push(
@@ -960,14 +962,10 @@ impl Browser {
                     .into_any_element(),
             );
         } else if let Some(message) = message {
+            let cut = self.row_cut[1].clone();
             centre.push(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                self.row_message(message, &cut, window)
                     .text_color(c.attention_text)
-                    .child(message)
                     .into_any_element(),
             );
         } else if self.loading && !shows_workspace {
