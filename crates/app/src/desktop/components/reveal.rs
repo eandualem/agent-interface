@@ -189,3 +189,69 @@ fn shown_offset(
     };
     y.clamp(-max, px(0.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, IntoElement, Render, ScrollDelta, ScrollWheelEvent, div, prelude::*};
+
+    /// A page 400 tall whose answer, `tall` and not whole yet, stands below its
+    /// edge.
+    #[derive(Default)]
+    struct Page {
+        answer: Reveal,
+        scroll: ScrollHandle,
+        tall: f32,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("page")
+                .w(px(400.))
+                .h(px(400.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(div().h(px(1000.)))
+                .child(
+                    div()
+                        .relative()
+                        .h(px(self.tall))
+                        .child(self.answer.answer(true, &self.scroll)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn an_answer_still_to_come_is_followed_until_the_person_scrolls(cx: &mut gpui::TestAppContext) {
+        let (page, cx) = cx.add_window_view(|_, _| Page::default());
+        // The answer gets `tall`; where the page then is scrolled to.
+        let grow = |tall: f32, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| {
+                page.tall = tall;
+                cx.notify();
+            });
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, _| window.refresh());
+            }
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| page.scroll.offset().y)
+        };
+        assert_eq!(grow(100., cx), px(0.), "nothing was pressed");
+
+        page.read_with(cx, |page, _| page.answer.answered());
+        assert_eq!(grow(200., cx), px(-800.));
+        // Shorter, GPUI scrolls back by itself, which is no person.
+        assert_eq!(grow(50., cx), px(-650.));
+        assert_eq!(grow(300., cx), px(-900.));
+
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(200.), px(200.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(300.))),
+            ..Default::default()
+        });
+        assert_eq!(grow(300., cx), px(-600.));
+        assert_eq!(grow(350., cx), px(-600.), "the person was pulled back");
+    }
+}
