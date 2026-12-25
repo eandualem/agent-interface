@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shoot the Terms, the first screen on a new computer: as they open, and after an
 Accept that can't be saved, in a folder with a long name that nobody may write in.
+Then its two links as Tab reaches them, and whether Return opens their pages.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 terms.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -47,6 +48,10 @@ with tempfile.TemporaryDirectory(prefix="ai-terms-") as d:
     # No first run yet, and no terms accepted.
     (settings / "settings.toml").write_text(f'theme = "{THEME}"\n')
     env["XDG_CONFIG_HOME"] = str(config)
+    # A page opens nowhere, but is noted.
+    opener, opened = root / ".local/bin/xdg-open", root / "opened"
+    opener.write_text(f"#!/bin/sh\necho \"$1\" >> '{opened}'\n")
+    opener.chmod(0o755)
     with window_manager(env, OUT), open_window(ROOT, env, None, OUT, (W, H)) as ui:
         ui.wait("preview", tries=90)
         step(ui, "1-terms", "agree")
@@ -61,4 +66,14 @@ with tempfile.TemporaryDirectory(prefix="ai-terms-") as d:
             step(ui, "2-not-saved", "denied")
         finally:
             settings.chmod(0o700)
+    with window_manager(env, OUT), open_window(ROOT, env, None, OUT, (W, H), log="app-links.txt") as ui:
+        ui.wait("preview", tries=90)
+        ui.key("Tab")
+        for name, page in (("3-terms-link", "/terms/"), ("4-privacy-link", "/privacy/")):
+            ui.key("Tab")
+            ui.still()
+            ui.shot(name)
+            ui.key("Return")
+            pages = opened.read_text().split() if opened.exists() else []
+            print("opened", pages[-1]) if pages and pages[-1].endswith(page) else print("missing", page, pages)
     print("done")

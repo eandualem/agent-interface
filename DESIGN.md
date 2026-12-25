@@ -868,8 +868,8 @@ but Install still takes it. Esc is Back where there is one, and never gives a
 running join up. A key still held from the screen before does nothing, a held
 Space included where a button has the keys.
 
-Terms works the same way, but for the links in its sentence, which need the
-pointer. Return is Accept only where Accept shows: at the choice about an earlier
+Terms works the same way, the two links in its sentence included: Return opens
+the page there and accepts nothing. Return is Accept only where Accept shows: at the choice about an earlier
 library it presses nothing until Tab has reached a button, so no folder is ever
 moved by Return alone. Esc goes back to that choice, but not while saving.
 
