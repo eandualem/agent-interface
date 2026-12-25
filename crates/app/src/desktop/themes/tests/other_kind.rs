@@ -1,0 +1,128 @@
+//! What a theme of a surface and a text gets over a bundled one of the other
+//! kind: light over a dark one, dark over a light one.
+
+use super::*;
+use crate::desktop::{
+    components::{mix, over},
+    reads::luminance,
+};
+
+/// A surface and a text of the other kind than the bundled `parent`, and ones
+/// of its own.
+fn panes(parent: &str) -> [[&'static str; 2]; 2] {
+    let (light, dark) = (["#fafafa", "#222222"], ["#101010", "#eeeeee"]);
+    if resolve(parent).unwrap().light {
+        [dark, light]
+    } else {
+        [light, dark]
+    }
+}
+
+fn over_parent(parent: &str, [surface, text]: [&str; 2]) -> String {
+    serde_json::json!({ "extends": parent, "color": { "surface": surface, "text": text } })
+        .to_string()
+}
+
+/// Everything `wrong` finds in the themes of the other kind over each bundled one.
+fn none_over_the_bundled(wrong: impl Fn(&str, &Design) -> Vec<String>) {
+    let mut all = Vec::new();
+    for (parent, _) in BUNDLED {
+        let theme = resolve_text("mine", &over_parent(parent, panes(parent)[0])).unwrap();
+        let found = wrong(parent, &theme);
+        all.extend(found.into_iter().map(|what| format!("{parent}: {what}")));
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+#[test]
+fn coloured_lines_show_in_a_terminal_that_turned() {
+    none_over_the_bundled(|parent, theme| {
+        let light =
+            |theme: &Design| luminance(theme.terminal.background) > luminance(theme.terminal.text);
+        if light(theme) == light(&resolve(parent).unwrap()) {
+            return Vec::new();
+        }
+        // Black and white, each with its bright one, are near one ground or the other.
+        let coloured = (0..16).filter(|at| !matches!(at % 8, 0 | 7));
+        coloured
+            .map(|at| (at, theme.terminal.palette[at]))
+            .map(|(at, line)| (at, contrast(line, theme.terminal.background)))
+            .filter(|(_, ratio)| *ratio < 3.0)
+            .map(|(at, ratio)| format!("colour {at} has {ratio:.2}"))
+            .collect()
+    });
+}
+
+#[test]
+fn the_cursor_shows_in_its_terminal() {
+    none_over_the_bundled(|_, theme| {
+        let ratio = contrast(theme.terminal.cursor, theme.terminal.background);
+        let wrong = ratio < 3.0;
+        wrong.then(|| format!("{ratio:.2}")).into_iter().collect()
+    });
+}
+
+#[test]
+fn rules_and_edges_stay_quiet() {
+    // Those of the bundled themes themselves have at most 1.8:1.
+    none_over_the_bundled(|_, theme| {
+        let c = &theme.colors;
+        [
+            ("line", c.line, c.surface),
+            ("line_strong", c.line_strong, c.surface),
+            ("menu_line", c.menu_line, c.menu),
+            ("outgoing_border", c.outgoing_border, c.outgoing_surface),
+        ]
+        .into_iter()
+        .map(|(name, line, ground)| (name, contrast(line, ground)))
+        .filter(|(_, ratio)| *ratio > 2.0)
+        .map(|(name, ratio)| format!("{name} has {ratio:.2}"))
+        .collect()
+    });
+}
+
+#[test]
+fn names_read_on_the_status_row() {
+    none_over_the_bundled(|_, theme| {
+        let c = &theme.colors;
+        let row = over(c.well, mix(c.chrome, c.accent, c.chrome_fade));
+        let ratio = contrast(c.text_2, row);
+        let wrong = ratio < 4.5;
+        wrong.then(|| format!("{ratio:.2}")).into_iter().collect()
+    });
+}
+
+#[test]
+fn line_numbers_show_on_changed_lines() {
+    none_over_the_bundled(|_, theme| {
+        let c = &theme.colors;
+        [("added", c.added_wash), ("removed", c.removed_wash)]
+            .into_iter()
+            .map(|(line, wash)| (line, contrast(c.faint, over(wash, c.surface))))
+            .filter(|(_, ratio)| *ratio < 2.9)
+            .map(|(line, ratio)| format!("{ratio:.2} on a line {line}"))
+            .collect()
+    });
+}
+
+#[test]
+fn a_theme_of_the_first_kind_gets_its_block_and_terminal_colours_back() {
+    // Over one of the other kind it has what it would have without that one.
+    let mut wrong = Vec::new();
+    for (parent, _) in BUNDLED {
+        let [other, own] = panes(parent);
+        save("middle", &over_parent(parent, other)).unwrap();
+        let theme = |parent: &str| resolve_text("mine", &over_parent(parent, own)).unwrap();
+        let (now, without) = (theme("middle"), theme(parent));
+        // The block the pinned tabs lie in.
+        let (well, first) = (now.colors.well, without.colors.well);
+        if well != first {
+            let (well, first) = (design::to_hex(well), design::to_hex(first));
+            wrong.push(format!("{parent}: the block is {well}, without it {first}"));
+        }
+        if now.terminal != without.terminal {
+            wrong.push(format!("{parent}: the terminal has other colours"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
