@@ -4,6 +4,7 @@
 use super::*;
 use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, allow_external_wakes};
 use agent_interface_model::Attachment;
+use agent_interface_roster::{Snapshot, profiles::Change};
 use agent_interface_test_support::{TmuxServer, short_temp_dir};
 use gpui::TestAppContext;
 use std::{
@@ -259,31 +260,28 @@ fn a_session_that_is_gone_ends_its_pane(cx: &mut TestAppContext) {
     }
 }
 
-/// Core may not have learned yet whether an agent of this machine runs. Its pane
-/// then says so without alarm, and how to start it. The trouble of one that runs
-/// stays as it is, and one that has stopped gets its card.
-#[gpui::test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "debug_bounds is recorded only with debug assertions"
-)]
-fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
-    cx: &mut TestAppContext,
-) {
-    use agent_interface_roster::{Snapshot, profiles::Change};
+const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
 
-    const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
-    let listed = |online: bool| {
-        let agents = serde_json::json!({ "items": [{
-            "name": "worker", "registration_id": REGISTRATION,
-            "state": "unknown", "state_source": "default", "online": online,
-            "machine": { "id": "machine-pane-unheard", "name": "laptop" },
-        }] });
-        let mut snapshot = Snapshot::default();
-        snapshot.update(agents.to_string().as_bytes());
-        snapshot
-    };
-    let (harness, mut vcx) = BrowserHarness::start(Some("pane-unheard"), false, listed(false), cx);
+/// What the Core `label` lists of `worker`, an agent of its machine: it cannot say
+/// what the agent does, nor, unless that is `online`, whether it runs.
+fn listed(label: &str, online: bool) -> Snapshot {
+    let agents = serde_json::json!({ "items": [{
+        "name": "worker", "registration_id": REGISTRATION,
+        "state": "unknown", "state_source": "default", "online": online,
+        "machine": { "id": format!("machine-{label}"), "name": "laptop" },
+    }] });
+    let mut snapshot = Snapshot::default();
+    snapshot.update(agents.to_string().as_bytes());
+    snapshot
+}
+
+/// A window with the pane of `worker`, of which the Core `label` does not know
+/// whether it runs. There is no session: no tmux server listens at Core's socket.
+fn without_a_session(
+    label: &str,
+    cx: &mut TestAppContext,
+) -> (BrowserHarness, gpui::VisualTestContext) {
+    let (harness, mut vcx) = BrowserHarness::start(Some(label), false, listed(label, false), cx);
     harness
         .window
         .update(&mut vcx, |browser, _, cx| {
@@ -297,29 +295,66 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
             cx.notify();
         })
         .unwrap();
-    // No tmux server listens at the socket of this Core.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let gone = |vcx: &mut gpui::VisualTestContext| {
+    until(&harness, &mut vcx, "word that the session is gone", missed);
+    (harness, vcx)
+}
+
+/// Draw the window with what it knows by now. After `refresh` alone the next look at
+/// a mark still finds the drawing before: the new one is made once that look is over.
+fn draw(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext) {
+    let window = harness.window;
+    window.update(vcx, |_, _, cx| cx.notify()).unwrap();
+}
+
+/// Let the window read `snapshot` of its Core, and draw it.
+fn read(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext, snapshot: Snapshot) {
+    harness.agents.as_ref().unwrap().update(snapshot);
+    draw(harness, vcx);
+}
+
+fn missed(terminal: &LiveTerminal, _: &gpui::App) -> bool {
+    terminal.missing && !terminal.connecting
+}
+
+/// Wait for work already under way until `check` holds for the window's pane.
+#[track_caller]
+fn until(
+    harness: &BrowserHarness,
+    vcx: &mut gpui::VisualTestContext,
+    what: &str,
+    check: impl Fn(&LiveTerminal, &gpui::App) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
         vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        let terminal = |browser: &crate::desktop::Browser, cx: &gpui::App| {
-            let mut terminals = browser.terminals.values().map(|pane| pane.read(cx));
-            terminals.any(|pane| pane.error.as_deref() == Some("Session unavailable"))
-        };
-        harness.window.read_with(vcx, terminal).unwrap()
-    };
-    while !gone(&mut vcx) {
-        assert!(
-            Instant::now() < deadline,
-            "the pane does not miss its session"
-        );
+        draw(harness, vcx);
+        let holds = harness.window.read_with(vcx, |browser, cx| {
+            let mut panes = browser.terminals.values().map(|pane| pane.read(cx));
+            panes.any(|pane| check(pane, cx))
+        });
+        if holds.unwrap() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let mut shows = |snapshot: Option<Snapshot>| {
-        if let Some(snapshot) = snapshot {
-            harness.agents.as_ref().unwrap().update(snapshot);
-        }
-        vcx.refresh().unwrap();
+}
+
+/// Core may not have learned yet whether an agent of this machine runs. Its pane
+/// then says so without alarm, and how to start it. The trouble of one that runs
+/// stays as it is, and one that has stopped gets its card.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
+    cx: &mut TestAppContext,
+) {
+    let label = "pane-unheard";
+    let (harness, mut vcx) = without_a_session(label, cx);
+    let mut shows = |snapshot: Snapshot| {
+        read(&harness, &mut vcx, snapshot);
         [
             "ended-without-alarm",
             "unheard-agent",
@@ -330,10 +365,10 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
         .map(|name| vcx.debug_bounds(name).is_some())
     };
     let unheard = [true, true, false, false, false];
-    assert_eq!(shows(None), unheard);
-    assert_eq!(shows(Some(listed(true))), [false; 5], "it runs");
-    let mut stopped = listed(false);
-    assert_eq!(shows(Some(stopped.clone())), unheard);
+    let mut stopped = listed(label, false);
+    assert_eq!(shows(stopped.clone()), unheard);
+    assert_eq!(shows(listed(label, true)), [false; 5], "it runs");
+    assert_eq!(shows(stopped.clone()), unheard, "Core started anew");
     assert!(stopped.apply(&Change::State {
         agent: "worker".into(),
         registration_id: REGISTRATION.into(),
@@ -342,7 +377,28 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
         since: None,
         issue: None,
     }));
-    assert_eq!(shows(Some(stopped)), [false, false, true, true, true]);
+    assert_eq!(shows(stopped), [false, false, true, true, true]);
+    harness.close(&mut vcx);
+}
+
+/// By the time somebody starts such an agent from its menu, its pane tries only
+/// every half minute. It opens at its next tick, once Core says that the agent runs.
+#[gpui::test]
+fn a_pane_opens_at_once_when_the_agent_nobody_knew_about_runs(cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, "worker");
+    let label = "pane-heard";
+    let (harness, mut vcx) = without_a_session(label, cx);
+    // The tries after 1, 2, 4, 8 and 16 ticks; the next one comes 15 ticks later.
+    for _ in 0..16 {
+        vcx.executor().advance_clock(TICK);
+        until(&harness, &mut vcx, "end of a try", missed);
+    }
+    let core = harness.server.as_ref().unwrap().connection();
+    std::os::unix::fs::symlink(server.socket().unwrap(), core.tmux_socket()).unwrap();
+    read(&harness, &mut vcx, listed(label, true));
+    vcx.executor().advance_clock(TICK);
+    until(&harness, &mut vcx, "session after one tick", attached);
     harness.close(&mut vcx);
 }
 

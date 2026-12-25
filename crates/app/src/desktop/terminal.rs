@@ -616,6 +616,10 @@ impl LiveTerminal {
     pub fn set_unheard(&mut self, unheard: bool, cx: &mut Context<Self>) {
         if self.unheard != unheard {
             self.unheard = unheard;
+            // It may have its session by now: the wait since its last try was
+            // for what was known then.
+            self.retry = Retry::default();
+            self.sync_reconnect_task(cx);
             self.redraw(cx);
         }
     }
