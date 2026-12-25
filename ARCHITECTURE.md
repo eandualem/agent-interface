@@ -6266,7 +6266,9 @@ again** sends a new request. That holds also where Cancel or Back was pressed
 before the answer came: there is nothing to cancel.
 A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
 before it begins a join too. The page then says that it is too old and neither
-follows the join nor asks again by itself: Try again sends the same request, and
+follows the join nor asks again by itself. Try again reads the login shell's PATH
+anew (`probe::login_path`), as Homebrew's folder may be there only since, and
+sends the same request with it; the page keeps that PATH. Meanwhile and before,
 Cancel, Back or closing the page sends nothing. A join that came to wait for
 approval was begun, so there the answer is one that is asked again.
 Every update a worker sends carries the search or join it belongs to, so a

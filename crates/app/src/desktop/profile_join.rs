@@ -15,7 +15,7 @@ use super::{
     design::{colors, tokens},
     giving_up,
     name::{NameEvent, NameField},
-    own_tmux, pro,
+    onboarding, own_tmux, pro,
     profile_management::Back,
     sandbox_help::SandboxHelp,
 };
@@ -169,6 +169,8 @@ pub(super) struct Pane {
     pub library: Option<std::path::PathBuf>,
     /// Finds the tmux that terminals use; a test says which. Call on a worker.
     tmux: fn() -> Option<PathBuf>,
+    /// The PATH a new terminal has; a test says which. Call on a worker.
+    login_path: fn() -> String,
     pub focus: FocusHandle,
 }
 
@@ -235,6 +237,7 @@ impl Pane {
             unused: Default::default(),
             library: None,
             tmux: || agent_interface_tmux::connection::tmux_binary().ok(),
+            login_path: onboarding::probe::login_path,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -630,13 +633,42 @@ impl Pane {
         });
     }
 
-    /// Send the same request again, and follow it again where that had ended.
+    /// Send the same request again. Where Core was too old, the person may have
+    /// installed Homebrew's tmux since, in a folder the PATH lacked: read that
+    /// first. Cancel, Back and closing drop the wait for it.
     fn try_again(&mut self, cx: &mut Context<Self>) {
-        if let Stage::TooOld { name } = &self.stage {
-            self.stage = Stage::Joining { name: name.clone() };
-            self.follow();
+        let Stage::TooOld { name } = &self.stage else {
+            self.ask(cx);
+            return;
+        };
+        if self.busy {
+            return;
         }
-        self.ask(cx);
+        self.busy = true;
+        let (name, read) = (name.clone(), self.login_path);
+        let path = cx.background_executor().spawn(async move { read() });
+        self.retry = Some(cx.spawn(async move |this, cx| {
+            let path = path.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.busy = false;
+                pane.use_path(path, cx);
+                pane.stage = Stage::Joining { name };
+                pane.ask(cx);
+                pane.follow();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Run Core with this PATH from now on, for the join under way too.
+    fn use_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.client = self.client.with_path(path.into());
+        let join = self.join.as_ref();
+        self.join = join.map(|join| Arc::new(join.with_client(&self.client)));
+        if let Some((sandbox, _)) = &self.sandbox {
+            let client = self.client.clone();
+            sandbox.update(cx, |sandbox, _| sandbox.set_client(client));
+        }
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -1473,6 +1505,7 @@ if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
 fi
 req=$(/bin/cat "$3")
 printf '%s\n' "$req" >> "$CAPTURE_FILE"
+printf '%s\n' "$PATH" >> "$STATE_DIR/paths"
 req_id=$(printf '%s' "$req" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 idx=$(/bin/cat "$COUNTER_FILE")
 next=$((idx + 1))

@@ -14,10 +14,14 @@ fn no_tmux() -> (i32, serde_json::Value) {
     (3, reply)
 }
 
+/// The PATH once Homebrew is there, whose folder the page's first one lacks.
+const NEW_PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin";
+
 /// The page where terminals use the app's tmux.
 fn page(client: Client, cx: &mut Context<Pane>) -> Pane {
     let mut page = Pane::new(client, cx);
     page.tmux = agent_interface_tmux::own::place;
+    page.login_path = || NEW_PATH.into();
     page
 }
 
@@ -56,6 +60,48 @@ fn it_is_said_and_only_try_again_sends_the_same_join_again(cx: &mut gpui::TestAp
     let sent = read_captured(&capture);
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], sent[1], "the same ID, code and folder");
+}
+
+/// Homebrew's folder may be there only since the page said to install it.
+#[gpui::test]
+fn try_again_looks_for_programs_where_a_new_terminal_does(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [no_tmux(), approval_required_reply()];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+    join_by_code(&pane, cx);
+    pane.update(cx, |view, cx| {
+        view.try_again(cx);
+        assert!(view.busy, "it works");
+        // A second press.
+        view.try_again(cx);
+    });
+    cx.run_until_parked();
+    let paths = std::fs::read_to_string(dir.path().join("paths")).unwrap();
+    assert_eq!(paths.lines().nth(1), Some(NEW_PATH));
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "the same request");
+    pane.read_with(cx, |view, _| assert_eq!(view.client.path_env(), NEW_PATH));
+}
+
+#[gpui::test]
+fn back_and_cancel_while_it_looks_send_nothing(cx: &mut gpui::TestAppContext) {
+    for leave in [Pane::back, Pane::cancel] {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(dir.path(), &[no_tmux()]);
+        let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+        join_by_code(&pane, cx);
+        pane.update(cx, |view, cx| {
+            view.try_again(cx);
+            leave(view, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(read_captured(&capture).len(), 1);
+        pane.read_with(cx, |view, _| {
+            assert!(!view.join_live() && view.retry.is_none())
+        });
+    }
 }
 
 /// Pressed once Core has answered, and before.
