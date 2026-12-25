@@ -382,7 +382,11 @@ impl SandboxHelp {
                 let reason = self.cannot_confine.clone().unwrap_or_default();
                 self.unexplained(CANNOT.into(), reason, cx)
             }
-            Step::Tools => self.steps(),
+            Step::Tools => div()
+                .flex()
+                .flex_col()
+                .child(self.restart_asks(cx))
+                .child(self.steps()),
         }))
     }
 
