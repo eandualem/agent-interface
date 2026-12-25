@@ -4743,7 +4743,14 @@ with another program in front, that page is no longer the pressed one and nothin
 else changes. A pressed page has Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
-since it may close the page. WebKit also calls the Escape unused that closes a
+since it may close the page. An Escape that ends a word of an input method stays with
+the page, and the next one leaves it. Wry has WebKit show no word under way, so nothing
+tells of one, but ibus and fcitx5 write it before they hand the Escape on: text that
+came no earlier than the key was pressed keeps that key from the app. X's time for the
+key is compared with this computer's clock, so with an X server elsewhere one Escape too
+many can stay, or one that ends a word can leave. An input method that drops the word
+and still hands the Escape on writes nothing, so that one leaves too.
+WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
 own on Escape without preventing the key, or a dialog or popover inside a
