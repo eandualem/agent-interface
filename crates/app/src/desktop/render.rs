@@ -1295,6 +1295,15 @@ impl Render for Browser {
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
+                    // A Start press can outlive the notice and its watch.
+                    // On X11 a repeat may include a synthetic key release.
+                    if browser.service_press.as_ref() == Some(&event.keystroke.key) {
+                        if super::held::is_held(event) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        browser.service_press = None;
+                    }
                     if browser
                         .peer_edit
                         .as_ref()

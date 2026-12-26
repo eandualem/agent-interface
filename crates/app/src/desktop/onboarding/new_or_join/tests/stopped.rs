@@ -227,6 +227,14 @@ fn a_listener_with_a_still_unavailable_profile_retries_only_once(cx: &mut TestAp
     let lookups = std::fs::read_to_string(machine.dir.path().join("lookups")).unwrap();
     assert_eq!(lookups.lines().count(), 1);
     assert!(shows("change-profile", &mut vcx));
+
+    // A new subscriber to that same listener gets its own first lookup
+    // and one retry. The original window must not retry again.
+    let (_other, second, mut b) = cold_workspace(&machine, cx);
+    settle(&mut b);
+    let lookups = std::fs::read_to_string(machine.dir.path().join("lookups")).unwrap();
+    assert_eq!(lookups.lines().count(), 3);
+    close_browser(second, &mut b);
     close_browser(window, &mut vcx);
 }
 
@@ -432,7 +440,8 @@ fn a_held_space_after_the_upgrade_answer_does_not_type_into_the_finder(cx: &mut 
     focus_panel(&mut vcx);
     vcx.simulate_keystrokes("tab");
     begin_upgrade(&machine);
-    for is_held in [false, true] {
+    // After the original press and its repeat, a fresh Space can type again.
+    for (is_held, query) in [(false, ""), (true, ""), (false, " ")] {
         vcx.update(|window, cx| {
             let event = gpui::KeyDownEvent {
                 keystroke: gpui::Keystroke {
@@ -447,13 +456,13 @@ fn a_held_space_after_the_upgrade_answer_does_not_type_into_the_finder(cx: &mut 
         });
         settle(&mut vcx);
         assert!(!shows("start-core", &mut vcx));
+        window
+            .read_with(&vcx, |browser, cx| {
+                let (finder, _) = browser.new_panes.values().next().unwrap();
+                assert_eq!(finder.read(cx).query_for_test(), query);
+            })
+            .unwrap();
     }
-    window
-        .read_with(&vcx, |browser, cx| {
-            let (finder, _) = browser.new_panes.values().next().unwrap();
-            assert_eq!(finder.read(cx).query_for_test(), "");
-        })
-        .unwrap();
     close_browser(window, &mut vcx);
 }
 

@@ -1871,9 +1871,11 @@ Only a press sends setup's shared request, after checking again on the
 worker. The upgrade can still change between that check and the request.
 Setup keeps its own conditions for starting. A returning listener clears
 the offer and the previous outage's request ID. While a start is in
-flight its worker owns that ID until it answers. Bound panes continue
-their own retries, and a workspace still waiting for its first connection
-retries only in its original navigation context.
+flight its worker owns that ID until it answers. A new watch after a gap
+discards the old retry ID. Bound panes continue their own retries. A cold
+workspace retries on finding a listener, including one already seen in
+another window. Its watch stays through that lookup so the same listener
+cannot trigger another retry if the lookup still fails.
 
 No global selected source supplies
 status to readers. Authored records and historical events never update this model.

@@ -137,15 +137,10 @@ impl Browser {
         let cold = self.profile_content_unavailable();
         let watch = self.service_watch.as_mut().unwrap();
         let tab = std::mem::take(&mut watch.panel_key) || watch.selected;
+        let busy = notice.phase == Phase::Starting;
         if !key.modifiers.modified()
-            && watch.selected
-            && notice.phase == Phase::Starting
-            && matches!(key.key.as_str(), "enter" | "space")
+            && (matches!(notice.phase, Phase::Ready | Phase::Failed(_)) || (busy && watch.selected))
         {
-            // Both repeats and new presses belong to the busy button.
-            return true;
-        }
-        if !key.modifiers.modified() && matches!(notice.phase, Phase::Ready | Phase::Failed(_)) {
             match key.key.as_str() {
                 "tab" if tab => {
                     watch.selected = !watch.selected;
@@ -154,7 +149,8 @@ impl Browser {
                     return true;
                 }
                 "enter" | "space" if watch.selected || (cold && key.key == "enter") => {
-                    if !held::is_held(event) {
+                    if !busy && !held::is_held(event) {
+                        self.service_press = Some(key.key.clone());
                         self.press_start(&notice.origin, cx);
                     }
                     return true;

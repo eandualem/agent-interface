@@ -58,6 +58,9 @@ impl Service {
         let active = Arc::new(());
         self.interested = Arc::downgrade(&active);
         if self.phase != Phase::Starting {
+            // The listener may have returned and stopped again while nobody
+            // was watching. Only a start still in flight spans that gap.
+            self.kept = None;
             self.phase = Phase::Checking;
             self.poll(client, cx);
         }
@@ -97,15 +100,11 @@ impl Service {
                     break;
                 }
                 let _ = this.update(cx, |service, cx| {
-                    // A listener ends the previous outage even on the first
-                    // check after a window returns. A press suspends polling
-                    // and owns its request until the worker answers.
-                    if result == Availability::Listening {
-                        service.kept = None;
-                    }
                     let next = match result {
-                        Availability::Listening if missed || offered => Phase::Returned,
-                        Availability::Listening if service.phase == Phase::Returned => return,
+                        Availability::Listening => {
+                            service.kept = None;
+                            Phase::Returned
+                        }
                         Availability::Stopped if offered => return,
                         Availability::Stopped if missed => Phase::Ready,
                         Availability::Updating => Phase::Updating,
@@ -227,6 +226,16 @@ impl Browser {
 
     pub(in crate::desktop) fn watch_service(&mut self, cx: &mut Context<Self>) {
         let Some((client, machine)) = self.outage(cx) else {
+            // Keep the same watch through the lookup it triggered. If that
+            // also says NotRunning, a steady listener must not start a loop.
+            if let Some(watch) = &self.service_watch
+                && watch.phase(cx) == &Phase::Returned
+                && self.selected_origin_is_current(Some(&watch.origin))
+                && self.profile_content_unavailable()
+                && self.profile_failure().is_none()
+            {
+                return;
+            }
             self.service_watch = None;
             return;
         };
@@ -262,6 +271,15 @@ impl Browser {
             }
             cx.notify();
         });
+        // Another window may already have observed the return. There
+        // will be no change notification for this new subscriber.
+        if service.read(cx).phase == Phase::Returned && self.cold() {
+            let browser = cx.entity().downgrade();
+            let target = origin.clone();
+            cx.defer(move |cx| {
+                let _ = browser.update(cx, |browser, cx| browser.retry_profile(Some(&target), cx));
+            });
+        }
         self.service_watch = Some(Watch {
             origin,
             machine,
