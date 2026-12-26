@@ -125,6 +125,59 @@ fn a_sign_in_with_pro_on_resumes_the_held_action_on_its_surface(cx: &mut TestApp
     );
 }
 
+#[gpui::test]
+fn renewing_in_profiles_with_an_account_without_pro(cx: &mut TestAppContext) {
+    use crate::desktop::settings_profiles::{Origin, Profiles};
+
+    allow_external_wakes(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let ended = r#"{"plan":"pro","state":"expired","billing_open":true,"limits":{"profiles":1,"machines":1,"connections":false},"lapsed":{"locked_profiles":1}}"#;
+    let free = r#"{"plan":"free","state":"active","account_id":"example","email":"git@example.com","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
+    let list = r#"#!/bin/sh
+if [ "$1 $2" = "profiles list" ]; then
+    echo '{"profiles":[{"profile_id":"profile-example","display_name":"Example","state":"inactive","code":"pro_required","reason":"Needs Pro"}]}'
+    exit 0
+fi"#;
+    let fake = script(dir.path(), &completes_on_second_poll(dir.path()))
+        .replace(FREE, ended)
+        .replace(TRIAL, free)
+        .replacen("#!/bin/sh", list, 1);
+    let client = Client::for_test(
+        write_test_script(dir.path(), "core", &fake),
+        dir.path().to_path_buf(),
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+    );
+    let session = cx.update(|cx| use_session(client.clone(), cx));
+    cx.run_until_parked();
+    let origin = cx.update(|cx| Origin::capture(cx));
+    let (_page, ui) = cx.add_window_view(move |_, cx| {
+        Profiles::new_with_client(origin, cx.focus_handle(), client, cx)
+    });
+    ui.run_until_parked();
+    ui.refresh().unwrap();
+    let renew = ui.debug_bounds("Renew Pro").unwrap();
+    ui.simulate_click(renew.center(), gpui::Modifiers::default());
+    ui.run_until_parked();
+
+    tick(cx);
+    session.read_with(cx, |s, _| {
+        assert!(matches!(s.step, Step::Waiting(_)));
+        assert_eq!(
+            s.pending.as_ref().unwrap().held.as_deref(),
+            Some("If this account has Pro, your locked profiles come back as soon as you are signed in.")
+        );
+    });
+    tick(cx);
+    session.read_with(cx, |s, _| {
+        let status = s.status().unwrap();
+        assert_eq!(status.account_id.as_deref(), Some("example"));
+        assert_eq!(status.plan, Plan::Free);
+        assert!(!status.is_pro());
+        assert!(s.pending.is_some());
+        assert!(matches!(s.step, Step::Idle));
+    });
+}
+
 /// The card of a sign-in that waits, with the field for its one-time code.
 struct Asking(Entity<NameField>);
 

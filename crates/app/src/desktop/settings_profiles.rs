@@ -261,7 +261,7 @@ impl Profiles {
             self.renew = Some((field, back));
         }
         let gate = pro::Gate::new(key, Feature::SecondProfile).holding(
-            "Your locked profiles come back as soon as you are signed in.",
+            "If this account has Pro, your locked profiles come back as soon as you are signed in.",
             "Reading your profiles again\u{2026}",
             "Your locked profiles are kept, and nothing in them was deleted.",
             ("Your locked profiles are back.", "Show profiles"),
