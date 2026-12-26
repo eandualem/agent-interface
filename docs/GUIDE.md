@@ -3412,6 +3412,9 @@ search and the arrow keys to move over the cards. A video published while you lo
 the list appears in it by itself. If you have scrolled down, nothing moves until you
 are back at the top.
 
+When you switch to another section and return to **Videos**, the list keeps
+its order and clears the search and author filter.
+
 Click a card, or press Enter on the chosen one, to play its video in the pane. The
 controls are the system's own: play and pause, the place in the video, sound and full
 screen. Escape leaves full screen first; another Escape, or **Videos** in the bar,

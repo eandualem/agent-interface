@@ -258,13 +258,15 @@ fn pixels(image: &RenderImage) -> usize {
     i32::from(size.width).max(0) as usize * i32::from(size.height).max(0) as usize * 4
 }
 
-/// Stop every read and let go of every still, when the list goes or is
-/// hidden.
+/// Release the pictures when leaving the section or closing the pane.
+/// A decode still running keeps its place if the person comes straight back.
 pub(super) fn release(stills: &mut Stills, cx: &mut gpui::App) {
     for reading in stills.reading.values() {
         reading.cancel.stop();
     }
-    for held in std::mem::take(stills).held.into_values() {
+    stills.wants.clear();
+    stills.bytes = 0;
+    for held in std::mem::take(&mut stills.held).into_values() {
         if let Some(image) = held.image {
             cx.drop_image(image, None);
         }
