@@ -267,6 +267,111 @@ mod view_tests {
     }
 
     #[cfg(debug_assertions)]
+    mod start;
+
+    #[cfg(debug_assertions)]
+    mod restart {
+        use super::*;
+        use crate::desktop::views::{
+            TeamAgentAction,
+            team_notices::tests::{listed, roster, take},
+        };
+        use std::time::Instant;
+
+        const HISTORY: &str = "/api/agents/builder/restarts?limit=10&cursor=start";
+
+        fn restarting_card(label: &str, cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+            let mut harness = open_running_card(label, cx);
+            harness.read(|pane, _| pane.agents.stop_updates());
+            let taken = FakeReply::json(202, json!({ "id": 12, "status": "pending" }));
+            harness
+                .core
+                .enqueue("POST", "/api/agents/builder/restart", taken);
+            harness.click("bound-agent-restart");
+            harness.wait_until(|pane, cx| {
+                !pane.bound_agent.as_ref().unwrap().read(cx).action_in_flight
+            });
+            harness.draw();
+            harness
+        }
+
+        fn read(harness: &mut BoundViewHarness, agent: Value) {
+            harness.update(|pane, _, cx| take(pane, roster(Instant::now(), &[agent]), cx));
+            harness.visual.run_until_parked();
+            harness.draw();
+        }
+
+        fn questions(harness: &BoundViewHarness) -> usize {
+            harness
+                .core
+                .requests()
+                .iter()
+                .filter(|req| req.path == HISTORY)
+                .count()
+        }
+
+        #[gpui::test]
+        fn a_card_shows_why_its_accepted_restart_failed(cx: &mut gpui::TestAppContext) {
+            const WHY: &str = "Its machine runs an older version.";
+            let mut harness = restarting_card("card-restart-failed", cx);
+            let failed = json!({ "id": 12, "status": "failed", "result": { "reason": WHY } });
+            let history = json!({ "items": [failed], "next_cursor": null });
+            harness.core.route("GET", HISTORY, FakeReply::ok(history));
+
+            let shown = |harness: &BoundViewHarness| {
+                harness.read(|pane, cx| {
+                    let card = pane.bound_agent.as_ref().unwrap().read(cx);
+                    let drawn = card.selection.borrow();
+                    assert!(drawn.painted_at(0).is_some());
+                    drawn.texts().remove(0)
+                })
+            };
+            let agent = listed("builder", REG, "idle");
+            let mut pending = agent.clone();
+            pending["restart"] = json!({ "id": 12, "phase": "stopping", "status": "pending" });
+            read(&mut harness, pending);
+            assert_eq!(shown(&harness), "Restarting builder…");
+            assert_eq!(questions(&harness), 0);
+            let offered = harness.visual.debug_bounds("bound-agent-restart").is_some();
+            assert!(harness.visual.debug_bounds("bound-agent-stop").is_some());
+
+            // A click from an earlier frame still reaches the same dispatch.
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                let card = pane.bound_agent.as_ref().unwrap();
+                card.update(cx, |card, cx| {
+                    card.run_lifecycle(TeamAgentAction::Restart { resume: false }, cx);
+                });
+            });
+            harness.visual.run_until_parked();
+            assert_eq!(harness.posts(since), 0);
+
+            // Its old session can still be running after the restart failed.
+            read(&mut harness, agent);
+            assert_eq!(
+                (questions(&harness), shown(&harness), offered),
+                (1, format!("builder: {WHY}"), false)
+            );
+            assert!(harness.visual.debug_bounds("bound-agent-restart").is_some());
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn closing_or_refreshing_the_card_ends_its_restart_notice(cx: &mut gpui::TestAppContext) {
+            for button in ["bound-agent-notice-dismiss", "bound-agent-refresh"] {
+                let mut harness = restarting_card(button, cx);
+                harness.click(button);
+                read(&mut harness, listed("builder", REG, "idle"));
+                assert_eq!(questions(&harness), 0);
+                let dismiss = harness.visual.debug_bounds("bound-agent-notice-dismiss");
+                assert!(dismiss.is_none());
+                assert!(harness.visual.debug_bounds("bound-agent-restart").is_some());
+                harness.finish();
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn an_agent_gone_offline_ends_its_cards_stop_question(cx: &mut gpui::TestAppContext) {
         let mut harness = open_running_card("bound-agent-stop-offline", cx);

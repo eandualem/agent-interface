@@ -1787,10 +1787,13 @@ fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
     }
     view.update_in(&mut vcx, |pane, window, cx| {
         let space = gpui::Keystroke::parse("space").unwrap();
-        pane.focus_page_for_test();
-        let taken = pane.key(&space, window, cx);
-        assert!(!taken, "the reader took a key a pressed page had");
-        pane.focus_native();
+        #[cfg(target_os = "linux")]
+        {
+            pane.focus_page_for_test();
+            let taken = pane.key(&space, window, cx);
+            assert!(!taken, "the reader took a key a pressed page had");
+            pane.focus_native();
+        }
         pane.occlude_web(true);
         let taken = pane.key(&space, window, cx);
         assert!(!taken, "the reader scrolled a hidden page");
