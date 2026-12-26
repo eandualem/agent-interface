@@ -1,0 +1,83 @@
+//! The first profile's name, Git identity and way out by keyboard.
+use super::{
+    keys::{held, press, tabs},
+    *,
+};
+
+#[gpui::test]
+fn add_and_continue_keep_the_git_identity_for_the_first_profile(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[]);
+    // Stop after adoption, before a connection could write Git settings.
+    machine.lists_after("initialize", &[unserved(WORK, "failed", Some(CANNOT_OPEN))]);
+    machine.answers(
+        "initialize",
+        0,
+        ("completed", "initialized", "none"),
+        &json!({"profile":{"profile_id":WORK}}),
+    );
+    let (view, bound, cx) = alone(&machine, None, cx);
+    press("enter", cx);
+    let flow = view.read_with(cx, |view, _| view.flow.as_ref().unwrap().0.clone());
+    flow.update(cx, |flow, cx| flow.without_git_identity(cx));
+    settle(cx);
+    assert!(shows("git-add", cx));
+    press("tab", cx);
+    held("enter", cx);
+    assert!(shows("git-add", cx) && machine.sent().is_empty());
+    press("enter", cx);
+    assert!(!shows("git-add", cx) && machine.sent().is_empty());
+    cx.simulate_input("Example");
+    press("tab", cx);
+    cx.simulate_input("git@example.com");
+    press("tab", cx); // Continue
+    held("enter", cx);
+    assert!(machine.sent().is_empty());
+    press("enter", cx);
+    assert_eq!(machine.actions(), ["initialize"]);
+    assert!(bound.borrow().is_empty());
+    let saved = Settings::current();
+    assert_eq!(saved.setup_profile.as_deref(), Some(WORK));
+    assert_eq!(
+        saved.setup_identity,
+        Some(("Example".into(), "git@example.com".into()))
+    );
+}
+
+#[gpui::test]
+fn a_blank_name_waits_and_an_edited_retry_gets_a_new_request(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[]);
+    upgrade::updating(&machine, "initialize");
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+    press("enter", cx);
+    cx.simulate_input(" ");
+    press("enter", cx);
+    assert!(machine.sent().is_empty());
+    for name in ["Work", "Example"] {
+        press(select_all_chord(), cx);
+        cx.simulate_input(name);
+        press("enter", cx);
+    }
+    assert_eq!(machine.actions(), ["initialize"; 2]);
+    let sent = machine.sent();
+    assert_eq!(sent[0]["profile_name"], "Work");
+    assert_eq!(sent[1]["profile_name"], "Example");
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+}
+
+fn exit_by_key(cx: &mut VisualTestContext) {
+    // From the name, past Add (when offered) and Continue or Try again.
+    tabs(2 + usize::from(shows("git-add", cx)), cx);
+    press("enter", cx);
+}
+
+#[gpui::test]
+fn skip_by_key_leaves_the_workspace_without_a_terminal(cx: &mut TestAppContext) {
+    leave_name(false, exit_by_key, cx);
+}
+
+#[gpui::test]
+fn after_failure_continue_by_key_opens_a_terminal(cx: &mut TestAppContext) {
+    leave_name(true, exit_by_key, cx);
+}

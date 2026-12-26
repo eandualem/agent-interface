@@ -2091,6 +2091,10 @@ pub(in crate::desktop) mod tests {
     mod workspaces;
 
     impl Flow {
+        pub(in crate::desktop) fn without_git_identity(&mut self, cx: &mut Context<Self>) {
+            self.found_identity(Default::default(), cx);
+        }
+
         pub(in crate::desktop) fn name_message(&self) -> Option<&str> {
             self.error.as_deref()
         }

@@ -18,6 +18,7 @@ mod existing;
 mod first_bind;
 mod guide_keys;
 mod keys;
+mod name_keys;
 mod pages;
 mod path;
 mod sandbox;
@@ -523,24 +524,29 @@ fn first_pane_runs_a_terminal(window: WindowHandle<Browser>, cx: &mut VisualTest
 #[gpui::test]
 fn the_way_out_of_a_new_profile_opens_a_terminal_only_once_setup_failed(cx: &mut TestAppContext) {
     for failed in [false, true] {
-        let machine = Machine::fresh();
-        machine.lists(&[]);
-        let answer = ("failed", "database_unavailable", "none");
-        machine.answers("initialize", 1, answer, &json!({}));
-        let (library, window, mut vcx) = first_run_on(&machine, cx);
-        let _shells = LibraryShellGuard::new(library.path().to_owned());
-        let cx = &mut vcx;
-        click("first-new", cx);
-        if failed {
-            cx.simulate_keystrokes("enter");
-            wait_until(cx, window, |_, _| !machine.sent().is_empty());
-            settle(cx);
-        }
-        click("terminals-only", cx);
-        first_run_ends(window, cx);
-        assert_eq!(first_pane_runs_a_terminal(window, cx), failed);
-        close_browser(window, cx);
+        leave_name(failed, |cx| click("terminals-only", cx), cx);
     }
+}
+
+fn leave_name(failed: bool, exit: impl FnOnce(&mut VisualTestContext), cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[]);
+    let answer = ("failed", "database_unavailable", "none");
+    machine.answers("initialize", 1, answer, &json!({}));
+    let (library, window, mut vcx) = first_run_on(&machine, cx);
+    let _shells = LibraryShellGuard::new(library.path().to_owned());
+    let cx = &mut vcx;
+    keys::press("enter", cx);
+    if failed {
+        keys::press("enter", cx);
+        wait_until(cx, window, |_, _| !machine.sent().is_empty());
+        settle(cx);
+    }
+    exit(cx);
+    assert_eq!(machine.actions(), vec!["initialize"; usize::from(failed)]);
+    first_run_ends(window, cx);
+    assert_eq!(first_pane_runs_a_terminal(window, cx), failed);
+    close_browser(window, cx);
 }
 
 #[gpui::test]

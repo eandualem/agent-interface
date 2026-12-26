@@ -3,7 +3,7 @@
 use super::*;
 use crate::desktop::tests::{UPDATING, upgrading};
 
-fn updating(machine: &Machine, action: &str) {
+pub(super) fn updating(machine: &Machine, action: &str) {
     let reply = upgrading(action, "__ID__");
     machine.write(&format!("{action}.answer"), &reply.to_string());
     machine.write(&format!("{action}.exit"), "3");
