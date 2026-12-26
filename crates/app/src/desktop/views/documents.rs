@@ -3649,6 +3649,7 @@ mod tests {
                               menu_selector: &'static str,
                               scroll_check: bool| {
                 harness.update(|pane, _, cx| {
+                    #[cfg(target_os = "linux")]
                     pane.documents
                         .surface
                         .borrow()
@@ -3670,18 +3671,19 @@ mod tests {
                     .visual
                     .debug_bounds(menu_selector)
                     .unwrap_or_else(|| panic!("{name}: missing debug bounds for {menu_selector}"));
-                let (recorded, focused) = harness.read(|pane, _| {
+                let recorded = harness.read(|pane, _| {
                     let s = pane.documents.surface.borrow();
-                    (s.placing.menu(), s.placing.is_focused_for_test())
+                    #[cfg(target_os = "linux")]
+                    assert!(
+                        !s.placing.is_focused_for_test(),
+                        "{name}: opening bar menu must release native page focus"
+                    );
+                    s.placing.menu()
                 });
                 assert_eq!(
                     recorded,
                     Some(drawn),
                     "{name}: Surface::menu should equal outer bounds of {menu_selector}"
-                );
-                assert!(
-                    !focused,
-                    "{name}: opening bar menu must release native page focus"
                 );
 
                 if scroll_check {

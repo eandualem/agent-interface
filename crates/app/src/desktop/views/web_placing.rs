@@ -151,9 +151,9 @@ pub(super) struct Placing {
     scale: f32,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
-    /// Whether the page was given keyboard focus, by a press in it or, on
-    /// macOS, by [`Self::focus`], since focus last went back to its window or,
-    /// on Linux, to another page pressed.
+    /// Whether this page was pressed since focus last went to the window or
+    /// to another page.
+    #[cfg(target_os = "linux")]
     focused: Parked,
     /// Whether a live WebView was visible on the previous paint; cleared on
     /// hide, park, occlusion, or `clear()` so reveal transitions are detected.
@@ -187,8 +187,8 @@ impl Placing {
         self.parked.clone()
     }
 
-    /// Whether its page has the keyboard, for its notices to set.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    /// Whether its page was pressed, for its notices to check.
+    #[cfg(target_os = "linux")]
     pub fn focused(&self) -> Parked {
         self.focused.clone()
     }
@@ -258,8 +258,6 @@ impl Placing {
         {
             // On Linux this moves GTK's focus alone: X gives the page no key
             // until it is pressed.
-            #[cfg(target_os = "macos")]
-            self.focused.set(true);
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus();
@@ -307,6 +305,7 @@ impl Placing {
         if self.away() {
             return;
         }
+        #[cfg(target_os = "linux")]
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
@@ -318,10 +317,15 @@ impl Placing {
         }
     }
 
-    /// Take the keyboard back from the page if it was pressed. On Linux a page
+    /// Take the keyboard back only from the page that has it. On Linux a page
     /// stays pressed while another window is in front, another program's too: its
     /// own window gets X's focus from the page alone, never from that one.
     pub fn release_focus(&self) {
+        #[cfg(target_os = "macos")]
+        if self.away() || !self.view.as_deref().is_some_and(native::has_focus) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if self.away() || !self.focused.replace(false) {
             return;
         }
@@ -341,12 +345,12 @@ impl Placing {
         self.menu
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn set_focused_for_test(&self, focused: bool) {
         self.focused.set(focused);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn is_focused_for_test(&self) -> bool {
         self.focused.get()
     }
@@ -359,6 +363,7 @@ impl Placing {
         }
         self.release_focus();
         // Not done above for a view that is away.
+        #[cfg(target_os = "linux")]
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {

@@ -1,5 +1,5 @@
 //! The system web view that [`Placing`](super::Placing) stands: whether it is
-//! live, and on Linux whether it has the keyboard.
+//! live and whether it has the keyboard.
 
 #[cfg(target_os = "linux")]
 thread_local! {
@@ -170,6 +170,23 @@ pub(super) fn give_keys_once_pressed(
         give_keys(native, true);
         gtk::glib::Propagation::Proceed
     });
+}
+
+/// WebKit can put the first responder on the page itself or a view inside it.
+/// Ask its own window, even when another window is in front.
+#[cfg(target_os = "macos")]
+pub(super) fn has_focus(view: &NativeView) -> bool {
+    use objc2_app_kit::NSView;
+    use wry::WebViewExtMacOS;
+
+    let web = view.webview();
+    let Some(responder) = web.window().and_then(|window| window.firstResponder()) else {
+        return false;
+    };
+    let page: &NSView = &web;
+    responder
+        .downcast_ref::<NSView>()
+        .is_some_and(|first| std::ptr::eq(first, page) || first.isDescendantOf(page))
 }
 
 /// Whether the page in `view` has X's focus. X is asked, not GTK: that counts the

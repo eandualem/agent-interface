@@ -79,9 +79,11 @@ fn page_hole_reaches_rounded_edges_and_keeps_inner_menu_fraction() {
 #[test]
 fn a_page_that_ends_while_it_fills_the_screen_leaves_no_keyboard_behind() {
     let mut placing = Placing::default();
+    #[cfg(target_os = "linux")]
     placing.set_focused_for_test(true);
     placing.lift();
     placing.clear();
+    #[cfg(target_os = "linux")]
     assert!(!placing.is_focused_for_test());
     assert!(!placing.away());
 }

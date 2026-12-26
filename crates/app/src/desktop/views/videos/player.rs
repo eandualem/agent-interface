@@ -377,8 +377,9 @@ impl Videos {
                 let placing = self.placing.borrow();
                 #[cfg(target_os = "macos")]
                 if placing.shown() {
-                    placing.focused().set(true);
+                    cx.emit(Pressed);
                 }
+                #[cfg(target_os = "linux")]
                 if placing.shown() && placing.focused().get() {
                     cx.emit(Pressed);
                 }

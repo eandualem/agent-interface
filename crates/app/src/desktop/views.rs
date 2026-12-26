@@ -1163,7 +1163,7 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn focus_page_for_test(&self) {
         self.documents
             .surface
@@ -1172,7 +1172,7 @@ impl ViewPane {
             .set_focused_for_test(true);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn page_focused_for_test(&self) -> bool {
         self.documents
             .surface
@@ -1248,7 +1248,7 @@ impl ViewPane {
         }
     }
 
-    /// Take the keyboard back from its page if the page was pressed.
+    /// Take the keyboard back from its page if the page has it.
     pub(super) fn release_native(&self) {
         self.documents.surface.borrow().placing.release_focus();
         self.video.borrow().release_focus();
