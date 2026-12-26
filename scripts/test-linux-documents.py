@@ -67,16 +67,22 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     # Warm paper with either its own ink or ink inherited from the dark body.
     # Keep white paper over grey at the other sizes.
     warm = INHERITED or (SCALE, DPI) == (150, 96)
+    before_paper = ''
     if warm:
         ink = 'body' if INHERITED else 'main'
         colours = ('body { background: #1e293b; } main { background: #fffaf0; } footer { color: white; }'
+                   'nav { background: rgba(255,255,255,.1); } nav span { color: #fff; }'
+                   '.light { color: #fff; } #chip { background: #1e293b; }'
                    + ink + ' { color: #334155; }')
+        # Split the outside text around main so it still holds the middle half.
+        before_paper = ('<nav><span>Navigation</span></nav>'
+                        '<span class="light">Caption</span> <span class="light" id="chip">Chip</span>')
     else:
         colours = 'body { background: #ddd; color: black; } main { background: white; }'
     html = '''<!doctype html><html><head><meta charset="utf-8"><style>
 PAGE_COLOURS
 body { font: 24px sans-serif; padding: 24px; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
-</style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
+</style></head><body>BEFORE_PAPER<main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
 <dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
@@ -111,10 +117,12 @@ window.addEventListener('load', () => {
     return;
   }
   const ctx = document.createElement('canvas').getContext('2d');
-  const pixel = (fill) => {
+  const pixel = (...fills) => {
     ctx.clearRect(0, 0, 1, 1);
-    ctx.fillStyle = fill;
-    ctx.fillRect(0, 0, 1, 1);
+    for (const fill of fills) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, 1, 1);
+    }
     return [...ctx.getImageData(0, 0, 1, 1).data];
   };
   const [r, g, b, alpha] = pixel(getComputedStyle(result).backgroundColor);
@@ -129,16 +137,29 @@ window.addEventListener('load', () => {
       const linear = v => v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4;
       return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
     };
-    const reads = (colour, fill) => {
-      const a = luminance(pixel(colour)) + 0.05, b = luminance(fill) + 0.05;
-      return Math.max(a, b) / Math.min(a, b) >= 4.5;
+    const contrast = (colour, ...fills) => {
+      const a = luminance(pixel(...fills, colour)) + 0.05, b = luminance(pixel(...fills)) + 0.05;
+      return Math.max(a, b) / Math.min(a, b);
     };
+    const ground = bodyStyle.backgroundColor;
     const page = luminance(theme('--ai-background'));
     if (body.join() !== theme('--ai-surface').join()
         || Math.abs(luminance(sheet) - page) > Math.abs(luminance(body) - page)
-        || !reads(main.color, sheet) || (INHERITED_INK && !reads(bodyStyle.color, body))
-        || !reads(getComputedStyle(caption).color, body)) {
+        || contrast(main.color, main.backgroundColor) < 4.5 || (INHERITED_INK && contrast(bodyStyle.color, ground) < 4.5)
+        || contrast(getComputedStyle(caption).color, ground) < 4.5) {
       document.querySelector('h1').textContent = 'BADPAPER';
+      return;
+    }
+    const style = selector => getComputedStyle(document.querySelector(selector));
+    const chip = style('#chip');
+    const nav = contrast(style('nav span').color, ground, style('nav').backgroundColor);
+    const shared = contrast(style('.light').color, ground);
+    const badge = contrast(chip.color, ground, chip.backgroundColor);
+    // White maps to the theme's page on this paper. Leave it there on the chip.
+    if (Math.min(nav, shared, badge) < 4.5 || pixel(chip.color).join() !== theme('--ai-background').join()) {
+      const heading = document.querySelector('h1');
+      heading.textContent = 'BADINK';
+      heading.after(`Nav ${nav.toFixed(3)}   Caption ${shared.toFixed(3)}   Chip ${badge.toFixed(3)}`);
       return;
     }
   } else if (sheet.join() !== theme('--ai-background').join()) return;
@@ -149,7 +170,7 @@ fetch('TARGET/fetch').then(()=>result.textContent='NETWORKFAILED',()=>result.tex
 let image = new Image(); image.src='TARGET/image';
 try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
 </script></body></html>'''.replace('TARGET', target).replace('PAGE_COLOURS', colours)
-    html = html.replace('CAPTION', 'Outside the paper' if warm else '<p></p>')
+    html = html.replace('BEFORE_PAPER', before_paper).replace('CAPTION', 'Outside the paper' if warm else '<p></p>')
     html = html.replace('INHERITED_INK', json.dumps(INHERITED))
     metadata = dict(id=1, document_id="d" * 32, author_id="a" * 32,
                     author_name="fixture", agent_name=None, title="Renderer fixture",
@@ -304,6 +325,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert 'RULEFAILED' not in seen, 'the first stylesheet rule did not take effect during parsing'
                 assert 'RULELOST' not in seen, 'the theme lost the rule inserted into the first stylesheet'
                 assert 'BADPAPER' not in seen, 'warm paper needs a tinted body and readable text on both surfaces'
+                assert 'BADINK' not in seen, 'check contrast on the translucent nav, shared caption and unchanged chip'
                 return 'DOCUMENTREADY' in seen
 
             wait_for(document_ready, 'rendered HTML with translucent background')
