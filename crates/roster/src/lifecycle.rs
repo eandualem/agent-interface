@@ -46,6 +46,13 @@ impl Outcome {
 pub enum ActionOutcome {
     /// Accepted or completed by Core.
     Done(String),
+    /// A restart that Core took.
+    Restarting {
+        /// What to say of it.
+        message: String,
+        /// Its number, if the answer says it, to ask how it ended.
+        id: Option<i64>,
+    },
     /// Refused locally or by the provider, carrying the provider's reason when available.
     Refused(String),
     /// Could not confirm whether the action took effect.
@@ -56,7 +63,9 @@ impl ActionOutcome {
     /// A short user-facing result, without private response diagnostics.
     pub fn message(&self) -> String {
         match self {
-            Self::Done(message) | Self::Refused(message) => message.clone(),
+            Self::Done(message) | Self::Restarting { message, .. } | Self::Refused(message) => {
+                message.clone()
+            }
             Self::Unknown => {
                 "Could not confirm the request. Check the agent's status before trying again."
                     .into()
@@ -223,7 +232,12 @@ pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> Ac
 pub(crate) fn restart_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
     action_response(
         reply,
-        |_| ActionOutcome::Done(format!("Restarting {name}…")),
+        |body| ActionOutcome::Restarting {
+            message: format!("Restarting {name}…"),
+            id: serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|taken| taken["id"].as_i64()),
+        },
         |status| match status {
             401 | 403 => "Agent Interface Core refused access to restart this agent.".into(),
             404 => format!("{name} is not a registered agent."),
@@ -522,7 +536,7 @@ mod tests {
     fn stop_and_restart_responses_distinguish_done_refusals_and_ambiguous_5xx() {
         assert!(matches!(
             restart_response("coder", Ok((202, b"{}".to_vec()))),
-            ActionOutcome::Done(_)
+            ActionOutcome::Restarting { id: None, .. }
         ));
 
         assert_eq!(

@@ -5868,13 +5868,21 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
-stale, no silence), and any line whose agent it no longer lists under that name, so also
-that of a stopped agent that was renamed. Only a read that was asked for after the action's
-answer counts, since an earlier one can show how the agent was before. Every read is looked
-at, also one that changes nothing, and a start that has its answer asks for one at once
-(`LiveAgents::read_now`). The lines stand in a box of at most two fifths of the view, so
-that many leave the list its room. It scrolls to an agent's line when something is asked for
-that agent and when the answer comes.
+stale, no silence), that of a stop that worked once it knows the agent's state, and any line
+whose agent it no longer lists under that name, so also that of a stopped agent that was
+renamed. A restart's line keeps the number that Core answered with. The roster lists a
+restart only while it is under way, and one that failed can leave the old session running, so
+once a read no longer lists that number the pane asks Core how it ended
+(`Connection::agent_restart`), one question at a time: the line goes when it worked, and says
+Core's reason when it failed. Without an answer, or while it is still pending, the next read
+that begins after that asks again. Where Core no longer keeps the restart, its line goes as
+that of a start does; an answer without a number asks nothing, and its line stays. Only a
+read that was asked for after the action's answer counts, since an earlier one can show how
+the agent was before. Every read is looked at, also one that changes nothing, and a start
+that has its answer asks for one at once (`LiveAgents::read_now`). The lines stand in a box
+of at most two fifths of the view, so that many leave the list its room. It scrolls to an
+agent's line when something is asked for that agent, when the answer comes, and when its
+line turns into why a restart failed.
 
 ### Runtime accounts
 

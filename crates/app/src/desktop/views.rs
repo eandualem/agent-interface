@@ -1450,7 +1450,11 @@ impl ViewPane {
                     menu.stopping = None;
                 }
                 // Also a read that changes nothing says how an agent is now.
-                if pane.team_notices.read(&pane.agents) && pane.visible.get() {
+                let (went, ended) = pane.team_notices.read(&pane.agents);
+                for (name, id) in ended {
+                    pane.ask_how_it_ended(name, id, cx);
+                }
+                if went && pane.visible.get() {
                     cx.notify();
                 }
                 let now = pane.agents.revision();
@@ -3275,6 +3279,28 @@ impl ViewPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Ask Core how the restart `id` of the agent `name` ended, for its line.
+    fn ask_how_it_ended(&mut self, name: String, id: i64, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let agent = name.clone();
+        let work = cx.background_executor().spawn(async move {
+            let how = connection.agent_restart(&agent, id).ok();
+            (how, std::time::Instant::now())
+        });
+        cx.spawn(async move |this, cx| {
+            let (how, at) = work.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.team_notices.ended(&name, id, how, at, &pane.agents);
+                if pane.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

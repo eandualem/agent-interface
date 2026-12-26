@@ -1,16 +1,20 @@
 //! What Team and Plans say of the agents started, stopped and restarted there:
 //! a line for each agent, with its own x. A line that a start left also goes once
-//! the roster says that the agent runs, however it was started, and any line goes
-//! with an agent that the roster no longer lists.
+//! the roster says that the agent runs, however it was started, that of a stop once
+//! it knows how the agent is, and that of a restart once Core says that it worked.
+//! Any line goes with an agent that the roster no longer lists.
 
 use std::time::Instant;
 
-use agent_interface_roster::lifecycle;
+use agent_interface_roster::{
+    lifecycle,
+    profiles::runtime_accounts::{RestartStatus, Restarted},
+};
 use gpui::{Div, ScrollHandle, div, prelude::*, relative};
 
 use super::TeamAgentAction;
 use crate::desktop::{
-    agent_status::LiveAgents,
+    agent_status::{AgentState, LiveAgents},
     components::{Scrolling as _, Scrolls},
 };
 
@@ -29,6 +33,8 @@ pub(super) enum Went {
 pub(super) struct Outcome {
     pub went: Went,
     pub text: String,
+    /// The number of the restart that Core took.
+    restart: Option<i64>,
 }
 
 impl From<lifecycle::Outcome> for Outcome {
@@ -40,38 +46,75 @@ impl From<lifecycle::Outcome> for Outcome {
             lifecycle::Outcome::Unknown => Went::Unconfirmed,
         };
         let text = outcome.roster_message();
-        Self { went, text }
+        Self {
+            went,
+            text,
+            restart: None,
+        }
     }
 }
 
 impl From<lifecycle::ActionOutcome> for Outcome {
     fn from(outcome: lifecycle::ActionOutcome) -> Self {
         let went = match &outcome {
-            lifecycle::ActionOutcome::Done(_) => Went::Worked,
+            lifecycle::ActionOutcome::Done(_) | lifecycle::ActionOutcome::Restarting { .. } => {
+                Went::Worked
+            }
             lifecycle::ActionOutcome::Refused(_) => Went::Refused,
             lifecycle::ActionOutcome::Unknown => Went::Unconfirmed,
         };
+        let restart = match &outcome {
+            lifecycle::ActionOutcome::Restarting { id, .. } => *id,
+            _ => None,
+        };
         let text = outcome.message();
-        Self { went, text }
+        Self {
+            went,
+            text,
+            restart,
+        }
     }
 }
 
 /// How `action` went for `name`, among the lines of other agents.
-fn words(action: TeamAgentAction, name: &str, outcome: Outcome) -> String {
-    let Outcome { went, text } = outcome;
+fn words(action: TeamAgentAction, name: &str, went: Went, text: String) -> String {
     match went {
         Went::Worked if matches!(action, TeamAgentAction::Start { .. }) => action.pending(name),
         Went::Worked => text,
         Went::AlreadyRunning => format!("{name} is already running."),
-        Went::Refused | Went::Unconfirmed => {
-            let rest = text.strip_prefix(name);
-            if rest.is_some_and(|rest| rest.starts_with([' ', ':', '\'', '’'])) {
-                text
-            } else {
-                format!("{name}: {text}")
-            }
-        }
+        Went::Refused | Went::Unconfirmed => named(name, text),
     }
+}
+
+/// `text` with the agent it is about, `name`, unless it begins with that.
+fn named(name: &str, text: String) -> String {
+    let rest = text.strip_prefix(name);
+    if rest.is_some_and(|rest| rest.starts_with([' ', ':', '\'', '’'])) {
+        text
+    } else {
+        format!("{name}: {text}")
+    }
+}
+
+/// What takes a line away by itself while its agent is listed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    /// The agent runs.
+    Runs,
+    /// It is known how the agent is.
+    Known,
+    /// Core says that the restart `id` worked. `asked` while the question is out.
+    Restarted { id: i64, asked: bool },
+    /// Nothing does.
+    Closed,
+}
+
+/// What a read of the roster makes of a line.
+enum Reading {
+    Stays,
+    Goes,
+    /// The restart of this number has ended, and Core is to be asked how.
+    Ended(i64),
 }
 
 /// The line of one agent.
@@ -79,9 +122,9 @@ pub(super) struct Notice {
     pub name: String,
     registration: Option<String>,
     pub text: String,
-    /// Whether a start or a resume left it.
-    start: bool,
-    /// When the answer came; none while the request is out.
+    until: Until,
+    /// When the answer came; none while the request is out. For a restart, also
+    /// when Core last didn't say how it ended.
     answered: Option<Instant>,
 }
 
@@ -100,18 +143,37 @@ impl Notice {
         self.registration.as_deref().unwrap_or(&self.name)
     }
 
-    /// Whether a read of the roster that began after the answer leaves it.
-    fn stands(&self, agents: &LiveAgents) -> bool {
+    /// What the roster makes of it. Only a read that began after the answer says
+    /// anything.
+    fn reading(&self, agents: &LiveAgents) -> Reading {
+        let since = self.answered.zip(agents.asked_at());
+        if since.is_none_or(|(answered, asked)| asked <= answered) {
+            return Reading::Stays;
+        }
         match agents.registered(&self.name) {
             // The roster cannot be read.
-            None => true,
-            Some(false) => false,
-            Some(true) => {
-                let registration = agents.registration_id(&self.name);
-                let status = agents.known(&self.name);
-                let runs = status.online && !status.stale && status.silence.is_none();
-                self.is_of(&self.name, registration.as_deref()) && !(self.start && runs)
-            }
+            None => return Reading::Stays,
+            Some(false) => return Reading::Goes,
+            Some(true) => {}
+        }
+        if !self.is_of(&self.name, agents.registration_id(&self.name).as_deref()) {
+            return Reading::Goes;
+        }
+        let status = agents.known(&self.name);
+        let sure = !status.stale && status.silence.is_none();
+        let state = !matches!(status.state, AgentState::Unknown | AgentState::Unavailable);
+        match self.until {
+            Until::Runs if sure && status.online => Reading::Goes,
+            Until::Known if sure && state => Reading::Goes,
+            Until::Restarted { id, asked: false } => match &status.restart {
+                // The roster lists a restart while it is under way. One without
+                // a number may be this one.
+                Some(listed) if listed.id.is_none_or(|own| i64::try_from(own) == Ok(id)) => {
+                    Reading::Stays
+                }
+                _ => Reading::Ended(id),
+            },
+            _ => Reading::Stays,
         }
     }
 }
@@ -150,7 +212,7 @@ impl Notices {
             name: name.to_owned(),
             registration,
             text: action.pending(name),
-            start: matches!(action, TeamAgentAction::Start { .. }),
+            until: Until::Closed,
             answered: None,
         });
     }
@@ -164,11 +226,23 @@ impl Notices {
         outcome: Outcome,
         at: Instant,
     ) {
+        let Outcome {
+            went,
+            text,
+            restart,
+        } = outcome;
         self.put(Notice {
             name: name.to_owned(),
             registration,
-            text: words(action, name, outcome),
-            start: matches!(action, TeamAgentAction::Start { .. }),
+            text: words(action, name, went, text),
+            until: match action {
+                TeamAgentAction::Start { .. } => Until::Runs,
+                TeamAgentAction::Stop if went == Went::Worked => Until::Known,
+                TeamAgentAction::Stop => Until::Closed,
+                TeamAgentAction::Restart { .. } => {
+                    restart.map_or(Until::Closed, |id| Until::Restarted { id, asked: false })
+                }
+            },
             answered: Some(at),
         });
     }
@@ -192,16 +266,79 @@ impl Notices {
     }
 
     /// Take away the lines that the roster has gone past, and say whether any
-    /// went. Only a read that began after a line's answer says anything of it.
-    pub fn read(&mut self, agents: &LiveAgents) -> bool {
+    /// went, and of which restarts Core is to be asked how they ended, each by
+    /// its agent and number. [`Self::ended`] takes the answer.
+    pub fn read(&mut self, agents: &LiveAgents) -> (bool, Vec<(String, i64)>) {
         let before = self.lines.len();
-        let asked = agents.asked_at();
-        self.lines.retain(|notice| {
-            let since = notice.answered.zip(asked);
-            let since = since.is_some_and(|(answered, asked)| asked > answered);
-            !since || notice.stands(agents)
-        });
-        self.lines.len() != before
+        let mut ended = Vec::new();
+        self.lines
+            .retain_mut(|notice| match notice.reading(agents) {
+                Reading::Stays => true,
+                Reading::Goes => false,
+                Reading::Ended(id) => {
+                    notice.until = Until::Restarted { id, asked: true };
+                    ended.push((notice.name.clone(), id));
+                    true
+                }
+            });
+        (self.lines.len() != before, ended)
+    }
+
+    /// Core was asked how the restart `id` of `name` ended, and `at` this time said
+    /// `how`: none without an answer, and none in that where it no longer keeps the
+    /// restart. A line closed or replaced meanwhile isn't touched.
+    pub fn ended(
+        &mut self,
+        name: &str,
+        id: i64,
+        how: Option<Option<Restarted>>,
+        at: Instant,
+        agents: &LiveAgents,
+    ) {
+        let own = Until::Restarted { id, asked: true };
+        let mut lines = self.lines.iter();
+        let Some(line) = lines.position(|line| line.name == name && line.until == own) else {
+            return;
+        };
+        let notice = &mut self.lines[line];
+        let goes = match how {
+            Some(Some(Restarted {
+                status: RestartStatus::Completed,
+                ..
+            })) => true,
+            Some(Some(Restarted {
+                status: RestartStatus::Failed,
+                result,
+            })) => {
+                let reason = lifecycle::start_reason(result.reason.as_deref());
+                notice.until = Until::Closed;
+                notice.text = match reason {
+                    Some(reason) => named(name, reason),
+                    None => format!("{name} couldn't be restarted."),
+                };
+                // A refusal that comes late, and in sight as any other.
+                self.scroll.scroll_to_item(line);
+                false
+            }
+            // How it ended isn't known. The line goes as that of a start does.
+            Some(None) => {
+                notice.until = Until::Runs;
+                matches!(notice.reading(agents), Reading::Goes)
+            }
+            // The next read that begins after this asks again.
+            Some(Some(Restarted {
+                status: RestartStatus::Pending,
+                ..
+            }))
+            | None => {
+                notice.until = Until::Restarted { id, asked: false };
+                notice.answered = Some(at);
+                false
+            }
+        };
+        if goes {
+            self.lines.remove(line);
+        }
     }
 }
 
