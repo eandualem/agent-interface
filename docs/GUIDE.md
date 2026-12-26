@@ -2983,7 +2983,9 @@ text wraps instead of being cut. At the end is a track of its current
 direction. Finished work is left of the line they all share, what is on now
 sits on it, and what comes next is on the right. A track shows the last nine
 finished; its line runs on where there are more. Rest the pointer on a mark
-for its title, or click it to open the agent there.
+for its title, or click it to open the agent there. In a narrow view the first
+line holds the agent's name with its button, the work and how long the agent has
+been stopped stand under that, and there is no track.
 
 Choose a row to open the agent in its place, and again to close it. First is
 **Where this is going, and why**, the agent's explanation of the whole plan.
