@@ -715,6 +715,8 @@
   // Held while colours are restored, measured and mapped, so the document's
   // own transitions neither show the old colours nor are read mid-way.
   const HOLD = '*,*::before,*::after{transition:none!important;}';
+  // Measuring colours forces layout. Keep the scrollbar in place throughout.
+  const MEASURE = HOLD + T.scrollbar;
   // A document using light-dark() is measured in the scheme it will be drawn
   // in. Any other keeps its own, since the scheme also sets the browser's
   // default text colour, which the measurement reads.
@@ -925,11 +927,9 @@
     S.busy = true;
     try {
       const style = host();
-      // Keep the scrollbar through the first layout we force to measure colours.
-      const hold = S.last ? HOLD : HOLD + T.scrollbar;
-      style.textContent = hold;
+      style.textContent = MEASURE;
       if (all.some(([declared]) => declared.cssText.includes('light-dark('))) {
-        style.textContent = SCHEME + hold;
+        style.textContent = SCHEME + MEASURE;
       }
       all.forEach(([style]) => restore(style));
       const pinned = pin(all);
