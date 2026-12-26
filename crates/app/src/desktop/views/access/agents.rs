@@ -99,8 +99,7 @@ impl Pane {
             )
     }
 
-    /// A header of the view: its title, and the tabs between the agents and
-    /// the browsers.
+    /// The title and tabs shared by all three Access pages.
     pub(super) fn header(&self, title: &'static str, cx: &mut Context<Self>) -> Div {
         // The new browser sheet keeps the view until Save or Cancel.
         let sheet = self.shown == Shown::Browsers && self.browsing.new.is_some();
@@ -118,10 +117,14 @@ impl Pane {
                 label,
                 self.shown == shown,
             )
+            .flex_shrink_0()
             .debug_selector(move || format!("access-view-{label}"))
             .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
         };
+        // Even on a line of their own, the tabs may need to wrap.
         ui::segments()
+            .max_w_full()
+            .flex_wrap()
             .child(tab(Shown::Agents, "Agents"))
             .child(tab(Shown::Browsers, "Browsers"))
             .child(tab(Shown::GitHub, "GitHub"))

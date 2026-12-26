@@ -746,6 +746,9 @@ headed in a `menu_heading` and the chosen audience checked. The
 `role:reviewer` notice explains that changes apply to new independent
 reviews and reviewer sessions.
 
+If the Access tabs are wider than the line below the title, they wrap whole
+inside the same well.
+
 Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
 own access. Too narrow for the list beside the agent, the two take turns,

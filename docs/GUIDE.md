@@ -1747,7 +1747,8 @@ answers.
 **Access** shows what each agent in a profile may reach and who it answers
 to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
-between **Agents**, **Browsers** and **GitHub**.
+between **Agents**, **Browsers** and **GitHub**. If the tabs don't fit on
+one line, they wrap below the title.
 
 The agent list, under a find field, shows one line per agent, grouped
 under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and

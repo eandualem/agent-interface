@@ -752,9 +752,26 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 time.sleep(25)
                 shot(v, "new-waiting")
 
+            def widened_sidebar(v, name):
+                def drag(start, end):
+                    y = str(ui.size[1] // 2)
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), y, "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), y)
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+
+                drag(270, 370)
+                shot(v, name)
+                drag(370, 270)
+
             def access_view(v):
                 if click(CORE):
                     shot(v, "core")
+                    ui.resize(640, 420)
+                    shot(v, "core-small")
+                    widened_sidebar(v, "core-small-wide-sidebar")
+                    ui.resize(W, H)
                     if click("Folders", tries=5):
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
@@ -990,9 +1007,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.key("Escape")
                 MODE["waiting"] = False
 
-            def small(v):  # the smallest window: the lines whole, the button below its own
+            def small_github(v):  # the smallest window: the lines whole, the button below its own
                 ui.resize(640, 420)
                 shot(v, "small")
+                widened_sidebar(v, "small-wide-sidebar")
                 ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=3)
                 shot(v, "small-lower")
                 ui.resize(W, H)
@@ -1010,7 +1028,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.resize(W, H)
 
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting, usage=signing_in, github=small, activity=small_head,
+            LAST = dict(connections=waiting, usage=signing_in, github=small_github, activity=small_head,
                         interactions=small_head, access=small_head, skills=small_skills)
 
             ui.shot("00-main")
