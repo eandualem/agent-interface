@@ -82,7 +82,7 @@ impl Snapshot {
 pub struct Pool {
     /// The CLI, such as `claude` or `codex`.
     pub runtime: String,
-    /// The account its agents follow unless pinned.
+    /// The account its agents follow unless pinned or inheriting another account.
     #[serde(default)]
     pub default_account_id: Option<String>,
     /// What Core can do for this CLI.
@@ -409,6 +409,27 @@ pub enum BindingKind {
     Unknown,
 }
 
+/// How Core chose the account for the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NextAccountSource {
+    /// An account fixed for this agent.
+    Pin,
+    /// The account of the agent that started the swarm.
+    SwarmInitiator,
+    /// The CLI's default.
+    Default,
+}
+
+/// The agent whose account a swarm member inherits.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct NextAccountFrom {
+    /// Its registration.
+    pub registration_id: String,
+    /// Its name.
+    pub agent: String,
+}
+
 /// Which account an agent uses now and will use next.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Binding {
@@ -427,7 +448,7 @@ pub struct Binding {
     /// Whether `mode` applies only once it restarts.
     #[serde(default)]
     pub mode_pending_until_restart: bool,
-    /// The account it is pinned to; none when it follows the default.
+    /// The account fixed for this agent, if any.
     #[serde(default)]
     pub pinned_account_id: Option<String>,
     /// The account its running launch is verified on.
@@ -436,6 +457,12 @@ pub struct Binding {
     /// The account it will start on next.
     #[serde(default)]
     pub next_account_id: Option<String>,
+    /// Absent on older services and for sources this version doesn't know.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub next_account_source: Option<NextAccountSource>,
+    /// Who started the swarm, when Core reports inheritance.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub next_account_from: Option<NextAccountFrom>,
     /// Whether it moves to that account only when it restarts.
     #[serde(default)]
     pub pending_until_restart: bool,

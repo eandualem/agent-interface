@@ -26,10 +26,14 @@ pub(super) struct Outcome {
 }
 
 /// The one place that decides how a review reads, in the list and in full.
-/// Only one that ran to its end and approves reads as an approval: every
-/// other says what it is instead, and a verdict counts for nothing unless
-/// the review completed.
+/// Only a completed review with a readable result can approve.
 pub(super) fn outcome(review: &Review) -> Outcome {
+    if review.state == State::Completed && review.captured {
+        return Outcome {
+            words: "Completed, its answer could not be read".into(),
+            tone: Tone::Attention,
+        };
+    }
     let findings = match review.finding_count {
         0 => None,
         1 => Some("1 finding".to_owned()),
@@ -450,52 +454,59 @@ fn found(view: &Reviews, detail: &Detail, mut column: Div, cx: &mut Context<Revi
             .child(selectable(view, words, cx))
             .into_any_element()
     };
-    let summary = match &detail.summary {
-        Some(summary) => prose(summary, cx),
-        None => quiet("None recorded.", cx),
-    };
-    column = column.child(section("SUMMARY", summary));
-    let findings = if detail.captured {
-        // Nothing was submitted, so an empty list is not a lack of findings.
-        quiet(
-            "This result was taken from the reviewer's last message. Findings were not recorded separately, so read the summary for them.",
-            cx,
-        )
-    } else if detail.findings.is_empty() {
-        quiet("None recorded.", cx)
-    } else {
-        let mut cards = div().flex().flex_col().gap(px(t.space.s10));
-        for finding in &detail.findings {
-            let (label, tone) = severity(finding.severity);
-            cards = cards.child(
-                ui::info_card()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .child(ui::tag_with(selectable(view, label, cx), tone))
-                            .child(
-                                ui::text(
-                                    div().flex_1().min_w_0().text_color(c.text),
-                                    &t.text.row_selected,
-                                )
-                                .child(selectable(
-                                    view,
-                                    &finding.title,
-                                    cx,
-                                )),
-                            ),
-                    )
-                    .children(place(finding).map(|place| {
-                        ui::mono_with(selectable(view, &place, cx)).text_color(c.muted)
-                    }))
-                    .child(prose(&finding.body, cx)),
-            );
+    if detail.review.captured {
+        if let Some(error) = &detail.parse_error {
+            column = column.child(ui::callout(
+                ui::Callout::Attention,
+                None,
+                selectable(view, error, cx),
+            ));
         }
-        cards.into_any_element()
-    };
-    column = column.child(section("FINDINGS", findings));
+        if let Some(answer) = &detail.summary {
+            let text = ui::text(div().text_color(c.text), &t.text.doc_body)
+                .child(selectable(view, answer, cx));
+            column = column.child(section("ANSWER", text.into_any_element()));
+        }
+    } else {
+        let summary = match &detail.summary {
+            Some(summary) => prose(summary, cx),
+            None => quiet("None recorded.", cx),
+        };
+        column = column.child(section("SUMMARY", summary));
+        let findings =
+            if detail.findings.is_empty() {
+                quiet("None recorded.", cx)
+            } else {
+                let mut cards = div().flex().flex_col().gap(px(t.space.s10));
+                for finding in &detail.findings {
+                    let (label, tone) = severity(finding.severity);
+                    cards =
+                        cards.child(
+                            ui::info_card()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(t.space.s8))
+                                        .child(ui::tag_with(selectable(view, label, cx), tone))
+                                        .child(
+                                            ui::text(
+                                                div().flex_1().min_w_0().text_color(c.text),
+                                                &t.text.row_selected,
+                                            )
+                                            .child(selectable(view, &finding.title, cx)),
+                                        ),
+                                )
+                                .children(place(finding).map(|place| {
+                                    ui::mono_with(selectable(view, &place, cx)).text_color(c.muted)
+                                }))
+                                .child(prose(&finding.body, cx)),
+                        );
+                }
+                cards.into_any_element()
+            };
+        column = column.child(section("FINDINGS", findings));
+    }
     let instructions = match &detail.instructions {
         Some(instructions) => prose(instructions, cx),
         None => quiet("None besides the review policy.", cx),

@@ -5166,12 +5166,15 @@ come is kept by review ID, and counts only while that review's record says it
 has not ended. A failed read keeps what was read before and says that it may be
 out of date.
 
-`render::outcome` alone decides the words and tone of a review, in the list and
-in full. Only one that completed and approves gets the tone of an approval; a
-verdict on a review that did not complete counts for nothing, and unknown values
-are named as such. The service marks a result it took from the reviewer's last
-message as `captured`. Its list of findings is empty whatever the summary says,
-so the view says where the result came from in place of the findings.
+`render::outcome` decides the words and tone in both the list and the open
+review. Only a completed review with an explicit approval and no capture
+gets the approval tone. A verdict counts for nothing before completion.
+Unknown states and verdicts are named as such. The list and detail share
+`Review.captured`, which defaults to false for older services. When Core
+captures the reviewer's last message, a completed review needs attention
+regardless of its verdict or finding count. The open review shows the optional
+`parse_error` and the full `summary` as selectable plain text in place of the
+usual Markdown summary and findings.
 
 ### Linux HTML document host
 
@@ -5992,11 +5995,20 @@ Agents through Assign accounts. Both preserve the requested tab while
 waiting for a workspace to save or connect. Each machine and runtime has
 one configured default. Where Core reports another account as the effective
 default, that changes the account new followers start on without
-transferring the default badge. The binding write names
-a registration and runtime. A null account follows the default, while an
-explicit ID stays fixed even if it currently matches the default. That both
-execution modes share the same list is a claim the Agents tab makes only on
-evidence: the machine shown has a snapshot in which every runtime with
+transferring the default badge. The binding write names a registration
+and runtime. An explicit ID stays fixed even if it matches the default.
+A null account clears the pin. Core chooses what follows.
+
+On each binding, `next_account_source` can be `pin`, `swarm_initiator` or
+`default`. For inheritance, `next_account_from` identifies the initiator by
+`registration_id` and `agent`. The row names that agent and the account
+from `next_account_id`. Only a difference from the running account indicates
+a move here. The CLI default can differ even when nothing is changing.
+For a reported pin the menu offers to clear it without predicting the
+result. Missing and unknown sources keep the earlier pin and default labels.
+
+The Agents tab says the two execution modes share the same list only
+when the machine shown has a snapshot in which every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
 `mode` is the one its agent starts in next. `live_mode` and

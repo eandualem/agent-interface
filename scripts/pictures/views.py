@@ -184,12 +184,15 @@ def review(n, who, rt, a, z, state, verdict=None):
                 summary="One blocking issue in the refresh lock and one missing test." if found else None, findings=found, captured=False)
 
 
-REVIEWS = sorted([review(1, CORE, "codex", 402, 391, "completed", "request_changes"), review(2, CORE, "antigravity", 330, 322, "failed"),
+CAPTURED = dict(review(10, IFACE, "codex", 18, 9, "completed"), captured=True,
+                parse_error="The answer has no verdict.",
+                summary="**Check the lock**\nA second process can still read the old token before `refresh` finishes.")
+REVIEWS = sorted([CAPTURED, review(1, CORE, "codex", 402, 391, "completed", "request_changes"), review(2, CORE, "antigravity", 330, 322, "failed"),
                   review(3, CORE, "codex", 205, 193, "completed", "approve"), review(4, CORE, "codex", 52, 41, "completed", "request_changes"),
                   review(5, CORE, "codex", 1740, 1720, "completed", "approve"), review(6, IFACE, "codex", 128, 119, "completed", "request_changes"),
                   review(7, IFACE, "codex", 60, 47, "failed"), review(8, IFACE, "codex", 4, 0, "running"),
                   review(9, SITE, "codex", 78, 66, "completed", "approve")], key=lambda r: r["started_at"], reverse=True)
-DETAIL_ONLY = ("instructions", "summary", "findings", "captured")
+DETAIL_ONLY = ("instructions", "summary", "findings", "parse_error")
 
 
 def run(n, who, prog, argv, a, z, code=0):
@@ -453,7 +456,9 @@ def account(id, rt, label, hint, groups, by, out=False):
                            week_resets_at=first("week", "resets_at"), session_used_pct=first("session", "used_pct"), session_resets_at=first("session", "resets_at")))
 
 
-USE = [("atlas", "ag", 14.0), ("Beacon", "ag", 3.0), (IFACE, "cc4", 21.0), (SITE, "cc4", 9.0), (CORE, "cc3", 2.0), ("harbor", "cc4", None), (TRIAGE, "cx2", 19.0)]
+MEMBER = "accounts-055-coder"
+USE = [("atlas", "ag", 14.0), ("Beacon", "ag", 3.0), (IFACE, "cc4", 21.0), (SITE, "cc4", 9.0),
+       (CORE, "cc3", 2.0), (MEMBER, "cc3", 5.0), ("harbor", "cc4", None), (TRIAGE, "cx2", 19.0)]
 
 
 def accounts(machine, empty):
@@ -470,6 +475,11 @@ def accounts(machine, empty):
                 dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2"))])]
     rows = [dict(registration_id=ID[a], agent=a, runtime=next(r[1] for r in ROSTER if r[0] == a), mode="sandboxed", live_mode="sandboxed", mode_pending_until_restart=False,
                  binding="managed", pinned_account_id="cc3" if a == CORE else None, effective_account_id=x, next_account_id=x, pending_until_restart=False) for a, x, _ in USE]
+    for row in rows:
+        if row["agent"] == CORE:
+            row["next_account_source"] = "pin"
+        elif row["agent"] == MEMBER:
+            row.update(next_account_source="swarm_initiator", next_account_from=dict(registration_id=ID[CORE], agent=CORE))
     return dict(schema_version=1, contract_version=2, machine=machine, machine_name=MNAME, revision=12, config_revision=7, attention_count=1,
                 runtimes=[] if empty else runtimes, agents=[] if empty else rows)
 
@@ -938,10 +948,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "agents")
                     # The menu of the agent with an account of its own, the pointer on another one.
                     bottom = ui.size[1] - 40
-                    row = ui.wait(CORE, min_x=280, max_y=bottom)
+                    row = ui.wait(CORE, min_x=280, max_x=W * 2 // 3, max_y=bottom)
                     if row and ui.click("Claude", min_x=row["left"] + row["width"], min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14):
                         if ui.hover("Always", last=True, min_x=280, max_y=bottom):
                             shot(v, "account-menu", rest=False)
+                        ui.key("Escape")
+                    if click("Same"):
+                        if ui.hover("Always", last=True, min_x=280, max_y=bottom):
+                            shot(v, "inherited-menu", rest=False)
                         ui.key("Escape")
                 if "Accounts" in at:
                     ui.click_on(at["Accounts"])
@@ -967,6 +981,11 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 click("Lead", tries=3)
 
             def reviews(v):
+                if click("answer", tries=3) or click("Completed", tries=3):
+                    shot(v, "captured-answer")
+                    ui.key("Escape")
+                else:
+                    print("missing the captured review")
                 if click("Changes"):
                     shot(v, "review-open")
                     scroll()
@@ -1071,6 +1090,18 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.resize(W, H)
                 LAST.get(v, lambda _: None)(v)
                 ui.key("Escape")
+            if "usage" in CHOSEN:
+                ui.key("ctrl+comma", settle=3)
+                page = ui.click("Profiles", tries=30)
+                if page and ui.click("Work", tries=20, min_x=page["left"] + page["width"]):
+                    ui.still()
+                    for _ in range(8):
+                        if ui.find("Assign", min_y=110):
+                            shot("usage", "profile-accounts")
+                            break
+                        ui.scroll(W // 2, H // 2, times=3)
+                    else:
+                        print("missing Assign accounts in Profiles")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))

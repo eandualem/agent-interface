@@ -1633,7 +1633,7 @@ impl Render for Management {
                             )
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(agents.clone()))),
                         );
-                    let help = "Set a default for each CLI on each machine. Assign an account to any agent, or choose Use default to reset it.";
+                    let help = "Set a default for each CLI on each machine. Assign or clear a fixed account for an agent. Swarm members can inherit the account of the agent that started the swarm.";
                     body = body.child(ui::group_title("CLI accounts", "")).child(
                         ui::group_card().child(
                             div()

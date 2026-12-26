@@ -791,12 +791,17 @@ sandboxed and unsandboxed agents choose from the same list; the tooltip of
 machine shown, and otherwise each agent's own tooltip says what applies to
 it.
 
-- **Use default** shows the default’s name. Choose it to clear an assignment
-  and follow future changes.
+- **Same as** names the agent that started the swarm. The account below
+  it is the one the member will use at its next start. Expand the unused
+  agents to see members that have used no quota this week.
+- **Use default** shows the CLI’s default when one is set.
 - **Always** followed by a name keeps that account fixed, even if you choose
   today’s default and the default changes later.
+- To clear a fixed account, choose **No fixed account** (**Use default**
+  on older versions of Core). The agent can then follow the CLI default
+  or inherit the account of the agent that started the swarm.
 
-Neither choice requires signing in again. Changes apply at the next start.
+Changing the assignment requires no new sign-in. Changes apply at the next start.
 When the running account differs, the row marks the chosen account **after
 restart**, and its tooltip names both accounts and what is left on the one
 the agent runs on now (or starts on next when stopped). If Core
@@ -3152,12 +3157,13 @@ appears only in the open review. These settings don't prove what the
 reviewer used.
 **Show older** adds the next ones.
 
-Only a review that ran to its end and approves reads **Approved**, with the
-number of findings if it has any. The others say what they are:
+Only a completed review with an explicit approval that Core could read says
+**Approved**, with the number of findings if it has any.
 
 | It reads | What it means |
 | --- | --- |
 | **Changes requested** | The reviewer wants changes first |
+| **Completed, its answer could not be read** | Core kept the reviewer's last message. Open the review to read the full answer and any explanation from Core. |
 | **Completed, no verdict** | It ran to its end without a verdict, which is not an approval: read its summary |
 | **Queued**, **Running** | It has not ended |
 | **Failed** | It ended with an error, which the open review gives |
@@ -3171,9 +3177,9 @@ in the code, the instructions, the review policy version and token usage.
 doesn't enforce that) and **Allowed** for a review started with
 Development Access.
 
-If the reviewer left a final message but submitted no result or an invalid
-one, Core uses that message as the summary. Read the summary for any
-findings, since Core doesn't record them separately in this case.
+When Core could not read the result, **Answer** shows the reviewer's message
+as plain text. You can select and copy it exactly as written. Read it for
+any findings. There is no separate count or list in this case.
 
 To stop a queued or running review, open it, choose **Stop**, then **Stop
 review**; **Keep** leaves it running. If Agent Interface Core refuses, or no

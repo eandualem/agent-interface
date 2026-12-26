@@ -4,9 +4,10 @@ use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
         Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CliStrategy, CodeFormat,
-        Failure, Group, HandoffState, Migration, MigrationAction, MigrationState, NextAction,
-        Origin, Outcome, Pool, Quota, QuotaState, SaveSkipped, Share, SignIn, SignInSession,
-        SignInState, Snapshot, Strategy, StrategyOrigin, Target, Trigger, Unavailable, Window,
+        Failure, Group, HandoffState, Migration, MigrationAction, MigrationState,
+        NextAccountSource, NextAction, Origin, Outcome, Pool, Quota, QuotaState, SaveSkipped,
+        Share, SignIn, SignInSession, SignInState, Snapshot, Strategy, StrategyOrigin, Target,
+        Trigger, Unavailable, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -1886,10 +1887,12 @@ pub(super) fn offline_cached(name: &str) -> String {
 pub(super) struct Cell {
     /// Saved policy, independent of the current session.
     pub primary: String,
-    /// The default name or an explicit assignment marker.
+    /// The default or inherited account name, or an explicit assignment marker.
     pub secondary: String,
     /// It always uses one account.
     pub pinned: bool,
+    /// It follows the agent that started its swarm.
+    pub inherited: bool,
     /// Under it: where it moves at its next start.
     pub moves: Option<String>,
 }
@@ -1913,7 +1916,15 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
     let pinned = binding.pinned_account_id.as_deref();
     let next = binding.next_account_id.as_deref();
     let default = pool.and_then(|pool| pool.default_account_id.as_deref());
-    let (primary, secondary) = if let Some(id) = pinned {
+    let target = next.map_or("No managed account", |id| label(snapshot, id));
+    let inherited = binding.next_account_source == Some(NextAccountSource::SwarmInitiator);
+    let (primary, secondary) = if inherited {
+        let agent = binding
+            .next_account_from
+            .as_ref()
+            .map_or("swarm initiator", |from| from.agent.as_str());
+        (format!("Same as {agent}"), target.to_owned())
+    } else if let Some(id) = pinned {
         (label(snapshot, id).to_owned(), "Fixed".to_owned())
     } else if let Some(id) = default {
         ("Use default".to_owned(), label(snapshot, id).to_owned())
@@ -1924,11 +1935,10 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
         )
     };
     let running = binding.effective_account_id.as_deref();
-    let target = next.map_or("No managed account", |id| label(snapshot, id));
     let moves = match binding.binding {
         BindingKind::Stopped => Some(format!("Stopped · Next start · {target}")),
         BindingKind::Managed if running.is_some() => {
-            (running != next || next != pinned.or(default)).then(|| {
+            (running != next || (!inherited && next != pinned.or(default))).then(|| {
                 let now = running.map_or("Unknown", |id| label(snapshot, id));
                 format!("Running · {now} · Next start · {target}")
             })
@@ -1939,7 +1949,24 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
         primary,
         secondary,
         pinned: pinned.is_some(),
+        inherited,
         moves,
+    }
+}
+
+/// The menu choice that clears a pin. While pinned, Core need not say
+/// whether the agent would inherit an account or follow the CLI default.
+pub(super) fn follow_choice(binding: &Binding, pool: &Pool, snapshot: &Snapshot) -> String {
+    match binding.next_account_source {
+        Some(NextAccountSource::Pin) => "No fixed account".to_owned(),
+        Some(NextAccountSource::SwarmInitiator) => {
+            let cell = agent_cell(binding, snapshot);
+            format!("{} · {}", cell.primary, cell.secondary)
+        }
+        _ => pool.default_account_id.as_deref().map_or_else(
+            || "Use default (none set)".to_owned(),
+            |id| format!("Use default · {}", label(snapshot, id)),
+        ),
     }
 }
 
