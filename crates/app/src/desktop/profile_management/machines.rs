@@ -564,13 +564,13 @@ impl Section {
         }
         let gate = match way {
             Way::Window => pro::Gate::new(self.key(cx), Feature::Machines).holding(
-                "The profile opens for joining as soon as you are signed in.",
+                "The profile opens for joining as soon as you are signed in with Pro.",
                 "Opening the profile for joining\u{2026}",
                 "Nothing was shared yet.",
                 ("The profile can open for joining now.", "Open for joining"),
             ),
             Way::Code => pro::Gate::new(self.key(cx), Feature::Machines).holding(
-                "A join code is made as soon as you are signed in.",
+                "A join code is made as soon as you are signed in with Pro.",
                 "Getting a join code\u{2026}",
                 "Nothing was shared yet.",
                 ("A join code can be made now.", "Get a join code"),

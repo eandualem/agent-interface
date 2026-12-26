@@ -22,7 +22,7 @@ pub(in crate::desktop) struct Gate {
     pub feature: Feature,
     pub title: SharedString,
     pub line: SharedString,
-    /// While waiting: "Your request to Mira is sent as soon as you are signed in."
+    /// While waiting: "Your request to Mira is sent as soon as you are signed in with Pro."
     pub held: Option<SharedString>,
     /// While it runs: "Sending your request to Mira…"
     pub resuming: Option<SharedString>,

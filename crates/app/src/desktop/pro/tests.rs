@@ -64,7 +64,7 @@ fn tick(cx: &mut TestAppContext) {
 
 fn gate() -> Gate {
     Gate::new("v1:mira", Feature::Connections).holding(
-        "Your request to Mira is sent as soon as you are signed in.",
+        "Your request to Mira is sent as soon as you are signed in with Pro.",
         "Sending your request to Mira…",
         "Your request to Mira is still here.",
         ("Your request to Mira is ready.", "Send request"),

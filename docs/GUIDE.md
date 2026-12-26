@@ -192,7 +192,7 @@ these also work with selected text inside HTML Documents.
 
 The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
-The agents list shows at most nine rows at once, with agents needing you
+The agents list shows at most seven rows at once, with agents needing you
 first, then working and starting agents; scroll to reach the remaining
 agents. Each row shows the name and its status symbol. When messages wait
 for an agent's terminal, its view shows how many; when Agent Interface Core holds
@@ -1341,9 +1341,13 @@ button or closing the window does. Esc or a click outside Settings leaves a
 join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
-a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. If that one profile was never used, as
-one an earlier first run made, the page offers to remove it and join instead, so
+a profile already needs Pro to join another, and the page shows the Pro card.
+If you sign in with Pro or a trial, the join goes on by itself. On Free, the
+invitation comes back and the page keeps your join code and folder. If you
+get Pro later, choose **Join**.
+
+If that one profile was never used, as one an earlier first run made,
+the page offers to remove it and join instead, so
 that no Pro is needed. It asks once more before anything goes, then says where
 the profile's folder lies now. Agent tools signed in to in that profile have to be
 signed in to again in the next one; those in your own terminal are not affected. The workspace that was on it keeps its tabs, and
@@ -2419,10 +2423,13 @@ profile** in the profile picker and Settings → Profiles, a profile's
 **Share** menu. Reaching one without Pro opens a Pro card in that place, not a
 refusal: it says what Pro adds, with the same start button, **Sign in** and
 **Not now**. After Pro ended it says so, with **Renew Pro** or **Sign in** as
-above and **Plan details**. What you were doing is held while you sign in, such as a
-connection request, a new profile's name, a join code or the Document to
-share, and goes on by itself once Pro is on. Signing in carries on if you
-close the card; the place you left then waits for one click to go on.
+above and **Plan details**.
+
+If you sign in with Pro or a trial, what you began goes on by itself. On
+Free, the invitation comes back and the app keeps your connection request,
+new profile's name, join code or Document to share. If you get Pro later,
+click once to go on. Signing in carries on if you close the card.
+The place you left then waits for one click to go on.
 
 In Pro's last 7 days a banner in each workspace window says when it ends, with
 **Plan details** and, once Pro can be bought, **Keep Pro**. That signs in right

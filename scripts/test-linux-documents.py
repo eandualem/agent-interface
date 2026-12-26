@@ -30,6 +30,8 @@ from linux_smoke import (
 SCALE = int(os.environ.get("DOCUMENT_TEST_SCALE", "100"))
 DPI = int(os.environ.get("DOCUMENT_TEST_DPI", "96"))
 assert SCALE in (100, 150) and DPI in (96, 144, 192)
+INHERITED = (SCALE, DPI) == (100, 144)
+THEME = "light" if INHERITED else "dark"
 OUTPUT = prepare_output(ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}")
 
 
@@ -43,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
         root,
         # An address of ibus given here would go before that of this script's own.
         extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "IBUS_ADDRESS", "IBUS_ADDRESS_FILE"),
-        settings_prefix=f"interface_size = {SCALE}\n",
+        settings_prefix=f'theme = "{THEME}"\ninterface_size = {SCALE}\n',
     )
     # Once installed, ibus' module for GTK is taken for each language that no other
     # module names, as for C, its daemon running or not. Only the start that is about
@@ -62,16 +64,32 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     trap = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trap)
     threading.Thread(target=trap.serve_forever, daemon=True).start()
     target = f'http://127.0.0.1:{trap.server_port}'
+    # Warm paper with either its own ink or ink inherited from the dark body.
+    # Keep white paper over grey at the other sizes.
+    warm = INHERITED or (SCALE, DPI) == (150, 96)
+    before_paper = ''
+    if warm:
+        ink = 'body' if INHERITED else 'main'
+        colours = ('body { background: #1e293b; } main { background: #fffaf0; } footer { color: white; }'
+                   'nav { background: rgba(255,255,255,.1); } nav span { color: #fff; }'
+                   '.light { color: #fff; } #chip { background: #1e293b; } .late { color: #fff; }'
+                   + ink + ' { color: #334155; }')
+        # Split the outside text around main so it still holds the middle half.
+        before_paper = ('<nav><span>Navigation</span></nav>'
+                        '<span class="light">Caption</span> <span class="light" id="chip">Chip</span>')
+    else:
+        colours = 'body { background: #ddd; color: black; } main { background: white; }'
     html = '''<!doctype html><html><head><meta charset="utf-8"><style>
-body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } main { background: white; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
-</style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
+PAGE_COLOURS
+body { font: 24px sans-serif; padding: 24px; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
+</style></head><body>BEFORE_PAPER<main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
 <dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button>
 <label><span>WORDTEST</span> <input size="4" onfocus="this.previousElementSibling.textContent='WORDREADY'" oninput="this.previousElementSibling.textContent={'안 ':'WORDFINISHED','안 안':'WORDENDED'}[this.value]||'WORDOTHER'"></label>
-<button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer><p></p></footer>
+<button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer>CAPTION</footer>
 <p style="margin-top: 100vh">FURTHERDOWN</p>
 <script>
 // Force layout while the parser is still running. The scrollbar must
@@ -88,7 +106,7 @@ document.styleSheets[0].insertRule('#result { text-align: center; }');
 const centered = () => getComputedStyle(result).textAlign === 'center';
 const initiallyCentered = centered();
 // Read after the host has applied its palette, not the authored CSS alone.
-window.addEventListener('load', () => {
+window.addEventListener('load', async () => {
   const final = scrollbar();
   if (!(first.width > 0 && first.width === final.width && Math.abs(first.gutter - final.gutter) <= 1)) {
     document.querySelector('h1').textContent = 'LATEBAR';
@@ -99,24 +117,121 @@ window.addEventListener('load', () => {
     return;
   }
   const ctx = document.createElement('canvas').getContext('2d');
-  const pixel = (fill) => {
+  const pixel = (...fills) => {
     ctx.clearRect(0, 0, 1, 1);
-    ctx.fillStyle = fill;
-    ctx.fillRect(0, 0, 1, 1);
+    for (const fill of fills) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, 1, 1);
+    }
     return [...ctx.getImageData(0, 0, 1, 1).data];
   };
   const [r, g, b, alpha] = pixel(getComputedStyle(result).backgroundColor);
-  // The white sheet that holds the text is the theme's page, not a card on it.
-  const sheet = pixel(getComputedStyle(document.querySelector('main')).backgroundColor);
-  const page = pixel(getComputedStyle(document.documentElement).getPropertyValue('--ai-background').trim());
-  if (r + g + b > 0 && sheet.join() === page.join()
-      && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
+  const main = getComputedStyle(document.querySelector('main'));
+  const sheet = pixel(main.backgroundColor);
+  const theme = name => pixel(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
+  const caption = document.querySelector('footer');
+  if (caption.textContent) {
+    const bodyStyle = getComputedStyle(document.body);
+    const body = pixel(bodyStyle.backgroundColor);
+    const luminance = ([r, g, b]) => {
+      const linear = v => v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4;
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    };
+    const contrast = (colour, ...fills) => {
+      const a = luminance(pixel(...fills, colour)) + 0.05, b = luminance(pixel(...fills)) + 0.05;
+      return Math.max(a, b) / Math.min(a, b);
+    };
+    const ground = bodyStyle.backgroundColor;
+    const page = luminance(theme('--ai-background'));
+    if (body.join() !== theme('--ai-surface').join()
+        || Math.abs(luminance(sheet) - page) > Math.abs(luminance(body) - page)
+        || contrast(main.color, main.backgroundColor) < 4.5 || (INHERITED_INK && contrast(bodyStyle.color, ground) < 4.5)
+        || contrast(getComputedStyle(caption).color, ground) < 4.5) {
+      document.querySelector('h1').textContent = 'BADPAPER';
+      return;
+    }
+    const style = selector => getComputedStyle(document.querySelector(selector));
+    const chip = style('#chip');
+    const nav = contrast(style('nav span').color, ground, style('nav').backgroundColor);
+    const shared = contrast(style('.light').color, ground);
+    const badge = contrast(chip.color, ground, chip.backgroundColor);
+    const heading = document.querySelector('h1');
+    // White maps to the theme's page on this paper. Leave it there on the chip.
+    if (Math.min(nav, shared, badge) < 4.5 || pixel(chip.color).join() !== theme('--ai-background').join()) {
+      heading.textContent = 'BADINK';
+      heading.after(`Nav ${nav.toFixed(3)}   Caption ${shared.toFixed(3)}   Chip ${badge.toFixed(3)}`);
+      return;
+    }
+    // Let the load pass finish. A spacing edit must keep the correction,
+    // but a new colour from the page must replace it and survive another edit.
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    const subject = document.querySelector('.light');
+    await settle();
+    const current = getComputedStyle(subject);
+    const corrected = current.color;
+    subject.style.marginLeft = '1px';
+    await settle();
+    const margin = contrast(current.color, ground);
+    subject.setAttribute('style', 'margin-left: 3px');
+    await settle();
+    if (margin < 4.5 || current.color !== corrected || contrast(chip.color, ground, chip.backgroundColor) !== badge) {
+      heading.textContent = 'BADMARGIN';
+      return;
+    }
+    // On the same opaque fill the caption should have the chip's ink.
+    subject.style.backgroundColor = '#1e293b';
+    await settle();
+    const filled = contrast(current.color, ground, current.backgroundColor);
+    const sameChip = current.backgroundColor === chip.backgroundColor && current.color === chip.color;
+    subject.style.removeProperty('background-color');
+    await settle();
+    if (!sameChip || filled !== badge || current.color !== corrected || pixel(current.backgroundColor)[3]) {
+      heading.textContent = 'BADFILL';
+      return;
+    }
+    subject.style.color = '#000';
+    await settle();
+    const usesBlack = () => pixel(current.color).join() === theme('--ai-text').join();
+    const changed = usesBlack();
+    subject.style.marginLeft = '2px';
+    await settle();
+    const kept = usesBlack();
+    subject.style.removeProperty('color');
+    await settle();
+    if (!changed || !kept || current.color !== corrected) {
+      heading.textContent = 'BADSCRIPT';
+      return;
+    }
+    subject.style.color = '#000';
+    await settle();
+    // One caption joins the shared rule. The other matches a previously
+    // unused rule only after a class change. Keep them on opposite sides of main.
+    const added = document.createElement('span');
+    added.className = 'light';
+    added.textContent = ' Added';
+    subject.after(added);
+    const late = document.createElement('span');
+    late.textContent = 'Later';
+    caption.before(late);
+    await settle();
+    const inserted = contrast(getComputedStyle(added).color, ground);
+    late.className = 'late';
+    await settle();
+    if (inserted < 4.5 || [added, late].some(el => contrast(getComputedStyle(el).color, ground) < 4.5)
+        || !usesBlack() || contrast(chip.color, ground, chip.backgroundColor) !== badge) {
+      heading.textContent = 'BADADDED';
+      return;
+    }
+  } else if (sheet.join() !== theme('--ai-background').join()) return;
+  if (r + g + b > 0 && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
 });
 let rtc = false; try { new RTCPeerConnection(); rtc = true; } catch (_) {}
 fetch('TARGET/fetch').then(()=>result.textContent='NETWORKFAILED',()=>result.textContent=rtc?'RTCFAILED':'ISOLATIONPASSED');
 let image = new Image(); image.src='TARGET/image';
 try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
-</script></body></html>'''.replace('TARGET', target)
+</script></body></html>'''.replace('TARGET', target).replace('PAGE_COLOURS', colours)
+    html = html.replace('BEFORE_PAPER', before_paper).replace('CAPTION', 'Outside the paper' if warm else '<p></p>')
+    html = html.replace('INHERITED_INK', json.dumps(INHERITED))
     metadata = dict(id=1, document_id="d" * 32, author_id="a" * 32,
                     author_name="fixture", agent_name=None, title="Renderer fixture",
                     created_at="2026-01-01T00:00:00Z", content_bytes=len(html.encode()),
@@ -269,6 +384,12 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert 'LATEBAR' not in seen, 'scrollbar did not have its final width at first layout'
                 assert 'RULEFAILED' not in seen, 'the first stylesheet rule did not take effect during parsing'
                 assert 'RULELOST' not in seen, 'the theme lost the rule inserted into the first stylesheet'
+                assert 'BADPAPER' not in seen, 'warm paper needs a tinted body and readable text on both surfaces'
+                assert 'BADINK' not in seen, 'check contrast on the translucent nav, shared caption and unchanged chip'
+                assert 'BADMARGIN' not in seen, 'spacing edit lost the caption correction or changed the chip'
+                assert 'BADFILL' not in seen, 'caption ink did not follow the addition or removal of its background'
+                assert 'BADSCRIPT' not in seen, 'caption lost the colour set by the page'
+                assert 'BADADDED' not in seen, 'adding captions or changing their class lost readable colours'
                 return 'DOCUMENTREADY' in seen
 
             wait_for(document_ready, 'rendered HTML with translucent background')

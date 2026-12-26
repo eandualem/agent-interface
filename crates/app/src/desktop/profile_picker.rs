@@ -395,7 +395,7 @@ impl ProfilePicker {
         let id = self.locked.clone()?;
         let name = self.catalog.item(&id)?.display_name.clone();
         let mut gate = pro::Gate::new(self.key(cx), Feature::InactiveProfile).holding(
-            format!("The workspace opens in {name} as soon as you are signed in."),
+            format!("The workspace opens in {name} as soon as you are signed in with Pro."),
             format!("Opening the workspace in {name}\u{2026}"),
             format!("{name} is kept, and nothing in it was deleted."),
             (
