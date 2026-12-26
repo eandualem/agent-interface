@@ -28,6 +28,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone)]
 struct Reader {
     connection: Connection,
     name: String,
@@ -572,12 +573,24 @@ impl Card {
         let generation = self.generation.clone();
         let started = generation.load(Ordering::SeqCst);
         self.waited = 0;
-        let work = cx.background_executor().spawn(async move {
-            let result = reader.read(section, &|| wanted(&generation, started));
+        // Keep the pinned target even if the worker cannot start.
+        let previous = reader.clone();
+        let work = crate::desktop::profile_reads::read(&self.connection, move || {
+            let live = || wanted(&generation, started);
+            let result = if live() {
+                reader.read(section, &live)
+            } else {
+                Err(runtime_context::Error::Unavailable)
+            };
             (reader, result)
         });
         cx.spawn(async move |this, cx| {
-            let (reader, result) = work.await;
+            let (reader, result) = work.await.unwrap_or((
+                previous,
+                Err(runtime_context::Error::Connection(
+                    ProfileError::Unavailable,
+                )),
+            ));
             let _ = this.update(cx, |card, cx| {
                 card.reader = Some(reader);
                 if card.removal == Removal::Done {

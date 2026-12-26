@@ -1,0 +1,80 @@
+use super::read;
+use crate::desktop::tests::{FakeCore, FakeReply};
+use futures::executor::block_on;
+use serde_json::json;
+use std::{sync::mpsc, thread, time::Duration};
+
+const JOIN: &str = "/api/profile/join-requests";
+const COMMAND: &str = "/api/command-requests?state=open";
+
+#[test]
+fn silent_profile_leaves_linux_workers_and_other_profiles_available() {
+    let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
+    let executor = platform.background_executor();
+    let quiet = FakeCore::start("quiet");
+    let live = FakeCore::start("live");
+    let empty = || FakeReply::ok(json!({"requests": []}));
+    live.route("GET", JOIN, empty());
+    let join = quiet.enqueue_held("GET", JOIN, empty());
+    let command = quiet.enqueue_held("GET", COMMAND, FakeReply::ok(json!({"items": []})));
+
+    // Leave the same two workers available on larger Linux machines.
+    let mut parked = Vec::new();
+    for _ in 2..thread::available_parallelism().unwrap().get() {
+        let (ready, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        executor
+            .spawn(async move {
+                let _ = ready.send(());
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            })
+            .detach();
+        parked.push(release);
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    let c = quiet.connection();
+    let joins = read(&quiet.connection(), move || c.join_requests());
+    let c = quiet.connection();
+    let commands = read(&quiet.connection(), move || c.command_requests());
+    join.wait_arrived();
+    command.wait_arrived();
+
+    let (probe, ran) = mpsc::channel();
+    executor
+        .spawn(async move {
+            let _ = probe.send(());
+        })
+        .detach();
+    let (sent, answered) = mpsc::channel();
+    let c = live.connection();
+    let healthy = read(&live.connection(), move || {
+        let _ = sent.send(c.join_requests().is_ok());
+    });
+    let progress = ran.recv_timeout(Duration::from_secs(2)).is_ok();
+    let listed = answered.recv_timeout(Duration::from_secs(1)).ok();
+
+    // A new handshake for the same profile still has to wait. Close that
+    // reader and let the following job show that the queue has drained.
+    let fresh = quiet.profile().connect().unwrap();
+    let (sent, started) = mpsc::channel();
+    let abandoned = read(&fresh, move || sent.send(()));
+    assert_eq!(
+        started.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    drop(abandoned);
+    let drained = read(&fresh, || ());
+    join.release();
+    block_on(drained).unwrap();
+    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    command.release();
+    drop(parked);
+    assert!(block_on(joins).unwrap().unwrap().is_empty());
+    assert!(block_on(commands).unwrap().unwrap().is_empty());
+    block_on(healthy).unwrap();
+    assert!(
+        progress && listed == Some(true),
+        "while Core was silent, GPUI ran={progress}, healthy profile answered={listed:?}"
+    );
+}

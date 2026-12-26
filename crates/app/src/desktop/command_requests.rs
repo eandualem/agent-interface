@@ -28,7 +28,7 @@ pub(super) struct CommandRequests {
     pub current: Option<bool>,
     service: Connection,
     alive: agent_interface_roster::StreamCancel,
-    reading: bool,
+    reading: Option<Task<()>>,
     dirty: bool,
     answered: u64,
     _events: Task<()>,
@@ -103,7 +103,7 @@ impl CommandRequests {
             notes: HashMap::new(),
             current: None,
             answered: 0,
-            reading: false,
+            reading: None,
             dirty: false,
             retry: None,
             _events: events,
@@ -131,12 +131,11 @@ impl CommandRequests {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
+        if self.reading.is_some() {
             self.dirty = true;
             return;
         }
         self.retry = None;
-        self.reading = true;
         let answered = self.answered;
         let checking: Vec<_> = self
             .notes
@@ -147,7 +146,7 @@ impl CommandRequests {
             })
             .collect();
         let service = self.service.clone();
-        let read = cx.background_executor().spawn(async move {
+        let read = super::profile_reads::read(&self.service, move || {
             let mut open = match service.command_requests() {
                 Ok(open) => open,
                 Err(error) if inaccessible(&error) => {
@@ -183,10 +182,10 @@ impl CommandRequests {
                 .collect::<Vec<_>>();
             Ok::<_, Error>((open, results))
         });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |requests, cx| {
-                requests.reading = false;
+                requests.reading = None;
                 if requests.answered != answered {
                     // Reads started before an answer settled cannot reopen its card.
                     requests.dirty = true;
@@ -225,8 +224,7 @@ impl CommandRequests {
                     requests.refresh(cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn inline_note(&self, id: &str) -> Option<&str> {
@@ -755,7 +753,7 @@ mod tests {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
-            if source.read_with(cx, |r, _| !r.reading && ready(r)) {
+            if source.read_with(cx, |r, _| r.reading.is_none() && ready(r)) {
                 return;
             }
             assert!(start.elapsed() < Duration::from_secs(5));

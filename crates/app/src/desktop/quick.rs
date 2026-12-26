@@ -17,7 +17,7 @@ use std::{
 use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::{
     profiles::{
-        Connection, ConnectionKey, Identity,
+        Connection, ConnectionKey, Error, Identity,
         runtime_accounts::{AccountEvent, Snapshot},
     },
     views::{
@@ -587,16 +587,20 @@ impl Counts {
                     continue;
                 }
                 let machine = connection.identity().installation_id.clone();
-                let connection = connection.clone();
-                let (read, needing) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        (
-                            connection.runtime_accounts(&machine, None),
-                            connection.account_attention(),
-                        )
-                    })
-                    .await;
+                let source = connection.clone();
+                let (read, needing) = super::profile_reads::read(&connection, move || {
+                    (
+                        source.runtime_accounts(&machine, None),
+                        source.account_attention(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    (
+                        Err(Error::Unavailable.into()),
+                        Err(Error::Unavailable.into()),
+                    )
+                });
                 // A count that could not be read stands as it was.
                 let counted = needing.is_ok_and(|needing| {
                     let online = needing.online() as usize;

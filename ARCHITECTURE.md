@@ -1761,6 +1761,17 @@ chooser refreshes session availability and Team data, preserving its text and
 selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
+Agent cards, the status row's local account counts and the join, command
+and site request lists use `desktop::profile_reads`. A silent service can
+hold two reads for their full deadlines without occupying GPUI workers or
+another profile's readers. Each profile ID has one FIFO across windows and
+fresh handshakes. Only scheduling is shared. Each job keeps its own verified
+connection and the view still coalesces refreshes and rejects stale replies.
+Workers start on demand, up to two per profile. They skip abandoned reads,
+retire after a minute idle and remove the queue when the last worker leaves.
+If the OS refuses a new worker, that read fails immediately through the
+view's usual failure and retry path.
+
 The service also pushes agent state changes on `GET /api/stream`, as
 Server-Sent Events. One reader (`Frames` in `profiles/stream.rs`) takes every such
 stream of the service apart, and a line or a frame's data over 64 KiB ends the stream.
