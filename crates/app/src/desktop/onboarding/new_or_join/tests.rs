@@ -22,6 +22,7 @@ mod pages;
 mod path;
 mod sandbox;
 mod stopped;
+mod upgrade;
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {

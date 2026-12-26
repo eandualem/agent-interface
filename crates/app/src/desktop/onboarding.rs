@@ -295,7 +295,7 @@ enum NeedsScreen {
     ServiceFailed {
         reason: String,
         /// What the line says where it isn't that the service couldn't start: how
-        /// to update Core, or why it doesn't serve the profile.
+        /// to update Core, why it is unavailable or why it doesn't serve the profile.
         line: Option<String>,
     },
 }
@@ -334,8 +334,8 @@ enum Service {
     Ready,
     /// It couldn't, and why, in technical words for Details.
     Failed(String),
-    /// It runs, but Core is too old for this app or lists the profile as one it
-    /// doesn't serve: what to do, or why.
+    /// Core is updating, too old for this app or unable to serve the profile.
+    /// Show its explanation on the main line.
     Unserved(String),
 }
 
@@ -1444,8 +1444,7 @@ impl Onboarding {
                         ),
                 )
                 .into_any_element();
-                // Neither an older Core nor a profile it doesn't serve is a failure
-                // to start: say what to do, or why.
+                // Core can explain why it is unavailable or what to do next.
                 let line = match line {
                     Some(reason) => reason.into(),
                     None => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),

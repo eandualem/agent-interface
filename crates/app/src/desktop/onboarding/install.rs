@@ -5,7 +5,7 @@
 //! installation's login service. Every fix runs off the UI thread with a
 //! deadline, and a failure explains itself.
 
-use super::super::own_tmux;
+use super::super::{core_service, own_tmux};
 use agent_interface_roster::profiles::setup::{
     EVENT_LIMIT, LINE_LIMIT, OUTPUT_LIMIT, one_line, token, unique_keys,
 };
@@ -320,6 +320,14 @@ impl Answer {
     /// The answer's own words for a person, else its code.
     fn said(&self) -> String {
         let message = one_line(&self.message);
+        if let Some(line) = core_service::update_message(
+            &self.status,
+            Some(&self.code),
+            Some(&self.retry),
+            Some(&message),
+        ) {
+            return line;
+        }
         format!(
             "Agent Interface Core's setup stopped: {}",
             if message.is_empty() {
@@ -716,6 +724,21 @@ mod tests {
     /// First run's setup of this computer, under the request `request` holds.
     fn run(core: &Path, request: &mut Option<String>) -> Result<(), String> {
         initialize_core(core, "/usr/bin:/bin", request, "Default", None).map(|_| ())
+    }
+
+    #[test]
+    fn only_an_update_that_can_be_retried_is_shown_as_waiting() {
+        let mut reply = crate::desktop::tests::upgrading("initialize", ID);
+        reply["message"] = " ".into();
+        let waiting = answer(&reply.to_string(), ID).unwrap().said();
+        assert!(waiting.contains("Try again in a moment"));
+
+        reply["retry"] = "none".into();
+        reply["message"] = "Ask the operator.".into();
+        assert_eq!(
+            answer(&reply.to_string(), ID).unwrap().said(),
+            "Agent Interface Core's setup stopped: Ask the operator."
+        );
     }
 
     #[test]

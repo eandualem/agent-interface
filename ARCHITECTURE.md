@@ -842,6 +842,13 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
+While Core is being updated or restarted, setup can answer
+`action_required` with `upgrade_in_progress` and `same_request`.
+First run shows Core's message directly for `initialize` and on the main
+line for `start_service` or `discover_profiles`. Try again resends the
+request. For `join_profile` the page shows a quiet note and keeps asking
+on its own with the original code and folder.
+
 An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
 does not look where the app puts its tmux, so its setup stops with
 `runtime_missing`. If its message is about tmux and terminals use the app's, first
@@ -868,8 +875,9 @@ computer anew and begins as above: with the question if it has no profile, else
 with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Its line says that the
-service couldn't be started, unless Core lists the profile as failed or inactive, or
-turns out too old for this app (`Service::Unserved`): the service runs then, so the line
+service couldn't be started, unless Core reports the update above, lists the
+profile as failed or inactive, or turns out too old for this app. For a
+service that answers without serving the profile (`Service::Unserved`), the line
 is Core's reason, that the profile is locked without Pro, or, where Core gives none, that
 it isn't serving this profile, and for the older Core what to do. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install

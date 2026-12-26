@@ -2082,6 +2082,10 @@ pub(in crate::desktop) mod tests {
     mod workspaces;
 
     impl Flow {
+        pub(in crate::desktop) fn name_message(&self) -> Option<&str> {
+            self.error.as_deref()
+        }
+
         /// Keep the stub running across frames until the test releases it.
         pub(in crate::desktop) fn hold_tool_installs(
             &self,
