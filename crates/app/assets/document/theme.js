@@ -828,7 +828,11 @@
     if (!scoped) S.scoped = nonTop;
     for (const [style, rule, element] of all) {
       if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json, .ai-video')) continue;
-      const raw = style.getPropertyValue('color');
+      // An inline edit can change the fill under a caption. Recheck the
+      // shared rule on this element alone unless the page supplied its own ink.
+      const color = style.getPropertyValue('color');
+      const source = scoped && !color ? page.captions?.get(style) : null;
+      const raw = color || source?.getPropertyValue('color');
       if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
       let fg = parse(raw);
       if (!fg) {
@@ -878,11 +882,14 @@
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
       if (next) {
-        const priority = style.getPropertyPriority('color');
+        const priority = (source || style).getPropertyPriority('color');
         // A rule shared with a chip must keep its ink there. Correct just
         // the captions over the tint, saving their own inline declarations.
         if (elsewhere) {
-          for (const el of captions) writes.push([el.style, next, priority]);
+          for (const el of captions) {
+            (page.captions ??= new WeakMap()).set(el.style, style);
+            writes.push([el.style, next, priority]);
+          }
         } else {
           writes.push([style, next, priority]);
         }
@@ -1029,23 +1036,10 @@
   // One element's inline style, after the document changed it.
   const touch = (element) => {
     if (!(element instanceof Element) || element.closest('svg')) return;
-    const style = element.style;
     // A new channel property may be defined in rules mapped without it.
-    if (learn(style.cssText)) S.schedule();
-    // An inline pass cannot recover a caption's colour from its shared rule.
-    // Keep our correction across other edits unless the page replaced it.
-    const caption = page.backdrop && S.saved.get(style)?.find(
-      ([name, before, , applied]) => name === 'color' && !before && style.color === applied,
-    );
-    const priority = caption && style.getPropertyPriority('color');
-    restore(style);
-    remap(style);
-    if (caption) {
-      style.setProperty('color', caption[3], priority);
-      const saved = S.saved.get(style) || [];
-      saved.push(caption);
-      S.saved.set(style, saved);
-    }
+    if (learn(element.style.cssText)) S.schedule();
+    restore(element.style);
+    remap(element.style);
   };
 
   // Map the whole document again, once, shortly after a change to its rules.

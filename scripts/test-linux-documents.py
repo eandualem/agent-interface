@@ -167,23 +167,43 @@ window.addEventListener('load', async () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 50));
     const subject = document.querySelector('.light');
     await settle();
+    const current = getComputedStyle(subject);
+    const corrected = current.color;
     subject.style.marginLeft = '1px';
     await settle();
-    const margin = contrast(getComputedStyle(subject).color, ground);
-    if (margin < 4.5 || contrast(chip.color, ground, chip.backgroundColor) !== badge) {
+    const margin = contrast(current.color, ground);
+    subject.setAttribute('style', 'margin-left: 3px');
+    await settle();
+    if (margin < 4.5 || current.color !== corrected || contrast(chip.color, ground, chip.backgroundColor) !== badge) {
       heading.textContent = 'BADMARGIN';
+      return;
+    }
+    // On the same opaque fill the caption should have the chip's ink.
+    subject.style.backgroundColor = '#1e293b';
+    await settle();
+    const filled = contrast(current.color, ground, current.backgroundColor);
+    const sameChip = current.backgroundColor === chip.backgroundColor && current.color === chip.color;
+    subject.style.removeProperty('background-color');
+    await settle();
+    if (!sameChip || filled !== badge || current.color !== corrected || pixel(current.backgroundColor)[3]) {
+      heading.textContent = 'BADFILL';
       return;
     }
     subject.style.color = '#000';
     await settle();
-    const usesBlack = () => pixel(getComputedStyle(subject).color).join() === theme('--ai-text').join();
+    const usesBlack = () => pixel(current.color).join() === theme('--ai-text').join();
     const changed = usesBlack();
     subject.style.marginLeft = '2px';
     await settle();
-    if (!changed || !usesBlack()) {
+    const kept = usesBlack();
+    subject.style.removeProperty('color');
+    await settle();
+    if (!changed || !kept || current.color !== corrected) {
       heading.textContent = 'BADSCRIPT';
       return;
     }
+    subject.style.color = '#000';
+    await settle();
     // One caption joins the shared rule. The other matches a previously
     // unused rule only after a class change. Keep them on opposite sides of main.
     const added = document.createElement('span');
@@ -367,6 +387,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert 'BADPAPER' not in seen, 'warm paper needs a tinted body and readable text on both surfaces'
                 assert 'BADINK' not in seen, 'check contrast on the translucent nav, shared caption and unchanged chip'
                 assert 'BADMARGIN' not in seen, 'spacing edit lost the caption correction or changed the chip'
+                assert 'BADFILL' not in seen, 'caption ink did not follow the addition or removal of its background'
                 assert 'BADSCRIPT' not in seen, 'caption lost the colour set by the page'
                 assert 'BADADDED' not in seen, 'adding captions or changing their class lost readable colours'
                 return 'DOCUMENTREADY' in seen
