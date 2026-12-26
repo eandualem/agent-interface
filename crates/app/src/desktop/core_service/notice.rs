@@ -150,7 +150,6 @@ impl Browser {
                 }
                 "enter" | "space" if watch.selected || (cold && key.key == "enter") => {
                     if !busy && !held::is_held(event) {
-                        self.service_press = Some(key.key.clone());
                         self.press_start(&notice.origin, cx);
                     }
                     return true;

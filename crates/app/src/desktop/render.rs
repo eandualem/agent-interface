@@ -1488,6 +1488,7 @@ impl Render for Browser {
                     }
                     let command = shortcuts::command_for(key);
                     if browser.service_key(event, window, cx) {
+                        browser.service_press = Some(key.key.clone());
                         cx.stop_propagation();
                         return;
                     }
