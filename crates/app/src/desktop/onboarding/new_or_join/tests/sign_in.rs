@@ -187,6 +187,25 @@ fn the_address_and_device_code_can_be_copied_by_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sign_in_text_can_still_be_copied_after_tab(cx: &mut TestAppContext) {
+    let (_machine, _library, window, mut cx) = open(Step::Device, cx);
+    for on_button in [false, true] {
+        if on_button {
+            press("tab", &mut cx); // Copy address
+        }
+        // Opening the page may already have copied the device code.
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        cx.simulate_keystrokes("secondary-a secondary-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert!(
+            copied.is_some_and(|text| text.contains(DEVICE)),
+            "Copy address focused = {on_button}"
+        );
+    }
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
 fn type_the_code_instead_takes_the_keys(cx: &mut TestAppContext) {
     let (machine, _library, window, mut cx) = open(Step::Paste, cx);
     cx.simulate_resize(gpui::size(px(640.), px(420.)));
