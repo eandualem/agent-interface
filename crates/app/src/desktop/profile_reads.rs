@@ -1,5 +1,7 @@
 //! Run automatic Core reads off GPUI's shared executor. Only the limit is
 //! shared across handshakes. Each read keeps its own verified connection.
+//! Chat also uses `read` for automatically retried read markers and worktree
+//! registration so detached waiters can finish these writes after chat closes.
 //!
 //! GPUI tests drain a simulated executor and advance its clock. In test
 //! builds that executor runs the same jobs, including cancellation checks.

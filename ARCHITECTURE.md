@@ -1763,7 +1763,7 @@ Skill previews keep their 256 KiB limit.
 
 The desktop schedules automatic Core reads through `desktop::profile_reads`.
 These include agent cards, account counts and sign-in status, request lists,
-Access, Connections, Plans, Interactions, conversation updates, Document
+Access, Connections, Plans, Interactions, conversation page refreshes, Document
 revision checks, the Sheets shelf, chooser lists, browser pages, restart
 history and machine upgrade and leave status. Streams and the roster keep
 their dedicated workers. A silent service can
@@ -1773,7 +1773,11 @@ fresh handshakes. Only scheduling is shared. Each job keeps its own verified
 connection and the view still coalesces refreshes and rejects stale replies.
 Workers start on demand, up to two per profile. They skip abandoned reads,
 retire after a minute idle and remove the queue when the last worker leaves.
-Detached waiters use weak view handles to discard queued work on close.
+Detached waiters for view-specific reads use weak view handles to discard
+queued work on close. Chat also uses the profile queue for two automatically
+retried writes. Read markers and worktree registration keep their receivers
+after chat closes so the writes can finish. Manual actions and pin batches
+stay on GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
 view's usual failure and retry path.

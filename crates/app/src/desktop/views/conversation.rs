@@ -3037,11 +3037,15 @@ impl Conversation {
         stored.marking = Some(last);
         stored.mark_at = Some(std::time::Instant::now());
         let target = target.expect("stored conversation");
-        let worker = cx
-            .background_executor()
-            .spawn(async move { target.read(last) });
+        let worker = crate::desktop::profile_reads::read(
+            cx.background_executor(),
+            stored.bound.connection(),
+            move || target.read(last),
+        );
         cx.spawn(async move |this, cx| {
-            let counts = worker.await;
+            let counts = worker.await.unwrap_or(Err(stored::Error::Connection(
+                agent_interface_roster::profiles::Error::Unavailable,
+            )));
             let _ = this.update(cx, |conversation, cx| {
                 let before_error = conversation.read_error;
                 let Some(stored) = conversation.stored.as_mut() else {
