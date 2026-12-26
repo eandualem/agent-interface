@@ -2040,6 +2040,15 @@ mod tests {
                 "{text} outside the work column {row:?}: {parts:?}"
             );
         }
+        for (text, at) in [&parts[0], &parts[4]] {
+            h.visual
+                .simulate_mouse_move(at.unwrap().center(), None, gpui::Modifiers::none());
+            h.visual
+                .executor()
+                .advance_clock(Duration::from_millis(500));
+            draw_window(&mut h.visual);
+            assert!(h.visual.debug_bounds(NAME).is_some(), "no tip for {text}");
+        }
         h.finish();
     }
 

@@ -2974,7 +2974,8 @@ Agents are grouped by how they are, each group on its own card:
   terminal. **Decide** opens the decision.
 - **Working**: it is working now.
 - **Waiting**: it waits on other work, or on its own runs. Choose the
-  **Waits on** line to go to that work.
+  **Waits on** line to go to that work. If an agent's name ends in an
+  ellipsis, rest the pointer on it to see the full name.
 - **Idle**: it is running and not working.
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
