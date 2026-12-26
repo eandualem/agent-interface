@@ -329,7 +329,8 @@ enum Service {
     Ready,
     /// It couldn't, and why, in technical words for Details.
     Failed(String),
-    /// It runs, but Core lists the profile as one it doesn't serve, and why.
+    /// It runs, but Core is too old for this app or lists the profile as one it
+    /// doesn't serve: what to do, or why.
     Unserved(String),
 }
 

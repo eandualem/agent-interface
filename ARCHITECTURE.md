@@ -860,10 +860,10 @@ computer anew and begins as above: with the question if it has no profile, else
 with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Its line says that the
-service couldn't be started, unless Core lists the profile as failed or inactive
-(`Service::Unserved`): the service runs then, so the line is Core's reason, that the
-profile is locked without Pro, or, where Core gives none, that it isn't serving
-this profile. Without a `agent-interface` command nothing has failed: "Agent
+service couldn't be started, unless Core lists the profile as failed or inactive, or
+turns out too old for this app (`Service::Unserved`): the service runs then, so the line
+is Core's reason, that the profile is locked without Pro, or, where Core gives none, that
+it isn't serving this profile, and for the older Core what to do. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s

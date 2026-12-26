@@ -232,6 +232,8 @@ impl Onboarding {
             // What failed, or is still to be answered, is about it.
             (self.joined, self.starting, self.opening) = (None, None, None);
             self.service = Service::Ready;
+            // Another profile may be left to go on with, which nothing was tried for.
+            (self.found, self.repaired) = (false, false);
             self.ask();
             cx.notify();
         }

@@ -45,8 +45,7 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
     match wait_for_profile(probe, id, state, true) {
         Core::Running => Ok(Resume::Ready),
         Core::Gone => Ok(Resume::Gone),
-        Core::Failed(reason) => Err(Service::Unserved(reason)),
-        Core::Outdated(reason) => Err(Service::Failed(reason)),
+        Core::Failed(reason) | Core::Outdated(reason) => Err(Service::Unserved(reason)),
         _ => Err(Service::Failed(wait_failure(probe, id, None))),
     }
 }
