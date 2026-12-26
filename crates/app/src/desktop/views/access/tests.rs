@@ -3362,6 +3362,59 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
     h.finish();
 }
 
+/// In a 640-wide window the sidebar can take 370. The centred quick view
+/// has 24 on either side and a one-pixel border, leaving 220 for Access.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_tabs_fit_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(200, github_fixture!("github-bot-setup-connected.json"));
+    let mut h = AccessHarness::open_github(cx, "access-header", setup);
+    let width = px(220.);
+    h.visual.simulate_resize(gpui::size(width, px(301.)));
+    let measure = |h: &mut AccessHarness| {
+        draw_window(&mut h.visual);
+        let header = h.visual.debug_bounds("access-header").unwrap();
+        let tabs = [
+            "access-view-Agents",
+            "access-view-Browsers",
+            "access-view-GitHub",
+        ]
+        .map(|tab| (tab, h.visual.debug_bounds(tab)));
+        (header, tabs)
+    };
+    let github = measure(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx);
+            pane.select_agent_for_test("worker", window, cx);
+        })
+        .unwrap();
+    // The first draw measures the width of the Agents view.
+    draw_window(&mut h.visual);
+    let agents = measure(&mut h);
+    assert!(h.visual.debug_bounds("access-back").is_some());
+    h.finish();
+
+    let size = &tokens().size;
+    for (header, tabs) in [agents, github] {
+        let end = header.right() - px(size.quick_actions);
+        let close_bottom = header.top() + px((size.quick_header + size.icon_button) / 2.);
+        for (name, tab) in tabs {
+            assert!(
+                tab.is_some_and(|tab| tab.size.width > px(0.)
+                    && tab.size.height > px(0.)
+                    && tab.left() >= header.left()
+                    && tab.right() <= header.right().min(width)
+                    && tab.top() >= header.top()
+                    && tab.bottom() <= header.bottom()
+                    && (tab.right() <= end || tab.top() >= close_bottom)),
+                "{name}, panel {width:?}, reserved from {end:?} down to {close_bottom:?}, \
+                 Agents {agents:?}, GitHub {github:?}"
+            );
+        }
+    }
+}
+
 /// Too narrow for the list beside the detail, the two take turns: choosing an
 /// agent opens it alone, and Agents or Escape returns to the list.
 #[cfg(debug_assertions)]

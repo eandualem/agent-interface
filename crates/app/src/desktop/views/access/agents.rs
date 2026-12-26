@@ -105,6 +105,7 @@ impl Pane {
         // The new browser sheet keeps the view until Save or Cancel.
         let sheet = self.shown == Shown::Browsers && self.browsing.new.is_some();
         ui::quick_header(title)
+            .debug_selector(|| "access-header".into())
             .child(div().flex_1())
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
@@ -117,6 +118,7 @@ impl Pane {
                 label,
                 self.shown == shown,
             )
+            .debug_selector(move || format!("access-view-{label}"))
             .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
         };
         ui::segments()
