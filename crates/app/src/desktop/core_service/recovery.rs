@@ -66,8 +66,11 @@ impl Service {
 
     fn poll(&mut self, client: Client, cx: &mut Context<Self>) {
         let interested = self.interested.clone();
+        let mut missed = self.phase == Phase::Updating;
         self.monitor = Some(cx.spawn(async move |this, cx| {
-            let mut missed = false;
+            if missed {
+                cx.background_executor().timer(AGAIN).await;
+            }
             while interested.strong_count() > 0 {
                 let Ok(offered) = this.read_with(cx, |service, _| service.offered()) else {
                     break;
@@ -184,14 +187,25 @@ impl Browser {
                 .is_some_and(|layout| layout.model().show_agents)
     }
 
-    fn outage(&self, cx: &App) -> Option<(&Client, Machine)> {
+    /// With AGENTS out of sight the line belongs to just one visible finder,
+    /// even when a terminal beside it has the keys.
+    pub(in crate::desktop) fn service_pane(&self, cx: &App) -> Option<&String> {
+        let selected = self.keyboard_pane().map(|pane| &pane.id);
+        self.new_panes
+            .iter()
+            .filter(|(_, (pane, _))| pane.read(cx).shows_service_line())
+            .map(|(id, _)| id)
+            .min_by_key(|&id| (Some(id) != selected, id))
+    }
+
+    pub(super) fn outage(&self, cx: &App) -> Option<(&Client, Machine)> {
         if self.window_hidden || self.profile_flow_here(cx) || self.onboarding.is_some() {
             return None;
         }
         let bound = self
             .active_agents()
             .is_some_and(|agents| agents.not_answering())
-            && (self.panel_notice() || !self.new_panes.is_empty());
+            && (self.panel_notice() || self.service_pane(cx).is_some());
         if !self.cold() && !bound {
             return None;
         }

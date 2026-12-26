@@ -4,6 +4,7 @@ for another machine. Run with scripts/pictures/draw.sh OUT sessions.
 At 640x420, sessions:narrow shows the narrowest panel and unfolds Fleet by hand.
 sessions:stopped shows the workspace after this computer's service stops.
 sessions:cold opens the same workspace with the service already stopped.
+sessions:rail has only the New pane notice to start it from.
 """
 import http.server, sys, tempfile
 from pathlib import Path
@@ -16,9 +17,10 @@ ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 NARROW = sys.argv[3] == "narrow"
 STOPPED = sys.argv[3] == "stopped"
 COLD = sys.argv[3] == "cold"
+RAIL = sys.argv[3] == "rail"
 THEME, W, H = sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
-PANEL = 140 if NARROW else 270
-PANE = dict(min_x=PANEL)
+PANEL = 140 if NARROW else 220 if STOPPED and W == 640 else 270
+PANE = dict(min_x=64 if RAIL else PANEL)
 
 
 def narrow(ui):
@@ -56,7 +58,7 @@ def new_pane(ui, name, word):
             return found
         ui.scroll((W + 270) // 2, H // 2)
 
-    pane = ui.poll(shown, 40)
+    pane = ui.poll(shown, 65 if RAIL else 40)
     ui.shot(name + "-pane")
     return pane
 
@@ -72,18 +74,25 @@ def choosers(ui, name, word):
 
 with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
     root = Path(d)
-    panel = f"sidebar_width = {PANEL}\n" if NARROW else ""
+    panel = f"sidebar_width = {PANEL}\n" if NARROW or STOPPED else ""
+    if RAIL:
+        panel = "sidebar_collapsed = true\n"
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n{panel}')
-    if STOPPED or COLD:
+    if STOPPED or COLD or RAIL:
         served["home"] = True
         (root / "data/agent-interface-core").mkdir(mode=0o700, parents=True)
         # The command is still installed, but once the socket goes away it
         # can no longer list or show the profiles this service was running.
         cli = root / ".local/bin/agent-interface"
         cli.rename(cli.with_name("running"))
-        cli.write_text("""#!/bin/sh
+        cli.write_text(r"""#!/bin/sh
 if [ "$1" = --version ]; then echo 'agent-interface 0.5.6'; exit 0; fi
 if [ "$*" = "upgrade --machine --status --json" ]; then echo '{"upgrade":null}'; exit 0; fi
+if [ "$1 $2" = "setup --file" ]; then
+    id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
+    printf '{"schema_version":4,"request_id":"%s","seq":3,"type":"result","action":"start_service","status":"action_required","code":"service_unavailable","message":"The service did not respond in time.","data":{},"completed_steps":["preflight"],"retry":"same_request"}\n' "$id"
+    exit 3
+fi
 if [ -S "$HOME/away.sock" ]; then exit 3; fi
 exec "$HOME/.local/bin/running" "$@"
 """)
@@ -115,10 +124,17 @@ exec "$HOME/.local/bin/running" "$@"
             if COLD:
                 ready = ui.wait("Start", tries=60, **PANE) and ui.wait("Retry", **PANE)
                 ui.shot("1-cold")
-                sys.exit(0 if ready else "missing Start or Retry connection")
+                if not ready:
+                    sys.exit("missing Start or Retry connection")
+                ui.key("Return")
+                failed = ui.wait("again", **PANE)
+                ui.shot("2-refused")
+                sys.exit(0 if failed else "missing Try again")
             if not ui.wait("documents", tries=60, **PANE):
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
+            if RAIL:
+                sys.exit(0 if new_pane(ui, "1-rail", "Start") else "missing Start in New pane")
             # The agents panel keeps its last good read through a short outage.
             if not ui.wait("Interface", max_x=PANEL, min_y=H // 2, tries=50):
                 sys.exit("missing Core notice in the agents panel")
@@ -129,6 +145,8 @@ exec "$HOME/.local/bin/running" "$@"
                     sys.exit("missing Start under AGENTS")
                 if not new_pane(ui, "1-stopped", "running"):
                     sys.exit("missing stopped notice in New pane")
+                if not ui.click("AGENTS", max_x=PANEL) or not new_pane(ui, "2-folded", "Start"):
+                    sys.exit("missing Start with AGENTS folded")
                 sys.exit(0)
             choosers(ui, "1-unavailable", "automatically")
             away.rename(socket_path)

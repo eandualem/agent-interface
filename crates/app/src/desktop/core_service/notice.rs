@@ -119,6 +119,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.service_watch.is_none()
+            || self.outage(cx).is_none()
             || self.chooser.is_some()
             || self.menu_open()
             || !self

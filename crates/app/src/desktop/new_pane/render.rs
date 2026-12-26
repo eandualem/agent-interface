@@ -229,8 +229,7 @@ impl NewPane {
             _ if self.loading && plain && !bound => Some("Looking for sessions…".to_owned()),
             _ => None,
         };
-        if self.service_unavailable
-            && self.scope.is_none()
+        if self.shows_service_line()
             && let Some(notice) = &self.service_notice
         {
             list = list.child(notice.line().pl(px(t.space.s6)).pt(px(t.space.s6)));

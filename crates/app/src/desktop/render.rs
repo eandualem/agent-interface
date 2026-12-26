@@ -1055,6 +1055,10 @@ impl Render for Browser {
                 });
                 let events =
                     cx.subscribe_in(&chooser, window, |browser, chooser, event, window, cx| {
+                        if matches!(event, new_pane::NewPaneEvent::ServiceLine) {
+                            cx.notify();
+                            return;
+                        }
                         if !browser
                             .new_panes
                             .get(chooser.read(cx).pane())
@@ -1120,7 +1124,10 @@ impl Render for Browser {
         self.watch_service(cx);
         let service = self.service_notice(cx);
         let panel = self.panel_notice();
-        let selected = self.keyboard_pane().map(|pane| &pane.id);
+        let service_pane = service
+            .as_ref()
+            .filter(|_| !panel)
+            .and_then(|_| self.service_pane(cx));
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self
@@ -1147,7 +1154,9 @@ impl Render for Browser {
             };
             chooser.update(cx, |chooser, cx| {
                 chooser.set_service_notice(
-                    service.clone().filter(|_| panel || selected == Some(id)),
+                    service
+                        .clone()
+                        .filter(|_| panel || service_pane == Some(id)),
                     panel,
                     cx,
                 );
@@ -1841,7 +1850,7 @@ impl Browser {
             // Offered only by the draft of a workspace without tabs.
             new_pane::NewPaneEvent::StartOrchestrator => {}
             // A saved empty pane is closed as any pane is.
-            new_pane::NewPaneEvent::Dismiss => {}
+            new_pane::NewPaneEvent::Dismiss | new_pane::NewPaneEvent::ServiceLine => {}
         }
     }
     /// Choose the pane of the terminal at `target`, which took the keys or
