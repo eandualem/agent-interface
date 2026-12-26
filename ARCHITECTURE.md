@@ -1767,11 +1767,11 @@ Access, Connections, Plans, Interactions, conversation page refreshes, Document
 revision checks, the Sheets shelf, chooser lists, browser pages, restart
 history and machine upgrade and leave status. Streams and the roster keep
 their dedicated workers. A silent service can
-hold two reads for their full deadlines without occupying GPUI workers or
+hold four reads for their full deadlines without occupying GPUI workers or
 another profile's readers. Each profile ID has one FIFO across windows and
 fresh handshakes. Only scheduling is shared. Each job keeps its own verified
 connection and the view still coalesces refreshes and rejects stale replies.
-Workers start on demand, up to two per profile. They skip abandoned reads,
+Workers start on demand, up to four per profile. They skip abandoned reads,
 retire after a minute idle and remove the queue when the last worker leaves.
 Detached waiters for view-specific reads use weak view handles to discard
 queued work on close. Chat also uses the profile queue for two automatically

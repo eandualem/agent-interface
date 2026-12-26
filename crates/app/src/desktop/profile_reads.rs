@@ -17,6 +17,8 @@ use std::{
     time::Duration,
 };
 
+const READERS_PER_PROFILE: usize = 4;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
@@ -94,7 +96,7 @@ fn job<T: Send + 'static>(
 fn submit(profile: &str, job: Job) {
     let mut profiles = PROFILES.lock().unwrap();
     let reads = profiles.entry(profile.to_owned()).or_default();
-    if reads.workers < 2 && reads.idle <= reads.queued.len() {
+    if reads.workers < READERS_PER_PROFILE && reads.idle <= reads.queued.len() {
         let id = profile.to_owned();
         let wake = reads.wake.clone();
         if let Err(error) = thread::Builder::new()

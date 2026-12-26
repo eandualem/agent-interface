@@ -23,10 +23,9 @@ fn silent_profile_leaves_linux_workers_and_other_profiles_available() {
     let live = FakeCore::start("live");
     let empty = || FakeReply::ok(json!({"requests": []}));
     live.route("GET", JOIN, empty());
-    let join = quiet.enqueue_held("GET", JOIN, empty());
     let command = quiet.enqueue_held("GET", COMMAND, FakeReply::ok(json!({"items": []})));
 
-    // Leave the same two workers available on larger Linux machines.
+    // Leave the same two GPUI workers available on larger Linux machines.
     let mut parked = Vec::new();
     for _ in 2..thread::available_parallelism().unwrap().get() {
         let (ready, started) = mpsc::channel();
@@ -42,11 +41,16 @@ fn silent_profile_leaves_linux_workers_and_other_profiles_available() {
     }
 
     let c = quiet.connection();
-    let joins = read(&quiet.connection(), move || c.join_requests());
-    let c = quiet.connection();
     let commands = read(&quiet.connection(), move || c.command_requests());
-    join.wait_arrived();
     command.wait_arrived();
+    let mut joins = Vec::new();
+    for _ in 1..super::READERS_PER_PROFILE {
+        let held = quiet.enqueue_held("GET", JOIN, empty());
+        let c = quiet.connection();
+        let result = read(&quiet.connection(), move || c.join_requests());
+        held.wait_arrived();
+        joins.push((held, result));
+    }
 
     let (probe, ran) = mpsc::channel();
     executor
@@ -73,12 +77,14 @@ fn silent_profile_leaves_linux_workers_and_other_profiles_available() {
     );
     drop(abandoned);
     let drained = read(&fresh, || ());
-    join.release();
+    command.release();
     block_on(drained).unwrap();
     assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-    command.release();
     drop(parked);
-    assert!(block_on(joins).unwrap().unwrap().is_empty());
+    for (held, result) in joins {
+        held.release();
+        assert!(block_on(result).unwrap().unwrap().is_empty());
+    }
     assert!(block_on(commands).unwrap().unwrap().is_empty());
     block_on(healthy).unwrap();
     assert!(
