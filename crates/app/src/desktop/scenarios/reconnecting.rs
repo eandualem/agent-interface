@@ -782,6 +782,157 @@ fn a_pane_whose_agent_exited_waits_for_the_roster_before_it_says_so(cx: &mut Tes
     close_browser(window, &mut vcx);
 }
 
+/// A key typed just after the program exits still matters when the person
+/// tries Resume and the card grows to say why it was refused.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_refused_resume_leaves_the_unsent_input_warning_in_sight(cx: &mut TestAppContext) {
+    const START: &str = "/api/agents/worker/start";
+    let core = FakeCore::start("refused-resume");
+    route_default_core(&core);
+    place_worker(&core, "remote", "busy");
+    let tools = ["codex", "claude"].map(|cli| {
+        json!({
+            "id": cli, "display_name": cli, "available": true, "launch_supported": true,
+            "setup_supported": false, "models": [], "efforts": [], "authentication": "unknown"
+        })
+    });
+    core.route(
+        "GET",
+        "/api/profile/machines/remote/runtimes",
+        FakeReply::ok(json!({"schema_version": 1, "machine": "remote", "items": tools})),
+    );
+    // Keep the warning over a cell: a click past the last row blurs the terminal.
+    core.enable_remote_terminal("worker", "type", 80, 60, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    vcx.simulate_resize(gpui::size(px(900.), px(700.)));
+    focus_terminal_pane(window, &mut vcx, &pane);
+    end_session(window, &mut vcx, &pane, || {
+        core.stop_remote_terminal("worker")
+    });
+    type_terminal_text(&mut vcx, "x");
+    place_worker(&core, "remote", "offline");
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.terminals[&pane].read(cx).shows_stopped_agent()
+    });
+
+    core.route(
+        "POST",
+        START,
+        FakeReply::refused(500, "internal", "Account login expired on remote machine"),
+    );
+    let resume = |vcx: &mut VisualTestContext| {
+        let since = core.request_cursor();
+        let button = vcx.debug_bounds("resume-agent").expect("Resume");
+        vcx.simulate_click(button.center(), Modifiers::none());
+        let request = super::wait_for_request(&core, vcx, since, "POST", START);
+        assert_eq!(request.json()["resume"], true);
+        let deadline = std::time::Instant::now() + super::SCENARIO_TIMEOUT;
+        loop {
+            vcx.run_until_parked();
+            if let (true, message) = drawn("terminal-launch-result", window, vcx, &pane) {
+                assert!(message.unwrap().contains("was not sent"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no refusal");
+            std::thread::yield_now();
+        }
+    };
+    resume(&mut vcx);
+    let warning = |vcx: &mut VisualTestContext| {
+        let room = vcx.debug_bounds("live-terminal").expect("terminal");
+        let words = vcx.debug_bounds("terminal-message-words").expect("warning");
+        let card = vcx.debug_bounds("stopped-card").expect("refused resume");
+        assert!(
+            words.bottom() <= card.top(),
+            "warning {words:?} behind {card:?}"
+        );
+        assert!(
+            words.top() >= room.top()
+                && words.bottom() <= room.bottom()
+                && words.left() >= room.left()
+                && words.right() <= room.right(),
+            "warning {words:?} outside {room:?}"
+        );
+        (room, card, words)
+    };
+    // A forced refresh would hide a missed redraw of the pane.
+    let (_, _, words) = warning(&mut vcx);
+    vcx.simulate_click(words.center(), Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(vcx.debug_bounds("terminal-message-words").is_none());
+    assert!(vcx.debug_bounds("stopped-card").is_some());
+    type_terminal_text(&mut vcx, "y");
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    warning(&mut vcx);
+
+    // Split below in the smallest window, where the buttons wrap.
+    super::split_current_pane(
+        window,
+        &mut vcx,
+        agent_interface_model::Direction::Below,
+        true,
+    );
+    vcx.simulate_resize(gpui::size(px(640.), px(420.)));
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    let scroll = |vcx: &mut VisualTestContext| {
+        let (room, card, words) = warning(vcx);
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: card.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-500.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert_eq!(warning(vcx).2, words, "the warning moved");
+        assert!(card.bottom() <= room.bottom());
+        for id in ["resume-agent", "start-agent", "detach-agent"] {
+            let button = vcx.debug_bounds(id).expect(id);
+            assert!(
+                card.contains(&button.center()),
+                "{id} at {button:?} outside {card:?}"
+            );
+        }
+        card
+    };
+    let (_, card, _) = warning(&mut vcx);
+    assert!(
+        vcx.debug_bounds("resume-agent")
+            .is_none_or(|button| !card.contains(&button.center())),
+        "Resume already reachable without scrolling"
+    );
+    scroll(&mut vcx);
+    resume(&mut vcx);
+    let card = scroll(&mut vcx);
+    let start = vcx.debug_bounds("start-agent").expect("Start new");
+    vcx.simulate_click(start.center(), Modifiers::none());
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    let menu = vcx.debug_bounds("start-menu").expect("Start new menu");
+    assert!(
+        menu.top() >= px(0.)
+            && menu.left() >= px(0.)
+            && menu.right() <= px(640.)
+            && menu.bottom() <= px(420.),
+        "{menu:?}"
+    );
+    // A row outside the scrolling card must still take a click.
+    let own = vcx.debug_bounds("start-in-own").expect("own CLI").center();
+    assert!(!card.contains(&own));
+    let since = core.request_cursor();
+    vcx.simulate_click(own, Modifiers::none());
+    let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
+    assert_eq!(request.json()["resume"], false);
+    close_browser(window, &mut vcx);
+}
+
 /// Let the open terminal print 60 more lines, which push its first screen and
 /// 40 of them above its 20 rows.
 pub(super) fn print_older_lines(

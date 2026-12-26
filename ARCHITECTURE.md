@@ -1981,6 +1981,8 @@ falls back to a local path on failure. Watch-only views cannot upload.
 The next view of a pane that is opened again says that files still on their
 way were not pasted, until it is clicked. Neither that nor what the pane says of
 typed input that was not sent hides the other.
+When an agent stops, `LiveTerminal` lays out the terminal's notice and the card
+in one column so the notice clears the card at its actual height.
 Ordinary shells and local unsandboxed agents retain local paths.
 An agent needs a recent roster observation. A local path requires a known
 local placement and unsandboxed mode. An upload requires the registration
@@ -6731,7 +6733,7 @@ Profile selection uses an explicit cancellable handoff in the app crate. Each at
 
 The native `ProfilePicker` component consumes an explicit discovery client and the selection handoff. Catalog tickets invalidate stale refreshes and rows; only currently ready IDs can start verification. Selection emits an authenticated connection or a fixed error, never a binding from discovery alone. Closing cancels pending work, and committed/closed pickers reject further interaction. The workspace menu opens this picker to create a workspace bound to an existing ready profile. Without its name field and New profile row, the picker also chooses the profile of a workspace that has none or cannot reach its own. That change keeps the workspace's tabs and panes and saves through the store's usual rules, once the workspace still has the profile it had when the picker opened. A missing profile's panes are left as they are, so an attachment without a server follows the new profile. A workspace without a profile is bound by `adoption::Binding`, read on a worker, with the window's tmux server as the one its other sessions keep. The status row's notice that its panes were closed adds how many shells it left running and the `tmux -S SERVER ls` command that lists them.
 
-Profile-bound session discovery retains a verified connection and queries only the tmux socket its entry names. It verifies the original provider binding before and after each read-only session listing; refusal clears session names and returns a typed profile error with the full origin. Visibility generations and cancellation discard obsolete reads. This path neither starts servers nor attaches clients. Workspace choosers supply their own verified connection.
+Profile-bound session discovery retains a verified connection and queries only the tmux socket its entry names. It verifies the original provider binding before and after each read-only session listing. A failed check clears session names and returns the full origin, the typed profile error and a message for both choosers. Only a binding mismatch reports a change of profile or machine. Visibility generations and cancellation discard obsolete reads. This path neither starts servers nor attaches clients. Workspace choosers supply their own verified connection.
 
 Verified connections also carry an opaque, process-local cache key. Clones share
 that key; each fresh authenticated handshake gets a new one even if its full

@@ -1046,6 +1046,11 @@ without optional agent metadata. In a profile's workspace it leaves out run view
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
+If Agent Interface Core stops answering, **New pane** and **Attach session**
+hide the profile’s session names. Leave the chooser open and the app will
+try again automatically. If the profile or machine has changed, check the
+profile in **Settings → Profiles**.
+
 In a profile's workspace the empty pane lists **terminal** under **OPEN**,
 **documents** and **sheets** under **VIEWS** (each with how many there are
 and the latest title), then **AGENTS**, each with its state in words and the
@@ -1127,7 +1132,9 @@ the pane goes on by itself.
 The same holds for a new pane: it opens the agent on another machine whose row you
 chose, or says that this one no longer has the name.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
-output says how long ago it stopped.
+output says how long ago it stopped. A warning about input that was not sent
+stays above the card if **Resume** fails. Click the terminal to dismiss it.
+In a short pane, scroll the card to reach its buttons.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the
 agent's own CLI; when its machine can start it in others too, it opens a menu of

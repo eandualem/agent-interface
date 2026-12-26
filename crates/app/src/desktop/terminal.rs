@@ -1974,6 +1974,7 @@ impl Render for LiveTerminal {
             }
         }
         div()
+            .debug_selector(|| "live-terminal".into())
             .size_full()
             .relative()
             .flex()
@@ -2149,9 +2150,31 @@ impl Render for LiveTerminal {
                         }),
                 )
             })
-            // A stopped agent is not an error: a card says since when, and
-            // offers its launch whichever machine it runs on.
-            .children(card)
+            // Let the card's own height place the notice, even when the reason
+            // wraps. Only the card intercepts a click on the terminal.
+            .when_some(card, |el, card| {
+                let notice = self
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.read(cx).message_line());
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .max_h_full()
+                        .pb(gpui::px(t.space.s10))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(gpui::px(t.space.s8))
+                        .when_some(notice, |el, line| {
+                            el.child(line.max_w_full().flex_shrink_0())
+                        })
+                        .child(card),
+                )
+            })
             // Last, so it paints over the terminal, whose size it leaves alone.
             .children(mark.map(|(id, said)| {
                 div()
