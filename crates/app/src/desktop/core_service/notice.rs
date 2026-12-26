@@ -25,7 +25,7 @@ pub(in crate::desktop) struct Notice {
 impl Notice {
     pub(in crate::desktop) fn words(&self) -> &str {
         match &self.phase {
-            Phase::Updating => "Agent Interface Core is being updated",
+            Phase::Updating => "Agent Interface Core is being updated.",
             Phase::Starting => "Starting Agent Interface Core…",
             Phase::Failed(reason) => reason,
             Phase::Ready if self.under_agents => {

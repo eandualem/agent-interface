@@ -57,7 +57,25 @@ pub(super) fn start(
     misses_tmux: impl Fn(&str, &str) -> bool,
 ) -> Result<(), String> {
     let _starting = Starting::reserve(client)?;
-    send(client, kept, misses_tmux)
+    send(client, kept).map_err(|failure| match failure {
+        Failure::Unanswered(Error::TimedOut) => {
+            "Agent Interface Core's setup took too long and was stopped.".into()
+        }
+        Failure::Unanswered(Error::Unavailable) => {
+            "Agent Interface Core's setup could not start.".into()
+        }
+        Failure::Unanswered(_) => "Agent Interface Core's setup did not report a result.".into(),
+        Failure::Refused { code, message } => {
+            if misses_tmux(
+                code.as_deref().unwrap_or_default(),
+                message.as_deref().unwrap_or_default(),
+            ) {
+                return own_tmux::CORE_TOO_OLD.into();
+            }
+            let reason = message.or(code).unwrap_or_default();
+            format!("Agent Interface Core's setup stopped: {reason}")
+        }
+    })
 }
 
 fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, String> {
@@ -66,20 +84,36 @@ fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, St
     if now != Availability::Stopped {
         return Ok(now);
     }
-    send(client, kept, |_, _| false)?;
+    send(client, kept).map_err(|failure| match failure {
+        Failure::Unanswered(Error::TimedOut) => {
+            "Agent Interface Core took too long to answer the start request.".into()
+        }
+        Failure::Unanswered(Error::Unavailable) => {
+            "Agent Interface Core couldn't be started.".into()
+        }
+        Failure::Unanswered(_) => "Agent Interface Core didn't report whether it started.".into(),
+        Failure::Refused { code, message } => {
+            let reason = message.or(code).unwrap_or_default();
+            format!("Agent Interface Core couldn't be started. {reason}")
+        }
+    })?;
     Ok(Availability::Listening)
+}
+
+enum Failure {
+    Unanswered(Error),
+    Refused {
+        code: Option<String>,
+        message: Option<String>,
+    },
 }
 
 /// A Core from before `start_service` is asked for `discover_profiles`
 /// instead, which starts the service too. Nothing else it finds is used.
-fn send(
-    client: &Client,
-    kept: &mut Kept,
-    misses_tmux: impl Fn(&str, &str) -> bool,
-) -> Result<(), String> {
+fn send(client: &Client, kept: &mut Kept) -> Result<(), Failure> {
     loop {
         let (action, id) = kept.get_or_insert_with(|| fresh(Action::Start));
-        let event = client.service(*action, id).map_err(unanswered)?;
+        let event = client.service(*action, id).map_err(Failure::Unanswered)?;
         match event.outcome {
             Some(Outcome::Answers) => {
                 *kept = None;
@@ -92,24 +126,11 @@ fn send(
                 if event.retry.as_deref() != Some("same_request") {
                     *kept = None;
                 }
-                let (code, message) = (event.code.as_deref(), event.message.as_deref());
-                if misses_tmux(code.unwrap_or_default(), message.unwrap_or_default()) {
-                    return Err(own_tmux::CORE_TOO_OLD.into());
-                }
-                let reason = event.message.or(event.code).unwrap_or_default();
-                return Err(format!("Agent Interface Core's setup stopped: {reason}"));
+                return Err(Failure::Refused {
+                    code: event.code,
+                    message: event.message,
+                });
             }
         }
     }
-}
-
-/// Why a request came to nothing this app can read. What it did isn't known,
-/// so it is kept.
-fn unanswered(error: Error) -> String {
-    match error {
-        Error::TimedOut => "Agent Interface Core's setup took too long and was stopped.",
-        Error::Unavailable => "Agent Interface Core's setup could not start.",
-        _ => "Agent Interface Core's setup did not report a result.",
-    }
-    .into()
 }

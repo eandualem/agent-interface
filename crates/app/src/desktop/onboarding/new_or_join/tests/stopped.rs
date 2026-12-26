@@ -131,7 +131,7 @@ fn an_upgrade_between_offer_and_press_prevents_start(cx: &mut TestAppContext) {
         .update(&mut vcx, |browser, _, cx| {
             assert_eq!(
                 browser.service_notice(cx).unwrap().words(),
-                "Agent Interface Core is being updated"
+                "Agent Interface Core is being updated."
             );
         })
         .unwrap();
@@ -233,6 +233,15 @@ fn a_new_outage_after_an_external_start_gets_a_new_request(cx: &mut TestAppConte
     second_check(&mut vcx);
     click("start-core", &mut vcx);
     assert_eq!(machine.actions(), ["start_service"]);
+
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert_eq!(
+                browser.service_notice(cx).unwrap().words(),
+                "Agent Interface Core couldn't be started. Core says service_unavailable"
+            );
+        })
+        .unwrap();
 
     // Another start wins just before Try again checks the socket.
     let service = machine.dir.path().join("service");
