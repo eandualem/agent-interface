@@ -8,7 +8,7 @@ use super::super::{
     design::{colors, tokens},
     icons,
 };
-use super::{Reorder, WorkspaceDrag, landing_line, section_toggle, start_drag};
+use super::{LabelFit, Reorder, WorkspaceDrag, landing_line, section_toggle, start_drag};
 
 /// Whole parts give way, the last first, by wrapping onto a hidden line.
 /// The empty first item lets the first part go too.
@@ -73,7 +73,7 @@ impl Browser {
         let labels = parts
             .into_iter()
             .map(|(label, color)| div().text_color(color).child(label));
-        let heading = section_toggle("CONNECTIONS", self.connections_collapsed, false)
+        let heading = section_toggle("CONNECTIONS", self.connections_collapsed, LabelFit::Whole)
             .child(summary_line(labels))
             .on_click(cx.listener(|b, _, _, cx| {
                 b.connections_collapsed = !b.connections_collapsed;

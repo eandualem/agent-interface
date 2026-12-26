@@ -16,7 +16,7 @@ use super::super::{
     own_browsers::{BrowserRoute, OwnKind},
     quick::Quick,
 };
-use super::{section_toggle, sections::summary_line};
+use super::{LabelFit, section_toggle, sections::summary_line};
 use agent_interface_roster::swarm_integration::Stage;
 use ui::AgentState;
 
@@ -53,9 +53,7 @@ fn offline_line(count: usize) -> Stateful<Div> {
 
 /// A note drag can take two lines without moving the rows under the pointer.
 pub(super) fn note_heading(collapsed: bool) -> Stateful<Div> {
-    section_toggle("DROP ON AN AGENT", collapsed, false)
-        .line_height(px(tokens().space.s12))
-        .text_color(colors().accent_text)
+    section_toggle("DROP ON AN AGENT", collapsed, LabelFit::Wrap).text_color(colors().accent_text)
 }
 
 impl Browser {
@@ -89,11 +87,15 @@ impl Browser {
                 .text_color(color)
                 .child(summary);
             // Only the count of agents needing you takes priority over AGENTS.
-            section_toggle("AGENTS", self.agents_collapsed, needs_you).child(if needs_you {
-                ui::text(words.flex_shrink_0(), &t.text.meta)
+            let (fit, summary) = if needs_you {
+                (
+                    LabelFit::Truncate,
+                    ui::text(words.flex_shrink_0(), &t.text.meta),
+                )
             } else {
-                summary_line([words])
-            })
+                (LabelFit::Whole, summary_line([words]))
+            };
+            section_toggle("AGENTS", self.agents_collapsed, fit).child(summary)
         }
         .on_click(cx.listener(|browser, _, _, cx| {
             browser.agents_collapsed = !browser.agents_collapsed;

@@ -330,9 +330,18 @@ fn reorder_workspace_proposal(
         .then_some((base, proposed))
 }
 
-/// A section's heading, which folds it. Where the panel is too narrow for the
-/// label and what follows it, the label is cut if it `yields`.
-fn section_toggle(label: &'static str, collapsed: bool, yields: bool) -> gpui::Stateful<gpui::Div> {
+enum LabelFit {
+    Whole,
+    Truncate,
+    Wrap,
+}
+
+/// A section's heading, which folds it.
+fn section_toggle(
+    label: &'static str,
+    collapsed: bool,
+    fit: LabelFit,
+) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -376,7 +385,11 @@ fn section_toggle(label: &'static str, collapsed: bool, yields: bool) -> gpui::S
         div()
             .debug_selector(move || format!("section-label-{label}"))
             .flex_1()
-            .when(yields, |el| el.min_w_0().truncate())
+            .map(|el| match fit {
+                LabelFit::Whole => el,
+                LabelFit::Truncate => el.min_w_0().truncate(),
+                LabelFit::Wrap => el.min_w_0().line_height(px(t.space.s12)),
+            })
             .child(label),
     )
 }
