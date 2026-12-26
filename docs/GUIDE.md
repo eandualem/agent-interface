@@ -60,6 +60,8 @@ On this step, use Up and Down to choose a tool, or Tab and Shift+Tab to
 reach the tool cards, **Install**, **More options**, the sandbox help and
 **Skip for now**. Enter or Space presses the focused button. Enter in the
 name presses the main button. In your own instructions it starts a new line.
+If you click beside the card, you can still choose a tool with the arrows
+and press Enter to continue. During sign-in, press Escape to cancel.
 
 When the tool you choose has no account in the profile yet, the button signs
 in first, such as **Sign in to Claude Code**: agents use their own sign-in, not

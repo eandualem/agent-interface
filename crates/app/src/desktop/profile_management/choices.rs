@@ -606,6 +606,11 @@ impl Form {
         }
     }
 
+    /// Sign-in replaces the guide and handles its own keys.
+    pub fn guide_focus(&self) -> Option<FocusHandle> {
+        self.signing_in.is_none().then(|| self.focus.clone())
+    }
+
     pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
         let brief = self.brief.read(cx);
         self.name.read(cx).composing()

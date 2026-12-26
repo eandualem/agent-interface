@@ -285,7 +285,7 @@ impl Onboarding {
                 Some(Stage::Profile) => self
                     .flow
                     .as_ref()
-                    .is_some_and(|(flow, _)| flow.read(cx).uses_stops()),
+                    .is_some_and(|(flow, _)| flow.read(cx).uses_stops(cx)),
                 _ => false,
             }
     }

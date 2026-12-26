@@ -154,13 +154,18 @@ fn a_click_beside_the_guide_leaves_arrows_and_enter_with_it(cx: &mut TestAppCont
         }));
     };
     let (machine, _library, window, mut cx) = open_with(true, sandbox::ready(), second, cx);
+    cx.simulate_keystrokes(select_all_chord());
+    cx.simulate_input("example");
+    settle(&mut cx);
     let button = cx.debug_bounds("setup-choice-submit").unwrap();
     cx.simulate_click(gpui::point(px(8.), button.center().y), Modifiers::default());
     settle(&mut cx);
     press("down", &mut cx);
     press("enter", &mut cx);
     assert_eq!(machine.actions(), ["first_agent"]);
-    assert_eq!(machine.sent()[0]["agent"]["runtime"], "claude");
+    let sent = machine.sent();
+    assert_eq!(sent[0]["agent"]["runtime"], "claude");
+    assert_eq!(sent[0]["agent"]["name"], "example");
     close_browser(window, &mut cx);
 }
 

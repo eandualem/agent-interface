@@ -435,8 +435,17 @@ impl Flow {
         matches!(self.screen, Screen::Opening(_))
     }
 
-    pub fn uses_stops(&self) -> bool {
-        self.opening_profile() || (self.screen == Screen::Guide && self.setup.is_none())
+    pub fn uses_stops(&self, cx: &gpui::App) -> bool {
+        // The stage asks before the guide makes its form on arrival.
+        self.opening_profile() || self.pending_guide.is_some() || self.guide_focus(cx).is_some()
+    }
+
+    /// The guide itself, while its choices are on screen.
+    pub fn guide_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        if self.screen != Screen::Guide || self.setup.is_some() {
+            return None;
+        }
+        self.form.as_ref()?.0.read(cx).guide_focus()
     }
 
     /// Let the field take composing keys and repeated newlines before
