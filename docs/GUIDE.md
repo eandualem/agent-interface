@@ -1989,15 +1989,15 @@ work, whatever the agent that starts them has. If an agent's swarms always need
 the same ones, set it once on that agent: in **Access → Agents**, choose it and
 open **Swarm access**. A swarm and its members have no setting of their own here.
 
-A member can also open a [preview browser](#an-agents-preview-browser) for the
-pages it serves itself. That needs no setting and has no switch here.
-
 - **Development Access** lets each member read and run the installed developer
   tools, as the switch of that name does for one agent.
 - **Add a folder** gives a folder to read. Choose **External, read-only** for one
   outside the profile's Dedicated Workspace Root.
 - **Add a repository** gives **Read**, or **Read + issues** to write issues and
   comments too. No swarm starts with more than that.
+
+A member can also open a [preview browser](#an-agents-preview-browser) for the
+pages it serves itself. That needs no setting and has no switch here.
 
 This works for an unsandboxed agent too. **Development Access** in its own list
 is then unavailable, as that switch is for the agent alone, but the members of
