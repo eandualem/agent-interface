@@ -1836,6 +1836,132 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        /// Core's history of the restarts of `coder`.
+        const RESTARTS: &str = "/api/agents/coder/restarts?limit=10&cursor=start";
+
+        /// Choose Restart in the menu of `coder`; Core takes it as number 7.
+        fn restart_coder(
+            label: &'static str,
+            cx: &mut TestAppContext,
+        ) -> (BrowserHarness, gpui::VisualTestContext) {
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some(label), true, coder_snapshot("busy", None), cx);
+            harness.server.as_ref().unwrap().route(
+                "POST",
+                "/api/agents/coder/restart",
+                FakeReply::ok(serde_json::json!({ "id": 7, "status": "pending" })),
+            );
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let restart = AgentAction::Restart { resume: false };
+                    browser.agent_action(&ticket, restart, window, cx);
+                })
+                .unwrap();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            (harness, vcx)
+        }
+
+        /// Let the time pass after which Core is asked, and say what the window says.
+        fn asked_again(
+            harness: &BrowserHarness,
+            vcx: &mut gpui::VisualTestContext,
+        ) -> Option<String> {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            vcx.run_until_parked();
+            harness
+                .window
+                .read_with(vcx, |b, _| b.save_notice.clone())
+                .unwrap()
+        }
+
+        #[gpui::test]
+        fn a_restart_from_the_panel_says_how_it_ended(cx: &mut TestAppContext) {
+            let ended = |status: &str, reason: Option<&str>| {
+                let result = serde_json::json!({ "reason": reason });
+                serde_json::json!([{ "id": 7, "status": status, "result": result }])
+            };
+            let offline = Some("Its machine went offline.");
+            for (label, items, moved, said) in [
+                ("lc-worked", ended("completed", None), false, None),
+                ("lc-not-kept", serde_json::json!([]), false, None),
+                (
+                    "lc-failed",
+                    ended("failed", offline),
+                    false,
+                    Some("coder: Its machine went offline."),
+                ),
+                (
+                    "lc-no-reason",
+                    ended("failed", None),
+                    false,
+                    Some("coder couldn't be restarted."),
+                ),
+                // The person went to another workspace and got another notice.
+                (
+                    "lc-worked-away",
+                    ended("completed", None),
+                    true,
+                    Some("Something newer."),
+                ),
+                (
+                    "lc-failed-away",
+                    ended("failed", offline),
+                    true,
+                    Some("coder in lc-failed-away: Its machine went offline."),
+                ),
+            ] {
+                let (harness, mut vcx) = restart_coder(label, cx);
+                let server = harness.server.as_ref().unwrap();
+                server.enqueue("GET", RESTARTS, FakeReply::ok(ended("pending", None)));
+                let page = serde_json::json!({ "items": items, "next_cursor": null });
+                server.route("GET", RESTARTS, FakeReply::ok(page));
+                let cursor = server.request_cursor();
+                let asked = || {
+                    let requests = server.requests().split_off(cursor);
+                    requests.iter().filter(|req| req.path == RESTARTS).count()
+                };
+
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
+                assert_eq!(asked(), 1, "{label}");
+                if moved {
+                    harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            let layout = browser.layout.as_mut().unwrap();
+                            layout.navigate_mut(|model| model.add_workspace("Elsewhere".into()));
+                            browser.save_notice = Some("Something newer.".into());
+                        })
+                        .unwrap();
+                }
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), said, "{label}");
+                asked_again(&harness, &mut vcx);
+                assert_eq!(asked(), 2, "{label}: nobody asks after its end");
+                harness.close(&mut vcx);
+            }
+        }
+
+        #[gpui::test]
+        fn a_restart_whose_end_cannot_be_read_is_given_up(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = restart_coder("lc-unread", cx);
+            let server = harness.server.as_ref().unwrap();
+            let refused = FakeReply::refused(503, "unavailable", "Try again later.");
+            server.route("GET", RESTARTS, refused);
+            for _ in 0..23 {
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), Some("Restarting coder…"));
+            }
+            let unknown = agent_interface_roster::lifecycle::ActionOutcome::Unknown.message();
+            let notice = asked_again(&harness, &mut vcx);
+            assert_eq!(notice, Some(format!("coder: {unknown}")));
+            harness.close(&mut vcx);
+        }
+
         #[cfg(debug_assertions)]
         fn click(vcx: &mut gpui::VisualTestContext, selector: &'static str) {
             let at = vcx.debug_bounds(selector).expect(selector).center();

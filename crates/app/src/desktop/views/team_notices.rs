@@ -87,7 +87,7 @@ fn words(action: TeamAgentAction, name: &str, went: Went, text: String) -> Strin
 }
 
 /// `text` with the agent it is about, `name`, unless it begins with that.
-fn named(name: &str, text: String) -> String {
+pub(in crate::desktop) fn named(name: &str, text: String) -> String {
     let rest = text.strip_prefix(name);
     if rest.is_some_and(|rest| rest.starts_with([' ', ':', '\'', '’'])) {
         text

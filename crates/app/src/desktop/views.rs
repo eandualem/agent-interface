@@ -47,6 +47,7 @@ use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
 use source::Source;
+pub(super) use team_notices::named;
 use team_notices::{Notices, Outcome};
 
 mod access;

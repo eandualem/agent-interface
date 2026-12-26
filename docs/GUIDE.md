@@ -1287,8 +1287,9 @@ machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
-**Resume** and **Start new** when it is offline. When its machine is out of reach,
-or has not reported it since Agent Interface Core restarted, nobody knows whether it
+**Resume** and **Start new** when it is offline. The status row says that the agent
+is restarting until it has; if the restart fails, it says why. When its machine is out
+of reach, or has not reported it since Agent Interface Core restarted, nobody knows whether it
 runs: its mark in the list is a question mark, and the menu says so. It offers
 **Resume** and **Start new** then, last and in grey, only while Core itself lists the
 agent as unknown and its machine is connected. This holds for an agent on this machine
