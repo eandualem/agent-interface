@@ -1996,12 +1996,12 @@ open **Swarm access**. A swarm and its members have no setting of their own here
 - **Add a repository** gives **Read**, or **Read + issues** to write issues and
   comments too. No swarm starts with more than that.
 
-A member can also open a [preview browser](#an-agents-preview-browser) for the
-pages it serves itself. That needs no setting and has no switch here.
-
 This works for an unsandboxed agent too. **Development Access** in its own list
 is then unavailable, as that switch is for the agent alone, but the members of
 its swarms start sandboxed and can have what you set here.
+
+A member can also open a [preview browser](#an-agents-preview-browser) for the
+pages it serves itself. That needs no setting and has no switch here.
 
 A swarm still starts when Core can't give its members all of it, such as a
 folder that is gone or tools that its machine doesn't have. The answer to
