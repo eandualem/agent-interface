@@ -6,8 +6,8 @@ window's size and in the smallest window, where NAME-end is the end of the page.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 unserved.py ROOT OUT - [THEME] [WIDTH HEIGHT]
-HOME, XDG and tmux are private to this run; Core is a stand-in. A word or a button
-that isn't found is printed as missing, and the run exits 1.
+HOME, XDG and tmux are private to this run; Core is a stand-in. A word that
+isn't found is printed as missing, and the run exits 1.
 """
 import json, sys, tempfile
 from pathlib import Path
@@ -24,21 +24,22 @@ LOCKED = dict(state="inactive", profile_id=NOT_SERVED["profile_id"], display_nam
 
 def page(ui, name, word, details="Details"):
     """Save the page as `name`, and say whether it shows what it has to: `word` in
-    the line, and both buttons and `details`, in the smallest window at its end if
-    not before. With "Hide" for `details`, `word` stands under Try again too."""
-    middle, buttons = (ui.size[0] // 2, ui.size[1] // 2), ["again", "terminals", details]
+    the line, and at the end of the page Continue with terminals and `details`. With
+    "Hide" for `details`, the reason ends right above that. Try again isn't asked
+    for: words on the main button are not read."""
+    middle, foot = (ui.size[0] // 2, ui.size[1] // 2), ["terminals", details]
     ui.still()
     ui.scroll(*middle, up=True, times=40)
     ui.shot(name)
     found = [ui.wait(word)]
     if ui.size == SMALLEST:
-        buttons = [button for button in buttons if not ui.find(button)]
         ui.scroll(*middle, times=40)
         ui.shot(f"{name}-end")
-    found += [ui.wait(button) for button in buttons]
-    if details == "Hide":
-        again = ui.find("again")
-        found.append(ui.wait(word, min_y=again["top"] + again["height"] if again else 0))
+    found += [ui.wait(one) for one in foot]
+    if details == "Hide" and found[-1]:
+        # The line itself ends higher, over the button.
+        top = found[-1]["top"]
+        found.append(ui.wait("knows", min_y=max(top - 80, 0), max_y=top))
     return all(found)
 
 
@@ -74,7 +75,7 @@ esac
 """)
         # First run opens over the person's own library only, here this run's.
         with open_window(ROOT, env, None, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
-            return bool(ui.wait("again", tries=60)) and draw(ui)
+            return bool(ui.wait("yet", tries=60)) and draw(ui)
 
 
 if __name__ == "__main__":
