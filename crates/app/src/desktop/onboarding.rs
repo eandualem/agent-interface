@@ -951,7 +951,7 @@ impl Onboarding {
         } else {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
-        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| {
+        let events = cx.subscribe_in(&flow, window, move |view, flow, event, _, cx| {
             // Once the person chose to leave (e.g. Continue with terminals),
             // ignore any late setup completion arriving during the fade-out so
             // it never re-records setup_profile.
@@ -993,6 +993,9 @@ impl Onboarding {
                 flow::Event::Terminal => view.apply_choice(NeedsChoice::ContinueWithTerminals, cx),
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
+                    if flow.read(cx).opening_profile() {
+                        view.profile_removed(id, cx);
+                    }
                     if view.directory.is_none() {
                         let id = id.clone();
                         remember(|settings| forget_profile(settings, &id));

@@ -57,10 +57,11 @@ pub(in crate::desktop) enum Event {
     Gone(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Screen {
     Name,
-    Opening,
+    /// The same profile through lookup and connection, even between retries.
+    Opening(String),
     Guide,
 }
 
@@ -377,7 +378,6 @@ impl Flow {
                     // Nothing waits on a profile that is gone.
                     Err(_) if gone => {
                         flow.adopted = None;
-                        flow.screen = Screen::Name;
                         cx.emit(Event::Gone(id));
                     }
                     Err(error) => {
@@ -405,7 +405,7 @@ impl Flow {
         typed: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        self.screen = Screen::Opening;
+        self.screen = Screen::Opening(id.clone());
         self.chosen = Some(match typed {
             Some((name, email)) => {
                 self.git
@@ -423,25 +423,18 @@ impl Flow {
     }
 
     pub fn opening_profile(&self) -> bool {
-        self.screen == Screen::Opening
+        matches!(self.screen, Screen::Opening(_))
     }
 
     /// Try the same profile again, even if it was read but didn't connect.
     fn retry_open(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.opening_profile() {
-            return;
+        if !self.busy
+            && let Screen::Opening(id) = &self.screen
+        {
+            self.stalled = None;
+            self.profile = None;
+            self.resume_saved(id.clone(), cx);
         }
-        let id = match self.stalled.take() {
-            Some(Stalled::Lookup(id)) => id,
-            Some(Stalled::NotStarted) => {
-                let Some(profile) = self.profile.take() else {
-                    return;
-                };
-                profile.item().profile_id.clone()
-            }
-            _ => return,
-        };
-        self.resume_saved(id, cx);
     }
 
     /// Carry on with a first profile made before the app last closed: connect
@@ -533,6 +526,9 @@ impl Flow {
     }
 
     pub fn profile_id(&self) -> Option<&str> {
+        if let Screen::Opening(id) = &self.screen {
+            return Some(id);
+        }
         self.profile
             .as_ref()
             .map(|profile| profile.item().profile_id.as_str())
@@ -1039,7 +1035,7 @@ impl Flow {
             return parts;
         }
         match self.screen {
-            Screen::Opening => self.opening_parts(cx),
+            Screen::Opening(_) => self.opening_parts(cx),
             Screen::Name => Parts {
                 key: "name",
                 title: if self.first {

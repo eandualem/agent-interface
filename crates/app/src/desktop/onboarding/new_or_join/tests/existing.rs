@@ -4,6 +4,15 @@ use super::*;
 
 #[gpui::test]
 fn looking_up_an_existing_profile_never_asks_for_a_new_name(cx: &mut TestAppContext) {
+    retry_connection(false, cx);
+}
+
+#[gpui::test]
+fn a_profile_removed_after_a_failed_connection_returns_to_the_question(cx: &mut TestAppContext) {
+    retry_connection(true, cx);
+}
+
+fn retry_connection(removed: bool, cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     let mut work = machine.team(Some(true));
     work["display_name"] = json!("Work");
@@ -49,11 +58,26 @@ fn looking_up_an_existing_profile_never_asks_for_a_new_name(cx: &mut TestAppCont
     click("profile-again", cx);
     assert!(!shows("profile-flow-continue", cx));
     assert!(shows("profile-again", cx) && shows("terminals-only", cx));
-    view.read_with(cx, |v, cx| {
-        let flow = v.flow.as_ref().unwrap().0.read(cx);
-        assert_eq!(flow.profile_id(), Some("profile-team"));
-        assert!(flow.connected_profile().is_none());
+    view.update_in(cx, |v, window, cx| {
+        let flow = &v.flow.as_ref().unwrap().0;
+        let reason = flow.update(cx, |flow, cx| flow.parts(window, cx).line);
+        assert_eq!(reason.as_ref(), CANNOT_OPEN);
     });
+
+    if removed {
+        machine.lists(&[]);
+        std::fs::remove_file(machine.dir.path().join("show-profile-team")).unwrap();
+        click("profile-again", cx);
+        assert_asked(cx);
+        click("first-new", cx);
+        assert!(shows("profile-flow-continue", cx) && shows("first-back", cx));
+        cx.dispatch_action(crate::desktop::SelectAll);
+        cx.dispatch_action(crate::desktop::Copy);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(flow::FIRST_NAME));
+        assert!(machine.sent().is_empty());
+        return;
+    }
 
     machine.lists(&[work]);
     keys::held("enter", cx);

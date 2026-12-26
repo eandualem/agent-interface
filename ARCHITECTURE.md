@@ -893,8 +893,8 @@ the app depends on it.
 The first profile's screens are New profile's `Flow` in first-run mode
 (`profile_management/flow.rs`). A saved or discovered profile opens on
 `Screen::Opening` through lookup and connection. Try again reads that same
-profile, and Continue with terminals is available throughout. Only a list
-that confirms its removal lets the person name a new one.
+profile, and Continue with terminals is available throughout. If the list
+confirms its removal, first run drops the flow and asks New or Join again.
 
 A new profile starts at "Name your first profile", with Personal
 selected so typing replaces it. Under the name, a line shows the Git name and email the profile's

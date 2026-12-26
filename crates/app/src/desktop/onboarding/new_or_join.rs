@@ -215,9 +215,8 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Settings removed the profile `id`, so nothing carries on with it. Where
-    /// first run made or kept it, its guide stands on nothing, and the question
-    /// is asked anew.
+    /// Settings removed the profile or a lookup confirmed it was gone.
+    /// Drop its opening screen or guide and ask the question anew.
     pub(in crate::desktop) fn profile_removed(&mut self, id: &str, cx: &mut Context<Self>) {
         let ours = self.resume.as_deref() == Some(id)
             || self
