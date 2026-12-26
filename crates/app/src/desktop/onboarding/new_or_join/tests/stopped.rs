@@ -3,6 +3,43 @@
 
 use super::*;
 
+/// Bind with the connection verified while Core was up. Both sockets have
+/// disappeared by the time the workspace reads its roster.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
+    use crate::desktop::scenarios::open_bound_browser;
+
+    let machine = Machine::fresh();
+    std::fs::remove_file(machine.dir.path().join("service/service.sock")).unwrap();
+    std::fs::remove_file(machine.team.socket_path()).unwrap();
+    let refused = ("action_required", "service_unavailable", "same_request");
+    machine.answers("start_service", 3, refused, &json!({}));
+    let client = machine.probe().client().unwrap().with_test_machine_id(None);
+    let (_library, window, mut vcx) = open_bound_browser(&machine.team, true, cx);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.use_profile_client(client);
+            cx.notify();
+        })
+        .unwrap();
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.not_answering())
+    });
+    settle(&mut vcx);
+    assert!(shows("agents-not answering", &mut vcx));
+    assert!(machine.sent().is_empty());
+    let start = vcx
+        .debug_bounds("start-core")
+        .expect("the workspace shows that Core is not answering but has no button to start it");
+    vcx.simulate_click(start.center(), Modifiers::default());
+    wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
+    assert_eq!(machine.actions(), ["start_service"]);
+    close_browser(window, &mut vcx);
+}
+
 /// A window with its library read, on `machine`, past first run.
 fn past_first_run(
     machine: &Machine,

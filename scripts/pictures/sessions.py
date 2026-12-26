@@ -2,6 +2,8 @@
 """New pane and Attach session when Core goes away, returns, then answers
 for another machine. Run with scripts/pictures/draw.sh OUT sessions.
 At 640x420, sessions:narrow shows the narrowest panel and unfolds Fleet by hand.
+sessions:stopped shows the workspace after this computer's service stops.
+sessions:cold opens the same workspace with the service already stopped.
 """
 import http.server, sys, tempfile
 from pathlib import Path
@@ -12,6 +14,8 @@ from window import open_window, window_manager
 
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 NARROW = sys.argv[3] == "narrow"
+STOPPED = sys.argv[3] == "stopped"
+COLD = sys.argv[3] == "cold"
 THEME, W, H = sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
 PANEL = 140 if NARROW else 270
 PANE = dict(min_x=PANEL)
@@ -45,7 +49,7 @@ def narrow(ui):
         sys.exit("missing Usage after scrolling or Done after pressing edit")
 
 
-def choosers(ui, name, word):
+def new_pane(ui, name, word):
     # The message follows the last choice, below the fold in a short pane.
     def shown():
         if found := ui.find(word, **PANE):
@@ -54,6 +58,11 @@ def choosers(ui, name, word):
 
     pane = ui.poll(shown, 40)
     ui.shot(name + "-pane")
+    return pane
+
+
+def choosers(ui, name, word):
+    pane = new_pane(ui, name, word)
     ui.key("ctrl+shift+a")
     attach = ui.wait("Attach", tries=30, **PANE) and ui.wait(word, tries=30, **PANE)
     ui.shot(name + "-attach")
@@ -65,6 +74,19 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
     root = Path(d)
     panel = f"sidebar_width = {PANEL}\n" if NARROW else ""
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n{panel}')
+    if STOPPED or COLD:
+        served["home"] = True
+        (root / "data/agent-interface-core").mkdir(mode=0o700, parents=True)
+        # The command is still installed, but once the socket goes away it
+        # can no longer list or show the profiles this service was running.
+        cli = root / ".local/bin/agent-interface"
+        cli.rename(cli.with_name("running"))
+        cli.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then echo 'agent-interface 0.5.6'; exit 0; fi
+if [ -S "$HOME/away.sock" ]; then exit 3; fi
+exec "$HOME/.local/bin/running" "$@"
+""")
+        cli.chmod(0o755)
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -86,7 +108,13 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
     server = start_unix_server(socket_path, Provider)
     try:
         run_command(env, *tmux, "new-session", "-d", "-s", "Example")
+        if COLD:
+            socket_path.rename(root / "away.sock")
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
+            if COLD:
+                retry = ui.wait("Retry", tries=60, **PANE)
+                ui.shot("1-cold")
+                sys.exit(0 if retry else "missing Retry connection")
             if not ui.wait("documents", tries=60, **PANE):
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
@@ -95,6 +123,10 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
                 sys.exit("missing Core notice in the agents panel")
             if NARROW:
                 sys.exit(narrow(ui))
+            if STOPPED:
+                if not new_pane(ui, "1-stopped", "automatically"):
+                    sys.exit("missing terminal retry notice in New pane")
+                sys.exit(0)
             choosers(ui, "1-unavailable", "automatically")
             away.rename(socket_path)
             if not ui.wait("Example", tries=30, **PANE):
