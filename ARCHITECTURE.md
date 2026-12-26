@@ -783,9 +783,9 @@ first run, and it scrolls nothing, so the stop reached scrolls itself into view.
 It presses a focused button as the key is let go, if it went down there, and a
 repeat counts for that too. So a screen drops a held Enter or Esc, and a held Space
 where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
-press of its own, so `desktop::held` says which press is none: it notes the three
-keys for the whole app, by the releases GPUI tells and by asking the X server
-whether the key is down, at a release and as a window of ours gets the keys. The
+press of its own, so `desktop::held` tracks Enter, Esc, Space and Tab across
+the app. It uses the releases GPUI reports and asks the X server whether a
+key is down on release and when a window of ours gets the keys. The
 guards of first run, the Terms and the profile's screens ask it, and so does every
 `NameField` before Enter sends what is in it. The choosers of a new pane and of a new
 workspace's profile take Enter before their field hears it, and don't ask yet. When a
