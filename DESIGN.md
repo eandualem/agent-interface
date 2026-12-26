@@ -829,14 +829,15 @@ Choosing it replaces it with **Stop review** and **Keep**. A refusal, a
 request still in progress and an unconfirmed stop each have distinct wording.
 
 The outcome is a tag (`tag_with`) and always in words. `Tone::Done` is kept for
-a review that completed and approves. `Attention` marks one that asks for
+a completed review with a readable approval. `Attention` marks one that asks for
 changes, failed, was lost, has no verdict, or has a state or verdict this version
 does not know. Running is `Tag`, queued `Quiet` and stopped `Plain`. A finding is
 an `info_card` with its severity as a tag, its title, its place in mono and its
 body. Loading, error, empty and possibly out of date read differently. An empty
-list of findings says "None recorded.", never that the change is clean; for a
-result taken from the reviewer's last message it says instead that findings were
-not recorded separately.
+list of findings says "None recorded." When Core could only keep the reviewer's
+last message, the tag reads "Completed, its answer could not be read" in
+`Attention` without a finding count. The open review shows the reason, when
+given, in an attention callout and the whole answer as selectable plain text.
 
 ## Opening scene
 

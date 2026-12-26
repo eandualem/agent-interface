@@ -23,7 +23,7 @@ pub enum State {
     Queued,
     /// Under way.
     Running,
-    /// Ran to its end. Only its verdict says what it found.
+    /// Ran to its end, even if the service could not read the answer.
     Completed,
     /// Ended with an error.
     Failed,
@@ -152,6 +152,10 @@ pub struct Review {
     pub state: State,
     /// Why it failed, for a person.
     pub failure: Option<String>,
+    /// Whether the service kept the reviewer's last message in place of
+    /// a readable result. Older services omit this from the list.
+    #[serde(default)]
+    pub captured: bool,
     /// Its verdict, if it gave one.
     pub verdict: Option<Verdict>,
     /// How many findings it recorded.
@@ -189,13 +193,12 @@ pub struct Detail {
     pub review: Review,
     /// What the reviewer was told besides the policy.
     pub instructions: Option<String>,
-    /// The reviewer's summary.
+    /// The reviewer's summary, or the full last message for a captured answer.
     pub summary: Option<String>,
+    /// Why the service could not read the answer, when reported.
+    pub parse_error: Option<String>,
     /// What it found.
     pub findings: Vec<Finding>,
-    /// Whether the service used the reviewer's last message because the
-    /// reviewer submitted no result or the submitted result was invalid.
-    pub captured: bool,
 }
 
 /// One page of reviews, newest first.

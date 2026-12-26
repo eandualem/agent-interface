@@ -5151,12 +5151,15 @@ come is kept by review ID, and counts only while that review's record says it
 has not ended. A failed read keeps what was read before and says that it may be
 out of date.
 
-`render::outcome` alone decides the words and tone of a review, in the list and
-in full. Only one that completed and approves gets the tone of an approval; a
-verdict on a review that did not complete counts for nothing, and unknown values
-are named as such. The service marks a result it took from the reviewer's last
-message as `captured`. Its list of findings is empty whatever the summary says,
-so the view says where the result came from in place of the findings.
+`render::outcome` decides the words and tone in both the list and the open
+review. Only a completed review with an explicit approval and no capture
+gets the approval tone. A verdict counts for nothing before completion.
+Unknown states and verdicts are named as such. The list and detail share
+`Review.captured`, which defaults to false for older services. When Core
+captures the reviewer's last message, a completed review needs attention
+regardless of its verdict or finding count. The open review shows the optional
+`parse_error` and the full `summary` as selectable plain text in place of the
+usual Markdown summary and findings.
 
 ### Linux HTML document host
 
