@@ -25,6 +25,17 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
     };
     preferences.apply();
     let (view, cx) = cx.add_window_view(|_, cx| Onboarding::for_test(&preferences, true, cx));
+    // As in finds(), but stop to draw while the profile lookup is pending.
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus, cx);
+        cx.on_focus_lost(window, |_, window, cx| {
+            if let Some(focus) = window.focus_lost_restore_target(cx) {
+                window.focus(&focus, cx);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        })
+        .detach();
+    });
     view.update(cx, |view, cx| view.apply_probe(probe, cx));
 
     // Run the service check, then draw the frame that starts the separate
@@ -67,9 +78,9 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
     if removed {
         machine.lists(&[]);
         std::fs::remove_file(machine.dir.path().join("show-profile-team")).unwrap();
-        click("profile-again", cx);
+        keys::press("enter", cx);
         assert_asked(cx);
-        click("first-new", cx);
+        keys::press("enter", cx);
         assert!(shows("profile-flow-continue", cx) && shows("first-back", cx));
         cx.dispatch_action(crate::desktop::SelectAll);
         cx.dispatch_action(crate::desktop::Copy);
