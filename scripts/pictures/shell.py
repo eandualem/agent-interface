@@ -328,6 +328,10 @@ exit 2
             PANEL = 270
             upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
             if UNSENT:
+                def warning():
+                    # In the shortest pane the first line sits just under the header.
+                    return ui.poll(lambda: ui.find("dismiss", **upper) or ui.find("input", min_y=81, **upper), 10)
+
                 # Give the keys to a live cell on the last line, also in a short split.
                 if not ui.click("scenarios", tries=60, **upper):
                     sys.exit("the session never opened")
@@ -335,7 +339,7 @@ exit 2
                 if not ui.wait("Stopped", tries=30, **upper):
                     sys.exit("the session never stopped")
                 ui.command("xdotool", "type", "x")
-                before = ui.wait("dismiss", **upper)
+                before = warning()
                 ui.shot("17-before-resume")
                 # The accent can hide Resume from OCR. It sits just left of Start new.
                 if resume := ui.find("Resume", **upper):
@@ -345,7 +349,7 @@ exit 2
                 else:
                     sys.exit("Resume out of reach")
                 refused = ui.wait("Could", tries=30, **upper)
-                after = ui.wait("dismiss", **upper)
+                after = warning()
                 ui.shot("17-unsent")
                 sys.exit(0 if before and refused and after else "missing refusal or unsent input")
 
