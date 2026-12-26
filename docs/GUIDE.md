@@ -56,6 +56,11 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
+On this step, use Up and Down to choose a tool, or Tab and Shift+Tab to
+reach the tool cards, **Install**, **More options**, the sandbox help and
+**Skip for now**. Enter or Space presses the focused button. Enter in the
+name presses the main button. In your own instructions it starts a new line.
+
 When the tool you choose has no account in the profile yet, the button signs
 in first, such as **Sign in to Claude Code**: agents use their own sign-in, not
 the one from your terminal. Finish on the provider's page in your browser, and

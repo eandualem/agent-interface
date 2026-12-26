@@ -15,7 +15,7 @@ fn moves(first: bool, computer: (&str, &str), shown: &'static str, cx: &mut gpui
     let (flow, cx) = cx.add_window_view(|window, cx| {
         let mut flow = Flow::for_test(client, Some(root), String::new(), None, found, window, cx);
         if first {
-            flow.for_first_run(None, cx);
+            flow.for_first_run(None, Default::default(), cx);
         }
         flow
     });

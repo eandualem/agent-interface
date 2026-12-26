@@ -939,7 +939,7 @@ impl Onboarding {
         });
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(setup, cx);
+            flow.for_first_run(setup, self.stops.clone(), cx);
             if let Some(id) = self.resume.take() {
                 flow.open_existing(id, self.resume_identity.take(), cx);
             }

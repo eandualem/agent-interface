@@ -176,6 +176,8 @@ pub(in crate::desktop) struct Flow {
     pub(in crate::desktop) shown: std::rc::Rc<std::cell::Cell<bool>>,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
+    /// Shared with the guide, which renders after the first-run screen.
+    stops: Option<ui::Stops>,
     /// First run's setup, which makes or keeps the first profile.
     first_run_setup: Option<FirstRunSetup>,
     /// The profile first run's setup named, while it is waited for.
@@ -309,6 +311,7 @@ impl Flow {
             focus: cx.focus_handle(),
             shown: std::rc::Rc::new(std::cell::Cell::new(true)),
             first: false,
+            stops: None,
             first_run_setup: None,
             adopted: None,
             chosen: None,
@@ -330,8 +333,14 @@ impl Flow {
     /// ready to type over, and has nothing to go back to.
     /// First run: `setup` sets this computer up with the profile named, or
     /// keeps the one it has, rather than the service making another.
-    pub fn for_first_run(&mut self, setup: Option<FirstRunSetup>, cx: &mut Context<Self>) {
+    pub fn for_first_run(
+        &mut self,
+        setup: Option<FirstRunSetup>,
+        stops: ui::Stops,
+        cx: &mut Context<Self>,
+    ) {
         self.first = true;
+        self.stops = Some(stops);
         self.first_run_setup = setup;
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
@@ -424,6 +433,18 @@ impl Flow {
 
     pub fn opening_profile(&self) -> bool {
         matches!(self.screen, Screen::Opening(_))
+    }
+
+    pub fn uses_stops(&self) -> bool {
+        self.opening_profile() || (self.screen == Screen::Guide && self.setup.is_none())
+    }
+
+    /// Let the field take composing keys and repeated newlines before
+    /// first run handles Tab and drops held keys.
+    pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|(form, _)| form.read(cx).writing(event, window, cx))
     }
 
     /// Try the same profile again, even if it was read but didn't connect.
@@ -962,6 +983,9 @@ impl Flow {
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
+            if let Some(stops) = &self.stops {
+                form.use_stops(stops.clone(), cx);
+            }
             form.shown = shown;
             form
         });
@@ -3596,7 +3620,7 @@ exit 2
                     cx,
                 );
                 if first_run {
-                    flow.for_first_run(None, cx);
+                    flow.for_first_run(None, Default::default(), cx);
                 }
                 flow
             });
@@ -3645,7 +3669,7 @@ exit 2
                 window,
                 cx,
             );
-            flow.for_first_run(Some(setup), cx);
+            flow.for_first_run(Some(setup), Default::default(), cx);
             flow
         });
         cx.refresh().unwrap();

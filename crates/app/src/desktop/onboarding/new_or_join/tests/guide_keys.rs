@@ -100,3 +100,31 @@ fn the_guide_needs_a_separate_press_to_start_without_a_sandbox(cx: &mut TestAppC
     assert_eq!(machine.sent()[0]["agent"]["mode"], "unsandboxed");
     close_browser(window, &mut cx);
 }
+
+/// Enter opens the choices, writes a line in the instructions and presses Start
+/// only once the person has reached it.
+#[gpui::test]
+fn the_first_agents_options_are_chosen_with_keys_only(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(true, sandbox::ready(), cx);
+    tabs(2, &mut cx); // Codex, More options
+    press("enter", &mut cx);
+    tabs(3, &mut cx); // Change…, Coordinating agent, My own
+    press("space", &mut cx);
+    press("tab", &mut cx);
+    cx.simulate_input("One");
+    press("enter", &mut cx);
+    cx.simulate_input("Two");
+    tabs(2, &mut cx); // Tool's default, Greeting
+    press("space", &mut cx);
+    press("tab", &mut cx);
+    press("enter", &mut cx); // Orchestrator off
+    assert!(machine.sent().is_empty());
+    press("tab", &mut cx);
+    press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["first_agent"]);
+    let sent = machine.sent();
+    assert_eq!(sent[0]["agent"]["brief"]["text"], "One\nTwo");
+    assert_eq!(sent[0]["start_greeting"], false);
+    assert!(sent[0]["agent"].get("orchestrator").is_none());
+    close_browser(window, &mut cx);
+}

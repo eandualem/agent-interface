@@ -130,6 +130,7 @@ pub(super) struct Form {
     guide: bool,
     /// The guide is part of first run, which has nothing to go back to.
     first: bool,
+    stops: Option<ui::Stops>,
     /// Agent tools being installed or updated from their cards: none while it
     /// runs, or why it failed.
     installing: BTreeMap<String, Option<String>>,
@@ -260,6 +261,7 @@ impl Form {
             skip,
             guide: false,
             first: false,
+            stops: None,
             installing: BTreeMap::new(),
             installer: run_installer,
             wanted: None,
@@ -591,6 +593,24 @@ impl Form {
                 }
             }),
         );
+    }
+
+    /// The guide and its answers scroll in first run's own column.
+    pub fn use_stops(&mut self, stops: ui::Stops, cx: &mut gpui::App) {
+        self.scroll = stops.scroll.clone();
+        self.stops = Some(stops);
+        for field in [&self.name, &self.brief] {
+            field.update(cx, |field, _| {
+                field.focus = field.focus.clone().tab_stop(true)
+            });
+        }
+    }
+
+    pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        let brief = self.brief.read(cx);
+        self.name.read(cx).composing()
+            || brief.composing()
+            || (event.keystroke.key == "enter" && brief.focus.is_focused(window))
     }
 
     /// Another machine is chosen: what was read of the last one is never
