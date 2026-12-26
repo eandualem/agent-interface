@@ -1655,12 +1655,7 @@ impl Dialog {
                 let code = field.read(cx).value().trim().to_owned();
                 dialog.send_code(code, cx);
             }
-            NameEvent::Cancel => {
-                dialog.declined = true;
-                dialog.draft = None;
-                dialog.stop_typing(cx);
-                cx.notify();
-            }
+            NameEvent::Cancel => dialog.decline_code(cx),
             NameEvent::Changed(_) => {
                 // The Send button joins the tab order as soon as there is text.
                 if dialog.stops.is_some() {
@@ -1694,6 +1689,13 @@ impl Dialog {
     /// The code field, while it is open.
     pub(super) fn code_field(&self) -> Option<&Entity<NameField>> {
         self.typing.as_ref().map(|(field, _)| field)
+    }
+
+    pub(super) fn decline_code(&mut self, cx: &mut Context<Self>) {
+        self.declined = true;
+        self.draft = None;
+        self.stop_typing(cx);
+        cx.notify();
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {

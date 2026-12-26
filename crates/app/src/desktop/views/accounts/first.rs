@@ -113,6 +113,30 @@ impl FirstSignIn {
         self.focus.contains_focused(window, cx)
     }
 
+    /// Escape and the plan arrows belong to the whole first-run screen.
+    /// Enter stays with the focused control.
+    pub(in crate::desktop) fn screen_key(
+        &self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key.key == "escape" {
+            // The focused control can disappear when the field closes.
+            window.focus(&self.focus, cx);
+            self.dialog.update(cx, |dialog, cx| {
+                if dialog.code_field().is_some() {
+                    dialog.decline_code(cx);
+                } else {
+                    dialog.close(cx);
+                }
+            });
+            return true;
+        }
+        self.dialog
+            .update(cx, |dialog, cx| dialog.plan_key(key, cx))
+    }
+
     /// Read the machine's accounts for the dialog, when it asks for them.
     fn read(&mut self, connection: Connection, cx: &mut Context<Self>) {
         let machine = self.dialog.read(cx).machine().to_owned();
@@ -149,7 +173,7 @@ impl Render for FirstSignIn {
                     // A code field copies its own text.
                     let text = first.focus.is_focused(window);
                     let handled = first.dialog.update(cx, |dialog, cx| {
-                        if event.keystroke.key == "escape" {
+                        if dialog.stops.is_none() && event.keystroke.key == "escape" {
                             dialog.close(cx);
                             return true;
                         }

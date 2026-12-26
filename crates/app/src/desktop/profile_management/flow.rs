@@ -8,7 +8,9 @@ use crate::{
         design::{colors, tokens},
         name::NameField,
         onboarding::{self, scene},
-        pro, window_controls,
+        pro,
+        views::FirstSignIn,
+        window_controls,
     },
     profiles::{
         Client,
@@ -435,25 +437,32 @@ impl Flow {
         matches!(self.screen, Screen::Opening(_))
     }
 
-    pub fn uses_stops(&self, cx: &gpui::App) -> bool {
+    pub fn uses_stops(&self) -> bool {
         // The stage asks before the guide makes its form on arrival.
-        self.opening_profile() || self.pending_guide.is_some() || self.guide_focus(cx).is_some()
+        self.opening_profile() || self.pending_guide.is_some() || self.guide_form().is_some()
+    }
+
+    fn guide_form(&self) -> Option<&Entity<choices::Form>> {
+        if self.screen != Screen::Guide || self.setup.is_some() {
+            return None;
+        }
+        Some(&self.form.as_ref()?.0)
     }
 
     /// The guide, including a sign-in in place of its choices.
     pub fn guide_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
-        if self.screen != Screen::Guide || self.setup.is_some() {
-            return None;
-        }
-        Some(self.form.as_ref()?.0.read(cx).guide_focus(cx))
+        Some(self.guide_form()?.read(cx).guide_focus(cx))
+    }
+
+    pub fn guide_sign_in(&self, cx: &gpui::App) -> Option<Entity<FirstSignIn>> {
+        self.guide_form()?.read(cx).sign_in().cloned()
     }
 
     /// Let the field take composing keys and repeated newlines before
     /// first run handles Tab and drops held keys.
     pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
-        self.form
-            .as_ref()
-            .is_some_and(|(form, _)| form.read(cx).writing(event, window, cx))
+        self.guide_form()
+            .is_some_and(|form| form.read(cx).writing(event, window, cx))
     }
 
     /// Try the same profile again, even if it was read but didn't connect.

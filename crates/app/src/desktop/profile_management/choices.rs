@@ -613,16 +613,20 @@ impl Form {
         }
     }
 
+    pub fn sign_in(&self) -> Option<&Entity<FirstSignIn>> {
+        self.signing_in.as_ref().map(|(sign_in, _)| sign_in)
+    }
+
     /// After a click beside the guide, return the keys to the page it shows.
     pub fn guide_focus(&self, cx: &gpui::App) -> FocusHandle {
-        match &self.signing_in {
-            Some((sign_in, _)) => sign_in.read(cx).focus_handle(cx),
+        match self.sign_in() {
+            Some(sign_in) => sign_in.read(cx).focus_handle(cx),
             None => self.focus.clone(),
         }
     }
 
     pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
-        if let Some((sign_in, _)) = &self.signing_in {
+        if let Some(sign_in) = self.sign_in() {
             return sign_in.read(cx).composing(cx);
         }
         let brief = self.brief.read(cx);
