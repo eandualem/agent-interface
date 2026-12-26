@@ -627,7 +627,10 @@ machine is out of reach, or has not reported it yet, neither calls it stopped or
 to start it, and both say why.
 Above the rows, one line for each agent you started, stopped or restarted there
 says how that went, until you close it with its **x** or do something else with
-that agent. What a start or **Resume** left also goes by itself once the agent
+that agent. The line stays with its profile when you switch workspaces.
+If you close it while waiting, the request continues and the line stays closed
+even if Core refuses it.
+What a start or **Resume** left also goes by itself once the agent
 runs, however it was started. What **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
@@ -959,8 +962,10 @@ connection, a tmux session, a document or a sheet, each kind under its own headi
 the best match first and at most five matches of a kind — five top-level
 agents, with their matching nested rows, for **AGENTS** (the heading says so,
 as `5 of 12`; sessions are all listed). An offline agent is found by its name
-too, once you type: up to five of them come after up to five that run. Choose
-one to get its pane, which offers **Resume** and **Start new**. Up and Down move through the rows and
+too, once you type: up to five of them come after up to five that run.
+An offline agent with a review, browser or swarm under it counts among those
+that run, even when only the agent's name matches. Choose an offline agent
+to get its pane, which offers **Resume** and **Start new**. Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
 the prompt; with nothing typed it drops a new tab or pane. Nothing is created

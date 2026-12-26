@@ -13,6 +13,7 @@ fn close_pending(reply: FakeReply, cx: &mut gpui::TestAppContext) -> BoundViewHa
         assert_eq!(lines(pane), [RESTARTING]);
         pane.team_notices.dismiss(COORD);
         assert!(lines(pane).is_empty());
+        assert!(pane.has_unfinished_work(cx), "the request is still out");
     });
     answered(&mut harness, "coord");
     assert!(

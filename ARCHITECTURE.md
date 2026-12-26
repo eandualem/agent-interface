@@ -2148,7 +2148,8 @@ it is never saved in the layout. Opened views are kept per profile connection, s
 When the shown workspace's profile changes, views without unfinished work are
 dropped, while non-Access views holding unfinished user work (unsent Decisions
 answers or unconfirmed retry batches, policy edits, unsent conversation drafts, unconfirmed
-sends/redeliveries, or pane-local messages) are parked hidden in
+sends/redeliveries, agent actions awaiting an answer in Team or Plans, or
+their remaining notices) are parked hidden in
 `QuickViews::parked` keyed by their `ConnectionKey` so returning to that
 workspace restores them cleanly; parked entries are pruned once their unfinished
 work clears or their connection is no longer bound to any workspace. Access is
@@ -5880,7 +5881,10 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
-each agent, by its registration, or by its name where none is known. A read of the roster
+each agent, by its registration, or by its name where none is known. Each pane
+allows one request per name at a time, even if the person closes the line.
+The answer updates only that name's pending line. Closing it leaves no line
+to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was

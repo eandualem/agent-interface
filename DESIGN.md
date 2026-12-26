@@ -626,6 +626,9 @@ Views follow five rules:
   what it waits on, tags, machine, folder) is the tip on its name. Stop, in a
   menu or on an agent's card, asks in its place: Stop agent or Keep. The
   question ends with its menu, or once the agent is no longer running.
+  In Team and Plans, each agent's action and its answer share one line above
+  the rows. The line stays with its profile. Its **×** dismisses both the
+  pending message and any answer still to come.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):

@@ -186,6 +186,10 @@ pub(super) struct Notices {
 }
 
 impl Notices {
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Notice> {
         self.lines.iter()
     }
@@ -208,57 +212,52 @@ impl Notices {
 
     /// `action` was asked for.
     pub fn ask(&mut self, name: &str, registration: Option<String>, action: TeamAgentAction) {
-        self.put(Notice {
+        let own = self
+            .lines
+            .iter()
+            .position(|line| line.is_of(name, registration.as_deref()));
+        let notice = Notice {
             name: name.to_owned(),
             registration,
             text: action.pending(name),
             until: Until::Closed,
             answered: None,
-        });
-    }
-
-    /// `action` had its answer, `at` this time.
-    pub fn answer(
-        &mut self,
-        name: &str,
-        registration: Option<String>,
-        action: TeamAgentAction,
-        outcome: Outcome,
-        at: Instant,
-    ) {
-        let Outcome {
-            went,
-            text,
-            restart,
-        } = outcome;
-        self.put(Notice {
-            name: name.to_owned(),
-            registration,
-            text: words(action, name, went, text),
-            until: match action {
-                TeamAgentAction::Start { .. } => Until::Runs,
-                TeamAgentAction::Stop if went == Went::Worked => Until::Known,
-                TeamAgentAction::Stop => Until::Closed,
-                TeamAgentAction::Restart { .. } => {
-                    restart.map_or(Until::Closed, |id| Until::Restarted { id, asked: false })
-                }
-            },
-            answered: Some(at),
-        });
-    }
-
-    /// In the place of the agent's line, or last, and in sight: of a line higher
-    /// than the box, its start.
-    fn put(&mut self, notice: Notice) {
-        let registration = notice.registration.as_deref();
-        let mut lines = self.lines.iter();
-        let own = lines.position(|line| line.is_of(&notice.name, registration));
+        };
         let at = own.unwrap_or(self.lines.len());
         match own {
             Some(at) => self.lines[at] = notice,
             None => self.lines.push(notice),
         }
         self.scroll.scroll_to_item(at);
+    }
+
+    /// Only one request per name can be out. Its answer updates the pending
+    /// line in place, unless the person closed it while waiting.
+    pub fn answer(&mut self, name: &str, action: TeamAgentAction, outcome: Outcome, at: Instant) {
+        let Some((index, line)) = self
+            .lines
+            .iter_mut()
+            .enumerate()
+            .find(|(_, line)| line.name == name && line.answered.is_none())
+        else {
+            return;
+        };
+        let Outcome {
+            went,
+            text,
+            restart,
+        } = outcome;
+        line.text = words(action, name, went, text);
+        line.until = match action {
+            TeamAgentAction::Start { .. } => Until::Runs,
+            TeamAgentAction::Stop if went == Went::Worked => Until::Known,
+            TeamAgentAction::Stop => Until::Closed,
+            TeamAgentAction::Restart { .. } => {
+                restart.map_or(Until::Closed, |id| Until::Restarted { id, asked: false })
+            }
+        };
+        line.answered = Some(at);
+        self.scroll.scroll_to_item(index);
     }
 
     pub fn dismiss(&mut self, key: &str) {

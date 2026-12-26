@@ -960,10 +960,12 @@ impl ViewPane {
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
     /// unconfirmed submissions, unsent conversation drafts, in-flight/unconfirmed
-    /// sends or redeliveries, or pane-local messages) that must survive switching
-    /// to another workspace and returning.
+    /// sends or redeliveries, agent actions or their notices) that must survive
+    /// switching to another workspace and returning.
     pub(super) fn has_unfinished_work(&self, cx: &gpui::App) -> bool {
         self.editing_policy()
+            || !self.team_actions_in_flight.is_empty()
+            || !self.team_notices.is_empty()
             || self.reports.waiting.unsent()
             || self
                 .conversation
@@ -3256,7 +3258,7 @@ impl ViewPane {
         // Plans knows the agent's name alone.
         let known = registration.clone();
         let known = known.or_else(|| self.agents.registration_id(&name));
-        self.team_notices.ask(&name, known.clone(), action);
+        self.team_notices.ask(&name, known, action);
         let agent = name.clone();
         let work = cx.background_executor().spawn(async move {
             let outcome = action.run(&connection, &agent, registration.as_deref());
@@ -3266,7 +3268,7 @@ impl ViewPane {
             let (outcome, at) = work.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.team_actions_in_flight.remove(&name);
-                pane.team_notices.answer(&name, known, action, outcome, at);
+                pane.team_notices.answer(&name, action, outcome, at);
                 // Its line goes with a read that begins now, and the next one
                 // can be 15 seconds away.
                 if matches!(action, TeamAgentAction::Start { .. }) {
