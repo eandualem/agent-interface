@@ -3,6 +3,7 @@
 //! machine, and over once an account is signed in. Nobody is asked who
 //! uses the account, since there is no agent yet.
 use super::sign_in::{Dialog, Ended, FieldClosed, Picked, Place, Spot};
+use crate::desktop::components::Stops;
 use agent_interface_roster::profiles::{Connection, runtime_accounts::Snapshot};
 use gpui::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*};
 use std::{cell::Cell, rc::Rc};
@@ -29,6 +30,7 @@ impl FirstSignIn {
         snapshot: &Snapshot,
         runtime: String,
         shown: Rc<Cell<bool>>,
+        stops: Option<Stops>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -63,6 +65,7 @@ impl FirstSignIn {
                 cx,
             );
             dialog.alone = true;
+            dialog.stops = stops;
             dialog.continue_in_browser(cx);
             dialog
         });
@@ -94,8 +97,15 @@ impl FirstSignIn {
     pub(in crate::desktop) fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.dialog
             .read(cx)
-            .code_focus(cx)
-            .unwrap_or_else(|| self.focus.clone())
+            .code_field()
+            .map_or_else(|| self.focus.clone(), |field| field.read(cx).focus.clone())
+    }
+
+    pub(in crate::desktop) fn composing(&self, cx: &gpui::App) -> bool {
+        self.dialog
+            .read(cx)
+            .code_field()
+            .is_some_and(|field| field.read(cx).composing())
     }
 
     /// Whether the keyboard is with it, or a field in it.
@@ -133,6 +143,9 @@ impl Render for FirstSignIn {
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|first, event: &gpui::KeyDownEvent, window, cx| {
+                    if first.composing(cx) {
+                        return;
+                    }
                     // A code field copies its own text.
                     let text = first.focus.is_focused(window);
                     let handled = first.dialog.update(cx, |dialog, cx| {

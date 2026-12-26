@@ -926,7 +926,9 @@ Up and Down still pick a tool. Return in the name presses the main button,
 in My own it starts a line, and on a switch it changes only that switch.
 After a click beside the card, the arrows and Return still work in the
 guide. Install keeps the keys on its card through Installing and Try again.
-During sign-in, Escape still cancels after Tab.
+During sign-in, Tab reaches the links and buttons in reading order.
+Type the code instead brings the field into view and gives it the keys.
+Escape closes the field first, then cancels sign-in on a separate press.
 
 Terms works the same way, the two links in its sentence included: Return opens
 the page there and accepts nothing. Return is Accept only where Accept shows:

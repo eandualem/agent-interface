@@ -197,6 +197,8 @@ pub(super) struct Dialog {
     pub(super) scoped: bool,
     /// On a page of its own, over nothing: as before a first agent.
     pub(super) alone: bool,
+    /// The first-run guide's keyboard and scroll, also while this child draws.
+    pub(super) stops: Option<ui::Stops>,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
     /// The agent signed in from its pane, by name: Core picks its account,
@@ -581,6 +583,7 @@ impl Dialog {
             runtime,
             scoped,
             alone: false,
+            stops: None,
             renewal_account: None,
             agent: None,
             registration_id: None,
@@ -1639,7 +1642,14 @@ impl Dialog {
         }
         let draft = self.draft.take().unwrap_or_default();
         self.declined = false;
-        let field = cx.new(|cx| NameField::inline(&draft, window, cx).without_cancel_on_blur());
+        let field = cx.new(|cx| {
+            let mut field = NameField::inline(&draft, window, cx).without_cancel_on_blur();
+            if let Some(stops) = &self.stops {
+                field.focus = field.focus.clone().tab_stop(true);
+                stops.focus_moved(window, cx);
+            }
+            field
+        });
         let events = cx.subscribe(&field, |dialog, field, event, cx| match event {
             NameEvent::Save => {
                 let code = field.read(cx).value().trim().to_owned();
@@ -1651,7 +1661,12 @@ impl Dialog {
                 dialog.stop_typing(cx);
                 cx.notify();
             }
-            NameEvent::Changed(_) => {}
+            NameEvent::Changed(_) => {
+                // The Send button joins the tab order as soon as there is text.
+                if dialog.stops.is_some() {
+                    cx.notify();
+                }
+            }
         });
         self.picked = None;
         self.typing = Some((field, events));
@@ -1677,9 +1692,8 @@ impl Dialog {
     }
 
     /// The code field, while it is open.
-    pub(super) fn code_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
-        let (field, _) = self.typing.as_ref()?;
-        Some(field.read(cx).focus.clone())
+    pub(super) fn code_field(&self) -> Option<&Entity<NameField>> {
+        self.typing.as_ref().map(|(field, _)| field)
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -2205,7 +2219,11 @@ impl Render for Dialog {
             .typing
             .as_ref()
             .is_some_and(|(field, _)| field.read(cx).focus.is_focused(window));
-        selection::blocks(self, cx, |cx| self.card(cx)).child(selection::events(cx))
+        selection::blocks(self, cx, |cx| match &self.stops {
+            Some(stops) => stops.draw(cx, |cx| self.card(cx)),
+            None => self.card(cx),
+        })
+        .child(selection::events(cx))
     }
 }
 
@@ -2934,8 +2952,11 @@ impl Dialog {
                         .gap(px(t.space.s8))
                         .child(
                             div().flex_1().min_w_0().child(
-                                ui::field_frame(self.typing_keyed)
-                                    .child(super::super::connections::hinted(&field, hint, cx)),
+                                ui::stop_field(
+                                    ui::field_frame(self.typing_keyed),
+                                    &field.read(cx).focus,
+                                )
+                                .child(super::super::connections::hinted(&field, hint, cx)),
                             ),
                         )
                         .child(
@@ -2975,6 +2996,7 @@ impl Dialog {
         .when_some(page, |el, _| {
             el.child(
                 ui::link(div().id("sign-in-open-again"))
+                    .when(self.stops.is_some(), ui::stop_quiet)
                     .child("Open the page again")
                     .on_click(cx.listener(|dialog, _, _, cx| dialog.open_page(true, cx))),
             )
@@ -2982,6 +3004,7 @@ impl Dialog {
         .when(self.wants_code() && self.typing.is_none(), |el| {
             el.child(
                 ui::link(div().id("sign-in-type-code"))
+                    .when(self.stops.is_some(), ui::stop_quiet)
                     .debug_selector(|| "sign-in-type-code".into())
                     .child(if self.here() {
                         "Type the code instead"
@@ -2994,6 +3017,7 @@ impl Dialog {
         .when(!ended, |el| {
             el.child(
                 ui::link(div().id("sign-in-cancel-running"))
+                    .when(self.stops.is_some(), ui::stop_quiet)
                     .debug_selector(|| "sign-in-cancel-running".into())
                     .text_color(c.attention_text)
                     .child(if self.cancelling {
@@ -3055,6 +3079,7 @@ impl Dialog {
                 .child(ui::mono(page.to_owned()).min_w_0())
                 .child(
                     ui::link(div().id("sign-in-copy-page"))
+                        .when(self.stops.is_some(), ui::stop_quiet)
                         .debug_selector(|| "sign-in-copy-page".into())
                         .flex_none()
                         .child("Copy address")

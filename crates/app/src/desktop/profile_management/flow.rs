@@ -440,12 +440,12 @@ impl Flow {
         self.opening_profile() || self.pending_guide.is_some() || self.guide_focus(cx).is_some()
     }
 
-    /// The guide itself, while its choices are on screen.
+    /// The guide, including a sign-in in place of its choices.
     pub fn guide_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
         if self.screen != Screen::Guide || self.setup.is_some() {
             return None;
         }
-        self.form.as_ref()?.0.read(cx).guide_focus()
+        Some(self.form.as_ref()?.0.read(cx).guide_focus(cx))
     }
 
     /// Let the field take composing keys and repeated newlines before

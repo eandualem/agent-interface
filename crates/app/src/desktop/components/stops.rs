@@ -73,7 +73,7 @@ impl Stops {
             }
             let now = window.focused(cx);
             if screen.contains_focused(window, cx) && !screen.is_focused(window) {
-                self.reveal.focus_moved(window, cx);
+                self.focus_moved(window, cx);
                 return true;
             }
             if now.is_none() || now == before {
@@ -84,6 +84,11 @@ impl Stops {
             window.focus(&before, cx);
         }
         true
+    }
+
+    /// A field can take the keys as it opens, without a Tab.
+    pub fn focus_moved(&self, window: &Window, cx: &gpui::App) {
+        self.reveal.focus_moved(window, cx);
     }
 
     /// Whether the screen is to drop `event`: a key still held from the screen

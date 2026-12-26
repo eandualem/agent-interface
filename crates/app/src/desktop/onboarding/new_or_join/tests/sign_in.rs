@@ -151,14 +151,24 @@ fn the_address_and_device_code_can_be_copied_by_key(cx: &mut TestAppContext) {
 #[gpui::test]
 fn type_the_code_instead_takes_the_keys(cx: &mut TestAppContext) {
     let (machine, _library, window, mut cx) = open(Step::Paste, cx);
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    settle(&mut cx);
     // Past Copy address and Open the page again to Type the code instead.
     assert!(shows("sign-in-type-code", &mut cx));
     tabs(3, &mut cx);
+    let link = cx.debug_bounds("sign-in-type-code").unwrap();
+    assert!(
+        link.top() >= px(0.) && link.bottom() <= px(420.),
+        "{link:?}"
+    );
     press("enter", &mut cx);
     assert!(!shows("sign-in-type-code", &mut cx));
     cx.simulate_input("example");
     settle(&mut cx);
     assert!(shows("sign-in-at-1", &mut cx));
+    // To Send and back to the field.
+    press("tab", &mut cx);
+    press("shift-tab", &mut cx);
     held("enter", &mut cx);
     assert_eq!(posts(&machine, "/s1/code"), 0);
     press("enter", &mut cx);
