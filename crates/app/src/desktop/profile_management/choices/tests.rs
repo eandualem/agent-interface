@@ -6,6 +6,7 @@ use std::path::Path;
 
 mod add_agent;
 mod in_settings;
+mod in_sight;
 mod sandbox;
 mod upgraded;
 
@@ -390,6 +391,11 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     assert_eq!(refilled("", None, Some("auto".into())), Some("auto".into()));
     assert_eq!(refilled("auto", Some("auto"), None), Some(String::new()));
     assert_eq!(refilled("typed", Some("auto"), Some("new".into())), None);
+
+    // A dot is in no agent's name.
+    let named = |path: &str| folder_name(std::path::Path::new(path));
+    assert_eq!(named("/work/Next.js").as_deref(), Some("next-js"));
+    assert_eq!(place_name("org/next.js").as_deref(), Some("next-js"));
 
     assert_eq!(next_field(Some(Field::Name), true, true), Field::Place);
     assert_eq!(
@@ -2256,7 +2262,7 @@ fn own_instructions_left_empty_are_asked_for(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_name_left_empty_is_asked_for(cx: &mut gpui::TestAppContext) {
     const ASKED: &str = "Give your orchestrator a name.";
-    const WRONG: &str = "Use letters, numbers, - _ or .";
+    const WRONG: &str = "Use letters, numbers, - or _.";
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (_server, profile, connection, client) =
@@ -2267,6 +2273,7 @@ fn a_name_left_empty_is_asked_for(cx: &mut gpui::TestAppContext) {
         ("", Some(ASKED)),
         ("  ", Some(ASKED)),
         ("lead!", Some(WRONG)),
+        ("team.lead", Some(WRONG)),
         ("lead", None),
     ] {
         form.update_in(cx, |view, _, cx| {

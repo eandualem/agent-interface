@@ -5,8 +5,8 @@ use super::super::*;
 use crate::desktop::{
     Browser,
     scenarios::{
-        close_browser, open_browser, reload_layout, route_default_core, select_all_chord,
-        wait_until,
+        LibraryShellGuard, close_browser, open_browser, reload_layout, route_default_core,
+        select_all_chord, wait_for_save, wait_until,
     },
     tests::{FakeCore, FakeReply, allow_external_wakes, write_test_script},
 };
@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 mod keys;
+mod pages;
 mod path;
 mod sandbox;
+mod stopped;
 
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {
@@ -143,6 +145,13 @@ esac
         self.write(&format!("{action}.list"), &list);
     }
 
+    /// Core starts its service, which then lists `profiles`.
+    fn starts(&self, profiles: &[Value]) {
+        let running = ("completed", "service_running", "none");
+        self.answers("start_service", 0, running, &json!({}));
+        self.lists_after("start_service", profiles);
+    }
+
     /// What first run finds here now.
     fn probe(&self) -> Probe {
         let found = vec![
@@ -183,6 +192,8 @@ fn first_run_on(
     let library = tempfile::tempdir().unwrap();
     let source = Err("no standalone tmux source".into());
     let (window, mut vcx) = open_browser(Some(library.path().to_owned()), source, None, cx);
+    // Its end makes the first tab, so the library has to be read by then.
+    wait_until(&mut vcx, window, |browser, _| browser.layout.is_some());
     let probe = machine.probe();
     window
         .update(&mut vcx, |browser, window, cx| {
@@ -295,7 +306,6 @@ fn joined_over_a_library(
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
     machine.joins(true, &[machine.team(Some(false))]);
     let (library, window, mut vcx) = first_run_on(machine, cx);
-    wait_until(&mut vcx, window, |browser, _| browser.layout.is_some());
     click("first-join", &mut vcx);
     fill(&machine.dir.path().join("work"), &mut vcx);
     window
@@ -404,6 +414,7 @@ fn a_folder_that_could_not_be_made_is_read_before_the_profile_opens(cx: &mut Tes
 #[gpui::test]
 fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let data = json!({});
     machine.answers(
         "initialize",
@@ -456,6 +467,7 @@ fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &m
 #[gpui::test]
 fn enter_held_on_the_question_does_not_name_the_new_profile_too(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
+    machine.lists(&[]);
     let failed = ("failed", "database_unavailable", "none");
     machine.answers("initialize", 1, failed, &json!({}));
     let (_view, _bound, cx) = alone(&machine, None, cx);
@@ -482,6 +494,41 @@ fn enter_held_on_the_question_does_not_name_the_new_profile_too(cx: &mut TestApp
     assert_eq!(machine.actions(), ["initialize"]);
 }
 
+/// Whether first run left a terminal in the workspace, or the New pane page.
+fn first_pane_runs_a_terminal(window: WindowHandle<Browser>, cx: &mut VisualTestContext) -> bool {
+    wait_for_save(window, cx);
+    let runs = |browser: &Browser, _: &gpui::App| {
+        let layout = browser.layout.as_ref().unwrap();
+        layout.model().pane().unwrap().runs_terminal()
+    };
+    window.read_with(cx, runs).unwrap()
+}
+
+/// The new profile's one way out says Skip for now, and Continue with terminals
+/// once setup failed: only the second asks for a terminal.
+#[gpui::test]
+fn the_way_out_of_a_new_profile_opens_a_terminal_only_once_setup_failed(cx: &mut TestAppContext) {
+    for failed in [false, true] {
+        let machine = Machine::fresh();
+        machine.lists(&[]);
+        let answer = ("failed", "database_unavailable", "none");
+        machine.answers("initialize", 1, answer, &json!({}));
+        let (library, window, mut vcx) = first_run_on(&machine, cx);
+        let _shells = LibraryShellGuard::new(library.path().to_owned());
+        let cx = &mut vcx;
+        click("first-new", cx);
+        if failed {
+            cx.simulate_keystrokes("enter");
+            wait_until(cx, window, |_, _| !machine.sent().is_empty());
+            settle(cx);
+        }
+        click("terminals-only", cx);
+        first_run_ends(window, cx);
+        assert_eq!(first_pane_runs_a_terminal(window, cx), failed);
+        close_browser(window, cx);
+    }
+}
+
 #[gpui::test]
 fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
@@ -490,6 +537,7 @@ fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mu
     click("first-skip", cx);
     first_run_ends(window, cx);
     assert!(machine.sent().is_empty());
+    assert!(!first_pane_runs_a_terminal(window, cx));
     assert!(
         reload_layout(library.path()).workspaces[0]
             .profile_id
@@ -501,6 +549,19 @@ fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mu
 /// First run by itself, on `machine`, for the default library.
 fn alone<'a>(
     machine: &Machine,
+    saved: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Onboarding>,
+    Rc<RefCell<Vec<String>>>,
+    &'a mut VisualTestContext,
+) {
+    finds(machine.probe(), saved, cx)
+}
+
+/// The same, where its first check found `probe`.
+fn finds<'a>(
+    probe: Probe,
     saved: Option<&str>,
     cx: &'a mut TestAppContext,
 ) -> (
@@ -538,7 +599,6 @@ fn alone<'a>(
         })
         .detach()
     });
-    let probe = machine.probe();
     view.update(cx, |view, cx| view.apply_probe(probe, cx));
     settle(cx);
     (view, bound, cx)
@@ -661,6 +721,85 @@ fn a_profile_that_answers_after_first_run_was_left_brings_nothing_back(cx: &mut 
     assert!(brought_back.is_empty(), "{brought_back:?}");
 }
 
+/// Terminals are a way past a missing Git, not past it for good: what Settings
+/// offers for a computer without a profile asks for it again.
+#[gpui::test]
+fn setup_from_settings_offers_git_again_after_terminals(cx: &mut TestAppContext) {
+    let seen = Settings {
+        intro_seen: true,
+        ..Settings::default()
+    };
+    seen.apply();
+    let machine = Machine::fresh();
+    let core = vec![("agent-interface", machine.core.clone())];
+    let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+    let no_git = Probe::for_test("/usr/bin:/bin", core, tmux, Core::NotSetUp);
+    *probe::FOUND.lock().unwrap() = Some(no_git.clone());
+    let library = tempfile::tempdir().unwrap();
+    let _shells = LibraryShellGuard::new(library.path().to_owned());
+    let source = Err("no standalone tmux source".into());
+    let (window, mut vcx) = open_browser(Some(library.path().to_owned()), source, None, cx);
+    let cx = &mut vcx;
+    window
+        .update(cx, |browser, window, cx| {
+            browser.start_onboarding_with_probe(no_git, true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert!(shows("install-missing", cx));
+    click("terminals-only", cx);
+    first_run_ends(window, cx);
+
+    window
+        .update(cx, |browser, window, cx| {
+            browser.start_core_recovery(window, cx)
+        })
+        .unwrap();
+    wait_until(cx, window, |browser, cx| {
+        let setup = browser.onboarding.as_ref();
+        setup.is_some_and(|(view, _)| view.read(cx).needs_screen().is_some())
+    });
+    settle(cx);
+    assert!(shows("install-missing", cx) && shows("terminals-only", cx));
+    close_browser(window, cx);
+}
+
+/// Nothing failed where Core's service doesn't run, as after Continue with
+/// terminals: New workspace leads to its setup, as Settings does.
+#[gpui::test]
+fn new_workspace_leads_to_the_setup_of_a_core_that_does_not_run(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let core = vec![("agent-interface", machine.core.clone())];
+    let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+    let no_git = Probe::for_test("/usr/bin:/bin", core, tmux, Core::NotSetUp);
+    *probe::FOUND.lock().unwrap() = Some(no_git.clone());
+    let library = tempfile::tempdir().unwrap();
+    let source = Err("no standalone tmux source".into());
+    let directory = Some(library.path().to_owned());
+    let (window, mut vcx) = open_browser(directory, source, no_git.client(), cx);
+    let cx = &mut vcx;
+    wait_until(cx, window, |browser, _| {
+        !browser.loading && browser.layout.is_some()
+    });
+    window
+        .update(cx, |browser, window, cx| {
+            browser.begin_workspace(window, cx)
+        })
+        .unwrap();
+    wait_until(cx, window, |browser, _| browser.profile_picker.is_some());
+    settle(cx);
+    assert!(shows("profiles-refresh", cx));
+
+    click("profiles-set-up-core", cx);
+    wait_until(cx, window, |browser, cx| {
+        let setup = browser.onboarding.as_ref();
+        setup.is_some_and(|(view, _)| view.read(cx).needs_screen().is_some())
+    });
+    settle(cx);
+    assert!(shows("install-missing", cx) && !shows("profiles-refresh", cx));
+    close_browser(window, cx);
+}
+
 #[gpui::test]
 fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
@@ -707,6 +846,27 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     assert_asked(cx);
     assert!(bound.borrow().is_empty());
     view.read_with(cx, |view, _| assert!(view.resume.is_none()));
+}
+
+/// The answer after a removal is not taken for the profile that is gone.
+#[gpui::test]
+fn a_new_profile_after_a_removal_does_not_go_on_with_the_removed_one(cx: &mut TestAppContext) {
+    for home in [true, false] {
+        let machine = Machine::fresh();
+        machine.lists(&[machine.team(Some(home))]);
+        let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+        machine.lists(&[]);
+        view.update(cx, |view, cx| view.profile_removed("profile-team", cx));
+        settle(cx);
+        assert_asked(cx);
+
+        click("first-new", cx);
+        let resumed = view.read_with(cx, |view, _| view.resume.clone());
+        assert_eq!(resumed, None, "home: {home}");
+        assert!(shows("profile-flow-continue", cx), "home: {home}");
+        assert!(shows("first-back", cx), "home: {home}");
+        assert!(machine.sent().is_empty(), "home: {home}");
+    }
 }
 
 /// Nothing still under way for a profile covers the question once it was removed.

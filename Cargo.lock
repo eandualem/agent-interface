@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-app"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-code",
  "agent-interface-code-text",
@@ -148,6 +148,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soup3",
  "tempfile",
  "toml 0.8.23",
  "tracing",
@@ -167,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-bench"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-model",
  "agent-interface-store",
@@ -193,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-code"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-native-fs",
  "libc",
@@ -205,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-code-text"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-native-fs",
  "imara-diff",
@@ -230,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-install"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-core-release",
  "flate2",
@@ -243,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-model"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "caseless",
  "serde_json",
@@ -253,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-native-fs"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "dispatch2",
  "libc",
@@ -264,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-roster"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-test-support",
  "base64 0.23.1",
@@ -283,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-store"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-model",
  "rusqlite",
@@ -296,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-term"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "libc",
  "libghostty-vt",
@@ -309,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-test-support"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "rustix",
  "signal-hook",
@@ -318,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-tmux"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "agent-interface-test-support",
  "libc",
@@ -334,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-webview-host"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "block2 0.6.2",
  "glib",

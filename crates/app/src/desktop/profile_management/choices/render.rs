@@ -187,7 +187,7 @@ impl Render for Form {
         let ready = self.can_start(cx);
         // The button says which agent it starts.
         let start = match agent_name(self.name.read(cx).value()) {
-            name if agent_interface_roster::valid_agent(&name) => format!("Start {name}"),
+            name if agent_interface_roster::valid_new_agent(&name) => format!("Start {name}"),
             _ => "Start agent".to_owned(),
         };
         body.track_focus(&self.focus)
@@ -476,8 +476,8 @@ impl Form {
                     el.child(note(self.named_from.into()))
                 } else if name.is_empty() {
                     el
-                } else if !agent_interface_roster::valid_agent(name) {
-                    el.child(attention("Use letters, numbers, - _ or .".into()))
+                } else if !agent_interface_roster::valid_new_agent(name) {
+                    el.child(attention("Use letters, numbers, - or _.".into()))
                 } else if name != typed {
                     el.child(note(format!("Named {name}").into()))
                 } else {
@@ -644,12 +644,12 @@ impl Form {
         let sandbox = self.sandbox_button(cx);
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
-        let valid = agent_interface_roster::valid_agent(&name);
+        let valid = agent_interface_roster::valid_new_agent(&name);
         let mut body = div().w_full().flex().flex_col().gap(px(t.space.s16));
         let hint = if name.is_empty() {
             (!busy).then_some(("Give your orchestrator a name.", false))
         } else {
-            (!valid).then_some(("Use letters, numbers, - _ or .", true))
+            (!valid).then_some(("Use letters, numbers, - or _.", true))
         };
         // Its name, with the agent's mark.
         body = body.child(
@@ -988,18 +988,19 @@ impl Form {
         let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
             .children(start.map(|start| {
                 // Its second press on a double click would answer what it says next.
-                ui::setup_button("setup-choice-submit", start, ready, working).on_click(
-                    ui::fresh_click(cx.listener(move |form, _, window, cx| {
+                ui::setup_button("setup-choice-submit", start, ready, working)
+                    .debug_selector(|| "setup-choice-submit".into())
+                    .on_click(ui::fresh_click(cx.listener(move |form, _, window, cx| {
                         if ready {
-                            form.go_on(&expected, window, cx)
+                            form.press(&expected, window, cx)
                         }
-                    })),
-                )
+                    })))
             }))
             .children(status.map(|status| {
                 div()
@@ -1009,9 +1010,15 @@ impl Form {
             .children(self.sandbox_help(&name, refused, cx))
             .children(problem.map(|problem| {
                 div()
+                    .debug_selector(|| "setup-choice-problem".into())
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
-            }));
+            }))
+            .child({
+                // What was read again can add a line above the button, too.
+                let more = working || self.loading || self.accounts_due;
+                self.answer.answer(more, &self.scroll)
+            });
         let back = self.first || !busy;
         let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
             .when(!back, |el| el.opacity(colors().off_dim))
@@ -1041,8 +1048,13 @@ impl Form {
                     // arrow keys never change the tool.
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
+                        // Each press asks for the next step: a key held on goes
+                        // through none of them. The instructions take its lines.
+                        key @ ("enter" | "escape")
+                            if (key == "escape" || !brief)
+                                && crate::desktop::held::is_held(event) => {}
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
-                        "enter" if !brief => form.go_on(&expected, window, cx),
+                        "enter" if !brief => form.press(&expected, window, cx),
                         // Up and down move between the tools that can run.
                         key @ ("up" | "down") if !brief && !repository && !form.busy(cx) => {
                             form.step_tool(if key == "up" { -1 } else { 1 }, cx)

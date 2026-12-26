@@ -525,7 +525,9 @@ impl Width {
 }
 
 /// Records the width it is drawn at into `width`, and on the next frame
-/// when it changed redraws `owner`.
+/// when it changed redraws `owner`. It is as large as the box it stands in, so
+/// it goes beside what scrolls with padding, never into it: GPUI adds the
+/// padding to what the children span, and would find as much to scroll to.
 pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
     measure_then(width, owner, |_| {})
 }
@@ -1775,7 +1777,7 @@ pub(super) fn restore_action(kind: &str, place: &str, id: &str) -> Stateful<Div>
 }
 
 /// The line a list shows when it shows nothing.
-pub(super) fn nothing(line: &'static str) -> Div {
+pub(super) fn nothing(line: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -1787,7 +1789,7 @@ pub(super) fn nothing(line: &'static str) -> Div {
             .text_color(c.muted),
         &t.text.row,
     )
-    .child(line)
+    .child(line.into())
 }
 
 /// An empty state: a title and one line.

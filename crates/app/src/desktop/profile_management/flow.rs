@@ -44,7 +44,9 @@ pub(in crate::desktop) enum Event {
     Bind(Box<Selected>),
     /// The guide is up: open its pane in that workspace.
     Open(Open),
-    /// No guide for now: leave the workspace on a terminal.
+    /// No guide for now: leave the workspace on the New pane page.
+    Skip,
+    /// First run's setup is stalled: open a terminal instead.
     Terminal,
     /// Cancelled, or finished; whatever was made stays.
     Close,
@@ -939,7 +941,7 @@ impl Flow {
             }
             match event {
                 choices::Event::Back => {
-                    cx.emit(Event::Terminal);
+                    cx.emit(Event::Skip);
                     flow.close(cx);
                 }
                 choices::Event::Opened(open) => {
@@ -1348,7 +1350,13 @@ impl Flow {
                 },
             )
             .debug_selector(|| "terminals-only".into())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(if stalled {
+                    Event::Terminal
+                } else {
+                    Event::Skip
+                })
+            }))
         } else {
             ui::text_action("profile-flow-cancel", "Cancel")
                 .debug_selector(|| "profile-flow-cancel".into())
@@ -1385,10 +1393,10 @@ impl Flow {
             return false;
         }
         match event.keystroke.key.as_str() {
-            "escape" if !self.first => self.close(cx),
             // The press that led here may still be held: only a new one is
-            // Continue.
-            "enter" if event.is_held => {}
+            // Cancel or Continue.
+            "enter" | "escape" if crate::desktop::held::is_held(event) => {}
+            "escape" if !self.first => self.close(cx),
             "enter" => self.create(cx),
             _ => return false,
         }
@@ -1494,6 +1502,8 @@ impl Flow {
             window.request_animation_frame();
         }
         let fade = |element: AnyElement| div().w_full().opacity(shown).child(element);
+        let form = self.form.as_ref();
+        let scroll = form.map(|(form, _)| form.read(cx).scroll.clone());
         ui::setup_stage(
             id,
             top,
@@ -1513,6 +1523,7 @@ impl Flow {
                 }))
                 .children(foot),
         )
+        .when_some(scroll, |stage, scroll| stage.track_scroll(&scroll))
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
                 && flow.tab(event.keystroke.modifiers.shift, window, cx);

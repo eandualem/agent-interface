@@ -4,7 +4,8 @@
 //! It is made for a very large number. Agent Interface Core orders and
 //! filters, and the list holds the pages scrolled to: the first at once, the
 //! next ahead of the scroll, one read at a time. Only cards in or near sight
-//! are built ([`listing::long`]) and read their stills ([`stills`]).
+//! are built ([`listing::long`]) and read their stills ([`stills`]). A card
+//! opens its video in the list's place ([`player`]).
 
 use std::{
     cell::RefCell,
@@ -16,6 +17,7 @@ use std::{
 
 use agent_interface_roster::{
     StreamCancel,
+    profiles::Connection,
     videos::{self as api, Author, Order, Page, Query, Record, Source},
 };
 use futures::channel::oneshot;
@@ -27,14 +29,19 @@ use gpui::{
 use super::{
     listing::{self, Agent, Entry, Filter, Pick, Piece, Shelf, Sort, Spot},
     selection::{self, Selectable, Selection, Words},
+    web_placing::Placing,
 };
 use crate::desktop::{
     components as ui,
-    design::{colors, tokens},
     name::{NameEvent, NameField},
 };
 
+mod card;
+pub(super) use card::length;
+mod news;
+mod player;
 mod stills;
+pub(super) use player::Pressed;
 pub(in crate::desktop) mod trial;
 
 /// How far beyond sight cards are built and read their stills, in screens.
@@ -161,6 +168,8 @@ pub(in crate::desktop) struct Videos {
     reading: Option<(StreamCancel, Task<()>)>,
     /// Whether videos changed since the first page was read.
     stale: bool,
+    /// Core's word that they did, heard while the list is on screen.
+    news: RefCell<Option<(Entity<news::News>, Subscription)>>,
     /// The read of the authors, stopped by a later one.
     reading_authors: Option<(StreamCancel, Task<()>)>,
     _stay: Task<()>,
@@ -176,6 +185,13 @@ pub(in crate::desktop) struct Videos {
     width: listing::Width,
     reveal: listing::Reveal,
     reach: f32,
+    /// The video opened in the list's place.
+    open: Option<player::Open>,
+    /// Its page and where that stands, also for the pane, which hides and
+    /// cuts it.
+    pub(super) placing: Rc<RefCell<Placing>>,
+    /// What this system lacks to play them, if anything.
+    lacks: Option<SharedString>,
     _searched: Subscription,
 }
 
@@ -212,9 +228,10 @@ impl Videos {
                 cancel.stop();
             }
             stills::release(&mut view.stills, cx);
+            view.placing.borrow_mut().clear();
         })
         .detach();
-        let mut view = Self {
+        Self {
             selection: Default::default(),
             focus: cx.focus_handle(),
             source,
@@ -224,6 +241,7 @@ impl Videos {
             next: Next::First,
             reading: None,
             stale: false,
+            news: Default::default(),
             reading_authors: None,
             _stay: Task::ready(()),
             new: Default::default(),
@@ -235,11 +253,11 @@ impl Videos {
             width: Default::default(),
             reveal: Default::default(),
             reach: REACH,
+            open: None,
+            placing: Default::default(),
+            lacks: player::lacks().map(Into::into),
             _searched: searched,
-        };
-        view.read_page(cx);
-        view.read_authors(cx);
-        view
+        }
     }
 
     fn read_authors(&mut self, cx: &mut Context<Self>) {
@@ -314,11 +332,22 @@ impl Videos {
         self.reveal.to_top();
     }
 
+    /// The list is on screen, until it is hidden or left: it takes in what
+    /// it missed and hears of each change over `connection`.
+    pub(super) fn shown(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        if self.news.get_mut().is_none() {
+            let news = news::News::shared(connection, cx);
+            let heard = cx.observe(&news, |view, _, cx| view.changed(cx));
+            *self.news.get_mut() = Some((news, heard));
+        }
+        self.changed(cx);
+    }
+
     /// Videos were published or corrected, or the connection came back. The
     /// list takes that in once it is at its top: nothing moves under a person
     /// who is further down. A first page that failed, or that Core did not
     /// have, is read again too.
-    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+    fn changed(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
         self.read_authors(cx);
         cx.notify();
@@ -330,14 +359,21 @@ impl Videos {
         f32::from(self.reveal.handle().offset().y) >= 0.0
     }
 
-    /// Read what the list needs next, one page at a time: at its top the
-    /// first again after a change, else the next once the cards near the last
-    /// one held were built.
+    /// Read what the list needs next, one page at a time: the first as it is
+    /// first drawn, since a video opened from a Document needs no list; at its
+    /// top that one again after a change; else the next once the cards near
+    /// the last one held were built.
     fn read_on(&mut self, cx: &mut Context<Self>) {
         if self.reading.is_some() {
             return;
         }
-        if self.stale && self.at_top() && self.next != Next::First {
+        if self.next == Next::First {
+            self.stale = false;
+            self.read_page(cx);
+            if self.reading_authors.is_none() {
+                self.read_authors(cx);
+            }
+        } else if self.stale && self.at_top() {
             self.stale = false;
             self.read(None, true, cx);
         } else if !self.held.records.is_empty() && self.built + AHEAD >= self.held.records.len() {
@@ -435,6 +471,10 @@ impl Videos {
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        self.play_sought(window, cx);
+        if let Some(open) = self.draw_open() {
+            return open;
+        }
         let today = listing::today();
         if self.held.today.is_some_and(|made| made != today) {
             self.held.lay(0, today);
@@ -451,7 +491,7 @@ impl Videos {
                 &self.reveal,
                 self.held.groups.clone(),
                 self.width.columns(4),
-                card_height,
+                card::height,
                 self.reach,
                 self.cursor_place(),
                 cx.processor(|view: &mut Self, (piece, spot), window, cx| {
@@ -483,39 +523,52 @@ impl Videos {
             );
         }
         page = page.child(self.settled(cx));
-        let find = listing::find(
-            &self.search,
-            "Find a video",
-            self.search.read(cx).focus.is_focused(window),
-            cx,
-        );
-        let choices = self.choices(today, cx);
-        // A slim list's search and choices are in the bar.
+        let side = (!slim).then(|| {
+            let choices = self.choices(today, cx);
+            listing::side(self.find(window, cx), choices)
+        });
+        div().size_full().flex().flex_col().child(listing::body(
+            &self.width,
+            &cx.entity(),
+            list,
+            side,
+            page,
+        ))
+    }
+
+    fn find(&self, window: &Window, cx: &gpui::App) -> gpui::Div {
+        let focused = self.search.read(cx).focus.is_focused(window);
+        listing::find(&self.search, "Find a video", focused, cx)
+    }
+
+    /// The list's controls for the bar over it: how it is ordered, and in a
+    /// slim pane also its search and choices.
+    pub(super) fn header_controls(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let mut controls = ui::toolbar_end();
-        let side = if slim {
+        if self.width.slim() {
+            let choices = self.choices(listing::today(), cx);
+            let chosen = self.list.agent.as_ref();
             controls = controls
-                .child(listing::slim_find(find))
+                .child(listing::slim_find(self.find(window, cx)))
                 .child(listing::choices_button(
                     "videos-choices",
-                    self.list
-                        .agent
-                        .as_ref()
-                        .map_or("All videos".into(), |agent| agent.name.clone()),
+                    chosen.map_or("All videos".into(), |agent| agent.name.clone()),
                     &self.list,
                     choices,
                     list,
                     cx,
                 ));
-            None
-        } else {
-            Some(listing::side(find, choices))
-        };
+        }
         let orders = vec![
             (Sort::Newest, false),
             (Sort::Newest, true),
             (Sort::Title, false),
         ];
-        controls = controls.child(listing::order_button(
+        controls.child(listing::order_button(
             "videos-sort",
             &self.list,
             orders,
@@ -526,17 +579,34 @@ impl Videos {
                 view.list.menu = None;
                 view.ask(cx);
             },
-        ));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(super::reports::bar_frame(
-                div().child(controls),
-                super::reports::Reach::Column,
-                None,
-            ))
-            .child(listing::body(&self.width, &cx.entity(), list, side, page))
+        ))
+    }
+
+    /// Another section takes the pane: the open video ends, whose page would
+    /// lie over it, and the list starts without its search and author.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.news.take();
+        self.end(None, cx);
+        self.list.reset();
+        self.search.update(cx, |field, cx| field.clear(cx));
+        self.ask(cx);
+    }
+
+    /// Copy what was selected here while the pane around it has the keys.
+    pub(super) fn notice_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let mut selection = self.selection.borrow_mut();
+        key.key == "c" && selection.has_selection() && selection.key(key, cx)
+    }
+
+    /// The list's keys while the pane around it has them, unless they go to
+    /// its search.
+    pub(super) fn list_key(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        !self.search.read(cx).focus.is_focused(window) && self.key(key, window, cx)
     }
 
     /// Laid after the cards, so it runs once they are built: reads the stills
@@ -568,154 +638,6 @@ impl Videos {
             Piece::Head(day) => listing::head(self.held.days[day].0.clone()).into_any_element(),
             Piece::Card(place) => self.card(place, spot, window, cx).into_any_element(),
         }
-    }
-
-    /// A video's card: its still with its length, its title with a dot while
-    /// it is new, then who made it and when. A title too long for it is
-    /// whole in its tip. Only the still has a shape: the pointer strengthens
-    /// its edge, and the keyboard's card has the ring of a selected one round
-    /// it, on the page's ground: the ring is half see-through, and over a
-    /// bright still it would be gone.
-    fn card(
-        &mut self,
-        place: usize,
-        Spot { width, near }: Spot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let (t, c) = (tokens(), colors());
-        if near {
-            self.built = self.built.max(place + 1);
-        }
-        let record = self.held.records[place].clone();
-        let entry = &entry(&record, self.new.contains(&record.video_id));
-        let focused = self.list.cursor.as_deref() == Some(entry.key.as_str());
-        let side = (width * window.scale_factor()).ceil() as u32;
-        let still = if near {
-            self.stills.want(&record, side)
-        } else {
-            stills::Still::Awaited
-        };
-        let card = SharedString::from(format!("video-card-{}", entry.key));
-        let corner = px(t.radius.card);
-        // Laid over the still, so it takes no room from the picture.
-        let edge = div()
-            .absolute()
-            .inset_0()
-            .rounded(corner)
-            .border(px(t.size.hairline))
-            .border_color(ui::rule())
-            .group_hover(card.clone(), |el| el.border_color(ui::rule_strong()));
-        let picture = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(listing::page_ground())
-            .rounded(corner)
-            .map(|el| match still {
-                stills::Still::Shown(image) => el.child(
-                    gpui::img(image)
-                        .size_full()
-                        .rounded(corner)
-                        .object_fit(gpui::ObjectFit::Contain),
-                ),
-                stills::Still::Awaited => el,
-                stills::Still::Unreadable => el.child(ui::icon("film", t.size.icon_large, c.muted)),
-            })
-            .child(
-                ui::text(
-                    div()
-                        .absolute()
-                        .right(px(t.space.s8))
-                        .bottom(px(t.space.s8))
-                        .flex()
-                        .items_center()
-                        .h(px(t.size.chip - t.space.s4))
-                        .px(px(t.space.s6))
-                        .rounded(px(t.radius.key))
-                        .bg(ui::over_picture())
-                        .text_color(c.text),
-                    &t.text.meta,
-                )
-                .child(length(record.duration_ms)),
-            )
-            .child(edge)
-            .children(focused.then(|| ui::selection_ring(t.radius.card + t.space.s4, t.space.s4)));
-        self.selection
-            .borrow_mut()
-            .resume(self.first_word + 2 * place);
-        let title = ui::text(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(c.text),
-            &t.text.row_selected,
-        )
-        .child(selection::row_text(self, &entry.title, cx));
-        let dot = entry.tag.map_or(0.0, |_| t.size.dot + t.space.s8);
-        let whole = (title_width(&entry.title, window) > width - dot)
-            .then(|| SharedString::from(entry.title.clone()));
-        let words = div()
-            .flex_shrink_0()
-            .h(px(t.size.list_video_words))
-            .flex()
-            .flex_col()
-            .pt(px(t.space.s6))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .children(entry.tag.map(|_| ui::dot(c.accent)))
-                    .child(title.id("title").when_some(whole, |el, whole| {
-                        el.tooltip(move |_, cx| {
-                            cx.new(|_| {
-                                ui::Tip::new(whole.clone()).max_width(tokens().size.list_tip)
-                            })
-                            .into()
-                        })
-                    })),
-            )
-            .child(
-                ui::text(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .whitespace_nowrap()
-                        .text_color(c.muted),
-                    &t.text.status,
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(selection::row_text(self, &entry.who, cx)),
-                )
-                .child(
-                    ui::text(listing::time(entry, listing::today()), &t.text.status)
-                        .font_family(t.font.ui.clone())
-                        .ml_auto(),
-                ),
-            );
-        div()
-            .id(card.clone())
-            .group(card)
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .cursor_pointer()
-            .children(focused.then(|| self.reveal.mark()))
-            .child(picture)
-            .child(words)
     }
 
     /// All videos, then who made them, the latest first.
@@ -766,9 +688,38 @@ impl Videos {
         self.held.places.get(cursor).copied()
     }
 
-    /// The list's keys: the arrows move over the cards, and / goes to the
-    /// search; an open menu has them first. Whether the key was used.
+    /// A key pressed while the keyboard is here, where the pane does not hear
+    /// it. The search has its own.
+    fn pressed(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).focus.is_focused(window) {
+            return;
+        }
+        let key = &event.keystroke;
+        if key.key == "escape" && !key.modifiers.modified() {
+            // Held down, it goes back one level all the same.
+            if event.is_held {
+                return;
+            }
+            if !self.key(key, window, cx) {
+                if self.open.is_some() {
+                    self.back(window, cx);
+                } else {
+                    cx.emit(super::Leave);
+                }
+            }
+        } else if !self.key(key, window, cx) && !self.notice_key(key, cx) {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    /// The list's keys: the arrows move over the cards, Enter opens one, and
+    /// / goes to the search; an open menu has them first. Whether the key
+    /// was used.
     fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open.is_some() {
+            return false;
+        }
         if self.list.menu_key(key) {
             cx.notify();
             return true;
@@ -793,6 +744,10 @@ impl Videos {
             ("right", Some(at)) => (at + 1).min(last),
             ("up", Some(at)) => listing::step_line(&groups, columns, at, true),
             ("down", Some(at)) => listing::step_line(&groups, columns, at, false),
+            ("enter", Some(at)) => {
+                self.open(self.held.records[at].clone(), true, window, cx);
+                return true;
+            }
             _ => return false,
         };
         self.list.cursor = Some(self.held.records[to].video_id.clone());
@@ -804,34 +759,6 @@ impl Videos {
 
 fn list(view: &mut Videos) -> &mut Filter {
     &mut view.list
-}
-
-/// A card's height at its width: a still of 16 to 9 over its words.
-fn card_height(width: f32) -> f32 {
-    (width * 9.0 / 16.0).round() + tokens().size.list_video_words
-}
-
-/// How wide `title` is on a card, whole.
-fn title_width(title: &str, window: &Window) -> f32 {
-    let style = &tokens().text.row_selected;
-    let mut run = window.text_style().to_run(title.len());
-    run.font.weight = style.weight();
-    window
-        .text_system()
-        .shape_line(title.to_owned().into(), style.size(), &[run], None)
-        .width
-        .into()
-}
-
-/// A length as a clock shows it: `0:09`, `12:30`, `1:02:03`.
-fn length(milliseconds: u64) -> String {
-    let seconds = milliseconds / 1000;
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }
 
 fn seconds(at: &str) -> f64 {
@@ -864,6 +791,8 @@ fn entry(record: &Record, new: bool) -> Entry {
     }
 }
 
+impl gpui::EventEmitter<super::Leave> for Videos {}
+
 impl Selectable for Videos {
     fn selection(&self) -> &RefCell<Selection> {
         &self.selection
@@ -882,12 +811,7 @@ impl Render for Videos {
         drawn
             .relative()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                let searching = view.search.read(cx).focus.is_focused(window);
-                if !searching && view.key(&event.keystroke, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(cx.listener(Self::pressed))
             .child(selection::events(cx))
     }
 }

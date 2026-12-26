@@ -160,10 +160,36 @@ built-in settings that a theme file cannot override.
 A theme that sets a colour and leaves out those that follow from it gets them
 made from its own colours instead of the extended theme's. So `surface`,
 `text`, `accent`, `attention` and `ok` already give a whole theme. A colour a
-parent theme chose is kept, `on_accent` and `on_attention` only while they read
-on the fill the theme sets; one that is only what this table makes of the
-parent's own colours is made again. A theme counts as light here when its
-`surface` is lighter than its `text`, whatever its `type`.
+parent theme chose is kept; one that is only what this table makes of the
+parent's own colours is made again. So are `on_accent` and `on_attention` where
+they no longer read on the fill the theme sets. A theme counts as light here
+when its `surface` is lighter than its `text`, whatever its `type`.
+
+A colour set by a theme of the other kind, dark for a light theme or light for
+a dark one, wherever that stands in the chain, is also made again where it does
+not do here:
+
+- the lines and edges `line`, `line_strong`, `menu_line` and
+  `outgoing_border`, always;
+- `well`, unless `text_2` would be harder to read on the one made;
+- a ground that `text` does not read on, and a wash on changed lines that
+  `text` or `muted` does not;
+- a word that does not read on something it is drawn on, unless the one made
+  would be harder to read somewhere, on the window too;
+- `accent` and `attention` where they do not show on the pane, or on a window
+  close to it: they keep their hue and become darker or lighter;
+- `accent_soft`, `focus`, `focus_halo` and `attention_soft`, which follow
+  those, or the ones your theme sets;
+- `ok`, `green`, `info`, `violet` and `code` where they do not read: they
+  become Light's or Dark's own. So do Dark's and Light's own `accent` and
+  `attention`;
+- in a terminal of the other kind than the one they were set for,
+  `terminal.palette`, and `terminal.cursor` where it does not show.
+
+To keep one of these as it is, set it in your theme. The next theme of the kind
+that set the colour gets it back. No colour reads on a light pane and a dark
+window at once, so a theme that has both sets `text_2`, `muted`, `accent_text`,
+`attention_text`, `accent`, `attention` and `ok` itself.
 
 | Left out | Made from | How, in a dark theme (in a light one) |
 | --- | --- | --- |

@@ -14,7 +14,7 @@ use super::{
 use crate::profiles::Client;
 use agent_interface_roster::profiles::{
     Connection, ToolMissing,
-    sandbox::{Check, Then},
+    sandbox::{Check, Then, What},
 };
 use gpui::{Context, EventEmitter, SharedString, div, prelude::*, px};
 
@@ -80,7 +80,8 @@ enum For {
 pub(super) enum Event {
     /// The service was restarted: what it said before holds no more.
     Restarted,
-    /// The service serves the profile again.
+    /// The service can do what it couldn't: serve the profile, or sandbox an
+    /// agent. What it said of the accounts until then holds no more.
     Served,
 }
 
@@ -238,6 +239,12 @@ impl SandboxHelp {
         self.tool_unusable
     }
 
+    /// Whether Core names Git among what is missing.
+    pub fn git_missing(&self) -> bool {
+        let check = self.check.as_ref();
+        check.is_some_and(|check| check.missing.iter().any(|one| one.what == What::Git))
+    }
+
     /// The command that adds what is missing, until it was copied.
     pub fn to_copy(&self) -> Option<&str> {
         if self.working.is_some() || self.step() != Some(Step::Missing) {
@@ -335,10 +342,12 @@ impl SandboxHelp {
     }
 
     fn heard(&mut self, service: Service, cx: &mut Context<Self>) {
+        let confines = self.cannot_confine.is_some() && service.cannot_confine.is_none();
         self.cannot_confine = service.cannot_confine;
         self.tools = service.tools;
         let served = service.unserved.is_none();
-        if std::mem::replace(&mut self.unserved, service.unserved).is_some() && served {
+        let serves = std::mem::replace(&mut self.unserved, service.unserved).is_some();
+        if served && (serves || confines) {
             cx.emit(Event::Served);
         }
     }

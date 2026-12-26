@@ -42,6 +42,7 @@ pub(crate) mod stream;
 pub mod swarm_preflight;
 pub mod terminal;
 pub mod unused;
+mod videos;
 pub mod workspace;
 
 pub use stream::Change;
@@ -203,6 +204,10 @@ pub struct Item {
     /// The service says that nobody used it: only then can it be removed
     /// ([`unused`]). False where it doesn't say, as in doubt.
     pub unused: bool,
+    /// Nobody used it, but this stands in the way of removing it, and all of it
+    /// passes by itself. Empty where the service doesn't say, or names anything
+    /// this app doesn't know: the profile is used then.
+    pub in_the_way: Vec<unused::InTheWay>,
     /// The agent CLIs signed in to in it, as the service names them; it names
     /// them for an unused profile only.
     pub signed_in: Vec<String>,

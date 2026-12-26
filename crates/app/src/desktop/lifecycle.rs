@@ -8,8 +8,8 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Window, prelude::*};
 
 use super::{
-    Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
-    agent_status, creation_origin, edit_key, follow_agent::new_input, layout_edit,
+    Browser, Create, EditingName, LeafIndex, NameEvent, NameField, ReconcileCache, Selection,
+    Target, agent_status, creation_origin, edit_key, follow_agent::new_input, layout_edit,
     leave_view_proposal, navigation_origin, open_browser_with_status, profile_shells,
     recent_agents, tab_name, watch_swarm, workspace, workspace_profiles,
 };
@@ -621,6 +621,8 @@ impl Browser {
                                 cx.notify();
                             }
                         }
+                        // Also when another handler took the update before.
+                        browser.end_closed_videos(cx);
                     })
                     .is_err()
                 {
@@ -659,6 +661,21 @@ impl Browser {
             } else {
                 self.layout = Some(WindowLayout::new(document));
                 self.reconcile = ReconcileCache::default();
+            }
+        }
+    }
+
+    /// End the videos in panes the layout no longer has. A hidden window lets
+    /// go of those only when it draws again, and until then a video would be
+    /// heard with no controls anywhere.
+    fn end_closed_videos(&self, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.as_ref().filter(|_| self.window_hidden) else {
+            return;
+        };
+        let index = LeafIndex::from_layout(layout.model());
+        for (id, (pane, _)) in &self.views {
+            if !index.has_view(id, &pane.read(cx).view) {
+                pane.update(cx, |pane, cx| pane.leave_videos(cx));
             }
         }
     }
@@ -1114,6 +1131,7 @@ impl Browser {
         let applied = match self.library.as_ref().and_then(Library::take_update) {
             Some(update) => {
                 self.apply(update);
+                self.end_closed_videos(cx);
                 true
             }
             None => false,
@@ -1192,6 +1210,7 @@ impl Browser {
         }
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
+            self.end_closed_videos(cx);
             // The reader's wake finds nothing left to draw.
             if !self.window_hidden {
                 cx.notify();
@@ -1404,6 +1423,7 @@ impl Browser {
                         browser.first_bind_unsaved(cx);
                     }
                 }
+                browser.end_closed_videos(cx);
                 // A hidden window draws the save when it shows.
                 if !browser.window_hidden {
                     cx.notify();

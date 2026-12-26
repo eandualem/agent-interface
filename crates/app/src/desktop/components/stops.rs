@@ -8,6 +8,7 @@
 //! view as Tab lands on them. Buttons made anywhere else stay as they are.
 
 use super::{Reveal, colors, tokens};
+use crate::desktop::held;
 use gpui::{
     Context, Div, ElementId, FocusHandle, Rgba, ScrollHandle, Stateful, Window, prelude::*, px,
 };
@@ -83,6 +84,21 @@ impl Stops {
             window.focus(&before, cx);
         }
         true
+    }
+
+    /// Whether the screen is to drop `event`: a key still held from the screen
+    /// before is no answer to this one. A held Space only where a button has the
+    /// keys, which it would press as it is let go.
+    pub fn drops(&self, event: &gpui::KeyDownEvent, window: &Window) -> bool {
+        let answers = match event.keystroke.key.as_str() {
+            "enter" | "escape" => true,
+            "space" => {
+                let handles = self.handles.borrow();
+                handles.values().any(|button| button.is_focused(window))
+            }
+            _ => false,
+        };
+        answers && held::is_held(event)
     }
 
     fn handle(&self, id: ElementId) -> Option<FocusHandle> {

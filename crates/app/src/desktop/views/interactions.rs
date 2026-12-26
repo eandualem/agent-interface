@@ -2463,6 +2463,35 @@ mod tests {
         harness.finish();
     }
 
+    /// The smallest window leaves the view 320 wide.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn every_time_window_can_be_chosen_in_a_slim_view(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-slim", |_| {}, cx);
+        harness
+            .visual
+            .simulate_resize(gpui::size(gpui::px(320.), gpui::px(420.)));
+        harness.draw();
+        harness.draw();
+        // The button that closes the view lies over the end.
+        let end = gpui::px(320. - crate::desktop::design::tokens().size.quick_actions);
+        for choice in [
+            "interaction-window-0",
+            "interaction-window-1",
+            "interaction-window-2",
+            "interaction-window-3",
+        ] {
+            let choice = harness.visual.debug_bounds(choice).unwrap();
+            assert!(
+                choice.left() >= gpui::px(0.) && choice.right() <= end,
+                "{choice:?}"
+            );
+        }
+        harness.click("interaction-window-3");
+        assert!(harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).custom));
+        harness.finish();
+    }
+
     #[gpui::test]
     fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-window-preset", |_| {}, cx);

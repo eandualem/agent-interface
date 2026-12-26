@@ -354,7 +354,7 @@ Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
-| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, picture-in-picture, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -750,21 +750,36 @@ Which of the two it is, is asked once nothing is missing
 (`desktop/onboarding/new_or_join.rs`), and nothing is sent while it is asked. The
 question shows where Core lists no profile at all, or no list can be read: on a
 fresh computer Core's service doesn't run, and a stopped one with a profile
-looks the same. A new profile then keeps the one there is, and a join is
-answered by Core. A list with a profile in it, also a failed or locked one, asks
-nothing. Once the question shows, no later check changes the way; only the
-person does. Back from the name screen drops the flow, while nothing was sent
-(`Flow::unsent`).
+looks the same. So where the list can't be read, Set up a new profile first has
+Core start its service, with the `start_service` below (`Onboarding::start_stopped`):
+if Core then lists a profile, first run goes on with that one as if it had been
+listed at once, and else with the name. A join is answered by Core. A list with a
+profile in it, also a failed or locked one, asks nothing. Once the question
+shows, no later check changes the way; only the person does. Back from the name
+screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+removes the profile setup goes on with, the question is asked anew, as on a
+computer without one.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
 GPUI walks the stops of the whole window, so Tab passes over what lies under
 first run, and it scrolls nothing, so the stop reached scrolls itself into view.
-It presses a focused button as the key is let go, if it went down there; first
-run drops a held Enter or Esc for the rest. When a focused button or field goes,
+It presses a focused button as the key is let go, if it went down there, and a
+repeat counts for that too. So a screen drops a held Enter or Esc, and a held Space
+where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
+press of its own, so `desktop::held` says which press is none: it notes the three
+keys for the whole app, by the releases GPUI tells and by asking the X server
+whether the key is down, at a release and as a window of ours gets the keys. The
+guards of first run, the Terms and the profile's screens ask it. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
-therefore holds its focus also while it gets things ready.
+therefore holds its focus also while it gets things ready. The Terms window is
+built inside `Stops` too, and takes lost keys back itself. What a press brings
+comes into view by `components::Reveal`, as a stop does: a layer over the button and
+all under it scrolls the stage when it is drawn next. While the button works, the
+layer follows what is added, as the reason for a refusal comes with a second look at
+the computer. It stops once the stage isn't where it put it; where the content got
+shorter and GPUI scrolled back for that, the stage still is.
 
 Join shows the Join page's own component (`profile_join::Pane`, below) and never
 sends `initialize`. Once Core has joined, first run saves the profile's ID as
@@ -836,8 +851,11 @@ Interface Core isn't installed" offers Continue with terminals and Check again. 
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
-screen says so. For tmux on macOS the button first tries the app's own again, and
-turns to Homebrew only if there is still none to use. Installs run off the UI thread with a fifteen-minute deadline,
+screen says so. Where the app has its own tmux and that can't be used, a screen before
+this one says why, whether Git is missing or not. Its Try again is the check itself,
+which puts the app's tmux in place and takes any other that works; it installs
+nothing. The check also looks for Homebrew then, whose command the screen only
+offers to copy. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
 line. Apple's installer opens behind the app, so first run brings it forward:
 it looks for that program every 200 ms for five seconds, asks macOS to activate
@@ -937,7 +955,11 @@ status line under the button, and as soon as setup says its CLI runs
 (`agent_ready`), its pane opens: a sign-in, trust or terms screen may still
 wait in that terminal. The layer fades over `reveal_ms` while the panel
 eases in. The transition uses the last measured card bounds and the focused
-pane's bounds. Skip for now on either step continues to the workspace without starting an agent. A start
+pane's bounds. Skip for now on either step continues to the workspace without starting an agent:
+an empty one gets a tab with the New pane page. Continue with terminals, and Use a terminal
+instead where the orchestrator couldn't open, give it a tab with a running terminal and the keys:
+tab and terminal are one save (`Browser::open_first_terminal`), and first run fades meanwhile.
+Neither touches a workspace that has tabs, or one of an upgrade. A start
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
@@ -953,7 +975,9 @@ command and never runs it: the main button copies it, and only then asks again.
 The answer looks at the machine, while the running
 service looked only as it started, so the service is asked at the same time:
 `cannot_confine` in `GET /health` on the profile's socket is its own reason
-(`Connection::health`), left out where it can sandbox an agent. While it
+(`Connection::health`), left out where it can sandbox an agent. Until then it says
+that no account can be signed in to, so the accounts are read again as soon as the
+reason is gone (`Event::Served`), whoever restarted it. While it
 gives one on a computer that is ready, the main button runs `agent-interface
 service restart` instead of a start, after asking where `Client::agents_running`
 finds agents on this computer in any profile, or can't tell. Where Core has no
@@ -1052,7 +1076,8 @@ service is not started, and New Window, New Profile, Open Library and Settings
 only bring that window forward. Accept saves `[terms]` (`version`,
 `accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
 succeeded, opens the app as a launch normally would; a failed save is shown on
-the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
+the screen and Accept tries again. Enter accepts too, while no other button has
+the keys. Because the check compares the saved version with
 `core::TERMS_VERSION` (re-exported as `terms::VERSION` and shared with `bench`), an install that predates the screen and a changed version
 both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
@@ -1816,7 +1841,8 @@ digest validation; with it, non-share Documents
 stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
-transport; nothing in the app calls it yet. Transport
+transport, for a Document's linked media and, through `Media::open_video`, for
+the file of one version of a video, which the player reads. Transport
 failures remain typed and invalidate the whole read even during optional
 metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
@@ -2119,15 +2145,15 @@ Settings). A native document page under the panel, under Settings, or under an o
 document bar menu (**Versions**, **Headings**, **More**, or **Share**) is not
 hidden: the overlying rectangle (when more than one is open, the one rectangle
 spanning them, which can hide page between them) is cut out of it
-(`Surface::cut` united with the menu's prepainted rectangle in
-`Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
+(`Placing::cut` united with the menu's prepainted rectangle in
+`Placing::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
 a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
 the rest of the page stays live and the panel or menu shows and takes the
 pointer where it lies over the page. A tooltip is cut out of the pages it
 reaches in the frame that draws it: every tooltip's card is made with
 `components::over_pages`, which notes where it lies as GPUI lays it out, and
-the window hands that to its pages (`Surface::cut_tip`) as it paints. Opening
-a bar menu releases the page's focus (`Surface::release_focus`) so Escape and
+the window hands that to its pages (`Placing::cut_tip`) as it paints. Opening
+a bar menu releases the page's focus (`Placing::release_focus`) so Escape and
 reader keys stay with the menu, and a press on the visible page
 (`ViewEvent::Focus`) closes any open bar menu.
 In a document pane narrower than `conversation_width + conversation_page_min`,
@@ -2136,7 +2162,7 @@ uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
 `artifact_web::canvas`) so the page keeps its bounds underneath.
 On an X server without XFixes 2 or input shapes (Shape 1.1), or one that
 refuses the shape, `set_hole` fails and the page is hidden while the panel or
-menu lies over it, as before pages were cut (`Surface::uncut`). The
+menu lies over it, as before pages were cut (`Placing::uncut`). The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 menu of the quick view (Access's role and superior choices, the filters of
@@ -2808,7 +2834,9 @@ data-base="…" data-head="…" data-paths='["src/a.rs"]'>` for `git diff BASE H
 of two commits' trees (`data-paths` optional), or `<figure data-agent-interface-code="1"
 data-repo="owner/name" data-commit="…" data-path="src/a.rs" data-lines="40-58">`
 for a file's lines (`data-lines` optional), with full 40-digit commit IDs and
-an optional `figcaption`. Before the reader serves a verified revision,
+an optional `figcaption`. A published video is named the same way, by its ID:
+`<figure data-agent-interface-video="1" data-video="…">`.
+Before the reader serves a verified revision,
 `app::code_figures::prepare` scans the page off the UI thread within an 8-second
 scan deadline (unmeasured guard). On timeout the page is served as stored. Pages
 with no eligible figures bypass lazy setup with no extra figure scripts and zero
@@ -2820,12 +2848,15 @@ Leaving the reader, switching revisions, or closing cancels scanning and any
 active figure worker immediately. Refresh discards the page's lazy state and
 re-scans from scratch so newly fetched commits appear with no stale unresolved
 cache. A Document kept from a peer's share skips Git pointers completely and is
-given no folders, so no local checkout is read for it. Its tagged JSON blocks
+given no folders, so no local checkout is read for it. A video
+it names gets a card that says it stayed with the peer, and nothing is asked
+for it. Its tagged JSON blocks
 still render lazily through the host script while peer authored scripts stay
 disabled (`script-src 'none'`).
 
 - **Finding pointers.** A `memchr`-based ASCII case-insensitive precheck first
-  looks for `data-agent-interface-code`, `data-agent-interface-diff`, or
+  looks for `data-agent-interface-code`, `data-agent-interface-diff`,
+  `data-agent-interface-video` or
   `data-agent-interface-json` so ordinary Documents (including image `<figure>`s)
   bypass `html5ever`. When a marker is present, the `html5ever` tokenizer reads
   the page as a browser does, so markup in comments, attribute values, scripts,
@@ -2849,6 +2880,25 @@ disabled (`script-src 'none'`).
   read. At this 1 KiB step size the slowest step measured, late in a 4 MiB tag
   of distinct attributes, took about 0.11 s. Such a page holds one background
   thread until the 8-second deadline, then it is served as stored.
+- **Video cards.** On the figures' worker `documents::video` reads the newest
+  version of the video and its still through the Document's own connection,
+  within the figure's deadline (`videos::Source::newest`). The still is decoded
+  with the limits of the app's other pictures and goes into the page as a new
+  JPEG of at most 640 px, never as the file Core gave. The card shows it with
+  the title, the length and an Open button. Without a still it opens all the
+  same. A video that can't be read gets a card that says why, without a button.
+- **Opening a video from a page.** The initialization script hears a trusted
+  click on the button that it inserted itself and posts `open:N` with the page's
+  token. The token only keeps a page from replacing itself by a plain call: it
+  proves nothing, and nothing rests on it. `documents::open_video` therefore
+  takes `N` only as an index of a card on this page generation, and only while
+  that page is shown, its Document is the selected one, no menu, video or Chat
+  is open over it and nobody writes in the Chat beside it. The video opens in
+  the reader's place, always paused and without taking the keyboard, since
+  nobody can tell a person's press from a script's. The page stays parked under
+  it, so Back and Escape return to the same place. Opening another record,
+  another section or closing the pane ends the video. It is the version whose
+  card was shown, and a card is made once for each load of the page.
 - **Tagged JSON.** The same tokenizer pass collects decoded character tokens
   for all eligible HTML `pre` blocks tagged `data-agent-interface-json="1"`
   with no per-page block cap. Comments and child elements disqualify a block.
@@ -3114,11 +3164,15 @@ Under the page lies the theme's page colour, which shows through the track of
 its scroll bar. WebKitGTK lays its own white or near-black there each time a
 page turns light or dark, so `Surface::ground_last` lays the theme's again
 after it: once a page has loaded, and after the script of another theme has run.
+Where a view stands is `desktop::views::web_placing`, which knows nothing of
+the page: its place in the pane, those corners, what is cut out of it, whether
+it is hidden, parked or has the keyboard. `artifact_web::Surface` holds one.
 The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
 when another tab or workspace hides a saved view pane, its web view is hidden
-and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
+and kept, with its scroll, and shown again in place. What plays in its page is
+paused by a script then, which the page's own code can undo. The tradeoff is one idle web view per hidden open
 document. Closing the document or its pane releases the web view, so
 reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.
@@ -3257,7 +3311,9 @@ build-time advisory exception are described below.
   characters it has. The app's tests also use it directly.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
-  and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
+  and GTK event dispatch. `soup3` 0.5.0, also MIT and one that `webkit2gtk`
+  brings, makes the headers a video is served with. Their MIT `glib` 0.18.5
+  dependency uses the local
   `native/glib` backport of upstream gtk-rs-core#1343, fixing the mutable
   output-pointer bug in `VariantStrIter` (RUSTSEC-2024-0429); an optimized Linux
   regression test in `webview-host`, its one direct user, exercises both
@@ -3876,8 +3932,11 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 
 ### Videos
 
-A player does not exist yet. It is to play MP4 smoothly and nothing else:
-agents can produce MP4, so other formats are out of scope.
+The app plays MP4 and nothing else: agents can produce MP4, so other formats are
+out of scope. It plays them on macOS, and on Linux with WebKitGTK 2.54.5 or later:
+the player of an earlier one takes no scheme of an app's. The app asks for the
+version and not for the distribution, before it makes a page or reads a byte, and
+says which one it found. The list and the stills are there with any.
 
 `agent-interface-roster::videos` reads the videos agents made through the same
 authenticated private Unix socket. Agent Interface Core keeps the files and
@@ -3889,7 +3948,19 @@ record, or a next place that would repeat the request. A still is read with
 handle. `videos::Source` is the trait the list reads through, so the benchmark
 can put invented videos in the client's place.
 
-`desktop::views::videos` lists them. It is not opened from a pane yet. It is
+A video's file is read by ranges through `roster::media`, with `If-Match` on its
+digest. Each read there is a connection of its own, and a web view asks for a
+video in hundreds of ranges of some kilobytes. `media::Blocks` therefore reads
+the file 1 MiB at a time, keeps the four blocks used last, and answers those
+ranges out of them. A range over more than four blocks gets the bytes in its
+first four. A block that could not be read whole is an error and is not kept.
+
+`desktop::views::videos` lists them, as a section of the workspace pane beside
+Documents, Sheets and Code (`Feed::Videos`). The list is read again each time it
+is shown, and as soon as Core announces a new or corrected video on its push
+stream (`videos.changed`). `videos::news` follows that stream, once for each
+connection and only while a list of its videos is on screen in any window. With
+a Core that refuses the stream, the list is read only when it is shown. It is
 built for a very large number:
 
 - Core orders by newest, oldest or title and filters by author and search, over
@@ -3919,6 +3990,63 @@ built for a very large number:
   longest unseen first. That is a target and not a ceiling: stills in or near
   sight always stay. GPUI's atlas holds the drawn ones again on the graphics
   card.
+
+A card opens its video in the list's place, and a card in a Document in the
+Document's. Only the list starts it and gives it the keyboard. A pane has one `Videos` for both, which reads
+no list until that is first drawn. `ViewPane::show_video` opens one version of a
+video by its two IDs, or its latest, as a card of the list does. It has the
+player and the keyboard from the press on, while its record is read
+(`videos::Source::version`); found while its pane is away, it waits there, paused.
+`videos::player` holds the video:
+
+- At most one video plays in the whole app, over all panes and windows. Opening
+  one claims that place before Core is asked for anything and ends the one
+  before, whose pane is back at its list or Document. What isn't `video/mp4` is refused
+  before.
+- One thread looks for the file and reads the ranges the page asks for. Each
+  opening has a channel of its own, on which that thread and the page tell what
+  happened. The channel goes with the player, so a late answer reaches nobody.
+  There is one way out, `Videos::end`: back, Escape, another video, an error of
+  Core, a page that fails. It stops the read under way and frees the web view and
+  the blocks; the list stands there again, or why the video could not be played.
+- `player::page` is a system web view with one `<video>` and WebKit's own
+  controls. Its scheme `clip` serves the page and the file. The view is configured
+  as a Document's and its policy allows that file alone. The page's script is
+  `assets/video/player.js`, which can say five words to the app.
+- `page::macos` answers a range with the range the blocks gave. A request without
+  one gets the whole file or is refused, never a part that looks like the whole.
+- `page::linux` answers with a stream of all that was asked for, since WebKitGTK
+  takes the length of an answer for the length of the file. A stream is a pipe that
+  a thread keeps full, a mebibyte at a time, straight from the thread that reads.
+  GLib reads a pipe as soon as something is in it; any other stream it would read
+  8 KiB for each turn of our 16 ms loop. WebKit closes a request it has
+  enough of, which closes the pipe and ends its thread.
+- The page asks WebKitGTK for the metadata alone, before it names the file, and
+  starts the video only once that is there. Otherwise WebKitGTK keeps the whole file
+  in shared memory. `assets/video/linux.js` tells two more things: that the system
+  has no decoder for H.264, and how long WebKitGTK takes the video to be. It
+  misreads some files, a fragmented MP4 for one, which then can't be moved through
+  and stop on the way. A length more than a second away from Core's is therefore
+  refused with a sentence.
+- The page is placed by `web_placing`, as a Document's is. While a page fills
+  the screen, WebKit has its view in a window of its own. `Placing::away` tells
+  that by the window the view is in, and until it is back nothing places, cuts,
+  hides or focuses it. That also holds for a video a Document plays. The
+  player's page says so too, so that the part cut out and the round corners come
+  off the view before.
+- What the person puts away pauses: a pane that leaves the layout, whose page is
+  parked too, and a minimised window. GPUI tells one `Hidden` for a minimised
+  window and a covered one, so the player asks the window itself. Before the video
+  has a page it can't, and either way it won't start by itself. A video in a
+  covered window plays on, to be listened to. Another section ends it, and so
+  does closing its pane, also in another window of the library while its own is
+  covered: a hidden window lets go of closed panes only at its next draw, so
+  `Browser::end_closed_videos` looks for them when a layout arrives. On Linux
+  nothing tells a minimised window, and a video in one plays on.
+- On Linux the video doesn't fill the screen: WebKitGTK has that switched off, as in
+  a Document. Until it is pressed, its page leaves every key to the app, as a
+  Document's does; pressed, it hands on the app's shortcuts (`linux_shortcut`) and
+  says itself when Escape is to leave the video.
 
 Each read runs on a thread of its own and a still is decoded there, so a Core
 that hangs holds neither the interface nor the workers other views share.
@@ -4976,7 +5104,7 @@ those shortcuts. Within the window that has the keyboard, X gives a key to the
 innermost window under the pointer that selects keys. A page's windows select
 them only from a press in the page until the app takes the keyboard back or
 another page is pressed (`give_keys`), so a page nobody pressed takes nothing
-typed for the app. On Linux alone the reader scrolls such a page itself, by a script
+typed for the app. A video's page follows the same rule, by the same code. On Linux alone the reader scrolls such a page itself, by a script
 of its own (`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. The notice, which chooses the page's
@@ -6236,8 +6364,12 @@ folder, in Core's own words where the root is invalid, or says where a root is m
 ID with what was typed. In Settings the page also reads this machine's own `GET /api/profiles`
 (`Machine::profiles`) and, where the one profile is `unused` and on the machine
 user's accounts, offers to remove it (`profile_join/unused.rs`,
-`DELETE /api/profiles/{id}`, up to two minutes). A missing or odd `unused` reads
-as used, after one more look, and a list that can't be read offers nothing, so an
+`DELETE /api/profiles/{id}`, up to two minutes). Where only something
+that passes by itself stands in the way, the entry has `unused_but_for` instead, a
+list of `terminal` and `busy`: the page says which, a terminal before busy, and
+reads the list again only when asked (Look again). An entry with
+neither reads as used, after one more look, and so does one where they are odd or a
+code is unknown; a list that can't be read offers nothing, so an
 older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
 gone, and any other answer is settled by the list, in a read that may take as long
 as the removal: a profile being removed is listed as failed until its folder is set
@@ -6991,9 +7123,20 @@ Native recovery controls retain the original record key and revision while invok
 this controller off the UI thread.
 
 New workspace is one popover: a name, the profiles to bind it to, and New
-profile. Without Agent Interface Core the name is typed in place. Choosing a profile runs
-the authenticated selection before the workspace is saved; the workspace takes the
-typed name, or the profile's when none was typed.
+profile. Without Agent Interface Core the name is typed in place. Where Core is
+installed but its service can't be reached (`Error::NotRunning`, exit code 3 of its
+command), the popover says so and leads to Core's setup, as Settings › Profiles
+does; Core answers the same whether it was never set up or is stopped. That click
+starts the service before anything is asked (`onboarding::SetUpFrom`,
+`Clicked::SetUp`), once tmux and Git are there. If Core then lists a profile, served
+yet or not, setup closes and what was clicked in is there again: New workspace with
+the name typed, the popover for a workspace's profile, or Settings › Profiles; no
+workspace is made. An empty list asks for a new profile or one to join, and a service
+that doesn't start, or whose list still can't be read, is "Agents can't start yet",
+whose Try again starts it again. The app never starts it without such a click, but
+for a saved profile that first run carries on with. Choosing a
+profile runs the authenticated selection before the workspace is saved; the
+workspace takes the typed name, or the profile's when none was typed.
 
 Settings › Profiles opens one profile at a time. Opening it captures the
 selected library location once and opens a private lifecycle journal; it runs

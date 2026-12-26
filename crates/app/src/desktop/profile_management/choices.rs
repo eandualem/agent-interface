@@ -153,6 +153,12 @@ pub(super) struct Form {
     held: Option<Snapshot>,
     /// A read of a guide's accounts is under way: Start waits for it.
     accounts_due: bool,
+    /// The tools and the open setups are being read.
+    loading: bool,
+    /// Brings what came of the guide's main button into sight, on the stage
+    /// that `scroll` moves.
+    answer: ui::Reveal,
+    pub scroll: gpui::ScrollHandle,
     /// How often they were read again by themselves, for a tool that is
     /// [`Needs::Look`], since the tools were last read.
     looks: u8,
@@ -263,6 +269,9 @@ impl Form {
             accounts_read: 0,
             held: None,
             accounts_due: false,
+            loading: false,
+            answer: ui::Reveal::default(),
+            scroll: gpui::ScrollHandle::new(),
             looks: 0,
             unread: None,
             updated: None,
@@ -461,6 +470,7 @@ impl Form {
             self.model = None;
         }
         self.error = None;
+        self.loading = true;
         let ticket = self.ticket.begin();
         let worker = ticket.clone();
         let client = self.client.clone();
@@ -479,6 +489,7 @@ impl Form {
                 if form.finished || !form.ticket.accepts(&ticket) {
                     return;
                 }
+                form.loading = false;
                 match result {
                     Ok(state) => {
                         // Start on a tool that's ready to work: one just
@@ -853,7 +864,23 @@ impl Form {
             .map(|r| (r.id.clone(), r.display_name.clone()))
     }
 
-    /// The guide's main button, and Enter: see to a sandbox this computer
+    /// The guide's main button was pressed, by a click or by Enter, which finds
+    /// it also below the edge or not ready. What comes of it scrolls into sight,
+    /// unless a sign-in took the step's place.
+    fn press(
+        &mut self,
+        expected: &Arc<std::sync::atomic::AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_on(expected, window, cx);
+        if self.signing_in.is_none() {
+            self.answer.answered();
+            cx.notify();
+        }
+    }
+
+    /// What [`Self::press`] does: see to a sandbox this computer
     /// lacks, update the tool chosen or sign in to it where it needs that
     /// first, else start.
     fn go_on(
@@ -1139,6 +1166,7 @@ impl Form {
                 let settled = pane.read(cx).settled();
                 if read_again(form.refreshed, settled) {
                     form.refreshed = settled;
+                    form.answer.answered();
                     form.load(true, cx);
                     if form.sandbox_refused(cx).is_some() {
                         form.start_refused(cx);
@@ -1195,7 +1223,7 @@ impl Form {
             return Some((project.clone(), false));
         }
         let name = agent_name(self.name.read(cx).value());
-        (self.guide && agent_interface_roster::valid_agent(&name))
+        (self.guide && agent_interface_roster::valid_new_agent(&name))
             .then(|| std::env::var_os("HOME"))
             .flatten()
             .map(|home| (PathBuf::from(home).join("Agents").join(name), true))
@@ -1212,13 +1240,17 @@ impl Form {
         let State::Ready { catalog, .. } = &self.state else {
             return None;
         };
+        let name = agent_name(self.name.read(cx).value());
+        if !agent_interface_roster::valid_new_agent(&name) {
+            return None;
+        }
         let (project, create) = self.folder(cx)?;
         freeze(
             request_id,
             &self.profile,
             catalog,
             Selection {
-                name: &agent_name(self.name.read(cx).value()),
+                name: &name,
                 project: &project,
                 create,
                 runtime: self.runtime.as_deref()?,
@@ -1564,7 +1596,7 @@ fn place_name(typed: &str) -> Option<String> {
     let typed = typed.trim();
     place(typed)?;
     folder_name(std::path::Path::new(typed))
-        .filter(|name| agent_interface_roster::valid_agent(name))
+        .filter(|name| agent_interface_roster::valid_new_agent(name))
 }
 /// The name a machine change puts in the field, when it changes it: an
 /// empty field, or the name the form filled in, `filled`, follows what the
@@ -1573,14 +1605,14 @@ fn place_name(typed: &str) -> Option<String> {
 fn refilled(current: &str, filled: Option<&str>, offers: Option<String>) -> Option<String> {
     (current.is_empty() || filled == Some(current)).then(|| offers.unwrap_or_default())
 }
-/// A folder's name as an agent name: lower case, spaces as hyphens.
+/// A folder's name as an agent name: lower case, spaces and dots as hyphens.
 fn folder_name(path: &std::path::Path) -> Option<String> {
     let name = path
         .file_name()?
         .to_str()?
         .trim()
         .to_lowercase()
-        .replace(' ', "-");
+        .replace([' ', '.'], "-");
     (!name.is_empty()).then_some(name)
 }
 /// A text field of the Add agent form, in Tab order.

@@ -54,7 +54,7 @@ pub(crate) fn is_one_line(value: &str) -> bool {
 
 /// Whether `value` is a lowercase UUID as Core writes one: 32 hex digits,
 /// or the same digits hyphenated 8-4-4-4-12.
-pub(crate) fn is_uuid(value: &str) -> bool {
+pub fn is_uuid(value: &str) -> bool {
     let hex = |part: &str| {
         part.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -834,6 +834,13 @@ pub fn valid_agent(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+/// Whether `name` can name a new agent: as [`valid_agent`], without a `.`,
+/// which tmux takes in no session's name, so such an agent never starts. One
+/// that is registered with a `.` is still an agent.
+pub fn valid_new_agent(name: &str) -> bool {
+    valid_agent(name) && !name.contains('.')
 }
 
 // Every false-like configured value means disabled, while an absent

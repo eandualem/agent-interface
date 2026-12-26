@@ -34,6 +34,7 @@ with that team.
   status row as quick views lifted over your panes.
 - **Documents and Sheets.** Open Documents and Sheets in panes beside your
   terminals, and reply to the author from the record you are reading.
+- **Videos.** Look through the videos your agents made, and play them in a pane.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K, or Ctrl+Shift+K on Linux) finds tabs, panes, agents and commands.
 
@@ -69,8 +70,8 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/
 [Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
 Agent Interface Core installed, native onboarding creates your first profile and
 starts your first agent, its orchestrator (the agent's CLI may ask you to sign
-in), or joins a profile you have on another machine. Without it, first run says so and **Continue with terminals** opens the
-workspace.
+in), or joins a profile you have on another machine. Without it, first run says so and **Continue with terminals** opens
+a terminal.
 
 The [installation guide](docs/INSTALL.md) covers package architectures, manual
 downloads, Windows 11 / WSL setup, updates and removal.

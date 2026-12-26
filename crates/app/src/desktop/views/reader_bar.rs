@@ -308,13 +308,15 @@ pub(super) fn frame(
         .into_any_element()
 }
 
-/// Back to the list the document, sheet, or repository was opened from: its
-/// arrow and name, then a rule; its arrow alone when `narrow`.
+/// Back to the list or Document that the document, sheet, repository or video
+/// was opened from: its arrow and name, then a rule; its arrow alone when `narrow`.
 fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let list = match pane.shown {
         Shown::Sheets => "Sheets",
         Shown::Code => "Code",
+        Shown::Videos => "Videos",
+        _ if pane.videos_shown(cx).is_some() => "Document",
         Shown::Records | Shown::Plans | Shown::Interactions | Shown::Reviews => "Documents",
     };
     let button = div()
@@ -356,9 +358,14 @@ fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div 
                     });
                 }
             }
-            Shown::Records | Shown::Plans | Shown::Interactions | Shown::Reviews => {
-                pane.leave_reader(cx);
-            }
+            Shown::Videos
+            | Shown::Records
+            | Shown::Plans
+            | Shown::Interactions
+            | Shown::Reviews => match pane.videos_shown(cx) {
+                Some(videos) => videos.update(cx, |videos, cx| videos.back(window, cx)),
+                None => pane.leave_reader(cx),
+            },
         }));
     let button = if narrow {
         button

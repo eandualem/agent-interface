@@ -12,7 +12,10 @@ use crate::desktop::{
 };
 use agent_interface_roster::{
     joining::Machine,
-    profiles::{Accounts, Item, State, unused::Removal},
+    profiles::{
+        Accounts, Item, State,
+        unused::{InTheWay, Removal},
+    },
 };
 use gpui::{Context, SharedString, div, prelude::*, px};
 use std::{
@@ -28,6 +31,9 @@ pub(super) enum Unused {
     Unread,
     /// There is none, or none is known of: the page is as ever.
     None,
+    /// Nobody used it, but something that passes by itself stands in the way.
+    /// With it, whether the person has the service look again just now.
+    Held(Item, bool),
     /// It is offered to go.
     Offered(Item),
     /// The person said yes once, and is asked for the second. With it, why the
@@ -39,8 +45,9 @@ pub(super) enum Unused {
     Gone(SharedString, Option<PathBuf>),
 }
 
-/// This machine's one profile, where nobody used it. In doubt the service says
-/// nothing of that, as when its look took too long: it is asked once more.
+/// This machine's one profile, where nobody used it, also where something stands
+/// in the way of its removal. In doubt the service says nothing of either, as when
+/// its look took too long: it is asked once more.
 fn only_unused(machine: &Machine) -> Option<Item> {
     for _ in 0..2 {
         let [only] = <[Item; 1]>::try_from(machine.profiles()?).ok()?;
@@ -48,11 +55,32 @@ fn only_unused(machine: &Machine) -> Option<Item> {
         if only.home == Some(false) || only.accounts != Accounts::MachineUser {
             return None;
         }
-        if only.unused {
+        if only.unused || !only.in_the_way.is_empty() {
             return Some(only);
         }
     }
     None
+}
+
+/// What the page says of a profile that can't go yet, and that line's selector. An
+/// open terminal comes first: the person can do something about it.
+fn held(item: &Item) -> (&'static str, String) {
+    let name = &item.display_name;
+    if item.in_the_way.contains(&InTheWay::Terminal) {
+        (
+            "join-held-terminal",
+            format!(
+                "Nobody has used {name}, but a terminal is open in it. Close the terminal, then you can remove {name} and join another profile without Pro."
+            ),
+        )
+    } else {
+        (
+            "join-held-busy",
+            format!(
+                "Nobody has used {name}. Core is busy with it just now, so it can\u{2019}t be removed yet."
+            ),
+        )
+    }
 }
 
 /// What becomes of the sign-ins `tools` have in the profile: they go aside with
@@ -138,6 +166,19 @@ impl Pane {
             return;
         }
         self.unused = Unused::None;
+        self.read_unused(cx);
+    }
+
+    /// The person closed what stood in the way, or waited: read the list anew.
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        if let Unused::Held(_, looking @ false) = &mut self.unused {
+            *looking = true;
+            self.read_unused(cx);
+            cx.notify();
+        }
+    }
+
+    fn read_unused(&mut self, cx: &mut Context<Self>) {
         let Some(machine) = self.client.machine() else {
             return;
         };
@@ -145,11 +186,13 @@ impl Pane {
             .background_executor()
             .spawn(async move { only_unused(&machine) });
         cx.spawn(async move |this, cx| {
-            let Some(only) = work.await else {
-                return;
-            };
+            let only = work.await;
             let _ = this.update(cx, |pane, cx| {
-                pane.unused = Unused::Offered(only);
+                pane.unused = match only {
+                    Some(only) if only.unused => Unused::Offered(only),
+                    Some(only) => Unused::Held(only, false),
+                    None => Unused::None,
+                };
                 cx.notify();
             });
         })
@@ -260,6 +303,25 @@ impl Pane {
             .pt(px(t.space.s8));
         Some(match &self.unused {
             Unused::Unread | Unused::None => return None,
+            Unused::Held(item, looking) => {
+                let (selector, said) = held(item);
+                let ready = !looking;
+                part.child(ui::group_note(said).debug_selector(|| selector.into()))
+                    .child(
+                        row().child(
+                            ui::button_if(
+                                ready,
+                                "join-look-again",
+                                "Look again",
+                                ui::Button::Secondary,
+                            )
+                            .debug_selector(|| "join-look-again".into())
+                            .when(ready, |button| {
+                                button.on_click(cx.listener(|pane, _, _, cx| pane.look_again(cx)))
+                            }),
+                        ),
+                    )
+            }
             Unused::Offered(item) => {
                 let name = &item.display_name;
                 part.child(ui::group_note(format!(

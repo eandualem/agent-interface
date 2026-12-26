@@ -29,8 +29,8 @@ use crate::desktop::{
 /// Scenario 1:
 /// Accept Terms (gates launch, persists `[terms]` to test settings), open Browser
 /// on a fresh library dir (creates `layouts.db`), run onboarding with an injected
-/// no-Core probe -> "Continue with terminals" -> open a shell pane on the
-/// library tmux server -> type a command -> observe its output on screen.
+/// no-Core probe -> "Continue with terminals" -> a shell pane on the library
+/// tmux server has the keyboard -> type a command -> observe its output on screen.
 #[gpui::test]
 fn first_run_without_core_runs_command_in_shell(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -194,26 +194,26 @@ fn first_run_without_core_runs_command_in_shell(cx: &mut TestAppContext) {
         std::thread::yield_now();
     }
 
-    // If the new tab started with an empty pane chooser, open a shell terminal in it.
-    let leaf_id = browser_window
-        .update(&mut vcx, |browser, window, cx| {
-            let leaf = browser
-                .layout
-                .as_ref()
-                .unwrap()
-                .model()
-                .pane()
-                .unwrap()
-                .clone();
-            if leaf.empty {
-                browser.open_terminal_in_empty(&leaf.id, window, cx);
-            }
-            leaf.id
+    // The click was for a terminal: no chooser stands between, and the shell
+    // has the keyboard without another click.
+    let leaf = browser_window
+        .read_with(&vcx, |browser, _| {
+            let layout = browser.layout.as_ref().unwrap();
+            layout.model().pane().unwrap().clone()
         })
-        .expect("open shell pane");
-    wait_for_save(browser_window, &mut vcx);
-    focus_terminal_pane(browser_window, &mut vcx, &leaf_id);
+        .expect("read first pane");
+    assert!(
+        leaf.runs_terminal(),
+        "Continue with terminals must open a terminal, not the New pane page"
+    );
+    let leaf_id = leaf.id;
     wait_for_shell_prompt_ready(browser_window, &mut vcx, &leaf_id);
+    let has_keyboard = browser_window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.terminals[&leaf_id].read(cx).has_focus(window, cx)
+        })
+        .expect("read keyboard focus");
+    assert!(has_keyboard, "the first terminal must have the keyboard");
 
     print_terminal_marker(&mut vcx, "FIRST_RUN_", "MARKER_991");
     wait_for_terminal_text(browser_window, &mut vcx, &leaf_id, "FIRST_RUN_MARKER_991");

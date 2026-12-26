@@ -7,7 +7,9 @@
 mod macos;
 
 #[cfg(target_os = "macos")]
-pub use macos::{artifact_configuration, page_picture, round_bottom_corners};
+pub use macos::{
+    artifact_configuration, page_picture, refuse_picture_in_picture, round_bottom_corners,
+};
 
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,

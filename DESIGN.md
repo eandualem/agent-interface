@@ -311,7 +311,8 @@ extending an existing component to drawing a similar one in a view.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
   panes in one frame (`pane` corners, its foot `s12` above the status row; a
   `quick_header` high header with the title in `view_title`, its controls,
-  and close at the end) and lays its content out for that frame. A choice
+  and close at the end; controls that don't fit beside the title go on a line of
+  their own under it) and lays its content out for that frame. A choice
   among a few is `segments`: a well with its ring, the chosen one washed.
   Access, Skills and Policies put their list (`reader::list_column`,
   `quick_list` wide: a search well, plain capital headings and `row` high
@@ -352,12 +353,14 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use. Settings and quick views have a page of their own in
-a dark theme (`design/pages.rs`), and a theme's words are made to read there in
-the same way; Dark's own stay as they are. A dark theme's menu lies 14 % from
-its pane toward its text, and nearer, down to 5 %, where its words would not
-read on it. With soft words it is then darker than the window and Settings'
-page, and its edge and shadow set it off.
+and Light themselves use. A colour a parent theme chose is kept, but for those
+of a theme of the other kind, light or dark, that do not do in this one
+(`themes/made/other_kind.rs`). Settings and quick views have a page of their
+own in a dark theme (`design/pages.rs`), and a theme's words are made to read
+there in the same way; Dark's own stay as they are. A dark theme's menu lies
+14 % from its pane toward its text, and nearer, down to 5 %, where its words
+would not read on it. With soft words it is then darker than the window and
+Settings' page, and its edge and shadow set it off.
 
 Code is coloured by what a word is, with these tokens and no others, in the
 code view and in a fenced block of Markdown that names its language. Changed
@@ -479,7 +482,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `grouped_strip` | Any row over or under a grouped view's page (a summary, a toolbar, a notice, the footer), on the page's column: the row's first and last things stand on the column's two edges at every pane width, while the row's ground, rule and cursor still cross the pane |
 | `number_tile` | A round tile with a position, such as a policy's place in a brief |
 | `views::listing` (`side`, `choice`, `writer`, `grid`, `card`, `rows`, `row`, `line`, `overlay`, `sort_button`, `order_button`, `archived_note`, `question`) | The Documents, Sheets and Code lists across the pane under one bar (its sort—`order_button` on Code for newest and title, without writer—and Add document on Documents, at the right): a `list_side` column with the search, the shelves (**All**, **New and updated** with a dot while anything is unread, **Archived** for Documents and Sheets; **All repositories** with `layers` and **Being changed** with `pencil` and an accent dot while any worktree is being changed for Code, and there **Not saved** with `file-text` as long as something is in it) and **Written by** (or **Agents** for Code, showing the working symbol in place of the time while an agent works), each writer with their latest time. On Documents and Sheets, a **Pinned** grid of cards, four documents or three sheets to a row, only on every item with nothing searched, and the rest one line each in rule-bordered groups headed by day (Today, Yesterday, Last week, then by month); another sort is one group with no headings. A line is title (weight 500 while unread or being changed), tag (on Code, up to two being-changed worktrees from `list_two_tags` wide and the newest one below it, as neutral 20 px `wash_strong` tags on `radius.key` in `text_2` and `label` size with mono `+n` in `ok` and `−n` in `attention_text`, no tag until a worktree's changes have been read; a tag shrinks its name with an ellipsis before the title while keeping its counts whole; a swarm's worktree has no tag, and its agents go by the name of the agent that started the swarm), what it is about (on Code, the newest commit subject or a repository error), writer or agents (left out once one is chosen) and a mono time whose tip gives the exact time, the detail and, for a card, what it is about. On Documents and Sheets, pin and archive (Restore when archived) show on hover and on the keyboard's item, over the card's or line's top right. Under `list_slim` the column folds into a search and a button opening its choices, both in the bar, and cards lie on their side two to a row, or one under `list_slim_pair` so the title, writer, new and the whole date fit (under `list_slim_bare` without the picture of the page), their page or rows `SLIM_SCALE` smaller beside the title. Rows and cards are raised off the pane on `raised`, `raised_hover` under the pointer or the keyboard; a document card's title has a 1.4 line height and two lines, one on its side, and a sheet card's one, each ending in an ellipsis when cut, so the footer keeps its room at the card's foot, and the cover's outer corners are rounded as the card's; the bar's **Documents**, **Sheets** and **Code** are `view_tab` tabs on `wash` |
-| `views::videos` (with `listing::long`, `order_button`) | The Videos list, on the same page, column and bar as Documents and Sheets. The column has the search, **All videos** and **Made by**, each agent with their latest time. Every video is a card, four to a row, two or one when slim, under a heading for its day; ordered by title there are no headings. Unlike a Documents card it has no frame and no ground of its own: a page needs a card to lie on, a still is a picture already. A card is its still in 16 to 9 on `page_ground`, whole and never cropped, rounded by `radius.card` with a hairline `rule` edge laid over it and the length on `over_picture` at its bottom right, then `list_video_words` for one line of title and a line with agent and time, both from the still's left edge to its right one. The time is in the interface's type there, not mono. Under the pointer the edge is `rule_strong`. The keyboard's card has `selection_ring` round its still, `space.s4` outside it on the page's ground: without a ground to raise, a stronger edge alone would be the pointer's mark, and over a still the half see-through ring takes the still's colour and is gone on a bright or orange one. A new video has the accent dot before its title. A title too long for its card ends in an ellipsis and is whole in its tip. A video without a readable still shows the film icon; one still being read shows only the ground, so nothing flashes. When a later page cannot be read, the cards stay and **Try again** stands under them; when the first page of a new search, agent or order cannot, the old cards go and **Try again** stands alone. With a Core that has no videos the page only says "Videos need a newer Agent Interface Core" |
+| `views::videos` (with `listing::long`, `order_button`) | The Videos list, on the same page, column and bar as Documents and Sheets. The column has the search, **All videos** and **Made by**, each agent with their latest time. Every video is a card, four to a row, two or one when slim, under a heading for its day; ordered by title there are no headings. Unlike a Documents card it has no frame and no ground of its own: a page needs a card to lie on, a still is a picture already. A card is its still in 16 to 9 on `page_ground`, whole and never cropped, rounded by `radius.card` with a hairline `rule` edge laid over it and the length on `over_picture` at its bottom right, then `list_video_words` for one line of title and a line with agent and time, both from the still's left edge to its right one. The time is in the interface's type there, not mono. Under the pointer the edge is `rule_strong`. The keyboard's card has `selection_ring` round its still, `space.s4` outside it on the page's ground: without a ground to raise, a stronger edge alone would be the pointer's mark, and over a still the half see-through ring takes the still's colour and is gone on a bright or orange one. A title too long for its card ends in an ellipsis and is whole in its tip. A video without a readable still shows the film icon; one still being read shows only the ground, so nothing flashes. When a later page cannot be read, the cards stay and **Try again** stands under them; when the first page of a new search, agent or order cannot, the old cards go and **Try again** stands alone. With a Core that has no videos the page only says "Videos need a newer Agent Interface Core". A card opens its video in the list's place, under the reader's bar with the way back, title and author. It fills the pane on `page_ground` with WebKit's own controls: they are what people know from the web, and the one exception to the app's own set. What cannot be played says why in one line where the video would stand |
 | `reader_column`, `reader_label`, `callout`, `notice`, `link` | A record reader's centred column (`reader_width`); an uppercase label; a tinted block (`Attention` for what the person should notice, such as a newer answer correcting this one, `Follows` for what follows an answer); a notice such as a correction with its action; accent text that acts |
 | `step_dot` with `Step` | Where a direction, work item or step stands, `plan_dot` wide: an `ok` check on a soft `ok` fill done, the turning arc around an `accent` dot while its agent works on it now, a still `accent` ring around that dot while it is the current one and its agent is not running (`Step::Current`), a `muted` ring next, a dashed ring in outline, `!` on `attention` while it waits on you, two `info` bars while it waits on other work, a dash dropped. Always beside its state in words |
 | `views::plan_tree` (`refresh`, `fleet`) | Plans, a quick view: refresh in the header; then the agents in groups named by how each is, in this order, empty ones left out: **NEEDS YOU**, **WORKING**, **WAITING**, **IDLE**, **STOPPED**, and **STATE NOT KNOWN** while the roster cannot say. A group is a `group_card` under its label, a hairline between its rows. A row is at least `plan_row` tall: the agent's symbol and name, the work it is on in `text` and under it, in `status` text, one word (`Now` only while the agent works, else `Next`; `Waits on you`; `Waits on` and whom) before its agent's own words for the step or the question; then how long a stopped agent has been so, **Decide** or **Resume** where that is what it needs, its work on a track (`plan_track` wide, left out below `quick_split`) whose Now line stands at the same place on every row, finished work left of it and the rest right, and a chevron. What an agent wrote wraps and is never cut. An agent opens in its place on the same card: its own explanation of the plan first, then one direction with how much of it is done, its work behind a rule that drops from the direction's mark, and the chosen item's steps behind a second rule; other and finished directions fold under them. The view adds no line about agents without a plan or with nothing under way, and has no swarm's agent |
@@ -498,7 +501,7 @@ views also compose these pieces locally. Both use the design tokens.
 ## Agent Interface Core views
 
 A pane can show a view instead of a terminal: an agent's card, Connections,
-or the workspace view on Documents, Sheets or Code (`View::opens_in_pane`). Every
+or the workspace view on Documents, Sheets, Code or Videos (`View::opens_in_pane`). Every
 other view is a quick view of the status row alone.
 An empty pane shows the new-pane chooser, the finder (`desktop/new_pane.rs`).
 The pane is the prompt: at its top left an `accent_text` `›`, an accent
@@ -506,9 +509,9 @@ block cursor while nothing is typed (the only cursor then: the field's own
 caret shows once there is text), and the hint "an agent, a document or a
 sheet" in mono, `prompt` high. There is no card, no key row
 and no caption. Under it, one listing in groups with `label` headings:
-**OPEN** (the terminal), **VIEWS** (documents, sheets, code) and **AGENTS**. Each
+**OPEN** (the terminal), **VIEWS** (documents, sheets, code, videos) and **AGENTS**. Each
 row, `entry_row` high: the prompt's `›` on the chosen row only, a mark (`>_`,
-the document, sheet or code icon, the agent's symbol), the name in mono
+the document, sheet, code or film icon, the agent's symbol), the name in mono
 (`entry_name` wide; views and the terminal in lower case, agents in their own
 case), an agent's state in words (`accent_text` working, `attention_text`
 needing you, `muted` otherwise, at least `entry_state` wide), what is live
@@ -857,14 +860,29 @@ Profile alone, as a joined profile has its orchestrator. A joined profile that c
 reason as the line, Try again as the button and Continue with terminals as a
 text action.
 
-The question, the Join page in first run and the joined profile that can't be
-opened yet work by keyboard alone (`components::Stops`). Tab and Shift+Tab reach
-every button and field in the order they stand, Interface size last, and stay on
-the screen; what they land on scrolls into view and has a `focus_ring` border in
-`focus`, on an accent button in `on_accent`, as `focus` is the accent too.
-Return presses what has the keys, else the main button. Esc is Back where there
-is one, and never gives a running join up. A key still held from the screen
-before does nothing.
+The question, the Join page in first run and every page there for what is
+missing or didn't work, such as Install Git, work by keyboard alone
+(`components::Stops`). Tab and Shift+Tab reach every button and field in the
+order they stand, Interface size last, and stay on the screen; what they land
+on scrolls into view and has a `focus_ring` border in `focus`, on an accent
+button in `on_accent`, as `focus` is the accent too. Return presses what has
+the keys, else the main button. Pressed for the main button, before Tab has
+reached one, it asks for no second check while one runs, but still installs. On
+a button that has the keys it does what a click does, also then. Esc is Back
+where there is one, and never gives a running join up. A key still held from
+the screen before does nothing, a held Space included where a button has the
+keys.
+
+Terms works the same way, the two links in its sentence included: Return opens
+the page there and accepts nothing. Return is Accept only where Accept shows:
+at the choice about an earlier library it presses nothing until Tab has reached
+a button, so no folder is ever moved by Return alone. Esc goes back to that
+choice, but not while saving.
+
+Return presses the main button also where a low window has it below the edge.
+What comes of it, on Terms and on the orchestrator's screen, then scrolls into view
+with the button, by the least distance, and stays there while the button works. A
+person who scrolls away is left where they are until the next press or result.
 
 In Settings, a machine whose one profile nobody used has an offer over the
 Join page's fields: a sentence and a secondary button ending in "…". It turns
@@ -872,7 +890,9 @@ into a title, what goes with the sign-ins it takes along, a Danger button and
 Keep it. While the removal runs one
 line says so and nothing leaves the page, and Join and Back are drawn as not ready;
 then one line says where the folder lies. Why a removal didn't go through stands right under
-its buttons, in the attention colour.
+its buttons, in the attention colour. Where an open terminal, or Core being busy
+with the profile, is all that stands in the way, the offer's place has one sentence
+that says so and a secondary Look again, not ready while it looks.
 
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent
@@ -921,7 +941,7 @@ as after any refusal. Where Agent Interface Core isn't running the
 profile, one sentence says that and its reason stands on `field` in its own words,
 in place of all of these, with Check again as the button. Where Agent Interface Core
 takes that choice, the switch Run without a sandbox comes last in all but that
-one, always off at first,
+one, and is not there while Git is among what is missing. It is always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
 and the switch.
@@ -955,9 +975,15 @@ something needs the person, the same shape holds the screen for it: under
 again after a failed install), with Check again and, where terminals still work, Continue
 with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
-whose reason is `meta` in the mono font on `field`. Without Agent Interface Core,
+whose reason is `meta` in the mono font on `field`. While a click has a stopped Core
+start its service, "Starting Agent Interface Core" has one line and a spinner, as a
+joined profile that is being opened. Without Agent Interface Core,
 "Agent Interface Core isn't installed" has Continue with terminals as its button and
-Check again as a text action.
+Check again as a text action. Where the app brings its own tmux and it can't be used,
+nobody is asked to install one: "Terminals can't start yet" has only Try again, which
+says Checking and turns while it looks, and under it the reason in `attention_text`.
+With Homebrew there, and unless the disk is full, `brew install tmux` stands below on
+`field` with Copy. Git, if it is missing too, has its screen after that.
 
 When the orchestrator's pane opens, the card expands toward the focused pane
 as the stage fades over `reveal_ms`. The navigation panel eases in from 24 px

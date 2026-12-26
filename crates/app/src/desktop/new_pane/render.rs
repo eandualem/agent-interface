@@ -145,6 +145,10 @@ impl NewPane {
                             ui::icon("code", t.size.icon, c.muted).into_any_element(),
                             SharedString::default(),
                         ),
+                        Section::Videos => (
+                            ui::icon("film", t.size.icon, c.muted).into_any_element(),
+                            SharedString::default(),
+                        ),
                         _ => (
                             ui::icon("file-text", t.size.icon, c.muted).into_any_element(),
                             SharedString::default(),

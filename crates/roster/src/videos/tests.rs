@@ -122,7 +122,7 @@ fn one_video_its_versions_its_authors_and_its_still_are_read_where_they_lie() {
     );
     let client = Client::bound(connection);
     let cancel = StreamCancel::new();
-    let video = client.video(BOATS, &cancel).unwrap();
+    let video = client.video(BOATS, &cancel, &|| true).unwrap();
     assert_eq!((video.id, video.number), (42, 2));
     assert_eq!(
         client.revisions(BOATS, None, &cancel).unwrap().items.len(),
@@ -142,6 +142,50 @@ fn one_video_its_versions_its_authors_and_its_still_are_read_where_they_lie() {
             ),
         ]
     );
+}
+
+#[test]
+fn a_version_is_the_one_asked_for_or_missing() {
+    let (_dir, connection, listener) = crate::transport::tests::served_connection();
+    let page = |items: &[Value]| {
+        let next = items.first().map(|item| item["id"].clone());
+        let page = json!({"items": items, "has_more": next.is_some(), "next_before_id": next});
+        ok(&page.to_string(), "1")
+    };
+    let but = |name: &str, value: Value| {
+        let mut other = boats();
+        other[name] = value;
+        other
+    };
+    let server = serve(
+        listener,
+        vec![
+            page(&[boats()]),
+            // The version before it, another video's, and none.
+            page(&[but("id", 37.into())]),
+            page(&[but("video_id", BRIDGE.into())]),
+            page(&[]),
+            ok(&boats().to_string(), "1"),
+        ],
+    );
+    let client = Client::bound(connection);
+    let cancel = StreamCancel::new();
+    let version = |id| client.version(BOATS, id, &cancel).map(|record| record.id);
+    assert_eq!(version(Some(42)), Ok(42));
+    for _ in 0..3 {
+        assert_eq!(version(Some(42)), Err(Error::Missing));
+    }
+    // Without a number it is the latest.
+    assert_eq!(version(None), Ok(42));
+    let mut asked = vec![format!("GET /api/videos/{BOATS}/revisions?limit=1&before_id=43"); 4];
+    asked.push(format!("GET /api/videos/{BOATS}"));
+    assert_eq!(server.join().unwrap(), asked);
+    // None of these is sent.
+    for id in [0, i64::MAX as u64, u64::MAX] {
+        assert_eq!(version(Some(id)), Err(Error::Invalid));
+    }
+    let nowhere = client.version("../x", Some(42), &cancel);
+    assert_eq!(nowhere, Err(Error::Invalid));
 }
 
 #[test]
@@ -198,13 +242,16 @@ fn answers_that_break_the_contract_and_refusals_are_told_apart() {
         assert_eq!(read, Err(error));
     }
     server.join().unwrap();
-    // Neither of these is sent.
+    // None of these is sent.
     let long = Query {
         search: "a".repeat(SEARCH_LIMIT + 1),
         ..Query::default()
     };
     assert_eq!(client.list(&long, None, 50, &cancel), Err(Error::Invalid));
-    assert_eq!(client.video("../x", &cancel), Err(Error::Invalid));
+    let video = client.video("../x", &cancel, &|| true);
+    assert_eq!(video, Err(Error::Invalid));
+    let newest = client.newest(BOATS, &|| false);
+    assert_eq!(newest, Err(Error::Cancelled));
 }
 
 #[test]

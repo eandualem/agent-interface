@@ -10,7 +10,7 @@ together.
 You need:
 
 - **Rust**, installed with [rustup](https://rustup.rs). The repository's
-  `rust-toolchain.toml` pins Rust 1.99.1 with rustfmt and clippy. Recent
+  `rust-toolchain.toml` pins Rust 1.100.1 with rustfmt and clippy. Recent
   rustup versions install it the first time you run `cargo` here; otherwise
   run `rustup toolchain install` in the repository.
 - **Zig 0.15.2**, exactly. The terminal engine builds Ghostty's terminal core
