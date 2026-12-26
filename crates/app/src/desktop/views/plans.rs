@@ -1475,8 +1475,8 @@ mod tests {
     /// Opening and closing agents faster than Core answers leaves one read, of
     /// what is open now: the others would keep the profile's readers.
     #[gpui::test]
-    fn a_read_for_an_earlier_focus_ends_with_it(cx: &mut TestAppContext) {
-        let mut harness = PlansHarness::start("plans-superseded", cx, |_| {});
+    fn a_read_for_an_earlier_focus_ends_with_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = PlansHarness::open(cx, "plans-superseded", |_| {});
         let cursor = harness.core.request_cursor();
         harness
             .window
