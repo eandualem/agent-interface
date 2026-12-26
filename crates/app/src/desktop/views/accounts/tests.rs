@@ -335,6 +335,10 @@ fn an_inherited_account_names_the_initiator_and_only_reports_a_real_move() {
         let member = serde_json::from_value(row.clone()).unwrap();
         words::agent_cell(&member, &snapshot)
     };
+    let choice = |row: &Value| {
+        let member = serde_json::from_value(row.clone()).unwrap();
+        words::follow_choice(&member, &snapshot.runtimes[0], &snapshot)
+    };
     let mut row = json!({
         "agent": "member", "registration_id": "r3", "runtime": "codex",
         "binding": "managed", "pinned_account_id": null,
@@ -345,23 +349,28 @@ fn an_inherited_account_names_the_initiator_and_only_reports_a_real_move() {
     let mut fixed = row.clone();
     fixed["pinned_account_id"] = json!("a");
     let pin = read(&fixed);
+    assert_eq!(choice(&fixed), "Use default · Personal");
     fixed["next_account_source"] = json!("pin");
     assert_eq!(read(&fixed), pin);
+    assert_eq!(choice(&fixed), "No fixed account");
     assert!(pin.pinned);
     row["next_account_source"] = json!("default");
     assert_eq!(read(&row), legacy);
+    assert_eq!(choice(&row), "Use default · Personal");
     row["next_account_from"] = json!({"registration_id": "r2", "agent": "editor"});
     row["next_account_source"] = json!("future_source");
     assert_eq!(read(&row), legacy);
+    assert_eq!(choice(&row), "Use default · Personal");
 
     // The member already runs on the initiator's account. The CLI default differs.
     row["next_account_source"] = json!("swarm_initiator");
     row["effective_account_id"] = json!("b");
     row["next_account_id"] = json!("b");
-    let inherited = read(&row);
-    assert_eq!(inherited.primary, "Same as editor");
-    assert_eq!(inherited.secondary, "Work Max");
-    assert!(!inherited.pinned && inherited.moves.is_none());
+    let cell = read(&row);
+    assert_eq!(cell.primary, "Same as editor");
+    assert_eq!(cell.secondary, "Work Max");
+    assert!(cell.inherited && !cell.pinned && cell.moves.is_none());
+    assert_eq!(choice(&row), "Same as editor · Work Max");
 
     row["effective_account_id"] = json!("a");
     row["pending_until_restart"] = json!(true);
@@ -371,6 +380,7 @@ fn an_inherited_account_names_the_initiator_and_only_reports_a_real_move() {
     );
     row["next_account_id"] = Value::Null;
     assert_eq!(read(&row).secondary, "No managed account");
+    assert_eq!(choice(&row), "Same as editor · No managed account");
 }
 
 #[test]
@@ -429,6 +439,10 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut reported = snapshot.clone();
     reported.runtimes[0].runtime = guest.runtime.clone();
     reported.runtimes[0].default_account_id = None;
+    assert_eq!(
+        words::follow_choice(&guest, &reported.runtimes[0], &reported),
+        "Use default (none set)"
+    );
     assert_eq!(
         words::agent_cell(&guest, &reported).secondary,
         "No managed account selected"

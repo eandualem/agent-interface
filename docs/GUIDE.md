@@ -787,12 +787,17 @@ sandboxed and unsandboxed agents choose from the same list; the tooltip of
 machine shown, and otherwise each agent's own tooltip says what applies to
 it.
 
-- **Use default** shows the default’s name. Choose it to clear an assignment
-  and follow future changes.
+- **Same as** names the agent that started the swarm. The account below
+  it is the one the member will use at its next start. Expand the unused
+  agents to see members that have used no quota this week.
+- **Use default** shows the CLI’s default when one is set.
 - **Always** followed by a name keeps that account fixed, even if you choose
   today’s default and the default changes later.
+- To clear a fixed account, choose **No fixed account** (**Use default**
+  on older versions of Core). The agent can then follow the CLI default
+  or inherit the account of the agent that started the swarm.
 
-Neither choice requires signing in again. Changes apply at the next start.
+Changing the assignment requires no new sign-in. Changes apply at the next start.
 When the running account differs, the row marks the chosen account **after
 restart**, and its tooltip names both accounts and what is left on the one
 the agent runs on now (or starts on next when stopped). If Core

@@ -5964,11 +5964,20 @@ Agents through Assign accounts. Both preserve the requested tab while
 waiting for a workspace to save or connect. Each machine and runtime has
 one configured default. Where Core reports another account as the effective
 default, that changes the account new followers start on without
-transferring the default badge. The binding write names
-a registration and runtime. A null account follows the default, while an
-explicit ID stays fixed even if it currently matches the default. That both
-execution modes share the same list is a claim the Agents tab makes only on
-evidence: the machine shown has a snapshot in which every runtime with
+transferring the default badge. The binding write names a registration
+and runtime. An explicit ID stays fixed even if it matches the default.
+A null account clears the pin. Core chooses what follows.
+
+On each binding, `next_account_source` can be `pin`, `swarm_initiator` or
+`default`. For inheritance, `next_account_from` identifies the initiator by
+`registration_id` and `agent`. The row names that agent and the account
+from `next_account_id`. Only a difference from the running account indicates
+a move here. The CLI default can differ even when nothing is changing.
+For a reported pin the menu offers to clear it without predicting the
+result. Missing and unknown sources keep the earlier pin and default labels.
+
+The Agents tab says the two execution modes share the same list only
+when the machine shown has a snapshot in which every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
 `mode` is the one its agent starts in next. `live_mode` and
