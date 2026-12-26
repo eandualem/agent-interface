@@ -72,6 +72,43 @@ fn bound_session_polling_keeps_same_names_on_original_sockets() {
 }
 
 #[test]
+fn a_lost_profile_reply_explains_the_automatic_retry_and_sessions_return() {
+    let tmux = TmuxServer::start().unwrap();
+    let (_dir, connection, server) = provider_with_tmux(
+        "a",
+        vec![
+            Reply {
+                drop_reply: true,
+                ..identity("a")
+            },
+            identity("a"),
+            identity("a"),
+        ],
+        Some(tmux.socket().unwrap()),
+    );
+    let (wake, ready) = mpsc::channel();
+    let source = SessionSource::start_bound(connection, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let lost = take(&source, &ready);
+    assert_eq!(lost.profile_error, Some(ProfileError::Unavailable));
+    assert!(lost.sessions.is_empty());
+
+    // Leave the chooser open. The next poll alone must bring the list back.
+    let back = take(&source, &ready);
+    assert_eq!(back.sessions, ["fixture"]);
+    assert!(back.error.is_none());
+    server.join().unwrap();
+    assert_eq!(
+        lost.error.as_deref(),
+        Some(
+            "Agent Interface Core is not answering. The app will check this profile's terminals again automatically."
+        )
+    );
+}
+
+#[test]
 fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     let tmux = TmuxServer::start().unwrap();
     let socket = tmux.socket().unwrap();
@@ -95,6 +132,9 @@ fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     assert_eq!(observed.identity.as_ref(), Some(connection.identity()));
     assert_eq!(observed.profile_error, Some(ProfileError::BindingMismatch));
     assert!(observed.sessions.is_empty());
-    assert!(observed.error.is_some());
     server.join().unwrap();
+    assert_eq!(
+        observed.error.as_deref(),
+        Some("The profile or machine has changed. Check the profile in Settings › Profiles.")
+    );
 }
