@@ -28,7 +28,8 @@ Some launches run only when they are named, as `share` is: the reader's Share
 menu while a document goes to one of two connected profiles. `decisions` is a
 decision with pictures: shown, large, gone, failed, never answered, not drawable.
 
-A click target OCR cannot find prints "missing X" and the run moves on.
+A click target OCR cannot find usually prints "missing X" and the run moves on.
+The `themes` run requires both theme changes to be saved.
 """
 import hashlib
 import http.server
@@ -873,7 +874,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 steps(ui)
         except Exception as error:  # Keep the other runs going.
             print(f"missing the rest of run {tag}: {error!r}")
-            if DECISIONS_MODE:
+            if DECISIONS_MODE or THEMES_MODE:
                 raise
 
     # --- Run A: one Documents pane. -------------------------------------------
@@ -1230,6 +1231,9 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
     # after the theme was changed over an open one. ---
 
     def themes_run(ui):
+        import tomllib
+        from change import TOKENS, find_card
+
         ui.feed("/api/documents?", "Documents")
         if ui.open_record("sandboxed", "/api/documents/3", exact=True):
             ui.shot("50-white-sheet-on-grey")
@@ -1238,12 +1242,33 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             ui.shot("50-white-paper-on-a-dark-page")
             ui.key("Escape")
         if not ui.open_record("homepage", "/api/documents/4", exact=True):
-            return
+            raise AssertionError("missing the document for the theme changes")
         ui.shot("51-page-of-the-theme")
+        # Appearance starts after the compact icon rail or the full page list.
+        # Dark and Light start at the left of the first column. The same word
+        # farther right can be the end of a name such as Gruvbox Dark.
+        size = TOKENS["size"]
+        inset = max(24, (W - int(size["settings_width"])) // 2)
+        page = 8 + 44 if W < 720 else inset + int(size["settings_nav"])
+        cards = dict(min_x=page, max_x=page + 150, min_y=120, max_y=H - 16)
+        settings = root / "config/agent-interface/settings.toml"
+
+        def saved():
+            return tomllib.loads(settings.read_text()).get("theme")
+
         for name in (("Light", "Dark") if THEME == "dark" else ("Dark", "Light")):
             ui.key("ctrl+comma", settle=3)
+            for _ in range(12):
+                card = find_card(ui, name, cards)
+                if card and card["left"] < page + 65:
+                    break
+                ui.scroll(W // 2, H // 2, up=name == "Dark", times=2)
+            else:
+                raise AssertionError(f"missing the {name} card in Appearance")
             ui.shot(f"52-settings-before-{name.lower()}")
-            ui.click(name, min_x=W // 3, min_y=120)
+            ui.click_on(card)
+            if not ui.poll(lambda: saved() == name.lower(), 20):
+                raise AssertionError(f"clicked {name}, saved theme is {saved()!r}")
             ui.key("Escape", settle=4)
             ui.shot(f"53-changed-to-{name.lower()}")
 
