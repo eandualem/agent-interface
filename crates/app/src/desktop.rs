@@ -25,6 +25,7 @@ use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
 mod components;
 mod connections;
+mod core_service;
 mod design;
 mod earlier_folders;
 mod ended_code;
