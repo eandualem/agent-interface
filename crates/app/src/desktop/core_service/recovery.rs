@@ -1,0 +1,260 @@
+//! One watcher and one outstanding request per local service, shared between
+//! windows. A window leaving the outage drops its interest, never a sent write.
+
+use super::Kept;
+use crate::{
+    desktop::{Browser, navigation_origin::Origin},
+    profiles::{Availability, Client, Error},
+};
+use agent_interface_roster::joining::Machine;
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use std::{
+    collections::HashMap,
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+const AGAIN: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct Services(HashMap<Machine, Entity<Service>>);
+impl Global for Services {}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) enum Phase {
+    #[default]
+    Checking,
+    Updating,
+    Ready,
+    Starting,
+    Failed(String),
+    Returned,
+}
+
+#[derive(Default)]
+struct Service {
+    phase: Phase,
+    kept: Kept,
+    interested: Weak<()>,
+    monitor: Option<Task<()>>,
+}
+
+impl Service {
+    fn shared(machine: &Machine, cx: &mut App) -> Entity<Self> {
+        if let Some(service) = cx.default_global::<Services>().0.get(machine) {
+            return service.clone();
+        }
+        let service = cx.new(|_| Self::default());
+        cx.default_global::<Services>()
+            .0
+            .insert(machine.clone(), service.clone());
+        service
+    }
+
+    fn watch(&mut self, client: Client, cx: &mut Context<Self>) -> Rc<()> {
+        if let Some(active) = self.interested.upgrade() {
+            return active;
+        }
+        let active = Rc::new(());
+        self.interested = Rc::downgrade(&active);
+        if self.phase != Phase::Starting {
+            self.phase = Phase::Checking;
+            self.poll(client, cx);
+        }
+        active
+    }
+
+    fn poll(&mut self, client: Client, cx: &mut Context<Self>) {
+        let interested = self.interested.clone();
+        self.monitor = Some(cx.spawn(async move |this, cx| {
+            let mut missed = false;
+            while interested.strong_count() > 0 {
+                let Ok(offered) = this.read_with(cx, |service, _| service.offered()) else {
+                    break;
+                };
+                let check = client.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        // Once offered, only watch for the listener to return.
+                        // A press checks the upgrade record again independently.
+                        if missed && !offered {
+                            check.service_availability()
+                        } else {
+                            match check.machine().and_then(|machine| machine.listening()) {
+                                Some(true) => Availability::Listening,
+                                Some(false) => Availability::Stopped,
+                                None => Availability::Unknown,
+                            }
+                        }
+                    })
+                    .await;
+                if interested.strong_count() == 0 {
+                    break;
+                }
+                let _ = this.update(cx, |service, cx| {
+                    let next = match result {
+                        Availability::Listening if missed || offered => Phase::Returned,
+                        Availability::Listening if service.phase == Phase::Returned => return,
+                        Availability::Stopped if offered => return,
+                        Availability::Stopped if missed => Phase::Ready,
+                        Availability::Updating => Phase::Updating,
+                        _ => Phase::Checking,
+                    };
+                    if service.phase != next {
+                        service.phase = next;
+                        if service.phase == Phase::Returned {
+                            service.kept = None;
+                        }
+                        cx.notify();
+                    }
+                });
+                missed = matches!(result, Availability::Stopped | Availability::Updating);
+                cx.background_executor().timer(AGAIN).await;
+            }
+        }));
+    }
+
+    fn offered(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Failed(_))
+    }
+
+    fn press(&mut self, client: Client, cx: &mut Context<Self>) {
+        if !self.offered() {
+            return;
+        }
+        self.monitor = None;
+        self.phase = Phase::Starting;
+        let mut kept = self.kept.take();
+        let work = cx.background_executor().spawn(async move {
+            let result = super::start_if_stopped(&client, &mut kept);
+            (client, result, kept)
+        });
+        cx.spawn(async move |this, cx| {
+            let (client, result, kept) = work.await;
+            let _ = this.update(cx, |service, cx| {
+                service.kept = kept;
+                service.phase = match result {
+                    Ok(Availability::Listening) => Phase::Returned,
+                    Ok(Availability::Updating) => Phase::Updating,
+                    Ok(_) => Phase::Checking,
+                    Err(reason) => Phase::Failed(reason),
+                };
+                service.poll(client, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// Subscription for the selected workspace alone.
+pub(in crate::desktop) struct Watch {
+    pub(super) origin: Origin,
+    machine: Machine,
+    service: Entity<Service>,
+    _changes: Subscription,
+    _interest: Rc<()>,
+    pub(in crate::desktop) panel_key: bool,
+    pub(super) selected: bool,
+}
+
+impl Watch {
+    pub(super) fn phase<'a>(&'a self, cx: &'a App) -> &'a Phase {
+        &self.service.read(cx).phase
+    }
+}
+
+impl Browser {
+    fn cold(&self) -> bool {
+        self.layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .and_then(|space| self.workspace_profiles.failure(space))
+            == Some(&Error::NotRunning)
+    }
+
+    pub(in crate::desktop) fn panel_notice(&self) -> bool {
+        !self.railed()
+            && !self.agents_collapsed
+            && self
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.model().show_agents)
+    }
+
+    fn outage(&self, cx: &App) -> Option<(&Client, Machine)> {
+        if self.window_hidden || self.profile_flow_here(cx) || self.onboarding.is_some() {
+            return None;
+        }
+        let bound = self
+            .active_agents()
+            .is_some_and(|agents| agents.not_answering())
+            && (self.panel_notice() || !self.new_panes.is_empty());
+        if !self.cold() && !bound {
+            return None;
+        }
+        let client = self.profile_client.as_ref()?.as_ref().ok()?;
+        Some((client, client.machine()?))
+    }
+
+    pub(in crate::desktop) fn watch_service(&mut self, cx: &mut Context<Self>) {
+        let Some((client, machine)) = self.outage(cx) else {
+            self.service_watch = None;
+            return;
+        };
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        if self
+            .service_watch
+            .as_ref()
+            .is_some_and(|watch| watch.origin == origin && watch.machine == machine)
+        {
+            return;
+        }
+        let service = Service::shared(&machine, cx);
+        let interest = service.update(cx, |service, cx| service.watch(client.clone(), cx));
+        let changes = cx.observe(&service, |browser, service, cx| {
+            let Some(watch) = &browser.service_watch else {
+                return;
+            };
+            if watch.service != service || !browser.selected_origin_is_current(Some(&watch.origin))
+            {
+                return;
+            }
+            if service.read(cx).phase == Phase::Returned && browser.cold() {
+                let origin = watch.origin.clone();
+                browser.retry_profile(Some(&origin), cx);
+            }
+            cx.notify();
+        });
+        self.service_watch = Some(Watch {
+            origin,
+            machine,
+            service,
+            _changes: changes,
+            _interest: interest,
+            panel_key: false,
+            selected: false,
+        });
+    }
+
+    pub(super) fn press_start(&self, origin: &Origin, cx: &mut Context<Self>) {
+        let Some(watch) = &self.service_watch else {
+            return;
+        };
+        let Some((client, machine)) = self.outage(cx) else {
+            return;
+        };
+        if &watch.origin == origin
+            && self.selected_origin_is_current(Some(origin))
+            && watch.machine == machine
+        {
+            watch
+                .service
+                .update(cx, |service, cx| service.press(client.clone(), cx));
+        }
+    }
+}

@@ -181,6 +181,12 @@ extending an existing component to drawing a similar one in a view.
   It adds its height to the section and takes no row, and it is not there while
   Core is not answering. Then the list gives its whole height to the
   connection notice, which wraps beside the unplug icon.
+  When this computer's service has stopped, the notice wraps over a primary
+  Start button. Its measured height includes the button. New pane points
+  there, or carries the button itself when AGENTS is folded or hidden.
+  Before the workspace connects, Start is the default action on the
+  unavailable screen, above the quiet Retry connection and Change profile
+  buttons. During an update the notice has no Start.
   An agent that asks so sorts with those that need the person, as does the one
   its swarm is under, and keeps a row while it is offline; the row that
   counts its browsers, open or folded, ends with the mark too, before its

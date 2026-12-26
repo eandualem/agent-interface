@@ -113,9 +113,9 @@ exec "$HOME/.local/bin/running" "$@"
             socket_path.rename(root / "away.sock")
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             if COLD:
-                retry = ui.wait("Retry", tries=60, **PANE)
+                ready = ui.wait("Start", tries=60, **PANE) and ui.wait("Retry", **PANE)
                 ui.shot("1-cold")
-                sys.exit(0 if retry else "missing Retry connection")
+                sys.exit(0 if ready else "missing Start or Retry connection")
             if not ui.wait("documents", tries=60, **PANE):
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
@@ -125,8 +125,10 @@ exec "$HOME/.local/bin/running" "$@"
             if NARROW:
                 sys.exit(narrow(ui))
             if STOPPED:
-                if not new_pane(ui, "1-stopped", "automatically"):
-                    sys.exit("missing terminal retry notice in New pane")
+                if not ui.wait("Start", max_x=PANEL, tries=30):
+                    sys.exit("missing Start under AGENTS")
+                if not new_pane(ui, "1-stopped", "running"):
+                    sys.exit("missing stopped notice in New pane")
                 sys.exit(0)
             choosers(ui, "1-unavailable", "automatically")
             away.rename(socket_path)

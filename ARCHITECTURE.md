@@ -1854,7 +1854,24 @@ When the read could not be made (a timeout or no connection), unlike a
 refusal, the AGENTS and CONNECTIONS headers say "not answering" when there
 is room beside the name. The agents row says how long ago the last good
 read was. A view's banner over its last
-data says the same. No global selected source supplies
+data says the same.
+
+When a visible workspace loses that roster or opens with a profile lookup
+that returns `NotRunning`, `desktop/core_service` watches this computer's
+service. Windows share a watcher and pending request by the service socket
+from `Client::machine`, including for profiles whose home is elsewhere.
+Two checks three seconds apart must find the socket missing or refusing a
+connection. A listener that says nothing still counts as listening. The
+installed command must meet `MINIMUM_CORE` and report an explicit null or
+final upgrade in `upgrade --machine --status --json` within five seconds.
+Only a press sends setup's shared request, after checking again on the
+worker. The upgrade can still change between that check and the request.
+Setup keeps its own conditions for starting. A returning listener clears
+the offer. Bound panes continue their own retries, and a workspace still
+waiting for its first connection retries only in its original navigation
+context.
+
+No global selected source supplies
 status to readers. Authored records and historical events never update this model.
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,

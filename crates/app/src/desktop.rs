@@ -523,6 +523,7 @@ struct Browser {
     pane_owners: HashMap<String, workspace_profiles::Owner>,
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     profile_client_loading: bool,
+    service_watch: Option<core_service::Watch>,
     profile_picker_requested: bool,
     /// The requested picker chooses this workspace's profile instead of
     /// making a new workspace.

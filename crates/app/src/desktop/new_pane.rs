@@ -131,6 +131,8 @@ pub(super) struct NewPane {
     reveal: bool,
     sessions: Vec<String>,
     sessions_error: Option<String>,
+    service_unavailable: bool,
+    service_notice: Option<super::core_service::Notice>,
     loading: bool,
     team: Option<Team>,
     team_loading: bool,
@@ -290,6 +292,8 @@ impl NewPane {
             reveal: false,
             sessions: Vec::new(),
             sessions_error,
+            service_unavailable: false,
+            service_notice: None,
             loading: session_source.is_some(),
             team: None,
             team_loading: team_source.is_some(),
@@ -425,6 +429,23 @@ impl NewPane {
         }
     }
 
+    pub(super) fn set_service_notice(
+        &mut self,
+        mut notice: Option<super::core_service::Notice>,
+        panel: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(notice) = &mut notice {
+            notice.under_agents = panel;
+            if !panel && notice.selected {
+                self.scroll.scroll_to_bottom();
+            }
+        }
+        if keep(&mut self.service_notice, notice) {
+            cx.notify();
+        }
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
             return;
@@ -442,6 +463,7 @@ impl NewPane {
         self.sessions.clear();
         if self.session_source.is_some() {
             self.sessions_error = None;
+            self.service_unavailable = false;
         }
         self.team = None;
         self.documents.clear();
@@ -496,7 +518,10 @@ impl NewPane {
         // A read that changes nothing drawn does not redraw the window.
         let mut changed = false;
         if let Some(observation) = self.session_source.as_ref().and_then(Sessions::take_update) {
+            let unavailable = observation.profile_error
+                == Some(agent_interface_roster::profiles::Error::Unavailable);
             changed |= keep(&mut self.sessions, observation.sessions)
+                | keep(&mut self.service_unavailable, unavailable)
                 | keep(&mut self.sessions_error, observation.error)
                 | keep(&mut self.loading, false);
         }

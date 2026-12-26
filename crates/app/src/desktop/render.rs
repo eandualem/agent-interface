@@ -1117,6 +1117,10 @@ impl Render for Browser {
                     });
             (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
+        self.watch_service(cx);
+        let service = self.service_notice(cx);
+        let panel = self.panel_notice();
+        let selected = self.keyboard_pane().map(|pane| &pane.id);
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self
@@ -1142,6 +1146,11 @@ impl Render for Browser {
                 None => new_pane::Purpose::Pane,
             };
             chooser.update(cx, |chooser, cx| {
+                chooser.set_service_notice(
+                    service.clone().filter(|_| panel || selected == Some(id)),
+                    panel,
+                    cx,
+                );
                 chooser.set_purpose(purpose, cx);
                 chooser.set_visible(
                     !self.window_hidden
@@ -1267,6 +1276,7 @@ impl Render for Browser {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
+                browser.clear_service_keys(cx);
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
                 browser.close_peek(cx);
@@ -1459,6 +1469,10 @@ impl Render for Browser {
                         return;
                     }
                     let command = shortcuts::command_for(key);
+                    if browser.service_key(event, window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if command.is_some() || shortcuts::numbered(key).is_some() {
                         browser.leave_ended_code(window, cx);
                     }
@@ -1608,6 +1622,9 @@ impl Render for Browser {
                             browser.focus_selected(window, cx);
                         } else if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);
+                            if let Some(watch) = &mut browser.service_watch {
+                                watch.panel_key = true;
+                            }
                         }
                         browser.close_menus();
                         cx.stop_propagation();

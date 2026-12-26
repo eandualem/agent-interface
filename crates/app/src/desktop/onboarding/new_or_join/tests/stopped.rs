@@ -14,6 +14,15 @@ fn stopped_machine() -> Machine {
     machine
 }
 
+/// The first missed service check alone must never offer a start.
+#[cfg(debug_assertions)]
+fn second_check(cx: &mut VisualTestContext) {
+    settle(cx);
+    assert!(!shows("start-core", cx));
+    cx.executor().advance_clock(Duration::from_secs(4));
+    settle(cx);
+}
+
 /// The saved workspace opens when even the first lookup cannot reach Core.
 #[cfg(debug_assertions)]
 #[gpui::test]
@@ -30,7 +39,7 @@ fn opening_a_workspace_with_stopped_core_offers_start_on_enter(cx: &mut TestAppC
     wait_until(&mut vcx, window, |browser, _| {
         browser.profile_failure().is_some()
     });
-    settle(&mut vcx);
+    second_check(&mut vcx);
     assert!(shows("change-profile", &mut vcx));
     assert!(machine.sent().is_empty());
     assert!(
@@ -64,7 +73,7 @@ fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
             .active_agents()
             .is_some_and(|agents| agents.not_answering())
     });
-    settle(&mut vcx);
+    second_check(&mut vcx);
     assert!(shows("agents-not answering", &mut vcx));
     assert!(machine.sent().is_empty());
     let start = vcx

@@ -899,7 +899,17 @@ blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
 Interface Core does not answer in time, the sidebar says "not answering" and,
 if it has read the agents before, how long ago. The notice wraps to fit the
-panel. When the tmux server that runs on this machine and
+panel.
+
+If Agent Interface Core has stopped on this computer, choose **Start** under
+**AGENTS**. With that group folded or hidden, look in **New pane** instead.
+From the keyboard, focus the panel (Command-B on macOS, Ctrl-Shift-B on Linux),
+then press Tab and Enter. If the workspace opens to **Workspace profile
+unavailable**, **Start** is there and Enter starts it. The workspace stays
+open and reconnects when the service returns. If starting fails, the notice
+says why and offers **Try again**. During an update, wait for it to finish.
+
+When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
 These are polled observations, so changes appear after the next successful response.

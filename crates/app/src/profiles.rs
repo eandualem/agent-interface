@@ -11,6 +11,7 @@ pub mod lifecycle;
 pub mod sandbox;
 pub mod selection;
 mod service;
+pub(crate) use service::Availability;
 pub mod setup;
 pub mod setup_controller;
 
