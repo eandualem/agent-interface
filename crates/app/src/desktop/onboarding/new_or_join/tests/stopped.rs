@@ -212,6 +212,77 @@ fn a_returning_service_reconnects_both_saved_workspaces(cx: &mut TestAppContext)
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn jump_keeps_typing_when_core_returns(cx: &mut TestAppContext) {
+    type_across_return(cx, false);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn jump_keeps_typing_when_another_window_saw_core_return(cx: &mut TestAppContext) {
+    type_across_return(cx, true);
+}
+
+#[cfg(debug_assertions)]
+fn type_across_return(cx: &mut TestAppContext, hide: bool) {
+    let machine = stopped_machine();
+    let mut other = hide.then(|| cold_workspace(&machine, cx));
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    assert!(shows("start-core", &mut vcx));
+    vcx.simulate_keystrokes(&crate::desktop::scenarios::jump_chord());
+    settle(&mut vcx);
+    vcx.simulate_input("garde");
+    settle(&mut vcx);
+    let jump = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |browser, window, cx| {
+                let field = browser.jump.as_ref().unwrap().field.read(cx);
+                (field.focus.is_focused(window), field.value().to_owned())
+            })
+            .unwrap()
+    };
+    assert_eq!(jump(&mut vcx), (true, "garde".to_owned()));
+    if hide {
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        vcx.run_until_parked();
+    }
+
+    let service = machine.dir.path().join("service");
+    let _listener =
+        agent_interface_test_support::unix_http::bind_private(&service, "service.sock").unwrap();
+    if let Some((_, _, visible)) = &mut other {
+        // The listener returns before the profile. The visible window's
+        // failed retry keeps the shared watch alive for the one shown next.
+        settle(visible);
+        assert!(shows("start-core", visible));
+        visible.executor().advance_clock(Duration::from_secs(4));
+        settle(visible);
+        assert!(!shows("start-core", visible));
+        assert!(shows("change-profile", visible));
+    }
+    let socket = machine.team.socket_path();
+    std::fs::rename(socket.with_file_name("away.sock"), socket).unwrap();
+    machine.lists(&[machine.team(Some(true))]);
+    if hide {
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    } else {
+        vcx.executor().advance_clock(Duration::from_secs(4));
+    }
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.active_agents().is_some()
+    });
+    settle(&mut vcx);
+    vcx.simulate_keystrokes("n");
+    settle(&mut vcx);
+    assert_eq!(jump(&mut vcx), (true, "garden".to_owned()));
+    close_browser(window, &mut vcx);
+    if let Some((_library, first, mut visible)) = other {
+        close_browser(first, &mut visible);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn a_listener_with_a_still_unavailable_profile_retries_only_once(cx: &mut TestAppContext) {
     let machine = stopped_machine();
     let (_library, window, mut vcx) = cold_workspace(&machine, cx);
