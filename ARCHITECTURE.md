@@ -5999,7 +5999,8 @@ keeps each one (`Browser::restarts`) and asks Core's history every five seconds 
 the connection that the restart was asked through, for as long as Core lists it as
 pending. The status row's words come from the newest one kept, as it is drawn, so they name
 the profile once another workspace is shown and never replace a notice. A failure
-becomes a notice in any case, always with the profile's name; a restart that worked or is no longer kept there says nothing.
+becomes a notice, always with the profile's name, unless the same agent's next
+restart is under way already; a restart that worked or is no longer kept there says nothing.
 After 24 reads in a row that failed, a notice says that the restart could not be
 confirmed, unless there is another or a restart still under way. Opening another library ends the asking.
 

@@ -120,18 +120,26 @@ impl Browser {
         // which profile's agent it is about.
         let name = &restart.name;
         let agent = format!("{name} in {}", restart.connection.profile_name());
+        let again = self.restarts.iter().any(|own| {
+            own.name == *name
+                && own.connection.connection_key() == restart.connection.connection_key()
+        });
         match ended {
+            // The next restart of the same agent says how that one went.
             Some(Some(Restarted {
                 status: RestartStatus::Failed,
                 result,
-            })) => {
+            })) if !again => {
                 self.save_notice = Some(match start_reason(result.reason.as_deref()) {
                     Some(reason) => format!("{agent}: {reason}"),
                     None => format!("{agent} couldn't be restarted."),
                 });
             }
             // Only a failure takes the place of what the window says by now.
-            None if self.save_notice.is_none() && self.restarts.is_empty() => {
+            None if self.save_notice.is_none()
+                && self.presence_notice.is_none()
+                && self.restarts.is_empty() =>
+            {
                 let unknown = ActionOutcome::Unknown.message();
                 self.save_notice = Some(format!("{agent}: {unknown}"));
             }

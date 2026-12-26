@@ -1977,24 +1977,39 @@ mod tests {
         /// window has asked about that one.
         #[gpui::test]
         fn a_restart_from_the_panel_does_not_end_the_next_one(cx: &mut TestAppContext) {
-            let (harness, mut vcx) = restart_coder("lc-twice", cx);
-            let server = harness.server.as_ref().unwrap();
-            server.route("POST", "/api/agents/coder/restart", taken(8));
-            let first = listed(7, "completed", None);
-            let history = serde_json::json!([listed(8, "pending", None), first.clone()]);
-            server.route("GET", RESTARTS, FakeReply::ok(history));
-            choose_restart(&harness, &mut vcx);
-            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            for (label, first, second, end) in [
+                (
+                    "lc-twice",
+                    listed(7, "completed", None),
+                    listed(8, "failed", Some("No room.")),
+                    Some("coder in lc-twice: No room."),
+                ),
+                // What the second try mended is not told any more.
+                (
+                    "lc-mended",
+                    listed(7, "failed", Some("No room.")),
+                    listed(8, "completed", None),
+                    None,
+                ),
+            ] {
+                let (harness, mut vcx) = restart_coder(label, cx);
+                let server = harness.server.as_ref().unwrap();
+                server.route("POST", "/api/agents/coder/restart", taken(8));
+                let history = serde_json::json!([listed(8, "pending", None), first]);
+                server.route("GET", RESTARTS, FakeReply::ok(history));
+                choose_restart(&harness, &mut vcx);
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
 
-            for _ in 0..2 {
+                for _ in 0..2 {
+                    let notice = asked_again(&harness, &mut vcx);
+                    assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
+                }
+                let history = serde_json::json!([second, first]);
+                server.route("GET", RESTARTS, FakeReply::ok(history));
                 let notice = asked_again(&harness, &mut vcx);
-                assert_eq!(notice.as_deref(), Some("Restarting coder…"));
+                assert_eq!(notice.as_deref(), end, "{label}");
+                harness.close(&mut vcx);
             }
-            let history = serde_json::json!([listed(8, "failed", Some("No room.")), first]);
-            server.route("GET", RESTARTS, FakeReply::ok(history));
-            let notice = asked_again(&harness, &mut vcx);
-            assert_eq!(notice.as_deref(), Some("coder in lc-twice: No room."));
-            harness.close(&mut vcx);
         }
 
         #[gpui::test]
