@@ -99,6 +99,9 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
     assert!(guide(&view, cx).is_none());
     keys::press("enter", cx);
     assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+    view.update_in(cx, |v, window, cx| {
+        assert!(v.flow.as_ref().unwrap().0.read(cx).has_keys(window, cx));
+    });
     assert!(machine.sent().is_empty());
 }
 

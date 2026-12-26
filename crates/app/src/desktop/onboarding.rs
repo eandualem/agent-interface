@@ -951,7 +951,7 @@ impl Onboarding {
         } else {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
-        let events = cx.subscribe_in(&flow, window, move |view, flow, event, _, cx| {
+        let events = cx.subscribe_in(&flow, window, move |view, flow, event, window, cx| {
             // Once the person chose to leave (e.g. Continue with terminals),
             // ignore any late setup completion arriving during the fade-out so
             // it never re-records setup_profile.
@@ -972,6 +972,11 @@ impl Onboarding {
                     }
                 }
                 flow::Event::Bind(selected) => {
+                    // A click beside the card left the keys with first run.
+                    // Give them back to the flow as it opens the guide.
+                    if view.stage == Stage::Profile && view.focus.is_focused(window) {
+                        window.focus(&flow.read(cx).focus_handle(cx), cx);
+                    }
                     if view.directory.is_none() {
                         let id = selected.item().profile_id.clone();
                         remember(|settings| {
