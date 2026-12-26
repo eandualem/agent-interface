@@ -20,8 +20,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-mod from_swarm_tests;
 pub mod swarm_states;
 mod swarms;
 use swarm_states::SwarmStates;

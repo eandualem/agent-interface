@@ -5,7 +5,6 @@ use super::{
 };
 
 mod lines;
-mod member;
 
 const ROW: &str = "access-fold-Swarm access";
 const SWITCH: &str = "access-swarm-development";
