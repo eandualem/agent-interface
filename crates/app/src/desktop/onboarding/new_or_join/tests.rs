@@ -47,7 +47,7 @@ cd '{root}' || exit 9
 case "$1 $2" in
   '--version ') echo 'agent-interface 0.5.6' ;;
   'profiles list') cat list 2>/dev/null || exit 3 ;;
-  'profiles show') cat "show-$5" 2>/dev/null || exit 1 ;;
+  'profiles show') [ -e list ] || exit 3; cat "show-$5" 2>/dev/null || exit 1 ;;
   'sandbox check') echo asked >> checks; cat sandbox.json 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
