@@ -3,7 +3,10 @@
 //! waited for by its ID.
 
 use super::{
-    super::own_tmux,
+    super::{
+        core_service::{self, StartError},
+        own_tmux,
+    },
     Service,
     probe::{self, Core, Probe},
     wait_failure, wait_for_profile,
@@ -26,10 +29,10 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
         .ok_or_else(|| Service::Failed("Agent Interface Core couldn't be reached.".into()))?;
     let mut state = probe::answers(Some(client.clone()), Some(id));
     if state == Core::ListUnavailable {
-        if let Err(reason) = start_service(probe, &client, kept) {
+        if let Err(service) = start_service(probe, &client, kept) {
             return Err(match probe::saved_failure(Some(client), Some(id)) {
                 Some(own) => Service::Unserved(own),
-                None => Service::Failed(reason),
+                None => service,
             });
         }
         state = probe::answers(Some(client), Some(id));
@@ -45,25 +48,35 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
 /// This computer once Core has started its service, for a person who asked for
 /// that. What it lists then decides, so a list that still can't be read is a
 /// failure.
-pub(super) fn started(probe: &Probe, kept: &mut Kept) -> Result<Probe, String> {
+pub(super) fn started(probe: &Probe, kept: &mut Kept) -> Result<Probe, Service> {
     let client = probe
         .client()
-        .ok_or("Agent Interface Core couldn't be reached.")?;
+        .ok_or_else(|| Service::Failed("Agent Interface Core couldn't be reached.".into()))?;
     start_service(probe, &client, kept)?;
     let mut now = probe.clone();
     now.ask();
     if now.core == Core::ListUnavailable {
-        return Err("Agent Interface Core stopped answering after it was started.".into());
+        return Err(Service::Failed(
+            "Agent Interface Core stopped answering after it was started.".into(),
+        ));
     }
     Ok(now)
 }
 
 /// Setup also knows which tmux the app supplied.
-pub(super) fn start_service(probe: &Probe, client: &Client, kept: &mut Kept) -> Result<(), String> {
-    crate::desktop::core_service::start(client, kept, |code, message| {
+pub(super) fn start_service(
+    probe: &Probe,
+    client: &Client,
+    kept: &mut Kept,
+) -> Result<(), Service> {
+    core_service::start(client, kept, |code, message| {
         probe.path("agent-interface").is_some_and(|core| {
             own_tmux::core_misses_ours(core, &probe.path_env, code, message, probe.tmux.as_deref())
         })
+    })
+    .map_err(|error| match error {
+        StartError::Updating(line) => Service::Unserved(line),
+        StartError::Failed(reason) => Service::Failed(reason),
     })
 }
 

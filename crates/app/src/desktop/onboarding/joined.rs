@@ -61,8 +61,7 @@ pub(super) fn carry_on(
         shown.is_ok_and(|profile| profile.item().home == Some(false))
     };
     let open = |kept: &mut Kept| -> Result<Carried, Stopped> {
-        let bind =
-            reach(probe, &client, kept, saved).map_err(|reason| (Service::Failed(reason), true))?;
+        let bind = reach(probe, &client, kept, saved).map_err(|service| (service, true))?;
         Ok(Carried::Joined(Box::new(bind)))
     };
     let Some(id) = saved.filter(|&id| !joined && !elsewhere(id)) else {
@@ -88,7 +87,7 @@ fn reach(
     client: &Client,
     kept: &mut Kept,
     id: Option<&str>,
-) -> Result<FirstBind, String> {
+) -> Result<FirstBind, Service> {
     let deadline = Instant::now() + SERVICE_WAIT;
     let mut started = false;
     loop {
@@ -108,16 +107,19 @@ fn reach(
                     None => NOT_SERVED,
                     Some(id) => match probe::answers(Some(client.clone()), Some(id)) {
                         Core::Running => {
-                            return connect(client, id).map_err(|error| message(&error).into());
+                            return connect(client, id)
+                                .map_err(|error| Service::Failed(message(&error).into()));
                         }
-                        Core::Failed(reason) | Core::Outdated(reason) => return Err(reason),
+                        Core::Failed(reason) | Core::Outdated(reason) => {
+                            return Err(Service::Failed(reason));
+                        }
                         _ => NO_ANSWER,
                     },
                 }
             }
         };
         if Instant::now() >= deadline {
-            return Err(reason.into());
+            return Err(Service::Failed(reason.into()));
         }
         std::thread::sleep(SERVICE_POLL);
     }

@@ -1030,8 +1030,11 @@ something needs the person, the same shape holds the screen for it: under
 again after a failed install), with Check again and, where terminals still work, Continue
 with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
-whose reason is `meta` in the mono font on `field`; where the service runs and only
-doesn't serve the profile, the line under the title is that reason. While a click has a stopped Core
+whose reason is `meta` in the mono font on `field`. Where the service runs and only
+doesn't serve the profile, the line under the title is that reason. When Core
+reports an update or restart, its message goes on that line or under the name
+form's Try again button. Join shows it as a quiet note while it keeps trying.
+While a click has a stopped Core
 start its service, "Starting Agent Interface Core" has one line and a spinner, as a
 joined profile that is being opened. Without Agent Interface Core,
 "Agent Interface Core isn't installed" has Continue with terminals as its button and
