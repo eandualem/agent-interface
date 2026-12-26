@@ -29,6 +29,8 @@ fn looking_up_an_existing_profile_never_asks_for_a_new_name(cx: &mut TestAppCont
         window.draw(cx).clear(cx);
     });
     let during = shows("profile-flow-continue", cx);
+    assert!(shows("terminals-only", cx));
+    assert!(!shows("profile-again", cx));
 
     // The list still names Work, but its own entry can't be read.
     machine.write("show-profile-team", "");
@@ -40,7 +42,18 @@ fn looking_up_an_existing_profile_never_asks_for_a_new_name(cx: &mut TestAppCont
         (false, false),
         "name form during lookup and after failure"
     );
-    assert!(shows("terminals-only", cx));
+    assert!(shows("profile-again", cx) && shows("terminals-only", cx));
+
+    // The entry can be read again, but the profile won't connect yet.
+    machine.lists(&[unserved("profile-team", "failed", Some(CANNOT_OPEN))]);
+    click("profile-again", cx);
+    assert!(!shows("profile-flow-continue", cx));
+    assert!(shows("profile-again", cx) && shows("terminals-only", cx));
+    view.read_with(cx, |v, cx| {
+        let flow = v.flow.as_ref().unwrap().0.read(cx);
+        assert_eq!(flow.profile_id(), Some("profile-team"));
+        assert!(flow.connected_profile().is_none());
+    });
 
     machine.lists(&[work]);
     keys::held("enter", cx);
@@ -53,10 +66,7 @@ fn looking_up_an_existing_profile_never_asks_for_a_new_name(cx: &mut TestAppCont
 #[gpui::test]
 fn a_profile_gone_on_retry_leaves_a_way_back_before_continue(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    machine.starts(&[json!({
-        "state": "failed", "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
-        "home": true, "reason": "It is still starting."
-    })]);
+    machine.starts(&[unserved(WORK, "failed", Some(CANNOT_OPEN))]);
     let (view, bound, cx) = alone(&machine, None, cx);
     assert_asked(cx);
     click("first-new", cx);

@@ -940,9 +940,12 @@ impl Onboarding {
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
             flow.for_first_run(setup, cx);
+            if let Some(id) = self.resume.take() {
+                flow.open_existing(id, self.resume_identity.take(), cx);
+            }
             flow
         });
-        // During the scene, keys skip it; the name field takes them after.
+        // During the scene, keys skip it. After it the chosen screen takes them.
         if self.stage == Stage::Scene {
             window.focus(&self.focus, cx);
         } else {
@@ -999,13 +1002,6 @@ impl Onboarding {
             }
         });
         self.found = false;
-        if let Some(id) = self.resume.take() {
-            let typed = self.resume_identity.take();
-            flow.update(cx, |flow, cx| {
-                flow.carry_identity(typed, cx);
-                flow.resume_saved(id, cx)
-            });
-        }
         self.flow = Some((flow, events));
     }
 
@@ -1488,7 +1484,7 @@ impl Onboarding {
                 window.focus(&focus, cx);
             }
         }
-        let by_keys = self.goes_by_keys(next);
+        let by_keys = self.goes_by_keys(next, cx);
         // The keys stay with first run while it gets things ready, for what
         // comes next.
         let waits = next.is_none() && self.stage != Stage::Scene && self.leaving.is_none();
@@ -1509,6 +1505,7 @@ impl Onboarding {
                 let stage = flow.update(cx, |flow, cx| {
                     flow.stage("first-run", setup_top, settled(), foot, window, cx)
                 });
+                let stage = stage.when(by_keys, |stage| stage.track_scroll(&stops.scroll));
                 (stage.into_any_element(), narrow)
             }
             (scene, next, flow) => {

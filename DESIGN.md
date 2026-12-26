@@ -888,6 +888,11 @@ Profile alone, as a joined profile has its orchestrator. A joined profile that c
 reason as the line, Try again as the button and Continue with terminals as a
 text action.
 
+While first run opens a profile of this computer, “Opening your profile…”
+has a spinner in the card and Continue with terminals below it. On failure,
+“Your profile can’t be opened yet” has the reason as its line and Try again
+in place of the spinner.
+
 The question, the Join page in first run and every page there for what is
 missing or didn't work, such as Install Git, work by keyboard alone
 (`components::Stops`). Tab and Shift+Tab reach every button and field in the
