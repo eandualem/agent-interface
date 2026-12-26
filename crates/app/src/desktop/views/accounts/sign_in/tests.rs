@@ -3304,6 +3304,42 @@ fn posts(harness: &BoundViewHarness, since: usize) -> usize {
         .count()
 }
 
+#[gpui::test]
+fn a_stopped_members_new_inherited_account_needs_confirmation(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let path = "/api/agents/guide/account";
+    // For a stopped member we assume Core's account_id follows next_account_id.
+    // A running member keeps the login it started on.
+    let stopped = |id: &str| {
+        let mut account = agent_account("guide", Some(id), &["editor"]);
+        account["binding"] = json!("stopped");
+        account["pinned_account_id"] = Value::Null;
+        account["next_account_id"] = json!(id);
+        account["next_account_source"] = json!("swarm_initiator");
+        account["next_account_from"] = json!({"registration_id": "r2", "agent": "editor"});
+        FakeReply::ok(account)
+    };
+    harness.core.route("GET", path, stopped("a"));
+    let since = harness.core.requests().len();
+    let login = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Shared(_)));
+    harness.read(|_, cx| assert_eq!(login.read(cx).name, "Personal"));
+
+    // Continue reads again. The registration and everyone sharing the login stay the same.
+    harness.core.route("GET", path, stopped("b"));
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
+    harness.wait_until(|_, cx| !login.read(cx).busy);
+    harness.read(|_, cx| {
+        let dialog = login.read(cx);
+        assert!(matches!(&dialog.stage, super::Stage::Shared(account)
+            if account.account_id.as_deref() == Some("b") && account.other_agents == ["editor"]));
+        assert_eq!(dialog.name, "Work Max");
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_TARGET_MOVED));
+    });
+    assert_eq!(posts(&harness, since), 0);
+    harness.finish();
+}
+
 /// Stopping an agent can move it to the account it is pinned to next, with
 /// other agents on it: going on reads again, and starts only what is shown.
 #[gpui::test]
