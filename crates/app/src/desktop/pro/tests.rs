@@ -341,32 +341,28 @@ fn the_banner_follows_pro_through_its_end_and_back(cx: &mut TestAppContext) {
         &format!("#!/bin/sh\ncat '{}'\n", status.display()),
     );
     let client = Client::for_test(path, d.to_path_buf(), vec![]);
+    let expires = "2099-03-10T10:00:00Z";
     let plan = |state: &str, days: u32| {
-        format!(
-            r#"{{"plan":"pro_trial","state":"{state}","expires_at":"2099-03-10T10:00:00Z","days_left":{days},"limits":{{}},"lapsed":{}}}"#,
-            if state == "expired" {
-                r#"{"locked_profiles":2}"#
-            } else {
-                "null"
-            }
-        )
+        serde_json::json!({
+            "plan": "pro_trial", "state": state, "expires_at": expires, "days_left": days
+        })
     };
-    let read = |body: String, session: &Entity<Session>, cx: &mut TestAppContext| {
-        std::fs::write(&status, body).unwrap();
+    let read = |body: serde_json::Value, session: &Entity<Session>, cx: &mut TestAppContext| {
+        std::fs::write(&status, body.to_string()).unwrap();
         session.update(cx, |s, cx| s.refresh(cx));
         cx.run_until_parked();
     };
     let shown = |session: &Entity<Session>, cx: &mut TestAppContext| {
         session.read_with(cx, |s, _| {
-            banner::shown(s, false, chrono::Utc::now()).map(|shown| shown.sentence)
+            banner::shown(s, chrono::Utc::now()).map(|shown| shown.sentence)
         })
     };
-    std::fs::write(&status, plan("expiring", 3)).unwrap();
+    std::fs::write(&status, plan("expiring", 3).to_string()).unwrap();
     let session = cx.new(|cx| Session::new(Some(client), cx));
     cx.run_until_parked();
     assert_eq!(
         shown(&session, cx).as_deref(),
-        Some(format!("Pro ends in 3 days. {}", copy::WHEN_ENDS).as_str())
+        Some("Pro ends in 3 days. Nothing is deleted.")
     );
 
     // Closed, it stays closed until the day count moves.
@@ -382,32 +378,39 @@ fn the_banner_follows_pro_through_its_end_and_back(cx: &mut TestAppContext) {
 
     // Kept: it says until when for a few seconds, then leaves.
     read(plan("active", 20), &session, cx);
-    let kept = format!(
-        "Pro continues. Ends on {}.",
-        copy::day("2099-03-10T10:00:00Z")
-    );
+    let kept = format!("Pro continues. Ends on {}.", copy::day(expires));
     assert_eq!(shown(&session, cx), Some(kept));
     cx.executor().advance_clock(FLASH);
     cx.run_until_parked();
     assert_eq!(shown(&session, cx), None);
 
-    // Ended while the app ran: said once, with what is locked.
-    read(plan("expired", 0), &session, cx);
-    let ended = shown(&session, cx).unwrap();
-    assert!(ended.starts_with("Pro ended on "), "{ended}");
-    assert!(
-        ended.contains(" 2 profiles are locked and signed out"),
-        "{ended}"
+    // Core may only have the counts on a later read.
+    let mut expired = plan("expired", 0);
+    let ended = format!("Pro ended on {}.", copy::day(expires));
+    read(expired.clone(), &session, cx);
+    assert_eq!(
+        shown(&session, cx),
+        Some(format!("{ended} Nothing was deleted."))
+    );
+    expired["lapsed"] = serde_json::json!({
+        "locked_profiles": 2, "stopped_machines": 1, "paused_connections": 3
+    });
+    read(expired.clone(), &session, cx);
+    assert_eq!(
+        shown(&session, cx),
+        Some(format!(
+            "{ended} 2 profiles are locked. 1 machine is stopped. 3 Connections are paused. Nothing was deleted."
+        ))
     );
     session.update(cx, |s, cx| s.dismiss(cx));
-    read(plan("expired", 0), &session, cx);
+    read(expired, &session, cx);
     assert_eq!(shown(&session, cx), None);
 
     // Back: the profiles that were locked are open again.
     read(plan("active", 30), &session, cx);
     assert_eq!(
         shown(&session, cx).as_deref(),
-        Some("Pro is back. 2 profiles are unlocked. Machines and Connections are running again.")
+        Some("Pro is back. 2 profiles are unlocked.")
     );
 }
 
