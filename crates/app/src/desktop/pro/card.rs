@@ -585,10 +585,11 @@ fn ended(status: &Status, gate: &Gate, actions: &Actions) -> Div {
         .child(line(body))
         .child(
             row()
-                .children(
-                    renew_label(status)
-                        .map(|label| primary("pro-card-start", label).on_click(start(gate))),
-                )
+                .children(renew_label(status).map(|label| {
+                    primary("pro-card-start", label)
+                        .debug_selector(move || label.into())
+                        .on_click(start(gate))
+                }))
                 .child(other),
         )
 }

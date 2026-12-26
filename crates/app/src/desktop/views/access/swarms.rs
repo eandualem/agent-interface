@@ -185,8 +185,7 @@ impl Pane {
         let whom = if self.follows_swarms(agent) {
             format!(
                 "For each member of {name}'s swarms, running and new, even if {name} runs \
-                 unsandboxed. The agent itself gets nothing by it. A change reaches a running \
-                 member by its next pause, unless its swarm's line below says otherwise."
+                 unsandboxed. The agent itself gets nothing by it."
             )
         } else {
             format!(

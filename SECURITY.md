@@ -145,15 +145,17 @@ capabilities. It opens no network listener and runs no daemon of its own.
     that agent start a swarm can put these to use, so give what any of its
     swarms may have. Core refuses anything wider. A later change takes nothing
     from a swarm already running, unless Core has the setting count for running
-    swarms too. Then a running member has what was taken away until its next
-    pause, and a top-level orchestrator can set it as well, for the agents below
-    it but never for itself, and only with folders and repositories it could
-    grant them directly. What members of a swarm from before that were given at
-    their start or one by one stays until the swarm ends or it is revoked on the
-    member. Interface shows what is still there, with what it is, as a pending
-    revocation until Core says something certain of that swarm, and what may
-    still be there as not known. An answer that fails or can't be read never
-    counts as certain. Interface replaces the setting only at the revision it
+    swarms too. Then a top-level orchestrator can also change the setting for
+    agents below it, never for itself, and only with folders and repositories
+    it could grant them directly. Members of older swarms keep their own grants
+    until the swarm ends or those grants are revoked individually.
+    **Revocation pending** shows what members still have after removal from
+    the setting. A member can keep that access by keeping its turn open or
+    making it appear to be open. There is no time limit. Stopping or restarting
+    the member ends that access at once. A process left running after a session
+    ends can retain access until Core has the machine stop it. Interface shows
+    uncertain access as **Not known**. A failed or unreadable reply never
+    confirms a removal. Interface replaces the setting only at the revision it
     read it at, so a change made elsewhere is refused and shown rather than
     overwritten, and sends a grant it can't read back unchanged.
   - **Commands outside the sandbox.** Only the root owner can authorize Core to run
