@@ -1974,6 +1974,7 @@ impl Render for LiveTerminal {
             }
         }
         div()
+            .debug_selector(|| "live-terminal".into())
             .size_full()
             .relative()
             .flex()
@@ -2152,7 +2153,10 @@ impl Render for LiveTerminal {
             // Let the card's own height place the notice, even when the reason
             // wraps. Only the card intercepts a click on the terminal.
             .when_some(card, |el, card| {
-                let notice = view.and_then(|view| view.read(cx).message_line());
+                let notice = self
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.read(cx).message_line());
                 el.child(
                     div()
                         .absolute()

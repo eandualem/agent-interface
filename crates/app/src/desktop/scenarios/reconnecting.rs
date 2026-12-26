@@ -820,12 +820,35 @@ fn a_refused_resume_leaves_the_unsent_input_warning_in_sight(cx: &mut TestAppCon
         std::thread::yield_now();
     };
     assert!(message.unwrap().contains("was not sent"));
-    let words = vcx.debug_bounds("terminal-message-words").expect("warning");
-    let card = vcx.debug_bounds("stopped-card").expect("refused resume");
-    assert!(
-        words.bottom() <= card.top(),
-        "warning {words:?} behind {card:?}"
+    let warning = |vcx: &mut VisualTestContext| {
+        let room = vcx.debug_bounds("live-terminal").expect("terminal");
+        let words = vcx.debug_bounds("terminal-message-words").expect("warning");
+        let card = vcx.debug_bounds("stopped-card").expect("refused resume");
+        assert!(
+            words.bottom() <= card.top(),
+            "warning {words:?} behind {card:?}"
+        );
+        assert!(
+            words.top() >= room.top()
+                && words.bottom() <= room.bottom()
+                && words.left() >= room.left()
+                && words.right() <= room.right(),
+            "warning {words:?} outside {room:?}"
+        );
+        words
+    };
+    warning(&mut vcx);
+    // Split below in the smallest window, where the buttons wrap.
+    super::split_current_pane(
+        window,
+        &mut vcx,
+        agent_interface_model::Direction::Below,
+        true,
     );
+    vcx.simulate_resize(gpui::size(px(640.), px(420.)));
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    let words = warning(&mut vcx);
     // A forced refresh would hide a missed redraw of the pane.
     vcx.simulate_click(words.center(), Modifiers::none());
     vcx.run_until_parked();
