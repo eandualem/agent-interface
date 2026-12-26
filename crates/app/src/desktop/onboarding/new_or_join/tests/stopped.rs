@@ -340,16 +340,15 @@ fn two_windows_share_the_start_and_retry_the_unanswered_request(cx: &mut TestApp
     assert!(shows("start-core", &mut a) && shows("start-core", &mut b));
     cx.update(|cx| {
         for window in [first, second] {
-            window
-                .update(cx, |_, window, cx| {
-                    let enter = gpui::KeyDownEvent {
-                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    };
-                    window.dispatch_event(gpui::PlatformInput::KeyDown(enter), cx);
-                })
-                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                let enter = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                window.dispatch_event(gpui::PlatformInput::KeyDown(enter), cx);
+            })
+            .unwrap();
         }
     });
     settle(&mut b);
