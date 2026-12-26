@@ -267,6 +267,9 @@ mod view_tests {
     }
 
     #[cfg(debug_assertions)]
+    mod start;
+
+    #[cfg(debug_assertions)]
     mod restart {
         use super::*;
         use crate::desktop::views::{

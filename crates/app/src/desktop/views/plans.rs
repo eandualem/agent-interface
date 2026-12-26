@@ -1874,6 +1874,7 @@ mod tests {
             pane.agents.registration_id("builder").is_some()
         });
         h.agents.stop_updates();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 let resume = TeamAgentAction::Start { resume: true };
@@ -1883,6 +1884,10 @@ mod tests {
         wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
             !pane.team_actions_in_flight.contains("builder")
         });
+        let request = h
+            .core
+            .wait_for_request(cursor, "POST", "/api/agents/builder/start");
+        assert_eq!(request.json(), json!({ "resume": true, "wait": true }));
         draw_window(&mut h.visual);
 
         let other = listed("builder", OTHER_ID, "offline");

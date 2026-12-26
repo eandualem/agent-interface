@@ -1,5 +1,5 @@
-//! What Team and Plans say of actions, and a card of its agent's restart:
-//! a line for each agent, with its own x. A line that a start left also goes once
+//! Team and Plans show one line per agent. A card follows its own starts and
+//! restarts here too. A line that a start left also goes once
 //! the roster says that the agent runs, however it was started, that of a stop once
 //! it knows how the agent is, and that of a restart once Core says that it worked.
 //! Any line goes with an agent that the roster no longer lists.
@@ -355,6 +355,7 @@ pub(super) mod tests {
     mod profiles;
     #[cfg(debug_assertions)]
     mod repeat;
+    mod start;
 
     use std::{
         sync::{
@@ -579,10 +580,17 @@ pub(super) mod tests {
             },
             cx,
         );
+        // Before either reply, only another agent can be started.
+        let since = harness.core.request_cursor();
         ask(&mut harness, "worker", START);
-        answered(&mut harness, "worker");
+        let resume = TeamAgentAction::Start { resume: true };
+        ask(&mut harness, "worker", resume);
         ask(&mut harness, "helper", START);
+        let pending = ["Starting worker…", "Starting helper…"];
+        says(&harness, &pending, "pending");
+        answered(&mut harness, "worker");
         answered(&mut harness, "helper");
+        assert_eq!(harness.posts(since), 2);
         let first = format!("worker: {FIRST}");
         says(&harness, &[&first, "Starting helper…"], "both");
 

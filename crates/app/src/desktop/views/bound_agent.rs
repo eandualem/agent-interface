@@ -202,8 +202,8 @@ pub(super) struct Card {
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
     action_notice: Option<String>,
-    /// In place of the ordinary notice while following a restart from this card.
-    pub(super) restart: super::Notices,
+    /// A start or restart followed through the roster in place of the ordinary notice.
+    pub(super) notices: super::Notices,
     /// A background run the person is asking to stop.
     run_stop: agent::RunStop,
     /// Runs asked to stop from this card, which offer no Stop again while
@@ -306,7 +306,7 @@ impl Card {
             action_in_flight: false,
             confirming_stop: false,
             action_notice: None,
-            restart: Default::default(),
+            notices: Default::default(),
             run_stop: agent::RunStop::None,
             stops_sent: HashSet::new(),
             reader: Some(Reader {
@@ -689,8 +689,8 @@ impl Card {
     fn draw(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut body = list("bound-agent-card").gap(px(t.space.s8));
-        let restart = self.restart.iter().next().map(|line| &line.text);
-        if let Some(message) = restart.or(self.action_notice.as_ref()) {
+        let tracked = self.notices.iter().next().map(|line| &line.text);
+        if let Some(message) = tracked.or(self.action_notice.as_ref()) {
             body = body.child(
                 div()
                     .flex()

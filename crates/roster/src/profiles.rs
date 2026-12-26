@@ -605,9 +605,10 @@ impl Connection {
 
     /// Start this stopped agent, continuing its saved conversation or opening a new
     /// one. The provider's start route takes the name only, so a replacement under
-    /// the same name would start instead. Runs on an I/O worker.
-    pub fn start_agent(&self, name: &str, resume: bool) -> crate::lifecycle::Outcome {
-        self.start(name, serde_json::json!({ "resume": resume, "wait": false }))
+    /// the same name would start instead. Set `wait` to hear about an early CLI
+    /// exit in the launch reply. Runs on an I/O worker.
+    pub fn start_agent(&self, name: &str, resume: bool, wait: bool) -> crate::lifecycle::Outcome {
+        self.start(name, serde_json::json!({ "resume": resume, "wait": wait }))
     }
 
     /// Start this stopped agent in a new conversation in another CLI,
