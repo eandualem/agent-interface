@@ -84,6 +84,8 @@ fn start(save: Save, cx: &mut TestAppContext) {
                 assert!(flow.read(cx).has_keys(window, cx));
             })
             .unwrap();
+        // Another press while saving must not start anything.
+        sandbox::press_unanswered("enter", &mut cx);
     } else {
         // Only the workspace save fails. Setup can keep its own journal.
         allow(0o400);

@@ -918,7 +918,9 @@ as the library does) when first run reaches it before the window's library
 has. The workspace window then binds the library's untouched starting
 workspace to the profile (a new workspace when the library already holds
 more), as soon as its library has loaded. While `pending_profile` holds
-that guide's binding, first run waits for the workspace save. On failure,
+that guide's binding, the profile flow stays busy on Name or Opening. The
+window reconciles the save before first run draws the guide. A profile
+that already has a workspace needs no save. On failure,
 Try again repeats the window's pending save with the same layout and
 connection. Skip for now leaves the failed save with the window, where
 Retry saving and Discard are visible.

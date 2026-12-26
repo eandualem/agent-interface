@@ -2,7 +2,7 @@
 
 use super::{NeedsChoice, Onboarding, ui};
 use crate::desktop::Browser;
-use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
+use gpui::{AnyElement, App, Context, SharedString, prelude::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Binding {
@@ -52,18 +52,6 @@ impl Onboarding {
         main: Option<NeedsChoice>,
         cx: &mut Context<Self>,
     ) -> (SharedString, SharedString, AnyElement) {
-        if main.is_none() {
-            let body = div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(ui::sending_spinner("binding"));
-            return (
-                "Saving your workspace…".into(),
-                "".into(),
-                body.into_any_element(),
-            );
-        }
         let again = ui::setup_button("bind-again", "Try again", true, false)
             .debug_selector(|| "bind-again".into());
         let body = ui::setup_card(Self::main_button(again, main, cx)).child(

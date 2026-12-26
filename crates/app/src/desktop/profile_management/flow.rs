@@ -960,9 +960,23 @@ impl Flow {
         }
         self.connection = Some(connection);
         cx.emit(Event::Bind(Box::new(selected)));
+        if self.first {
+            // Stay on Name or Opening, with its keys, through the workspace save.
+            self.busy = true;
+        } else {
+            self.workspace_ready(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn waiting_for_workspace(&self) -> bool {
+        self.first && self.connection.is_some() && self.screen != Screen::Guide
+    }
+
+    pub fn workspace_ready(&mut self, cx: &mut Context<Self>) {
+        self.busy = false;
         self.screen = Screen::Guide;
         self.guide(cx);
-        cx.notify();
     }
 
     /// The guide's screen: its choices, made once the profile is bound.

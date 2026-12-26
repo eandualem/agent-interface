@@ -902,8 +902,8 @@ has a spinner in the card and Continue with terminals below it. On failure,
 “Your profile can’t be opened yet” has the reason as its line and Try again
 in place of the spinner.
 
-While the window saves the profile’s workspace, “Saving your workspace…”
-shows a spinner. If saving fails, “Your workspace couldn’t be saved” has
+While the window saves the profile’s workspace, the name or opening step
+stays in place with the keyboard. If saving fails, “Your workspace couldn’t be saved” has
 Try again as the main button and Skip for now below it. The orchestrator
 step waits for the save.
 

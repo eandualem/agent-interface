@@ -277,7 +277,7 @@ fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -
 /// Which needs screen first run offers and whether terminal-only fallback is available.
 #[derive(Clone)]
 enum NeedsScreen {
-    Binding(Binding),
+    BindFailed,
     OpenFailed {
         open: Open,
         reason: &'static str,
@@ -703,8 +703,8 @@ impl Onboarding {
     }
 
     fn needs_screen(&self) -> Option<NeedsScreen> {
-        if let Some(binding) = self.binding {
-            return Some(NeedsScreen::Binding(binding));
+        if self.binding == Some(Binding::Failed) {
+            return Some(NeedsScreen::BindFailed);
         }
         if let Some((open, Some(reason))) = &self.opening {
             return Some(NeedsScreen::OpenFailed {
@@ -753,8 +753,7 @@ impl Onboarding {
     /// button is busy.
     fn main_choice(&self, screen: &NeedsScreen) -> Option<NeedsChoice> {
         Some(match screen {
-            NeedsScreen::Binding(Binding::Saving) => return None,
-            NeedsScreen::Binding(Binding::Failed) => NeedsChoice::RetryBind,
+            NeedsScreen::BindFailed => NeedsChoice::RetryBind,
             NeedsScreen::OpenFailed { open, .. } => NeedsChoice::RetryOpen(open.clone()),
             NeedsScreen::OwnTmuxFailed { .. } if self.checking => return None,
             NeedsScreen::OwnTmuxFailed { .. } => NeedsChoice::CheckMissingAgain,
@@ -1116,7 +1115,7 @@ impl Onboarding {
     /// What the person sees next, once it is known: what needs them, else the
     /// first profile. `None` while the check or the service is still going.
     fn next(&self) -> Option<Stage> {
-        if self.binding.is_some() || matches!(self.opening, Some((_, Some(_)))) {
+        if self.binding == Some(Binding::Failed) || matches!(self.opening, Some((_, Some(_)))) {
             return Some(Stage::Needs);
         }
         let probe = self.probe.as_ref()?;
@@ -1207,7 +1206,7 @@ impl Onboarding {
         let main = self.main_choice(&screen);
         let busy = main.is_none();
         match screen {
-            NeedsScreen::Binding(_) => Some(Self::binding_screen(main, cx)),
+            NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
                 let body = ui::setup_card(
                     div().w_full().flex().flex_col().child(Self::main_button(
@@ -1470,6 +1469,14 @@ impl Onboarding {
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
+        }
+        // The window has reconciled its saves before drawing first run.
+        // A profile already bound on an earlier run needs no save at all.
+        if self.binding.is_none()
+            && let Some((flow, _)) = &self.flow
+            && flow.read(cx).waiting_for_workspace()
+        {
+            flow.update(cx, |flow, cx| flow.workspace_ready(cx));
         }
         if let Some(reveal) = self.reveal() {
             if reveal >= 1.0 {
