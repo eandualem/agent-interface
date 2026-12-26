@@ -2162,12 +2162,16 @@ impl Render for LiveTerminal {
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(gpui::px(t.space.s10))
+                        .bottom_0()
+                        .max_h_full()
+                        .pb(gpui::px(t.space.s10))
                         .flex()
                         .flex_col()
                         .items_start()
                         .gap(gpui::px(t.space.s8))
-                        .when_some(notice, |el, line| el.child(line.max_w_full()))
+                        .when_some(notice, |el, line| {
+                            el.child(line.max_w_full().flex_shrink_0())
+                        })
                         .child(card),
                 )
             })

@@ -835,9 +835,20 @@ fn a_refused_resume_leaves_the_unsent_input_warning_in_sight(cx: &mut TestAppCon
                 && words.right() <= room.right(),
             "warning {words:?} outside {room:?}"
         );
-        words
+        (room, card)
     };
+    // Click inside the grid so the terminal keeps the keys. A forced refresh
+    // would hide a missed redraw of the pane.
+    let (room, _) = warning(&mut vcx);
+    vcx.simulate_click(room.origin + point(px(24.), px(24.)), Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(vcx.debug_bounds("terminal-message-words").is_none());
+    assert!(vcx.debug_bounds("stopped-card").is_some());
+    type_terminal_text(&mut vcx, "y");
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
     warning(&mut vcx);
+
     // Split below in the smallest window, where the buttons wrap.
     super::split_current_pane(
         window,
@@ -848,13 +859,21 @@ fn a_refused_resume_leaves_the_unsent_input_warning_in_sight(cx: &mut TestAppCon
     vcx.simulate_resize(gpui::size(px(640.), px(420.)));
     vcx.run_until_parked();
     vcx.refresh().unwrap();
-    let words = warning(&mut vcx);
-    // A forced refresh would hide a missed redraw of the pane.
-    vcx.simulate_click(words.center(), Modifiers::none());
+    let (room, card) = warning(&mut vcx);
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: card.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-500.))),
+        ..Default::default()
+    });
     vcx.run_until_parked();
     vcx.update(|window, cx| window.simulate_next_frame(cx));
-    assert!(vcx.debug_bounds("terminal-message-words").is_none());
-    assert!(vcx.debug_bounds("stopped-card").is_some());
+    let detach = vcx.debug_bounds("detach-agent").expect("Detach");
+    assert!(
+        card.top() <= detach.top()
+            && detach.bottom() <= card.bottom()
+            && card.bottom() <= room.bottom(),
+        "Detach {detach:?} in {card:?} outside {room:?}"
+    );
     close_browser(window, &mut vcx);
 }
 

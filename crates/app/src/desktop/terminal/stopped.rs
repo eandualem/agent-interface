@@ -4,7 +4,7 @@
 
 use super::{CardPressed, Detach, LiveTerminal, retry::Ended};
 use crate::desktop::{
-    components as ui,
+    components::{self as ui, Scrolling as _},
     design::{self, colors, tokens},
     pane_cards::{cli_mark, runtime_name},
     views,
@@ -399,10 +399,13 @@ impl LiveTerminal {
                 .text_color(c.text_2)
                 .child(reason)
         }))
-        .children(buttons);
+        .children(buttons)
+        // A notice leaves less room for the card in a short split.
+        .scrolls_y();
         Some(
             div()
                 .w_full()
+                .min_h_0()
                 .px(px(t.space.s10))
                 .flex()
                 .justify_center()

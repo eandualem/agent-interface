@@ -242,6 +242,7 @@ extending an existing component to drawing a similar one in a view.
   **Could not open** with the open's error, and offers **Open again** and
   Detach; one listed stopped again since its start goes back to Stopped.
   A terminal notice stands above the card, even when its reason or buttons wrap.
+  In a short pane the card scrolls in the space below the notice.
   When the agent's machine can start it in another CLI, Start new has a
   chevron and opens
   a `start_menu`-wide menu, **NEW CONVERSATION IN**, of those CLIs: its own
