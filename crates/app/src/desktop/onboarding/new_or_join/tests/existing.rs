@@ -12,7 +12,9 @@ fn a_profile_removed_after_a_failed_connection_returns_to_the_question(cx: &mut 
     retry_connection(true, cx);
 }
 
-fn retry_connection(removed: bool, cx: &mut TestAppContext) {
+fn pending_lookup(
+    cx: &mut TestAppContext,
+) -> (Machine, Value, Entity<Onboarding>, &mut VisualTestContext) {
     let machine = Machine::fresh();
     let mut work = machine.team(Some(true));
     work["display_name"] = json!("Work");
@@ -36,6 +38,7 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
         })
         .detach();
     });
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
     view.update(cx, |view, cx| view.apply_probe(probe, cx));
 
     // Run the service check, then draw the frame that starts the separate
@@ -48,6 +51,52 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
         window.refresh();
         window.draw(cx).clear(cx);
     });
+    (machine, work, view, cx)
+}
+
+#[gpui::test]
+fn the_guide_takes_focus_after_a_size_change_during_lookup(cx: &mut TestAppContext) {
+    let (_machine, _, view, cx) = pending_lookup(cx);
+    let size = cx.debug_bounds("interface-size").unwrap();
+    let position = gpui::point(
+        size.right() - px(tokens().size.revision_step / 2.),
+        size.center().y,
+    );
+    let old = crate::desktop::zoom::percent();
+    // Dispatch both halves before the executor can finish the lookup.
+    cx.update(|window, cx| {
+        let button = gpui::MouseButton::Left;
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position,
+                button,
+                click_count: 1,
+                modifiers: Modifiers::default(),
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position,
+                button,
+                click_count: 1,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+    });
+    assert!(crate::desktop::zoom::percent() > old);
+    assert!(guide(&view, cx).is_none());
+    settle(cx);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+    view.update_in(cx, |v, window, cx| {
+        assert!(v.flow.as_ref().unwrap().0.read(cx).has_keys(window, cx));
+    });
+}
+
+fn retry_connection(removed: bool, cx: &mut TestAppContext) {
+    let (machine, work, view, cx) = pending_lookup(cx);
     let during = shows("profile-flow-continue", cx);
     assert!(shows("terminals-only", cx));
     assert!(!shows("profile-again", cx));

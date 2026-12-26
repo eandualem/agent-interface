@@ -972,9 +972,9 @@ impl Onboarding {
                     }
                 }
                 flow::Event::Bind(selected) => {
-                    // A click beside the card left the keys with first run.
+                    // The keys may be beside the card or on a size control.
                     // Give them back to the flow as it opens the guide.
-                    if view.stage == Stage::Profile && view.focus.is_focused(window) {
+                    if view.stage == Stage::Profile && view.focus.contains_focused(window, cx) {
                         window.focus(&flow.read(cx).focus_handle(cx), cx);
                     }
                     if view.directory.is_none() {
