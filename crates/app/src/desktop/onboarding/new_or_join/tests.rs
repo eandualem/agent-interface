@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 mod existing;
+mod first_bind;
 mod guide_keys;
 mod keys;
 mod pages;
