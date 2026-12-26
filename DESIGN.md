@@ -753,7 +753,12 @@ Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
 own access. Too narrow for the list beside the agent, the two take turns,
 a `back_button` to **Agents** leading the agent's name; a bulk edit keeps
-its list above the changes. **CLI extras** and **Development Access** appear
+its list above the changes. If the sidebar leaves less room than the default
+panel does in the smallest window, the name, restart button and machine
+move to new lines as needed. Only a name longer than its own line gets an
+ellipsis, with the full name on hover. At this width each card row keeps the
+chevron beside its label and wraps the value and note below it.
+**CLI extras** and **Development Access** appear
 independently when Core advertises them. Switches show saved choices. The text
 below each extra describes the running session, with a badge for limited or
 unverified support. Development Access lists read-only tool folders separately

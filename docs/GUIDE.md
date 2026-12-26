@@ -1780,6 +1780,9 @@ waiting for a restart or a state that isn't known. Click a row to open its
 controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
 (**This Mac** for this one); while saved changes wait for a restart,
 **Restart to apply** there opens the same confirmation as **Restart now**.
+If you widen the sidebar in a small window, the agent's name, machine and
+restart button can move to separate lines. Hover over a shortened name to
+read it in full. Each row shows its value and note below the label.
 Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges

@@ -768,6 +768,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
                 drag(270, 370)
                 shot(v, name)
+                if v == "access":  # all three authority rows below the agent
+                    ui.resize(640, 700)
+                    shot(v, "core-tall-wide-sidebar")
+                    ui.resize(640, 420)
                 drag(370, 270)
 
             def access_view(v):

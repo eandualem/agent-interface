@@ -3462,6 +3462,12 @@ fn access_detail_fits_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
         "access-value-Sandbox",
     ]
     .map(|id| h.visual.debug_bounds(id));
+    // The three repository names need more than one line.
+    let repos = h.visual.debug_bounds("access-value-GitHub").unwrap();
+    assert!(
+        repos.size.height > px(2. * tokens().text.row.size),
+        "{repos:?}"
+    );
 
     h.visual.simulate_resize(gpui::size(width, px(301.)));
     h.core.route(
