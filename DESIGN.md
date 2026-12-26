@@ -241,6 +241,8 @@ extending an existing component to drawing a similar one in a view.
   agent running). A remote agent Core started whose pane cannot open says
   **Could not open** with the open's error, and offers **Open again** and
   Detach; one listed stopped again since its start goes back to Stopped.
+  A terminal notice stands above the card, even when its reason or buttons wrap.
+  In a short pane the card scrolls in the space below the notice.
   When the agent's machine can start it in another CLI, Start new has a
   chevron and opens
   a `start_menu`-wide menu, **NEW CONVERSATION IN**, of those CLIs: its own
@@ -535,9 +537,12 @@ verified profile connection it is the terminal, documents and sheets, the
 agents that need the person or work (in the tree's order) and three of the
 others (first any the tree lifts for a member that needs the person or works
 or a running review, then those the person went to last, then the tree's
-order). Number keys choose a row of that first listing. Text searches every
-kind at once, each under its heading: views (documents and sheets),
-documents, sheets, agents, the profile's connections
+order). Number keys choose a row of that first listing. If Core stops
+answering, **New pane** and **Attach session** explain that the app retries
+automatically. Other failed profile checks point to **Settings → Profiles**.
+
+Text searches every kind at once, each under its heading: views (documents
+and sheets), documents, sheets, agents, the profile's connections
 and the other sessions, the kind with the best answer first and five rows of a
 kind, its heading noting "5 of N"; of agents, up to five offline ones follow up to
 five that run, in each half one typed in full first, and the first row shown

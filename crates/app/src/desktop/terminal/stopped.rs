@@ -4,7 +4,7 @@
 
 use super::{CardPressed, Detach, LiveTerminal, retry::Ended};
 use crate::desktop::{
-    components as ui,
+    components::{self as ui, Scrolling as _},
     design::{self, colors, tokens},
     pane_cards::{cli_mark, runtime_name},
     views,
@@ -399,13 +399,13 @@ impl LiveTerminal {
                 .text_color(c.text_2)
                 .child(reason)
         }))
-        .children(buttons);
+        .children(buttons)
+        // A notice leaves less room for the card in a short split.
+        .scrolls_y();
         Some(
             div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(t.space.s10))
+                .w_full()
+                .min_h_0()
                 .px(px(t.space.s10))
                 .flex()
                 .justify_center()
@@ -540,7 +540,8 @@ impl LiveTerminal {
                    cli: Option<String>| {
             let ticked = runtime.is_none() && cli.is_some();
             div()
-                .id(id)
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
                 .flex()
                 .items_center()
                 .gap(px(t.space.s10))
@@ -590,6 +591,7 @@ impl LiveTerminal {
         });
         let body = ui::menu()
             .id("start-menu")
+            .debug_selector(|| "start-menu".into())
             .w(px(t.size.start_menu))
             .min_w(px(t.size.start_menu))
             .occlude()

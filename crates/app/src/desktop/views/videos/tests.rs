@@ -452,6 +452,7 @@ fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpu
     }
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestAppContext) {
     let boats = Record {
