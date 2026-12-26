@@ -887,8 +887,12 @@ reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
 Documents, Sheets, Code or Videos, when you open the library again.
 An agent's card rereads its overview and connections every three
-seconds, its usage every 15 and its skills and policies every 30. Its
-Background section lists the agent's runs, such as reviews and builds. Runs
+seconds, its usage every 15 and its skills and policies every 30.
+When you choose **Restart** on the card, the button disappears while the card
+follows that restart. The message goes away on success or tells you why the
+restart failed. Choosing **Refresh** or closing the message with its **x**
+stops these updates without cancelling the restart.
+The Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
 has them. Choose **View** to watch a run's output in a read-only pane beside
 the card. You can select and copy text while the run is on another machine.
