@@ -1287,7 +1287,7 @@ impl Browser {
     }
 
     /// Whether `notice`'s workspace is shown, bound over its connection.
-    fn presence_notice_shown(&self, notice: &PresenceNotice) -> bool {
+    pub(super) fn presence_notice_shown(&self, notice: &PresenceNotice) -> bool {
         let Some(space) = self
             .layout
             .as_ref()

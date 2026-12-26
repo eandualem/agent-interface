@@ -49,6 +49,11 @@ pub(super) fn stop_stands(agents: &LiveAgents, name: &str, registration: Option<
 }
 
 impl MenuRestart {
+    fn same_agent(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.connection.connection_key() == other.connection.connection_key()
+    }
+
     /// Ask Core how the restart `id` went until it has ended or the window no
     /// longer keeps it. One can wait for long, so there is no other limit.
     fn follow(self: Rc<Self>, id: i64, cx: &mut Context<Browser>) {
@@ -120,16 +125,11 @@ impl Browser {
         // which profile's agent it is about.
         let name = &restart.name;
         let agent = format!("{name} in {}", restart.connection.profile_name());
-        let again = self.restarts.iter().any(|own| {
-            own.name == *name
-                && own.connection.connection_key() == restart.connection.connection_key()
-        });
         match ended {
-            // The next restart of the same agent says how that one went.
             Some(Some(Restarted {
                 status: RestartStatus::Failed,
                 result,
-            })) if !again => {
+            })) => {
                 self.save_notice = Some(match start_reason(result.reason.as_deref()) {
                     Some(reason) => format!("{agent}: {reason}"),
                     None => format!("{agent} couldn't be restarted."),
@@ -137,7 +137,10 @@ impl Browser {
             }
             // Only a failure takes the place of what the window says by now.
             None if self.save_notice.is_none()
-                && self.presence_notice.is_none()
+                && !self
+                    .presence_notice
+                    .as_ref()
+                    .is_some_and(|notice| self.presence_notice_shown(notice))
                 && self.restarts.is_empty() =>
             {
                 let unknown = ActionOutcome::Unknown.message();
@@ -380,6 +383,11 @@ impl Browser {
                         return;
                     }
                     if let Some(id) = taken {
+                        // Core takes one only when the agent's last has ended:
+                        // how that went no longer matters.
+                        browser
+                            .restarts
+                            .retain(|own| Rc::ptr_eq(own, &restart) || !own.same_agent(&restart));
                         restart.follow(id, cx);
                         return;
                     }
