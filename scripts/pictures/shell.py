@@ -4,7 +4,8 @@ stopped agents' panes (boards 01, 17 and 18) under Xvfb.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
          python3 shell.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
-VIEW: - for these, or change:panel for the first of them over a change of theme (change.py).
+VIEW: - for these, unsent for a key typed after exit and a refused Resume,
+or change:panel for the first of them over a change of theme (change.py).
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
@@ -21,6 +22,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 CHANGE = sys.argv[3:4] == ["change:panel"]
+UNSENT = sys.argv[3:4] == ["unsent"]
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -314,6 +316,9 @@ exit 2
         tab("desktop-rev-a", ag("desktop-rev-a")),
         tab("notes", sh("home")),
     ]
+    if UNSENT:
+        sh_tab = tab("Review", split("below", 0.5, ag("issue-triage"), catalog))
+        tabs = [sh_tab]
     model = dict(version=2, focus=False, selected="0000000000ff", workspaces=[
         dict(id="0000000000ff", name="Awesome space", profile_id=served["profile_id"], selected=sh_tab["id"], tabs=tabs)])
     library = write_library(root, model)
@@ -322,6 +327,20 @@ exit 2
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             PANEL = 270
             upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
+            if UNSENT:
+                if not ui.wait("design", tries=60, **upper):
+                    sys.exit("the session never opened")
+                tmux("kill-session", "-t", "issue-triage")
+                if not ui.wait("Resume", tries=30, **upper):
+                    sys.exit("the session never stopped")
+                ui.key("x")
+                if not ui.click("Resume", **upper):
+                    sys.exit("Resume out of reach")
+                refused = ui.wait("Could", tries=30, **upper)
+                warning = ui.wait("dismiss", **upper)
+                ui.shot("17-unsent")
+                sys.exit(0 if refused and warning else "missing refusal or unsent input")
+
             # The stopped agents' sessions end once the two panes on screen have
             # drawn them, to the last word.
             ui.wait("builds", tries=60, **upper)
