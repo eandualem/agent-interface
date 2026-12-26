@@ -215,7 +215,10 @@ keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
 pinned tab shows a pin that unpins it instead and is never closed. You can also
 drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
-each with a state symbol. Click an agent to show the tab holding its session,
+each with a state symbol. When the panel narrows, the heading keeps the
+number of agents that need you. Other status messages appear only if they fit
+beside **AGENTS**. While you drag a note, the heading reads **DROP ON AN AGENT**.
+Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
@@ -267,9 +270,10 @@ Connections and the workspace switcher. The button under the tile expands it
 again, and the app keeps the choice. Panes are cards; a terminal pane's header
 names what runs there (Settings shows headers always, on hover or not at all)
 and a view draws its own. The focused pane has an accent ring and the others
-are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys while you
-rename or attach, in its middle (those that don't fit give way, the last
-first), and a failed save with **Retry saving** and **Discard**.
+are slightly dimmed; a pane that needs you has an attention border instead.
+While you rename or attach, the status row shows the action on the left
+and as many key hints as fit between it and the groups on the right.
+A failed save shows **Retry saving** and **Discard**.
 
 In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
@@ -283,8 +287,10 @@ view of a folded group is open, the name says which, such as **Fleet ·
 Interactions**. When the window is too narrow for the whole row, groups fold
 by themselves from the right, Setup first, then the Fleet, then For you, and
 when even that is not enough whole groups leave the row in the same order; your
-presence stays, and a group you just unfolded keeps its place. The sliders button at the row's end
-edits the row in place: click a view to take it out of the row or put it back,
+presence stays, and a group you just unfolded keeps its place. If **Fleet** or
+**Setup** is still too wide, scroll sideways over the group to see the rest.
+Use the sliders button at the row's end to edit the row in place. Click a
+view to take it out of the row or put it back,
 switch the panel's **Agents** and **Connections** sections on or off, then
 choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
@@ -891,8 +897,9 @@ run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
-Interface Core does not answer in time, the sidebar says "not answering" and how long
-ago it last read the agents. When the tmux server that runs on this machine and
+Interface Core does not answer in time, the sidebar says "not answering" and,
+if it has read the agents before, how long ago. The notice wraps to fit the
+panel. When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
 These are polled observations, so changes appear after the next successful response.
@@ -1747,7 +1754,8 @@ answers.
 **Access** shows what each agent in a profile may reach and who it answers
 to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
-between **Agents**, **Browsers** and **GitHub**.
+between **Agents**, **Browsers** and **GitHub**. If the tabs don't fit on
+one line, they wrap below the title.
 
 The agent list, under a find field, shows one line per agent, grouped
 under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and
@@ -1779,6 +1787,9 @@ waiting for a restart or a state that isn't known. Click a row to open its
 controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
 (**This Mac** for this one); while saved changes wait for a restart,
 **Restart to apply** there opens the same confirmation as **Restart now**.
+If you widen the sidebar in a small window, the agent's name, machine and
+restart button can move to separate lines. Hover over a shortened name to
+read it in full. Each row shows its value and note below the label.
 Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
@@ -2976,7 +2987,8 @@ Agents are grouped by how they are, each group on its own card:
   terminal. **Decide** opens the decision.
 - **Working**: it is working now.
 - **Waiting**: it waits on other work, or on its own runs. Choose the
-  **Waits on** line to go to that work.
+  **Waits on** line to go to that work. If an agent's name ends in an
+  ellipsis, rest the pointer on it to see the full name.
 - **Idle**: it is running and not working.
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last

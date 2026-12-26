@@ -16,7 +16,7 @@ use super::super::{
     own_browsers::{BrowserRoute, OwnKind},
     quick::Quick,
 };
-use super::section_toggle;
+use super::{LabelFit, section_toggle, sections::summary_line};
 use agent_interface_roster::swarm_integration::Stage;
 use ui::AgentState;
 
@@ -51,6 +51,11 @@ fn offline_line(count: usize) -> Stateful<Div> {
         .child(div().flex().min_w_0().child(words).child(number))
 }
 
+/// A note drag can take two lines without moving the rows under the pointer.
+pub(super) fn note_heading(collapsed: bool) -> Stateful<Div> {
+    section_toggle("DROP ON AN AGENT", collapsed, LabelFit::Wrap).text_color(colors().accent_text)
+}
+
 impl Browser {
     /// Agents from Agent Interface Core, at the foot of the tabs' column,
     /// with their whole height, seven rows before the list scrolls, and the
@@ -73,23 +78,25 @@ impl Browser {
         let not_answering = self
             .active_agents()
             .is_some_and(|roster| roster.not_answering());
-        let (summary, summary_color) = self.agents_summary(entries.as_deref(), cx);
-        // A note held over the panel goes to the agent it is dropped on.
-        let note = self.note_dragging(cx);
-        let heading = section_toggle(
-            if note { "DROP ON AN AGENT" } else { "AGENTS" },
-            self.agents_collapsed,
-            true,
-        )
-        .when(note, |heading| heading.text_color(c.accent_text))
-        .child(
-            ui::text(
-                div().flex_shrink_0().text_color(summary_color),
-                &t.text.meta,
-            )
-            .debug_selector(|| format!("agents-{summary}"))
-            .child(summary),
-        )
+        let heading = if self.note_dragging(cx) {
+            note_heading(self.agents_collapsed)
+        } else {
+            let (summary, color, needs_you) = self.agents_summary(entries.as_deref(), cx);
+            let words = div()
+                .debug_selector(|| format!("agents-{summary}"))
+                .text_color(color)
+                .child(summary);
+            // Only the count of agents needing you takes priority over AGENTS.
+            let (fit, summary) = if needs_you {
+                (
+                    LabelFit::Truncate,
+                    ui::text(words.flex_shrink_0(), &t.text.meta),
+                )
+            } else {
+                (LabelFit::Whole, summary_line([words]))
+            };
+            section_toggle("AGENTS", self.agents_collapsed, fit).child(summary)
+        }
         .on_click(cx.listener(|browser, _, _, cx| {
             browser.agents_collapsed = !browser.agents_collapsed;
             cx.notify();
@@ -97,19 +104,17 @@ impl Browser {
         if self.agents_collapsed {
             return Some((heading.into_any_element(), t.space.s28, t.space.s28));
         }
-        let quiet = |label: SharedString, icon: Option<&'static str>| {
+        let quiet = || {
             ui::text(
                 div()
-                    .h(px(t.size.row))
+                    .min_h(px(t.size.row))
                     .px(px(t.space.s10))
                     .flex()
                     .items_center()
                     .gap(px(t.space.s8))
-                    .text_color(colors().muted),
-                &tokens().text.body,
+                    .text_color(c.muted),
+                &t.text.body,
             )
-            .children(icon.map(|name| ui::icon(name, tokens().size.icon, colors().muted)))
-            .child(label)
         };
         let mut rows = div()
             .id("agents")
@@ -126,22 +131,24 @@ impl Browser {
         let mut virtual_rows: Option<AnyElement> = None;
         // How many rows the list holds, a quiet line counting as one.
         let mut count = 1;
+        let mut notice_height = 0.0;
         self.agents_list_virtual = false;
         match &entries {
-            None if observed && not_answering => {
-                let read = self.active_agents().and_then(|agents| agents.observed_at());
-                rows = rows.child(quiet(
-                    super::super::agent_status::not_answering(read).into(),
-                    Some("unplug"),
-                ))
-            }
             None if observed => {
-                rows = rows.child(quiet(
-                    "Agent Interface Core unavailable".into(),
-                    Some("unplug"),
-                ))
+                let label = if not_answering {
+                    let read = self.active_agents().and_then(|agents| agents.observed_at());
+                    super::super::agent_status::not_answering(read)
+                } else {
+                    "Agent Interface Core unavailable".into()
+                };
+                let line = quiet()
+                    .child(ui::icon("unplug", t.size.icon, c.muted))
+                    .child(div().flex_1().min_w_0().child(label));
+                let (notice, height) = self.measured_notice(line, cx);
+                notice_height = height;
+                rows = rows.child(notice);
             }
-            None => rows = rows.child(quiet("Loading agents…".into(), None)),
+            None => rows = rows.child(quiet().child("Loading agents…")),
             Some(entries) => {
                 let swarms = self
                     .active_agents()
@@ -222,7 +229,7 @@ impl Browser {
                 count = tree.len().max(1);
                 if tree.is_empty() {
                     let line = match self.offline_count() {
-                        0 => quiet("No active agents".into(), None).into_any_element(),
+                        0 => quiet().child("No active agents").into_any_element(),
                         offline => offline_line(offline)
                             .on_click(cx.listener(|browser, _, window, cx| {
                                 browser.open_quick(Quick::Team, window, cx);
@@ -346,6 +353,7 @@ impl Browser {
         let (said, tall) = said.map(|said| self.tmux_line(said, cx)).unzip();
         let scale = window.scale_factor();
         let head = t.space.s28 + tall.unwrap_or_default();
+        let height = |rows| head + super::rows_height(rows, scale).max(notice_height);
         Some((
             div()
                 .flex()
@@ -356,8 +364,8 @@ impl Browser {
                 .children(said)
                 .child(body)
                 .into_any_element(),
-            head + super::rows_height(count.min(TEAM_MOST), scale),
-            head + super::rows_height(1, scale),
+            height(count.min(TEAM_MOST)),
+            height(1),
         ))
     }
 

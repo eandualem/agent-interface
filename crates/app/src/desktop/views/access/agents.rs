@@ -99,12 +99,12 @@ impl Pane {
             )
     }
 
-    /// A header of the view: its title, and the tabs between the agents and
-    /// the browsers.
+    /// The title and tabs shared by all three Access pages.
     pub(super) fn header(&self, title: &'static str, cx: &mut Context<Self>) -> Div {
         // The new browser sheet keeps the view until Save or Cancel.
         let sheet = self.shown == Shown::Browsers && self.browsing.new.is_some();
         ui::quick_header(title)
+            .debug_selector(|| "access-header".into())
             .child(div().flex_1())
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
@@ -117,9 +117,14 @@ impl Pane {
                 label,
                 self.shown == shown,
             )
+            .flex_shrink_0()
+            .debug_selector(move || format!("access-view-{label}"))
             .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
         };
+        // Even on a line of their own, the tabs may need to wrap.
         ui::segments()
+            .max_w_full()
+            .flex_wrap()
             .child(tab(Shown::Agents, "Agents"))
             .child(tab(Shown::Browsers, "Browsers"))
             .child(tab(Shown::GitHub, "GitHub"))
@@ -487,11 +492,17 @@ impl Pane {
                 .debug_selector(|| "access-back".into())
                 .on_click(cx.listener(|pane, _, window, cx| pane.back_to_list(window, cx)))
         });
+        // A widened sidebar can leave less room than the smallest window
+        // normally gives the quick view, inside its margins and border.
+        let usual =
+            t.size.window_min_width - t.size.panel_width - 2. * (t.space.s24 + t.size.hairline);
+        let compact = self.width.get() > 0. && self.width.get() < usual;
         let header = div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s8))
+            .when(compact, |el| el.flex_wrap().gap_y(px(t.space.s4)))
             .min_h(px(t.size.row))
             .children(back)
             .child(ui::text(
@@ -500,10 +511,17 @@ impl Pane {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
+                    .when(compact, |el| {
+                        let name = SharedString::from(agent.name.clone());
+                        el.flex_shrink_0().max_w_full().tooltip(move |_, cx| {
+                            cx.new(|_| ui::Tip::new(name.clone()).max_width(tokens().size.list_tip))
+                                .into()
+                        })
+                    })
                     .text_color(c.text),
                 &t.text.group_title,
             ))
-            .child(div().flex_1())
+            .when(!compact, |el| el.child(div().flex_1()))
             .children(restart)
             .children(machine.map(|machine| {
                 ui::text(
@@ -512,13 +530,13 @@ impl Pane {
                         .flex()
                         .items_center()
                         .gap(px(t.space.s6))
-                        .ml(px(t.space.s4))
                         .text_color(c.muted)
-                        .whitespace_nowrap(),
+                        .when(compact, |el| el.max_w_full())
+                        .when(!compact, |el| el.ml(px(t.space.s4)).whitespace_nowrap()),
                     &t.text.status,
                 )
                 .child(ui::icon(mark, t.size.icon, c.muted))
-                .child(selection::text(self, &machine, cx))
+                .child(selection::text(self, &machine, cx).when(compact, |el| el.min_w_0()))
             }));
         let open = self.fold;
         let stacked = self.stacked();
@@ -596,7 +614,7 @@ impl Pane {
                         .when(!first, |el| {
                             el.border_t(px(t.size.hairline)).border_color(c.line)
                         })
-                        .child(self.fold_head(fold, said, warning, is_open, cx))
+                        .child(self.fold_head(fold, said, warning, is_open, compact, cx))
                         .children(body.map(|body| {
                             // Under the labels too where the pane is too narrow
                             // to spare their column.
@@ -670,6 +688,7 @@ impl Pane {
         said: Said,
         warning: Option<&'static str>,
         open: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
@@ -678,50 +697,53 @@ impl Pane {
             Summary::Quiet => c.muted,
             Summary::Warm => c.accent_text,
         };
-        let line = div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s12))
-            .min_h(px(t.size.card_row))
-            .whitespace_nowrap()
-            .child(
-                ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
-                    .flex_shrink_0()
-                    .text_color(c.text)
-                    .child(fold.label()),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .when(said.mono, |el| el.font_family(t.font.mono.clone()))
-                    .text_color(color(said.tone))
-                    .child(said.value),
-            )
-            // A note gives way to what it notes.
-            .children(said.note.map(|(note, tone)| {
-                ui::text(
+        let label = ui::text(div().text_color(c.text), &t.text.row_selected).child(fold.label());
+        let value = div()
+            .min_w_0()
+            .debug_selector(move || format!("access-value-{}", fold.label()))
+            .when(said.mono, |el| el.font_family(t.font.mono.clone()))
+            .text_color(color(said.tone))
+            .child(said.value);
+        let note = said.note.map(|(note, tone)| {
+            ui::text(div().min_w_0().text_color(color(tone)), &t.text.status).child(note)
+        });
+        let chevron = ui::icon(
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            t.size.icon - 2.0,
+            c.muted,
+        );
+        let line = div().flex().min_h(px(t.size.card_row));
+        let line = if compact {
+            // The label column alone can be wider than the card. Give the
+            // value and its note the whole width below the label instead.
+            line.flex_col()
+                .py(px(t.space.s6))
+                .gap(px(t.space.s2))
+                .child(
                     div()
-                        .min_w_0()
-                        .flex_shrink(100.)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(color(tone)),
-                    &t.text.status,
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(label.flex_1().min_w_0())
+                        .child(chevron),
                 )
-                .child(note)
-            }))
-            .child(div().flex_1())
-            .child(ui::icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                t.size.icon - 2.0,
-                c.muted,
-            ));
+                .child(value)
+                .children(note)
+        } else {
+            line.items_center()
+                .gap(px(t.space.s12))
+                .whitespace_nowrap()
+                .child(label.w(px(t.size.access_label)).flex_shrink_0())
+                .child(value.overflow_hidden().text_ellipsis())
+                // A note gives way to what it notes.
+                .children(note.map(|el| el.flex_shrink(100.).overflow_hidden().text_ellipsis()))
+                .child(div().flex_1())
+                .child(chevron)
+        };
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
@@ -2625,8 +2647,7 @@ pub(super) fn row_mode(
     }
 }
 
-/// What a closed row says the agent holds, in one line; none for a row
-/// with nothing to show.
+/// What a closed row says the agent holds; none for a row with nothing to show.
 pub(super) fn fold_summary(
     fold: Fold,
     agent: &Agent,

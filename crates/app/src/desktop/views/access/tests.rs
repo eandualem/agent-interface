@@ -3362,6 +3362,153 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
     h.finish();
 }
 
+/// In a 640-wide window the sidebar can take 370. The centred quick view
+/// has 24 on either side and a one-pixel border, leaving 220 for Access.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_tabs_fit_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(200, github_fixture!("github-bot-setup-connected.json"));
+    let mut h = AccessHarness::open_github(cx, "access-header", setup);
+    let width = px(220.);
+    h.visual.simulate_resize(gpui::size(width, px(301.)));
+    let measure = |h: &mut AccessHarness| {
+        draw_window(&mut h.visual);
+        let header = h.visual.debug_bounds("access-header").unwrap();
+        let tabs = [
+            "access-view-Agents",
+            "access-view-Browsers",
+            "access-view-GitHub",
+        ]
+        .map(|tab| (tab, h.visual.debug_bounds(tab)));
+        (header, tabs)
+    };
+    let github = measure(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx);
+            pane.select_agent_for_test("worker", window, cx);
+        })
+        .unwrap();
+    // The first draw measures the width of the Agents view.
+    draw_window(&mut h.visual);
+    let agents = measure(&mut h);
+    assert!(h.visual.debug_bounds("access-back").is_some());
+    h.finish();
+
+    let size = &tokens().size;
+    for (header, tabs) in [agents, github] {
+        let end = header.right() - px(size.quick_actions);
+        let close_bottom = header.top() + px((size.quick_header + size.icon_button) / 2.);
+        for (name, tab) in tabs {
+            assert!(
+                tab.is_some_and(|tab| tab.size.width > px(0.)
+                    && tab.size.height > px(0.)
+                    && tab.left() >= header.left()
+                    && tab.right() <= header.right().min(width)
+                    && tab.top() >= header.top()
+                    && tab.bottom() <= header.bottom()
+                    && (tab.right() <= end || tab.top() >= close_bottom)),
+                "{name}, panel {width:?}, reserved from {end:?} down to {close_bottom:?}, \
+                 Agents {agents:?}, GitHub {github:?}"
+            );
+        }
+    }
+}
+
+/// Even beside a widened sidebar the chosen agent, its machine and the
+/// values of its authority rows stay in the detail. A restart still opens.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_detail_fits_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
+    const APPLY: &str = "access-restart-apply";
+    let core = FakeCore::start("access-detail-narrow");
+    let local = json!(core.connection().identity().installation_id);
+    let mut h = AccessHarness::open_on(cx, core, BROWSERS_FIXTURE, |agents| {
+        let worker = &mut agents["items"][0];
+        worker["machine"]["id"] = local;
+        worker["registration_id"] = json!(RESTART_REG_ID);
+        worker["access_revision"] = json!(9);
+    });
+    let width = px(220.);
+    // Tall enough to measure all three authority rows without scrolling.
+    h.visual.simulate_resize(gpui::size(width, px(700.)));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.select_agent_for_test("worker", window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let machine = if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This machine"
+    };
+    let header = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let selection = pane.selection.borrow();
+                let texts = selection.texts();
+                ["worker", machine].map(|text| {
+                    let part = texts.iter().position(|s| s == text).expect(text);
+                    selection.painted_at(part)
+                })
+            })
+            .unwrap()
+    };
+    let plain = header(&h);
+    let values = [
+        "access-value-Role",
+        "access-value-Manages",
+        "access-value-Sandbox",
+    ]
+    .map(|id| h.visual.debug_bounds(id));
+    // The three repository names need more than one line.
+    let repos = h.visual.debug_bounds("access-value-GitHub").unwrap();
+    assert!(
+        repos.size.height > px(2. * tokens().text.row.size),
+        "{repos:?}"
+    );
+
+    h.visual.simulate_resize(gpui::size(width, px(301.)));
+    h.core.route(
+        "GET",
+        extras::RECORD,
+        FakeReply::ok(worker_access_with_restart_context()),
+    );
+    h.read_worker();
+    let due = header(&h);
+    let apply = h.visual.debug_bounds(APPLY);
+    let t = tokens();
+    let inset = px(t.space.s24);
+    // Each letter in the test font takes 0.6 of its size.
+    let whole = |at: Option<gpui::Bounds<gpui::Pixels>>, text: &str, size: f32| {
+        at.is_some_and(|at| {
+            at.left() >= inset
+                && at.right() <= width - inset
+                && at.size.width >= px((text.len() as f32 * 0.6 * size).floor())
+        })
+    };
+    assert!(
+        [plain, due].into_iter().all(
+            |[name, host]| whole(name, "worker", t.text.group_title.size)
+                && whole(host, machine, t.text.status.size)
+        ) && whole(apply, "Restart to apply", t.text.status.size)
+            && values
+                .into_iter()
+                .zip(["Coordinator", "Its team", "Sandboxed"])
+                .all(|(at, text)| whole(at, text, t.text.row.size)),
+        "name and machine {plain:?}, Role, Manages and Sandbox {values:?}, with restart {due:?}, button {apply:?}"
+    );
+    h.click(APPLY);
+    h.settle();
+    assert!(
+        h.window
+            .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some())
+            .unwrap()
+    );
+    h.finish();
+}
+
 /// Too narrow for the list beside the detail, the two take turns: choosing an
 /// agent opens it alone, and Agents or Escape returns to the list.
 #[cfg(debug_assertions)]
