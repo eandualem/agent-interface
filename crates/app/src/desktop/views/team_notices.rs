@@ -233,6 +233,9 @@ pub(super) mod tests {
     const HELPER: &str = "019a7b201f007a528b136c4d2e9f0a19";
     const COORD: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const START: TeamAgentAction = TeamAgentAction::Start { resume: false };
+    const RESTART: TeamAgentAction = TeamAgentAction::Restart { resume: false };
+    /// Core's history of the restarts of `coord`, as it is asked for how one ended.
+    const HISTORY: &str = "/api/agents/coord/restarts?limit=10&cursor=start";
     /// What a quick view has of the smallest window.
     pub(in crate::desktop::views) const SMALLEST: gpui::Size<gpui::Pixels> =
         gpui::size(gpui::px(320.), gpui::px(301.));
@@ -334,6 +337,70 @@ pub(super) mod tests {
 
     fn read(harness: &mut BoundViewHarness, asked: Instant, agents: &[Value]) {
         harness.update(|pane, _, cx| take(pane, roster(asked, agents), cx));
+    }
+
+    /// A read asked for now, and what comes of it: a question it leads to has its
+    /// answer after this.
+    fn read_on(harness: &mut BoundViewHarness, agents: &[Value]) {
+        read(harness, Instant::now(), agents);
+        harness.visual.run_until_parked();
+    }
+
+    /// A read asked for at `asked` that has `name`, whose machine is out of reach.
+    fn silent(name: &str, registration: &str, asked: Instant) -> Snapshot {
+        let mut agent = listed(name, registration, "unknown");
+        agent["machine"] = json!({ "id": "other-machine", "name": "laptop" });
+        let mut snapshot = roster(asked, &[agent]);
+        let machines = json!({ "machines": [{
+            "id": "other-machine", "name": "laptop", "home": false, "state": "offline"
+        }] });
+        snapshot.update_machines(Some(machines.to_string().as_bytes()));
+        snapshot
+    }
+
+    /// `coord`, which runs, or doesn't.
+    fn coord(state: &str) -> [Value; 1] {
+        [listed("coord", COORD, state)]
+    }
+
+    /// The same while its restart `id` is under way.
+    fn restarts(id: u64) -> [Value; 1] {
+        let mut agent = listed("coord", COORD, "idle");
+        agent["restart"] = json!({ "id": id, "phase": "stopping", "status": "pending" });
+        [agent]
+    }
+
+    /// How Core's history says that the restart 7 stands.
+    fn ended(status: &str, reason: Option<&str>) -> FakeReply {
+        let restart = json!({ "id": 7, "status": status, "result": { "reason": reason } });
+        FakeReply::ok(json!({ "items": [restart], "next_cursor": null }))
+    }
+
+    /// Core took the restart 7 of `coord`, and nothing was read since.
+    fn restarting(label: &str, cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+        let taken = FakeReply::json(202, json!({ "id": 7, "status": "pending" }));
+        restart_taken(label, taken, cx)
+    }
+
+    fn restart_taken(
+        label: &str,
+        taken: FakeReply,
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
+        let path = "/api/agents/coord/restart";
+        let mut harness = open_still(label, |core| core.enqueue("POST", path, taken), cx);
+        ask(&mut harness, "coord", RESTART);
+        answered(&mut harness, "coord");
+        says(&harness, &[RESTARTING], "answered");
+        harness
+    }
+
+    const RESTARTING: &str = "Restarting coord\u{2026}";
+
+    /// How often Core was asked how a restart of `coord` ended.
+    fn questions(harness: &BoundViewHarness) -> usize {
+        let requests = harness.core.requests();
+        requests.iter().filter(|req| req.path == HISTORY).count()
     }
 
     #[track_caller]
@@ -485,13 +552,7 @@ pub(super) mod tests {
         read(&mut harness, now, &[stale]);
         says(&harness, &[REFUSED], "stale");
 
-        let mut silent = listed("worker", WORKER, "unknown");
-        silent["machine"] = json!({ "id": "other-machine", "name": "laptop" });
-        let mut silent = roster(now, &[silent]);
-        let machines = json!({ "machines": [{
-            "id": "other-machine", "name": "laptop", "home": false, "state": "offline"
-        }] });
-        silent.update_machines(Some(machines.to_string().as_bytes()));
+        let silent = silent("worker", WORKER, now);
         harness.update(|pane, _, cx| take(pane, silent, cx));
         let known = harness.read(|pane, _| pane.agents.known("worker"));
         assert!(known.online && !known.stale && known.silence.is_some());
@@ -554,7 +615,8 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn what_a_stop_left_goes_only_with_the_agent(cx: &mut gpui::TestAppContext) {
+    fn a_stops_line_goes_once_the_agents_state_is_known(cx: &mut gpui::TestAppContext) {
+        const STOPPED: &str = "Stopped coord.";
         let mut harness = open_still(
             "team-notice-stop",
             |core| {
@@ -563,19 +625,183 @@ pub(super) mod tests {
             },
             cx,
         );
-        let runs = [listed("coord", COORD, "idle")];
         for (after, when) in [
             (vec![], "no longer listed"),
-            (vec![listed("coord", HELPER, "offline")], "another agent"),
+            (vec![listed("coord", HELPER, "unknown")], "another agent"),
+            (coord("offline").into(), "it stopped"),
+            (coord("idle").into(), "it runs again"),
         ] {
-            read(&mut harness, Instant::now(), &runs);
+            let before = Instant::now();
+            read(&mut harness, before, &coord("idle"));
             ask(&mut harness, "coord", TeamAgentAction::Stop);
             answered(&mut harness, "coord");
-            read(&mut harness, Instant::now(), &runs);
-            says(&harness, &["Stopped coord."], "it runs again");
+            read(&mut harness, before, &coord("offline"));
+            says(&harness, &[STOPPED], "asked before the answer");
+            read(&mut harness, Instant::now(), &coord("unknown"));
+            says(&harness, &[STOPPED], "unknown");
+            let mut stale = coord("busy");
+            stale[0]["state_source"] = "stale".into();
+            read(&mut harness, Instant::now(), &stale);
+            says(&harness, &[STOPPED], "stale");
+            let silent = silent("coord", COORD, Instant::now());
+            harness.update(|pane, _, cx| take(pane, silent, cx));
+            says(&harness, &[STOPPED], "silent");
+
             read(&mut harness, Instant::now(), &after);
             says(&harness, &[], when);
         }
+
+        const REFUSED: &str = "coord could not be stopped.";
+        let refused = FakeReply::refused(409, "stop_refused", REFUSED);
+        let path = "/api/agents/coord/stop";
+        harness.core.enqueue("POST", path, refused);
+        read(&mut harness, Instant::now(), &coord("idle"));
+        ask(&mut harness, "coord", TeamAgentAction::Stop);
+        answered(&mut harness, "coord");
+        for state in ["idle", "offline"] {
+            read(&mut harness, Instant::now(), &coord(state));
+            says(&harness, &[REFUSED], "a refusal");
+        }
         harness.finish();
+    }
+
+    /// The old session of a restart that failed can still run, so that the agent
+    /// runs doesn't say that it was restarted.
+    #[gpui::test]
+    fn a_restarts_line_goes_when_it_worked_and_else_says_why(cx: &mut gpui::TestAppContext) {
+        for (label, status, reason, said) in [
+            ("team-restart-worked", "completed", None, None),
+            (
+                "team-restart-failed",
+                "failed",
+                Some("Its machine runs an older version."),
+                Some("coord: Its machine runs an older version."),
+            ),
+            (
+                "team-restart-unsaid",
+                "failed",
+                None,
+                Some("coord couldn't be restarted."),
+            ),
+        ] {
+            let mut harness = restarting(label, cx);
+            harness.core.route("GET", HISTORY, ended(status, reason));
+            read_on(&mut harness, &restarts(7));
+            says(&harness, &[RESTARTING], "under way");
+            assert_eq!(questions(&harness), 0, "{status}: under way");
+
+            // Whatever the agent's state, and also with the next one under way.
+            read_on(&mut harness, &restarts(8));
+            assert_eq!(questions(&harness), 1, "{status}: ended");
+            says(&harness, said.as_slice(), status);
+            for state in ["idle", "offline"] {
+                read_on(&mut harness, &coord(state));
+                says(&harness, said.as_slice(), state);
+            }
+            assert_eq!(questions(&harness), 1, "{status}: known");
+            harness.finish();
+        }
+    }
+
+    #[gpui::test]
+    fn how_a_restart_ended_is_asked_again_until_core_says_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = restarting("team-restart-again", cx);
+        for (asked, reply, expected) in [
+            (1, FakeReply::raw(500, ""), Some(RESTARTING)),
+            (2, ended("pending", None), Some(RESTARTING)),
+            (3, ended("completed", None), None),
+        ] {
+            harness.core.enqueue("GET", HISTORY, reply);
+            // The second comes while the question of the first is out.
+            read(&mut harness, Instant::now(), &coord("offline"));
+            read_on(&mut harness, &coord("idle"));
+            assert_eq!(questions(&harness), asked);
+            says(&harness, expected.as_slice(), "answered");
+        }
+        harness.finish();
+    }
+
+    /// How it ended isn't known then: the line goes as that of a start does.
+    #[gpui::test]
+    fn the_line_of_a_restart_core_no_longer_keeps_goes_once_the_agent_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (label, runs) in [
+            ("team-restart-lost-runs", true),
+            ("team-restart-lost", false),
+        ] {
+            let mut harness = restarting(label, cx);
+            let none = json!({ "items": [], "next_cursor": null });
+            harness.core.route("GET", HISTORY, FakeReply::ok(none));
+            if !runs {
+                for _ in 0..2 {
+                    read_on(&mut harness, &coord("offline"));
+                    assert_eq!(questions(&harness), 1, "it doesn't run");
+                    says(&harness, &[RESTARTING], "it doesn't run");
+                }
+            }
+            read_on(&mut harness, &coord("idle"));
+            assert_eq!(questions(&harness), 1, "it runs");
+            says(&harness, &[], "it runs");
+            harness.finish();
+        }
+    }
+
+    #[gpui::test]
+    fn a_restarts_line_closed_or_replaced_is_left_alone(cx: &mut gpui::TestAppContext) {
+        let failed = || ended("failed", Some("Its machine runs an older version."));
+        let mut harness = restarting("team-restart-closed", cx);
+        harness.core.route("GET", HISTORY, failed());
+        harness.update(|pane, _, _| pane.team_notices.dismiss(COORD));
+        read_on(&mut harness, &coord("idle"));
+        assert_eq!(questions(&harness), 0, "closed before");
+        harness.finish();
+
+        for (label, replaced) in [("team-restart-closing", false), ("team-restart-next", true)] {
+            let mut harness = restarting(label, cx);
+            harness.core.route("GET", HISTORY, failed());
+            let next = FakeReply::json(202, json!({ "id": 8, "status": "pending" }));
+            let path = "/api/agents/coord/restart";
+            harness.core.enqueue("POST", path, next);
+            read(&mut harness, Instant::now(), &coord("idle"));
+            if replaced {
+                ask(&mut harness, "coord", RESTART);
+            } else {
+                harness.update(|pane, _, _| pane.team_notices.dismiss(COORD));
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(questions(&harness), 1, "{label}: its question was out");
+            let left: &[&str] = if replaced { &[RESTARTING] } else { &[] };
+            says(&harness, left, label);
+            read_on(&mut harness, &restarts(8));
+            says(&harness, left, label);
+            assert_eq!(questions(&harness), 1, "{label}");
+            harness.finish();
+        }
+    }
+
+    #[gpui::test]
+    fn an_older_read_or_a_restart_without_an_id_asks_nothing(cx: &mut gpui::TestAppContext) {
+        let before = Instant::now();
+        let mut harness = restarting("team-restart-before", cx);
+        harness.core.route("GET", HISTORY, ended("completed", None));
+        read(&mut harness, before, &coord("idle"));
+        harness.visual.run_until_parked();
+        assert_eq!(questions(&harness), 0, "asked before the answer");
+        says(&harness, &[RESTARTING], "asked before the answer");
+        harness.finish();
+
+        for (label, answer) in [
+            ("team-restart-unnamed", json!({ "ok": true })),
+            ("team-restart-unread", json!({ "id": "seven" })),
+        ] {
+            let mut harness = restart_taken(label, FakeReply::json(202, answer), cx);
+            for state in ["offline", "idle"] {
+                read_on(&mut harness, &coord(state));
+                assert_eq!(questions(&harness), 0, "{label}");
+                says(&harness, &[RESTARTING], label);
+            }
+            harness.finish();
+        }
     }
 }
