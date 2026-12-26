@@ -3,6 +3,45 @@
 
 use super::*;
 
+#[cfg(debug_assertions)]
+fn stopped_machine() -> Machine {
+    let machine = Machine::fresh();
+    std::fs::remove_file(machine.dir.path().join("service/service.sock")).unwrap();
+    std::fs::remove_file(machine.team.socket_path()).unwrap();
+    let refused = ("action_required", "service_unavailable", "same_request");
+    machine.answers("start_service", 3, refused, &json!({}));
+    machine
+}
+
+/// The saved workspace opens when even the first lookup cannot reach Core.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn opening_a_workspace_with_stopped_core_offers_start_on_enter(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let client = machine.probe().client().unwrap().with_test_machine_id(None);
+    let library = tempfile::tempdir().unwrap();
+    crate::desktop::scenarios::seed_library(
+        library.path(),
+        &[("Garden", Some(machine.team.profile_id()), true)],
+    );
+    let source = Err("no standalone tmux source".into());
+    let (window, mut vcx) = open_browser(Some(library.path().into()), source, Some(client), cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.profile_failure().is_some()
+    });
+    settle(&mut vcx);
+    assert!(shows("change-profile", &mut vcx));
+    assert!(machine.sent().is_empty());
+    assert!(
+        shows("start-core", &mut vcx),
+        "the unavailable workspace offers to change profile but cannot start the service"
+    );
+    vcx.simulate_keystrokes("enter");
+    wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
+    assert_eq!(machine.actions(), ["start_service"]);
+    close_browser(window, &mut vcx);
+}
+
 /// Bind with the connection verified while Core was up. Both sockets have
 /// disappeared by the time the workspace reads its roster.
 #[cfg(debug_assertions)]
@@ -10,11 +49,7 @@ use super::*;
 fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
     use crate::desktop::scenarios::open_bound_browser;
 
-    let machine = Machine::fresh();
-    std::fs::remove_file(machine.dir.path().join("service/service.sock")).unwrap();
-    std::fs::remove_file(machine.team.socket_path()).unwrap();
-    let refused = ("action_required", "service_unavailable", "same_request");
-    machine.answers("start_service", 3, refused, &json!({}));
+    let machine = stopped_machine();
     let client = machine.probe().client().unwrap().with_test_machine_id(None);
     let (_library, window, mut vcx) = open_bound_browser(&machine.team, true, cx);
     window
