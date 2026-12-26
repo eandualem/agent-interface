@@ -903,10 +903,20 @@ fn the_note_drag_heading_fits_without_moving_the_agents(cx: &mut gpui::TestAppCo
     vcx.run_until_parked();
     let heading = vcx.debug_bounds("note-heading").unwrap();
     let label = vcx.debug_bounds("section-label-DROP ON AN AGENT").unwrap();
-    assert_eq!(heading.size.height, height);
-    assert_eq!(label.size.height, px(2. * t.space.s12));
-    assert!(label.top() >= heading.top() + border && label.bottom() <= heading.bottom() - border);
-    assert!(label.left() >= heading.left() + border && label.right() <= heading.right() - border);
+    assert_eq!(heading.size.height, height, "{heading:?} {label:?}");
+    assert_eq!(
+        label.size.height,
+        px(2. * t.space.s12),
+        "{heading:?} {label:?}"
+    );
+    assert!(
+        label.top() >= heading.top() + border && label.bottom() <= heading.bottom() - border,
+        "{heading:?} {label:?}"
+    );
+    assert!(
+        label.left() >= heading.left() + border && label.right() <= heading.right() - border,
+        "{heading:?} {label:?}"
+    );
 }
 
 /// What Core says of the tmux on this computer stands whole over the agents, and
