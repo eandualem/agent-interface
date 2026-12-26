@@ -917,7 +917,11 @@ keep their journal in the library folder, so creation makes that folder (0700,
 as the library does) when first run reaches it before the window's library
 has. The workspace window then binds the library's untouched starting
 workspace to the profile (a new workspace when the library already holds
-more), as soon as its library has loaded.
+more), as soon as its library has loaded. While `pending_profile` holds
+that guide's binding, first run waits for the workspace save. On failure,
+Try again repeats the window's pending save with the same layout and
+connection. Skip for now leaves the failed save with the window, where
+Retry saving and Discard are visible.
 
 The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
 name, the tool it runs in and Start. In first run the guide renders in a child

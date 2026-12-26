@@ -1,20 +1,34 @@
 //! The first profile gets the starting workspace before its agent opens.
-use super::{keys::press, *};
+use super::{
+    keys::{held, press, tabs},
+    *,
+};
 use std::{fs, os::unix::fs::PermissionsExt};
 
 #[gpui::test]
 fn the_first_agent_opens_in_the_starting_workspace(cx: &mut TestAppContext) {
-    start(false, cx);
+    start(Save::Writable, cx);
 }
 
 #[gpui::test]
 fn the_starting_workspace_can_be_saved_again_after_the_first_binding_failed(
     cx: &mut TestAppContext,
 ) {
-    start(true, cx);
+    start(Save::Retry, cx);
 }
 
-fn start(read_only: bool, cx: &mut TestAppContext) {
+#[gpui::test]
+fn skipping_a_failed_binding_leaves_the_save_with_the_window(cx: &mut TestAppContext) {
+    start(Save::Skip, cx);
+}
+
+enum Save {
+    Writable,
+    Retry,
+    Skip,
+}
+
+fn start(save: Save, cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     let profile = guide_keys::guide_profile(&machine, true, sandbox::ready(), |_, _| {});
     machine.lists(&[]);
@@ -45,45 +59,52 @@ fn start(read_only: bool, cx: &mut TestAppContext) {
     press("enter", &mut cx);
     assert!(shows("profile-flow-continue", &mut cx));
     // Only the workspace save fails. Setup can keep its own journal.
-    if read_only {
+    if !matches!(save, Save::Writable) {
         allow(0o400);
     }
     press("enter", &mut cx);
     wait_for_save(window, &mut cx);
     settle(&mut cx);
-    let mut retried = false;
-    if read_only {
-        allow(0o600);
-        assert!(
-            reload_layout(library.path()).workspaces[0]
-                .profile_id
-                .is_none()
-        );
-        // If binding stopped the guide, Try again saves that workspace first.
-        if !shows("setup-choice-submit", &mut cx) {
-            retried = true;
+    if !matches!(save, Save::Writable) {
+        assert!(shows("bind-again", &mut cx));
+        assert!(!shows("setup-choice-submit", &mut cx));
+        held("enter", &mut cx);
+        if matches!(save, Save::Skip) {
+            tabs(2, &mut cx);
+            press("enter", &mut cx);
+            first_run_ends(window, &mut cx);
+            settle(&mut cx);
+            assert!(shows("retry-save", &mut cx));
+            allow(0o600);
+            click("retry-save", &mut cx);
+            wait_for_save(window, &mut cx);
+        } else {
+            // Still read-only. The same failure must leave the same way on.
+            press("enter", &mut cx);
+            wait_for_save(window, &mut cx);
+            settle(&mut cx);
+            assert!(shows("bind-again", &mut cx));
+            assert_eq!(machine.actions(), ["initialize"]);
+            allow(0o600);
+            assert!(
+                reload_layout(library.path()).workspaces[0]
+                    .profile_id
+                    .is_none()
+            );
             press("enter", &mut cx);
             wait_for_save(window, &mut cx);
             settle(&mut cx);
         }
     }
-    assert!(shows("setup-choice-submit", &mut cx));
     assert_eq!(machine.actions(), ["initialize"]);
-    press("enter", &mut cx);
-    wait_for_save(window, &mut cx);
-    settle(&mut cx);
-    assert_eq!(machine.actions(), ["initialize", "first_agent"]);
-    if read_only && !retried {
-        assert!(shows("open-again", &mut cx));
+    if !matches!(save, Save::Skip) {
+        assert!(shows("setup-choice-submit", &mut cx));
+        held("enter", &mut cx);
+        assert_eq!(machine.actions(), ["initialize"]);
         press("enter", &mut cx);
-        wait_for_save(window, &mut cx);
-        settle(&mut cx);
-        assert!(
-            !shows("open-again", &mut cx),
-            "Try again did not open the pane"
-        );
+        first_run_ends(window, &mut cx);
+        assert_eq!(machine.actions(), ["initialize", "first_agent"]);
     }
-    first_run_ends(window, &mut cx);
     let saved = reload_layout(library.path());
     let [only] = saved.workspaces.as_slice() else {
         panic!("another workspace was made")
@@ -91,11 +112,14 @@ fn start(read_only: bool, cx: &mut TestAppContext) {
     assert_eq!(only.id, original);
     assert_eq!(only.profile_id.as_deref(), Some(WORK));
     assert_eq!(only.name, "team");
-    assert_eq!(only.tabs.len(), 1);
-    assert_eq!(
-        saved.pane().unwrap().attachment.as_ref().unwrap().session,
-        "orchestrator"
-    );
-    assert_eq!(machine.actions(), ["initialize", "first_agent"]);
+    if matches!(save, Save::Skip) {
+        assert!(only.tabs.is_empty());
+    } else {
+        assert_eq!(only.tabs.len(), 1);
+        assert_eq!(
+            saved.pane().unwrap().attachment.as_ref().unwrap().session,
+            "orchestrator"
+        );
+    }
     close_browser(window, &mut cx);
 }
