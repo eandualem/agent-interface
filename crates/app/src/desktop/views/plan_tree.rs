@@ -556,6 +556,9 @@ fn agent_row(
         )),
         None => ui::text(div().text_color(c.muted), &t.text.row).child("No open direction"),
     };
+    let on = on.debug_selector(|| "plans-row-work".into());
+    let action = action(tree, plan, group, status.as_deref(), direction, cx)
+        .map(|action| action.debug_selector(|| "plans-row-action".into()));
     let symbol = match (group, status.as_deref()) {
         (Group::NeedsYou, _) => ui::agent_symbol(AgentState::NeedsYou),
         (Group::Waiting, Some(status)) if status.waiting_on_runs().is_some() => {
@@ -583,6 +586,7 @@ fn agent_row(
                 .text_color(c.muted),
             &t.text.status,
         )
+        .debug_selector(|| "plans-row-since".into())
         .child(row_text(tree.pane, &since, cx))
     });
     let chevron = if opened {
@@ -595,6 +599,7 @@ fn agent_row(
         format!("plans-row-{}", plan.author_id),
         Some(&plan.author_id),
     )
+    .debug_selector(|| "plans-row".into())
     .rounded_none()
     .flex()
     .flex_shrink_0()
@@ -612,6 +617,7 @@ fn agent_row(
                 .text_color(c.text),
             &t.text.row_selected,
         )
+        .debug_selector(|| "plans-row-name".into())
         .child(row_text(tree.pane, plan.name(), cx)),
     )
     .child(
@@ -634,7 +640,7 @@ fn agent_row(
             )),
     )
     .children(since)
-    .children(action(tree, plan, group, status.as_deref(), direction, cx))
+    .children(action)
     .when(!narrow, |el| {
         el.child(track(plan, direction, work, status.as_deref(), cx))
     })

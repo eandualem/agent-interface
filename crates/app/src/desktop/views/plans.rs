@@ -1298,7 +1298,7 @@ mod tests {
         agent_status::{LiveAgents, start_bound},
         views::{
             Section, TeamAgentAction, ViewPane,
-            team_notices::tests::{LONGEST, SMALLEST, lines, listed, roster, take},
+            team_notices::tests::{LONGEST, SMALLEST, lines, listed, roster, silent, take},
             test_core::{
                 FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
                 open_window, test_folders, wait_until,
@@ -1306,6 +1306,7 @@ mod tests {
         },
     };
     use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::Snapshot;
     use gpui::{Keystroke, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
@@ -1926,5 +1927,93 @@ mod tests {
         let room = (SMALLEST.height - px(tokens().size.quick_header)) / 2.;
         assert!(plans.size.height >= room, "{plans:?}");
         h.finish();
+    }
+
+    /// The only row of `fleet`, in the smallest quick view after the read `agents`: its
+    /// name and `action` stand in one line, and the work and `since` below, in its width.
+    fn stands_in_the_smallest_view(
+        label: &str,
+        fleet: Value,
+        agents: Snapshot,
+        (action, since): (bool, bool),
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = PlansHarness::open(cx, label, |core| {
+            core.route("GET", "/api/agent-plans", FakeReply::ok(fleet));
+        });
+        h.agents.stop_updates();
+        h.visual.simulate_resize(SMALLEST);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| take(pane, agents, cx))
+            .unwrap();
+        // The width it has is known one frame later.
+        for _ in 0..3 {
+            draw_window(&mut h.visual);
+        }
+
+        let mut at = |part| h.visual.debug_bounds(part);
+        let (row, name) = (at("plans-row").unwrap(), at("plans-row-name").unwrap());
+        let work = at("plans-row-work").unwrap();
+        // The letters of "orchestrator", each 0.6 of the text's size here.
+        let usual = px(12. * 0.6 * tokens().text.row_selected.size);
+        assert!(name.size.width >= usual, "the name: {name:?} in {row:?}");
+        assert!(work.size.width > row.size.width / 2., "{work:?} in {row:?}");
+        assert!(name.bottom() <= work.top(), "{name:?} over {work:?}");
+        assert_eq!(at("plans-row-action").is_some(), action);
+        if let Some(action) = at("plans-row-action") {
+            assert!(name.right() <= action.left() && action.right() <= row.right());
+            assert!(row.top() <= action.top() && action.bottom() <= work.top());
+        }
+        assert_eq!(at("plans-row-since").is_some(), since);
+        if let Some(since) = at("plans-row-since") {
+            assert!(work.bottom() <= since.top() && since.bottom() <= row.bottom());
+        }
+        h.finish();
+    }
+
+    const FIRST: &str = "019a7b201f007a528b136c4d2e9f0001";
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_stopped_agents_name_and_resume_stay_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let mut agent = listed("agent-00", FIRST, "offline");
+        agent["state_since"] = json!(now.unwrap().as_secs_f64() - 7200.);
+        let agents = roster(std::time::Instant::now(), &[agent]);
+        let shows = (true, true);
+        stands_in_the_smallest_view("plans-row-stopped", fleet_plans_json(1), agents, shows, cx);
+    }
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn an_agents_name_and_decide_stay_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
+        let mut fleet = fleet_plans_json(1);
+        let direction = &mut fleet["plans"][0]["directions"][0];
+        direction["shown_as"] = "waiting_on_you".into();
+        direction["waits_on"] = json!([{
+            "kind": "decision", "decision_id": "019b0d4e000004017a108b203c40d5e6",
+            "title": "Resume the paused builds tonight?", "state": "open"
+        }]);
+        let agent = listed("agent-00", FIRST, "idle");
+        let agents = roster(std::time::Instant::now(), &[agent]);
+        stands_in_the_smallest_view("plans-row-decide", fleet, agents, (true, false), cx);
+    }
+
+    /// The words about its machine are longer than any time.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_silent_agents_name_stays_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
+        let agents = silent("agent-00", FIRST, std::time::Instant::now());
+        let shows = (false, true);
+        stands_in_the_smallest_view("plans-row-silent", fleet_plans_json(1), agents, shows, cx);
     }
 }

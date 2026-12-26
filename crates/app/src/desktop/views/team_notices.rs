@@ -484,7 +484,11 @@ pub(super) mod tests {
     }
 
     /// A read asked for at `asked` that has `name`, whose machine is out of reach.
-    fn silent(name: &str, registration: &str, asked: Instant) -> Snapshot {
+    pub(in crate::desktop::views) fn silent(
+        name: &str,
+        registration: &str,
+        asked: Instant,
+    ) -> Snapshot {
         let mut agent = listed(name, registration, "unknown");
         agent["machine"] = json!({ "id": "other-machine", "name": "laptop" });
         let mut snapshot = roster(asked, &[agent]);
