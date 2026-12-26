@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
     try:
         run_command(env, *tmux, "new-session", "-d", "-s", "Example")
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
-            if not ui.wait("Documents", tries=60, **PANE):
+            if not ui.wait("documents", tries=60, **PANE):
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
             choosers(ui, "1-unavailable", "automatically")
