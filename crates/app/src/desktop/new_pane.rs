@@ -1162,7 +1162,11 @@ impl NewPane {
     /// these while navigation has focus and this pane is selected. Number
     /// keys choose a row of the first screen; once the prompt holds text or
     /// searches a group they are text.
-    pub fn key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+    pub fn key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = &event.keystroke;
+        if key.key == "enter" && super::held::is_held(event) {
+            return true;
+        }
         let m = &key.modifiers;
         if opens_terminal(key) {
             cx.emit(NewPaneEvent::OpenTerminal);

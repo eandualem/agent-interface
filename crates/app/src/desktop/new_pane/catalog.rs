@@ -450,11 +450,10 @@ pub(super) fn group(
     groups.push((best, heading, note, rows));
 }
 
-/// The agents that a search shows, of `groups`, which answer it: those that run,
-/// then those that are offline, at most [`GROUP_ROWS`] of each. So one that is
-/// offline never comes before one that runs, nor is it cut off by those. In each
-/// half one named as `query` comes first, then the best answer; equals keep the
-/// tree's order.
+/// An offline agent with a review, browser or swarm under it is grouped with
+/// those that run. Other offline agents follow. Each group shows at most
+/// [`GROUP_ROWS`] agents, exact names first, then the best matches. Ties keep
+/// the tree's order.
 pub(super) fn found_agents(groups: Vec<(u8, Vec<Row>)>, query: &str) -> Vec<(u8, Vec<Row>)> {
     let (offline, running): (Vec<_>, Vec<_>) =
         groups.into_iter().partition(|(_, rows)| offline(rows));

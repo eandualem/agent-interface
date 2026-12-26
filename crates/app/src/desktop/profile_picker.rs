@@ -639,6 +639,10 @@ impl Render for ProfilePicker {
                         "escape" => picker.cancel(cx),
                         "up" => picker.step(-1),
                         "down" => picker.step(1),
+                        "enter" if super::held::is_held(event) => {
+                            cx.stop_propagation();
+                            return;
+                        }
                         "enter" => picker.confirm(window, cx),
                         _ => return,
                     }
@@ -816,6 +820,8 @@ impl Render for ProfilePicker {
 
 #[cfg(test)]
 mod tests {
+    mod held_enter;
+
     use super::*;
     fn item(id: &str, state: State) -> Item {
         Item {
