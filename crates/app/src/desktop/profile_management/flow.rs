@@ -57,13 +57,15 @@ pub(in crate::desktop) enum Event {
     Gone(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Screen {
     Name,
+    /// The same profile through lookup and connection, even between retries.
+    Opening(String),
     Guide,
 }
 
-/// Why the name step stopped, and how to go on from there.
+/// Why making or opening the profile stopped, and how to go on from there.
 enum Stalled {
     /// The create request's outcome is not known: check that same request.
     Unconfirmed(String),
@@ -356,7 +358,7 @@ impl Flow {
 
     /// Carry on with the first profile made before, once it is read. Only a
     /// list without it says it is gone; a failed read keeps it to read again.
-    pub fn resume_saved(&mut self, id: String, cx: &mut Context<Self>) {
+    fn resume_saved(&mut self, id: String, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
         let client = self.client.clone();
@@ -378,10 +380,13 @@ impl Flow {
                         flow.adopted = None;
                         cx.emit(Event::Gone(id));
                     }
-                    Err(_) => {
+                    Err(error) => {
                         flow.stalled = Some(Stalled::Lookup(id));
-                        flow.error =
-                            Some("The profile made before couldn't be read. Check again.".into());
+                        flow.error = Some(if flow.opening_profile() {
+                            crate::desktop::profile_picker::message(&error)
+                        } else {
+                            "The profile made before couldn't be read. Check again.".into()
+                        });
                     }
                 }
                 flow.busy = false;
@@ -392,9 +397,15 @@ impl Flow {
         cx.notify();
     }
 
-    /// The Git choice saved with a first profile made before the app last
-    /// closed: the name and email typed then, else none.
-    pub fn carry_identity(&mut self, typed: Option<(String, String)>, cx: &mut Context<Self>) {
+    /// A profile found on this computer or saved by an earlier first run.
+    /// Keep any Git choice saved with it through lookup and connection.
+    pub fn open_existing(
+        &mut self,
+        id: String,
+        typed: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.screen = Screen::Opening(id.clone());
         self.chosen = Some(match typed {
             Some((name, email)) => {
                 self.git
@@ -408,6 +419,22 @@ impl Flow {
             }
             None => Identity::None,
         });
+        self.resume_saved(id, cx);
+    }
+
+    pub fn opening_profile(&self) -> bool {
+        matches!(self.screen, Screen::Opening(_))
+    }
+
+    /// Try the same profile again, even if it was read but didn't connect.
+    pub fn retry_open(&mut self, cx: &mut Context<Self>) {
+        if !self.busy
+            && let Screen::Opening(id) = &self.screen
+        {
+            self.stalled = None;
+            self.profile = None;
+            self.resume_saved(id.clone(), cx);
+        }
     }
 
     /// Carry on with a first profile made before the app last closed: connect
@@ -499,6 +526,9 @@ impl Flow {
     }
 
     pub fn profile_id(&self) -> Option<&str> {
+        if let Screen::Opening(id) = &self.screen {
+            return Some(id);
+        }
         self.profile
             .as_ref()
             .map(|profile| profile.item().profile_id.as_str())
@@ -1005,6 +1035,7 @@ impl Flow {
             return parts;
         }
         match self.screen {
+            Screen::Opening(_) => self.opening_parts(cx),
             Screen::Name => Parts {
                 key: "name",
                 title: if self.first {
@@ -1030,6 +1061,41 @@ impl Flow {
                     (None, None) => div().into_any_element(),
                 },
             },
+        }
+    }
+
+    fn opening_parts(&self, cx: &mut Context<Self>) -> Parts {
+        let (key, title, line, body) = if let Some(reason) = &self.error {
+            let again = ui::setup_button("profile-again", "Try again", true, false)
+                .debug_selector(|| "profile-again".into())
+                .on_click(cx.listener(|flow, _, _, cx| flow.retry_open(cx)));
+            (
+                "profile-failed",
+                "Your profile can\u{2019}t be opened yet",
+                reason.clone(),
+                again.into_any_element(),
+            )
+        } else {
+            let spinner = div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(ui::sending_spinner("profile-opening"));
+            (
+                "profile-opening",
+                "Opening your profile…",
+                "".into(),
+                spinner.into_any_element(),
+            )
+        };
+        let body = ui::setup_card(body)
+            .track_focus(&self.focus)
+            .child(ui::setup_actions().child(self.exit(cx)));
+        Parts {
+            key,
+            title: title.into(),
+            line,
+            body: body.into_any_element(),
         }
     }
 
@@ -1339,7 +1405,17 @@ impl Flow {
                     ),
                 )
             });
-        let exit = if self.first {
+        ui::setup_card(body)
+            .id("profile-card")
+            .child(ui::setup_footer(
+                self.first,
+                ui::SetupStep::Profile,
+                self.exit(cx),
+            ))
+    }
+
+    fn exit(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        if self.first {
             let stalled = offers_terminals(self.first, self.busy, self.stalled.as_ref());
             ui::text_action(
                 "terminals-only",
@@ -1361,10 +1437,7 @@ impl Flow {
             ui::text_action("profile-flow-cancel", "Cancel")
                 .debug_selector(|| "profile-flow-cancel".into())
                 .on_click(cx.listener(|flow, _, _, cx| flow.close(cx)))
-        };
-        ui::setup_card(body)
-            .id("profile-card")
-            .child(ui::setup_footer(self.first, ui::SetupStep::Profile, exit))
+        }
     }
 
     /// Return and esc on the name screen: continue, and for New profile, cancel.
@@ -1376,6 +1449,14 @@ impl Flow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.opening_profile()
+            && self.focus.is_focused(window)
+            && event.keystroke.key == "enter"
+            && !event.keystroke.modifiers.modified()
+        {
+            self.retry_open(cx);
+            return true;
+        }
         if let Some(shown) = self.pro_shown(cx) {
             let cancels = event.keystroke.key == "escape"
                 && !matches!(shown, pro_gate::Shown::Creating)

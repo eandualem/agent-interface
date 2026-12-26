@@ -762,7 +762,9 @@ Core start its service, with the `start_service` below (`Onboarding::start_stopp
 if Core then lists a profile, first run goes on with that one as if it had been
 listed at once, and else with the name. A join is answered by Core. Once the question
 shows, no later check changes the way; only the person does. Back from the name
-screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+screen drops the flow, while nothing was sent (`Flow::unsent`). Starting Core
+can reveal a profile that disappears before Try again. The question was still
+asked, so Back and Escape still work on the name screen. Where Settings
 removes the profile setup goes on with, the question is asked anew, as on a
 computer without one.
 
@@ -783,9 +785,9 @@ first run, and it scrolls nothing, so the stop reached scrolls itself into view.
 It presses a focused button as the key is let go, if it went down there, and a
 repeat counts for that too. So a screen drops a held Enter or Esc, and a held Space
 where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
-press of its own, so `desktop::held` says which press is none: it notes the three
-keys for the whole app, by the releases GPUI tells and by asking the X server
-whether the key is down, at a release and as a window of ours gets the keys. The
+press of its own, so `desktop::held` tracks Enter, Esc, Space and Tab across
+the app. It uses the releases GPUI reports and asks the X server whether a
+key is down on release and when a window of ours gets the keys. The
 guards of first run, the Terms and the profile's screens ask it, and so does every
 `NameField` before Enter sends what is in it. The finder and the profile picker
 check for a held Enter before their fields hear it. Both the window and the
@@ -889,7 +891,12 @@ system installer it opened is running. GitHub CLI is not checked: nothing in
 the app depends on it.
 
 The first profile's screens are New profile's `Flow` in first-run mode
-(`profile_management/flow.rs`): "Name your first profile", with Personal
+(`profile_management/flow.rs`). A saved or discovered profile opens on
+`Screen::Opening` through lookup and connection. Try again reads that same
+profile, and Continue with terminals is available throughout. If the list
+confirms its removal, first run drops the flow and asks New or Join again.
+
+A new profile starts at "Name your first profile", with Personal
 selected so typing replaces it. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
 another profile's. Change is available when adding a separate profile.
@@ -1854,7 +1861,30 @@ When the read could not be made (a timeout or no connection), unlike a
 refusal, the AGENTS and CONNECTIONS headers say "not answering" when there
 is room beside the name. The agents row says how long ago the last good
 read was. A view's banner over its last
-data says the same. No global selected source supplies
+data says the same.
+
+When a visible workspace loses that roster or opens with a profile lookup
+that returns `NotRunning`, `desktop/core_service` watches this computer's
+service. Windows share a watcher and pending request by the service socket
+from `Client::machine`, including for profiles whose home is elsewhere.
+Two checks three seconds apart must find the socket missing or refusing a
+connection. A listener that says nothing still counts as listening. The
+installed command must meet `MINIMUM_CORE` and report an explicit null or
+final upgrade in `upgrade --machine --status --json`. The version and
+upgrade commands share five seconds. Losing the last interested window
+cancels a background check. Cancellation or timeout ends only the direct
+child of that check.
+Only a press sends setup's shared request, after checking again on the
+worker. The upgrade can still change between that check and the request.
+Setup keeps its own conditions for starting. A returning listener clears
+the offer and the previous outage's request ID. While a start is in
+flight its worker owns that ID until it answers. A new watch after a gap
+discards the old retry ID. Bound panes continue their own retries. A cold
+workspace retries on finding a listener, including one already seen in
+another window. Its watch stays through that lookup so the same listener
+cannot trigger another retry if the lookup still fails.
+
+No global selected source supplies
 status to readers. Authored records and historical events never update this model.
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,

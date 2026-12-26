@@ -940,15 +940,18 @@ impl Onboarding {
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
             flow.for_first_run(setup, cx);
+            if let Some(id) = self.resume.take() {
+                flow.open_existing(id, self.resume_identity.take(), cx);
+            }
             flow
         });
-        // During the scene, keys skip it; the name field takes them after.
+        // During the scene, keys skip it. After it the chosen screen takes them.
         if self.stage == Stage::Scene {
             window.focus(&self.focus, cx);
         } else {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
-        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| {
+        let events = cx.subscribe_in(&flow, window, move |view, flow, event, window, cx| {
             // Once the person chose to leave (e.g. Continue with terminals),
             // ignore any late setup completion arriving during the fade-out so
             // it never re-records setup_profile.
@@ -969,6 +972,11 @@ impl Onboarding {
                     }
                 }
                 flow::Event::Bind(selected) => {
+                    // The keys may be beside the card or on a size control.
+                    // Give them back to the flow as it opens the guide.
+                    if view.stage == Stage::Profile && view.focus.contains_focused(window, cx) {
+                        window.focus(&flow.read(cx).focus_handle(cx), cx);
+                    }
                     if view.directory.is_none() {
                         let id = selected.item().profile_id.clone();
                         remember(|settings| {
@@ -990,6 +998,9 @@ impl Onboarding {
                 flow::Event::Terminal => view.apply_choice(NeedsChoice::ContinueWithTerminals, cx),
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
+                    if flow.read(cx).opening_profile() {
+                        view.profile_removed(id, cx);
+                    }
                     if view.directory.is_none() {
                         let id = id.clone();
                         remember(|settings| forget_profile(settings, &id));
@@ -999,13 +1010,6 @@ impl Onboarding {
             }
         });
         self.found = false;
-        if let Some(id) = self.resume.take() {
-            let typed = self.resume_identity.take();
-            flow.update(cx, |flow, cx| {
-                flow.carry_identity(typed, cx);
-                flow.resume_saved(id, cx)
-            });
-        }
         self.flow = Some((flow, events));
     }
 
@@ -1488,7 +1492,7 @@ impl Onboarding {
                 window.focus(&focus, cx);
             }
         }
-        let by_keys = self.goes_by_keys(next);
+        let by_keys = self.goes_by_keys(next, cx);
         // The keys stay with first run while it gets things ready, for what
         // comes next.
         let waits = next.is_none() && self.stage != Stage::Scene && self.leaving.is_none();
@@ -1509,6 +1513,7 @@ impl Onboarding {
                 let stage = flow.update(cx, |flow, cx| {
                     flow.stage("first-run", setup_top, settled(), foot, window, cx)
                 });
+                let stage = stage.when(by_keys, |stage| stage.track_scroll(&stops.scroll));
                 (stage.into_any_element(), narrow)
             }
             (scene, next, flow) => {
