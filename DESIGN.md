@@ -61,7 +61,8 @@ token: where a drawing and a principle disagree, the principle wins.
     lines scroll. Every such field is the one growing `NameField`, never a
     copy in a view; fields that fill an editor stay as they are. Enter sends
     or saves what is written by a press alone: one still held, as from opening
-    what the field is in, does nothing there. Where Enter starts a line it repeats.
+    what the field is in, does nothing there. Choosing a row in the finder
+    or the profile picker also takes a fresh press. Where Enter starts a line it repeats.
 
 ## Where the design lives
 
@@ -632,6 +633,9 @@ Views follow five rules:
   what it waits on, tags, machine, folder) is the tip on its name. Stop, in a
   menu or on an agent's card, asks in its place: Stop agent or Keep. The
   question ends with its menu, or once the agent is no longer running.
+  In Team and Plans, each agent's action and its answer share one line above
+  the rows. The line stays with its profile. Its **×** dismisses both the
+  pending message and any answer still to come.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):
