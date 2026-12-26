@@ -2,14 +2,14 @@
 //! requests for it, in the operator context the client captured.
 
 use super::{
-    Client, Error,
+    Client, Error, Limit,
     setup::{Lines, execute},
 };
 use agent_interface_roster::profiles::{
     self,
     setup::service::{Action, Event, Request, Stream},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long one run may take. Core waits up to 30 seconds for a service it
 /// started.
@@ -59,7 +59,7 @@ pub(crate) enum Availability {
 impl Client {
     /// Call after two observations of a stopped service, and again on press.
     /// Only a supported installation with a readable upgrade record can start.
-    pub(crate) fn service_availability(&self) -> Availability {
+    pub(crate) fn service_availability(&self, live: &dyn Fn() -> bool) -> Availability {
         use Availability::*;
         use serde::Deserialize;
 
@@ -76,8 +76,14 @@ impl Client {
             None => return Unknown,
             Some(false) => {}
         }
-        let timeout = Duration::from_secs(5);
-        let version = self.read(&["--version"], &|| true, timeout).ok();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let probe = |args: &[&str]| {
+            let (_, bytes) = self
+                .run(args, None, live, Limit::Probe(deadline), false)
+                .ok()?;
+            (Instant::now() < deadline).then_some(bytes)
+        };
+        let version = probe(&["--version"]);
         let version = version
             .as_deref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
@@ -87,10 +93,7 @@ impl Client {
             return Unknown;
         }
         let args = ["upgrade", "--machine", "--status", "--json"];
-        let status = self
-            .read(&args, &|| true, timeout)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Status>(&bytes).ok());
+        let status = probe(&args).and_then(|bytes| serde_json::from_slice::<Status>(&bytes).ok());
         let Some(status) = status else { return Unknown };
         if status
             .upgrade

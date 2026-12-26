@@ -1863,7 +1863,10 @@ from `Client::machine`, including for profiles whose home is elsewhere.
 Two checks three seconds apart must find the socket missing or refusing a
 connection. A listener that says nothing still counts as listening. The
 installed command must meet `MINIMUM_CORE` and report an explicit null or
-final upgrade in `upgrade --machine --status --json` within five seconds.
+final upgrade in `upgrade --machine --status --json`. The version and
+upgrade commands share five seconds. Losing the last interested window
+cancels a background check. Cancellation or timeout ends only the direct
+child of that check.
 Only a press sends setup's shared request, after checking again on the
 worker. The upgrade can still change between that check and the request.
 Setup keeps its own conditions for starting. A returning listener clears

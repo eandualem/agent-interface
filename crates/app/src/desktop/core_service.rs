@@ -62,7 +62,7 @@ pub(super) fn start(
 
 fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, String> {
     let _starting = Starting::reserve(client)?;
-    let now = client.service_availability();
+    let now = client.service_availability(&|| true);
     if now != Availability::Stopped {
         return Ok(now);
     }

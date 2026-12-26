@@ -10,7 +10,7 @@ use agent_interface_roster::joining::Machine;
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use std::{
     collections::HashMap,
-    rc::{Rc, Weak},
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -51,12 +51,12 @@ impl Service {
         service
     }
 
-    fn watch(&mut self, client: Client, cx: &mut Context<Self>) -> Rc<()> {
+    fn watch(&mut self, client: Client, cx: &mut Context<Self>) -> Arc<()> {
         if let Some(active) = self.interested.upgrade() {
             return active;
         }
-        let active = Rc::new(());
-        self.interested = Rc::downgrade(&active);
+        let active = Arc::new(());
+        self.interested = Arc::downgrade(&active);
         if self.phase != Phase::Starting {
             self.phase = Phase::Checking;
             self.poll(client, cx);
@@ -76,13 +76,14 @@ impl Service {
                     break;
                 };
                 let check = client.clone();
+                let watching = interested.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move {
                         // Once offered, only watch for the listener to return.
                         // A press checks the upgrade record again independently.
                         if missed && !offered {
-                            check.service_availability()
+                            check.service_availability(&|| watching.strong_count() > 0)
                         } else {
                             match check.machine().and_then(|machine| machine.listening()) {
                                 Some(true) => Availability::Listening,
@@ -158,7 +159,7 @@ pub(in crate::desktop) struct Watch {
     machine: Machine,
     service: Entity<Service>,
     _changes: Subscription,
-    _interest: Rc<()>,
+    _interest: Arc<()>,
     pub(in crate::desktop) panel_key: bool,
     pub(super) selected: bool,
 }

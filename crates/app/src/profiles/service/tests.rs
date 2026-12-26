@@ -13,7 +13,7 @@ esac"#
     ));
     stub.client
         .with_core_dir(stub.root.path())
-        .service_availability()
+        .service_availability(&|| true)
 }
 
 #[test]
@@ -73,5 +73,19 @@ case "$1" in
 esac"#,
     );
     let client = stub.client.with_core_dir(stub.root.path());
-    assert_eq!(client.service_availability(), Unknown);
+    assert_eq!(client.service_availability(&|| true), Unknown);
+}
+
+#[test]
+fn losing_interest_during_version_cancels_the_probe() {
+    let stub = Stub::new(
+        r#"touch reading
+exec sleep 60"#,
+    );
+    let client = stub.client.with_core_dir(stub.root.path());
+    let reading = stub.root.path().join("reading");
+    let began = Instant::now();
+    assert_eq!(client.service_availability(&|| !reading.exists()), Unknown);
+    assert!(reading.exists());
+    assert!(began.elapsed() < Duration::from_secs(4));
 }
