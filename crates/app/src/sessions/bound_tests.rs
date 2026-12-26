@@ -103,7 +103,7 @@ fn a_lost_profile_reply_explains_the_automatic_retry_and_sessions_return() {
     assert_eq!(
         lost.error.as_deref(),
         Some(
-            "Agent Interface Core is not answering. The app will check this profile's terminals again automatically."
+            "Agent Interface Core is not answering. This profile’s terminals are hidden while the app retries automatically."
         )
     );
 }
@@ -135,6 +135,6 @@ fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     server.join().unwrap();
     assert_eq!(
         observed.error.as_deref(),
-        Some("The profile or machine has changed. Check the profile in Settings › Profiles.")
+        Some("The profile or machine has changed. Check this profile in Settings → Profiles.")
     );
 }

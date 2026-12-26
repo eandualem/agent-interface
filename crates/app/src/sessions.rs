@@ -25,6 +25,20 @@ pub struct Observation {
     pub error: Option<String>,
 }
 
+fn profile_message(error: ProfileError) -> &'static str {
+    match error {
+        ProfileError::Unavailable => {
+            "Agent Interface Core is not answering. This profile’s terminals are hidden while the app retries automatically."
+        }
+        ProfileError::BindingMismatch => {
+            "The profile or machine has changed. Check this profile in Settings → Profiles."
+        }
+        _ => {
+            "The app couldn’t verify which terminals to list. Check this profile in Settings → Profiles."
+        }
+    }
+}
+
 enum Source {
     Standalone(PathBuf),
     Bound(Connection),
@@ -42,7 +56,7 @@ impl Source {
             identity: identity.clone(),
             profile_error: Some(error),
             sessions: Vec::new(),
-            error: Some("The original profile could not verify its session source.".into()),
+            error: Some(profile_message(error).into()),
         };
         let socket = match self {
             Self::Standalone(socket) => socket.as_path(),

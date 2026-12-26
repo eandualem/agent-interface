@@ -1046,6 +1046,11 @@ without optional agent metadata. In a profile's workspace it leaves out run view
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
+If Agent Interface Core stops answering, **New pane** and **Attach session**
+hide the profile’s session names. Leave the chooser open and the app will
+try again automatically. If the profile or machine has changed, check the
+profile in **Settings → Profiles**.
+
 In a profile's workspace the empty pane lists **terminal** under **OPEN**,
 **documents** and **sheets** under **VIEWS** (each with how many there are
 and the latest title), then **AGENTS**, each with its state in words and the
