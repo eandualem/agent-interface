@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Shoot "Agents can't start yet" in a first run that has nothing saved, where Core
-lists one profile of this computer that it doesn't serve: failed, with Core's reason
-in the line, also with Details open, and locked, where Core gives none. Each in the
-window's size and in the smallest window, where NAME-end is the end of the page.
+"""Shoot first run where Core lists one profile it doesn't serve. A local one
+failed to start, or the only profile was joined here and is locked without Pro.
+Show the latter in the workspace banner and Settings too. Each in the window's
+size and the smallest window, where NAME-end is the end of the page.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 unserved.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -10,24 +10,27 @@ HOME, XDG and tmux are private to this run; Core is a stand-in. A word that
 isn't found is printed as missing, and the run exits 1.
 """
 import json, sys, tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 # The reason is the longest one known. First of all here, as first.py empties OUT of pictures when imported.
 from first import H, NOT_SERVED, OUT, ROOT, THEME, W
-from linux_smoke import prepare_profile_env
+from linux_smoke import prepare_profile_env, write_library
 from window import open_window, window_manager
 
 SMALLEST = (640, 420)
 FAILED = dict(NOT_SERVED, home=True)
-LOCKED = dict(state="inactive", profile_id=NOT_SERVED["profile_id"], display_name="Work", home=True, code="pro_required", reason=None)
+LOCKED = dict(state="inactive", profile_id=NOT_SERVED["profile_id"], display_name="Work", home=False, code="pro_required", reason=None)
 
 
 def page(ui, name, word, details="Details"):
     """Save the page as `name`, and say whether it shows what it has to: `word` in
-    the line, and at the end of the page Continue with terminals and `details`. With
+    the line, and at the end of the page Continue with terminals and any `details`. With
     "Hide" for `details`, the reason ends right above that. Try again isn't asked
     for: words on the main button are not read."""
-    middle, foot = (ui.size[0] // 2, ui.size[1] // 2), ["terminals", details]
+    middle, foot = (ui.size[0] // 2, ui.size[1] // 2), ["terminals"]
+    if details:
+        foot.append(details)
     ui.still()
     ui.scroll(*middle, up=True, times=40)
     ui.shot(name)
@@ -52,36 +55,61 @@ def failed(ui):
 
 
 def locked(ui):
-    found = [page(ui, "5-locked", "locked")]
+    # A joined profile offers Try again and Continue with terminals.
+    found = page(ui, "5-locked", "locked", None)
     ui.resize(*SMALLEST)
-    return all([*found, page(ui, "6-locked-smallest", "locked")])
+    return page(ui, "6-locked-smallest", "locked", None) and found
 
 
-def first_run(draw, profile):
-    """`draw` over a first run on a computer whose Core lists `profile` alone."""
+def expired(ui):
+    found = [ui.wait("ended", tries=60)]
+    ui.shot("7-banner")
+    ui.resize(*SMALLEST)
+    ui.shot("8-banner-smallest")
+    ui.resize(1710, 1076)  # Settings shows page names beside the icons.
+    ui.key("ctrl+comma", settle=3)
+    found += [ui.click("Profiles", tries=30), ui.wait("Work", tries=20)]
+    ui.shot("9-profiles")
+    ui.resize(*SMALLEST)
+    ui.shot("10-profiles-smallest")
+    return all(found)
+
+
+def draw_profile(draw, profile, *, first=True):
+    """`draw` on a computer whose Core lists `profile` alone."""
     with tempfile.TemporaryDirectory(prefix="ai-unserved-") as d:
         root = Path(d)
         env, *_ = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
-        settings = root / "config/agent-interface/settings.toml"
-        settings.write_text(settings.read_text().replace("done = true\n", ""))
+        library = None
+        if first:
+            settings = root / "config/agent-interface/settings.toml"
+            settings.write_text(settings.read_text().replace("done = true\n", ""))
+        else:
+            library = write_library(root, dict(version=2, focus=False, selected="000000000001", workspaces=[
+                dict(id="000000000001", name="Sample space", selected="", tabs=[])]))
+            status = dict(plan="pro", state="expired", expires_at=datetime.now(timezone.utc).isoformat(),
+                          main_profile=profile["profile_id"], limits=dict(profiles=1, machines=1, connections=False),
+                          lapsed=dict(locked_profiles=1, stopped_machines=0, paused_connections=0))
+            (root / "status").write_text(json.dumps(status))
         (root / "show").write_text(json.dumps(profile))
         (root / "list").write_text(json.dumps(dict(profiles=[profile])))
         (root / ".local/bin/agent-interface").write_text(f"""#!/bin/sh
 case "$1 $2" in
   'profiles list') cat '{root}/list' ;;
   'profiles show') cat '{root}/show' ;;
+  'pro status') [ -f '{root}/status' ] && cat '{root}/status' || exit 2 ;;
   *) exit 2 ;;
 esac
 """)
         # First run opens over the person's own library only, here this run's.
-        with open_window(ROOT, env, None, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
-            return bool(ui.wait("yet", tries=60)) and draw(ui)
+        with open_window(ROOT, env, library, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
+            return (not first or bool(ui.wait("yet", tries=60))) and draw(ui)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ai-unserved-wm-") as d:
         env, *_ = prepare_profile_env(Path(d))
         with window_manager(env, OUT):
-            drawn = [first_run(failed, FAILED), first_run(locked, LOCKED)]
+            drawn = [draw_profile(failed, FAILED), draw_profile(locked, LOCKED), draw_profile(expired, LOCKED, first=False)]
             print("done")
     sys.exit(0 if all(drawn) else 1)

@@ -71,7 +71,7 @@ enum Entry {
         #[serde(default, deserialize_with = "flag")]
         home: Option<bool>,
     },
-    /// Kept, but not served without Pro: every profile but the main one.
+    /// Kept but not served without Pro, including a joined main that has lost coverage.
     Inactive {
         profile_id: String,
         display_name: Option<String>,

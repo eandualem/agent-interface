@@ -1457,8 +1457,8 @@ fn state_line(item: &Item) -> SharedString {
         (State::Failed, Some(reason)) => reason.clone().into(),
         (State::Failed, None) => "Creation didn't finish".into(),
         (State::Ready, _) => "Its own agents, skills and policies".into(),
-        (State::Locked, _) => "Locked without Pro, and signed out. Nothing in it was deleted: \
-            sign up in Settings › Pro to use it again."
+        (State::Locked, _) => agent_interface_roster::pro::Feature::InactiveProfile
+            .needs_pro()
             .into(),
     }
 }
