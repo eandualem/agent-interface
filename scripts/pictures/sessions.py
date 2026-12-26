@@ -10,7 +10,7 @@ import http.server, sys, tempfile
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-from linux_smoke import prepare_profile_env, run_command, send_json, start_unix_server, write_library
+from linux_smoke import prepare_profile_env, run_command, send_json, start_unix_server, wait_for, write_library
 from window import open_window, window_manager
 
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
@@ -58,7 +58,7 @@ def new_pane(ui, name, word):
             return found
         ui.scroll((W + 270) // 2, H // 2)
 
-    pane = ui.poll(shown, 65 if RAIL else 40)
+    pane = ui.poll(shown, 40)
     ui.shot(name + "-pane")
     return pane
 
@@ -87,10 +87,23 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
         cli.rename(cli.with_name("running"))
         cli.write_text(r"""#!/bin/sh
 if [ "$1" = --version ]; then echo 'agent-interface 0.5.6'; exit 0; fi
-if [ "$*" = "upgrade --machine --status --json" ]; then echo '{"upgrade":null}'; exit 0; fi
+if [ "$*" = "upgrade --machine --status --json" ]; then
+    if [ -f "$HOME/updating" ]; then
+        echo '{"upgrade":{"id":"example","phase":"verifying","from_version":"0.5.6","to_version":"0.5.7"}}'
+        touch "$HOME/blocked"
+    else
+        echo '{"upgrade":null}'
+        touch "$HOME/checked"
+    fi
+    exit 0
+fi
 if [ "$1 $2" = "setup --file" ]; then
+    touch "$HOME/starting"
+    left=30
+    while [ ! -f "$HOME/refuse" ] && [ "$left" -gt 0 ]; do sleep 1; left=$((left - 1)); done
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
     printf '{"schema_version":4,"request_id":"%s","seq":3,"type":"result","action":"start_service","status":"action_required","code":"service_unavailable","message":"The service did not respond in time.","data":{},"completed_steps":["preflight"],"retry":"same_request"}\n' "$id"
+    touch "$HOME/refused"
     exit 3
 fi
 if [ -S "$HOME/away.sock" ]; then exit 3; fi
@@ -122,32 +135,39 @@ exec "$HOME/.local/bin/running" "$@"
             socket_path.rename(root / "away.sock")
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             if COLD:
-                ready = ui.wait("Start", tries=60, **PANE) and ui.wait("Retry", **PANE)
+                # OCR misses the accent button. Wait for the command, then
+                # exercise the actual default action with the keyboard.
+                wait_for((root / "checked").exists, "upgrade check", 60)
                 ui.shot("1-cold")
-                if not ready:
-                    sys.exit("missing Start or Retry connection")
                 ui.key("Return")
-                failed = ui.wait("again", **PANE)
-                ui.shot("2-refused")
-                sys.exit(0 if failed else "missing Try again")
+                wait_for((root / "starting").exists, "start request", 30)
+                ui.shot("2-starting")
+                (root / "refuse").touch()
+                wait_for((root / "refused").exists, "setup refusal", 30)
+                ui.shot("3-refused")
+                (root / "updating").touch()
+                ui.key("Return")
+                wait_for((root / "blocked").exists, "upgrade on retry", 30)
+                ui.shot("4-updating")
+                sys.exit(0)
             if not ui.wait("documents", tries=60, **PANE):
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
-            if RAIL:
-                sys.exit(0 if new_pane(ui, "1-rail", "Start") else "missing Start in New pane")
+            if RAIL or STOPPED:
+                wait_for((root / "checked").exists, "upgrade check", 90)
+                ui.scroll((W + PANEL) // 2, H // 2)
+                ui.shot("1-rail-pane" if RAIL else "1-stopped-pane")
+                if STOPPED:
+                    if not ui.click("AGENTS", max_x=PANEL):
+                        sys.exit("missing AGENTS")
+                    ui.scroll((W + PANEL) // 2, H // 2)
+                    ui.shot("2-folded-pane")
+                sys.exit(0)
             # The agents panel keeps its last good read through a short outage.
             if not ui.wait("Interface", max_x=PANEL, min_y=H // 2, tries=50):
                 sys.exit("missing Core notice in the agents panel")
             if NARROW:
                 sys.exit(narrow(ui))
-            if STOPPED:
-                if not ui.wait("Start", max_x=PANEL, tries=30):
-                    sys.exit("missing Start under AGENTS")
-                if not new_pane(ui, "1-stopped", "running"):
-                    sys.exit("missing stopped notice in New pane")
-                if not ui.click("AGENTS", max_x=PANEL) or not new_pane(ui, "2-folded", "Start"):
-                    sys.exit("missing Start with AGENTS folded")
-                sys.exit(0)
             choosers(ui, "1-unavailable", "automatically")
             away.rename(socket_path)
             if not ui.wait("Example", tries=30, **PANE):
