@@ -219,15 +219,7 @@ impl Videos {
             },
         );
         cx.on_release(|view: &mut Self, cx| {
-            for (cancel, _) in view
-                .reading
-                .take()
-                .into_iter()
-                .chain(view.reading_authors.take())
-            {
-                cancel.stop();
-            }
-            stills::release(&mut view.stills, cx);
+            view.release_list(cx);
             view.placing.borrow_mut().clear();
         })
         .detach();
@@ -582,14 +574,39 @@ impl Videos {
         ))
     }
 
-    /// Another section takes the pane: the open video ends, whose page would
-    /// lie over it, and the list starts without its search and author.
-    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+    fn release_list(&mut self, cx: &mut gpui::App) {
         self.news.take();
+        self._stay = Task::ready(());
+        for (cancel, _) in self
+            .reading
+            .take()
+            .into_iter()
+            .chain(self.reading_authors.take())
+        {
+            cancel.stop();
+        }
+        stills::release(&mut self.stills, cx);
+    }
+
+    /// Another section takes the pane. Keep the place in an unfiltered
+    /// list and leave the next read to the first draw on return.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.release_list(cx);
         self.end(None, cx);
         self.list.reset();
         self.search.update(cx, |field, cx| field.clear(cx));
-        self.ask(cx);
+        let all = Query {
+            order: self.query.order,
+            ..Query::default()
+        };
+        if self.query != all {
+            self.query = all;
+            self.next = Next::First;
+        }
+        // Even a search just cleared can still show its old cards for STAY.
+        if self.next == Next::First && !self.held.records.is_empty() {
+            self.clear();
+        }
     }
 
     /// Copy what was selected here while the pane around it has the keys.

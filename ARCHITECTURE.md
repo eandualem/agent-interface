@@ -3989,6 +3989,11 @@ built for a very large number:
   at a time, once a card within half a page of the last record is built. A new
   search, author or order cancels the running read; the old cards stay for up
   to 150 ms so that a quick answer replaces them without a blank list.
+- Switching to another section cancels page, author and still reads and
+  releases the cached pictures. The list keeps its order and, for an
+  unfiltered page, its cards and scroll position. It drops filtered cards
+  immediately, even while a cleared search awaits its answer. In that
+  case the first draw on return asks for the unfiltered page.
 - After a change is reported, or the connection came back, the list reads its
   first page again, but only at its top, and then starts anew from it. Further
   down nothing moves under the person. A video that comes again on a later
