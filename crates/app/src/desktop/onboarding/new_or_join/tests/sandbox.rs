@@ -22,8 +22,8 @@ pub(super) fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
 }
 
-/// The service the joined profile is served by can't sandbox an agent.
-fn cannot_confine(machine: &Machine) {
+/// The service can't sandbox an agent.
+pub(super) fn cannot_confine(machine: &Machine) {
     let health = json!({
         "healthy": true,
         "components": {"home": {"healthy": true}, "journal": {"healthy": true},
@@ -36,7 +36,7 @@ fn cannot_confine(machine: &Machine) {
 }
 
 /// How often Core was asked about the sandbox.
-fn asked(machine: &Machine) -> usize {
+pub(super) fn asked(machine: &Machine) -> usize {
     let checks = std::fs::read_to_string(machine.dir.path().join("checks"));
     checks.unwrap_or_default().lines().count()
 }

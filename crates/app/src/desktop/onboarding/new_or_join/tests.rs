@@ -55,6 +55,7 @@ case "$1 $2" in
   'profiles list') cat list 2>/dev/null || exit 3 ;;
   'runtimes --json') cat runtimes.json 2>/dev/null || exit 1 ;;
   'profiles show') [ ! -e lookups ] || echo asked >> lookups; [ -e list ] || exit 3; cat "show-$5" 2>/dev/null || exit 1 ;;
+  'service restart') echo asked >> restarts; exit 1 ;;
   'sandbox check') echo asked >> checks; cat sandbox.json 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent

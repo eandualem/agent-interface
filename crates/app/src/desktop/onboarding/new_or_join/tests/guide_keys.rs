@@ -253,3 +253,70 @@ fn enter_during_install_does_not_start_another_tool(cx: &mut TestAppContext) {
 fn enter_after_install_failure_retries_the_same_tool(cx: &mut TestAppContext) {
     install_second(false, cx);
 }
+
+#[gpui::test]
+fn the_guide_can_decline_a_service_restart_by_key(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open_with(
+        true,
+        sandbox::ready(),
+        |machine, _| sandbox::cannot_confine(machine),
+        cx,
+    );
+    assert!(shows("sandbox-restart", &mut cx));
+    machine.team.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({
+            "items": [{"name": "worker", "state": "busy", "online": true}]
+        })),
+    );
+    press("enter", &mut cx);
+    assert!(shows("sandbox-restart-not-now", &mut cx));
+    // Past the tool, More options and Restart to Not now.
+    tabs(4, &mut cx);
+    held("enter", &mut cx);
+    assert!(shows("sandbox-restart-not-now", &mut cx));
+    press("space", &mut cx);
+    assert!(!shows("sandbox-restart-ask", &mut cx));
+    assert!(shows("sandbox-restart", &mut cx));
+    assert!(!machine.dir.path().join("restarts").exists());
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn the_guide_can_check_a_manual_service_restart_by_key(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open_with(
+        true,
+        sandbox::ready(),
+        |machine, _| sandbox::cannot_confine(machine),
+        cx,
+    );
+    assert!(shows("sandbox-restart", &mut cx));
+    press("enter", &mut cx);
+    assert!(shows("sandbox-restarted", &mut cx));
+    let before = sandbox::asked(&machine);
+    // The second Copy is for a service started by hand.
+    tabs(5, &mut cx);
+    press("space", &mut cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let core = machine.core.display();
+    assert!(copied == Some(format!("{core} down && {core} up --detach")));
+
+    machine.team.unroute("GET", "/health");
+    press("tab", &mut cx);
+    held("enter", &mut cx);
+    assert!(shows("sandbox-restarted", &mut cx));
+    assert_eq!(sandbox::asked(&machine), before);
+    press("enter", &mut cx);
+    held("enter", &mut cx);
+    assert!(!shows("sandbox-restart", &mut cx));
+    assert_eq!(sandbox::asked(&machine), before + 1);
+    let restarts = machine.dir.path().join("restarts");
+    assert_eq!(std::fs::read_to_string(restarts).unwrap(), "asked\n");
+    assert!(machine.sent().is_empty());
+    // A separate press starts the agent.
+    press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["first_agent"]);
+    close_browser(window, &mut cx);
+}
