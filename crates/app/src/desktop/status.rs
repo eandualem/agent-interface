@@ -649,6 +649,7 @@ impl Browser {
         let t = tokens();
         items.push(
             word_frame(format!("row-group-{}", group.id()), inside.is_some())
+                .debug_selector(move || format!("row-group-{}", group.id()))
                 .child(label)
                 .children(
                     (total > 0).then(|| {
@@ -937,6 +938,7 @@ impl Browser {
             );
             right.push(
                 word_frame("row-edit", false)
+                    .debug_selector(|| "row-edit".into())
                     .w(px(t.size.status_edit))
                     .px(px(0.0))
                     .justify_center()
@@ -981,6 +983,7 @@ impl Browser {
         // so whole keys give way, the last first, and none is cut. The empty
         // first item lets the first key go too.
         let mut keys_line = div()
+            .debug_selector(|| "row-keys".into())
             .min_w_0()
             .h(row)
             .overflow_hidden()

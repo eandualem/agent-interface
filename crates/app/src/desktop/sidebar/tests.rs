@@ -800,6 +800,52 @@ fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext
     harness.close(&mut vcx);
 }
 
+#[gpui::test]
+fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::{design::tokens, settings, tests::BrowserHarness};
+    let (mut harness, mut vcx) =
+        BrowserHarness::start(Some("lost-core"), true, Default::default(), cx);
+    // Let the window start a real roster on the connection whose server just left.
+    drop(harness.server.take());
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.workspace_rosters.clear();
+            cx.notify();
+        })
+        .unwrap();
+    harness.wait_until(&mut vcx, |browser| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.not_answering())
+    });
+    let size = &tokens().size;
+    vcx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(420.)));
+    for width in [size.panel_width, size.panel_min] {
+        settings::set_sidebar_width(width as u32);
+        settle(&mut vcx);
+        let (line, list) = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let line = browser
+                    .agents_scroll
+                    .bounds_for_item(0)
+                    .expect("the notice");
+                (line, browser.agents_viewport_bounds())
+            })
+            .unwrap();
+        assert!(wholly_in(line, list), "{line:?} cut by {list:?}");
+        assert!(line.left() >= list.left() && line.right() <= list.right());
+        if width == size.panel_min {
+            assert!(
+                line.size.height > gpui::px(size.row),
+                "notice on one line at {width}: {line:?}"
+            );
+        }
+    }
+    harness.close(&mut vcx);
+}
+
 /// What Core says of the tmux on this computer stands whole over the agents, and
 /// takes no row of theirs. It is gone once Core no longer says it, and while Core
 /// cannot be read.
