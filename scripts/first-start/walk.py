@@ -7,8 +7,8 @@
     walk.py libraries OUT   the packages docs/INSTALL.md names first, then the install command
     walk.py start OUT       the installed app, screen after screen
 
-It installs the public release with the command of docs/INSTALL.md as it stands there, and ends
-with 1 if the app isn't the release that address names. Each screen is kept in OUT as a numbered
+After the public install command, the workflow installs the app from APP_COMMIT.
+The walk checks that exact source and a clean build before it opens the app. Each screen is kept in OUT as a numbered
 picture with the words read from it, and OUT/steps.md lists them. The walk presses what the screen
 offers and types nothing. It runs a command only as the app copies it to the clipboard or as the
 installer prints it, never as it was read from a picture. At the first agent it installs a tool,
@@ -31,7 +31,6 @@ import subprocess
 import sys
 import time
 import traceback
-import urllib.request
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -41,7 +40,6 @@ CORE = f"{ME.pw_dir}/.local/bin/agent-interface"
 APP = Path(ME.pw_dir) / ".local/lib/agent-interface"
 # A hosted machine puts many tools on PATH that a new person does not have.
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-RELEASES = "https://github.com/eandualem/agent-interface/releases"
 SESSION = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "TMPDIR")
 
 
@@ -177,20 +175,15 @@ def installed(code, log):
     return code
 
 
-def released():
-    """The version that the public address names as the latest."""
-    with urllib.request.urlopen(f"{RELEASES}/latest", timeout=30) as page:
-        return page.geturl().rsplit("/", 1)[-1].removeprefix("v")
-
-
 def versions():
     """Which app and which Core this is, for the first lines of the steps, and why it is not the
     pair to be walked, if so."""
     try:
         build = json.loads((APP / "BUILD.json").read_text())
-        version, public = build["version"], released()
-        app = f"{version}, commit {build['source']}{' with changes' if build['source_dirty'] else ''}; the latest release is {public}"
-        wrong = None if version == public else f"the app is {version}, and the latest release {public}"
+        expected = os.environ["APP_COMMIT"]
+        app = f"{build['version']}, commit {build['source']}, source_dirty={build['source_dirty']}"
+        clean = build["source"] == expected and build["source_dirty"] is False
+        wrong = None if clean else f"Expected a clean build of {expected}."
     except (OSError, ValueError, KeyError) as error:
         app = wrong = f"the app's version is not known ({type(error).__name__}: {error})"
     core = subprocess.run([CORE, "--version"], env=environment(), capture_output=True, text=True).stdout.strip() if Path(CORE).exists() else ""

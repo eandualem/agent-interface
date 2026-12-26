@@ -1,43 +1,85 @@
-# Walks a new person's way with the public release, from the install command to the first agent, on
-# machines that are thrown away. It has no account, no licence key and no secret; nobody signs in.
+# Walks a new person's way with an app of our own on the released Agent Interface Core: does the
+# first agent's step ask for a sign-in before any start, where agents can run in the sandbox, and
+# what does it say where they can't? It has no account, no licence key and no secret; nobody signs in.
 # Every Action is pinned by full commit SHA, with its tag and licence beside it.
-name: First start
+name: First start, our own app
 
 on:
-  workflow_dispatch:
+  push:
+    branches: ["check/own-*"]
 
 permissions:
   contents: read
 
+env:
+  APP_COMMIT: 0a4ad8cef93de156b97d2b6ab0e5d713b48310b9
+
 jobs:
+  # On a machine of its own: the walked ones stay without its tools and libraries.
+  build:
+    name: Our app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup component add rust-docs
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
+        with:
+          tool: cargo-about@0.9.2
+      - name: Install Linux build libraries
+        run: >-
+          sudo apt-get update && sudo apt-get install -y pkg-config binutils
+          libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          libx11-xcb-dev libwebkit2gtk-4.1-dev desktop-file-utils
+      - name: Installer tests
+        run: python3 -B -m unittest discover -s scripts/tests -v
+      - name: Package optimized native app
+        run: python3 scripts/package.py
+      # Not an artifact, which others could take for a release: only this run's own jobs find it.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            dist/agent-interface-x86_64-unknown-linux-gnu.tar.gz
+            dist/agent-interface-x86_64-unknown-linux-gnu.tar.gz.sha256
+          key: walk-our-app-${{ github.run_id }}
+
   walk:
-    name: Public release (ubuntu-24.04, ${{ matrix.round }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # bare: the installer names what is missing, and its command has to be enough.
-        # libraries: the guide's packages first, then the install command, once.
-        round: [bare, libraries]
+    name: Our app on clean Ubuntu 24.04
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       OUT: ${{ github.workspace }}/first-start
+      ARCHIVE: ${{ github.workspace }}/dist/agent-interface-x86_64-unknown-linux-gnu.tar.gz
       PYTHONDONTWRITEBYTECODE: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
         with:
           persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            dist/agent-interface-x86_64-unknown-linux-gnu.tar.gz
+            dist/agent-interface-x86_64-unknown-linux-gnu.tar.gz.sha256
+          key: walk-our-app-${{ github.run_id }}
+          fail-on-cache-miss: true
       - name: What the machine has
         run: python3 -u scripts/first-start/walk.py machine "$OUT"
-      - name: Without the app's libraries, curl, tmux and Git
-        if: matrix.round == 'bare'
-        run: python3 -u scripts/first-start/walk.py bare "$OUT"
-      - name: The install command, the command it prints, and the install command again
-        if: matrix.round == 'bare'
-        run: python3 -u scripts/first-start/walk.py stopped "$OUT"
       - name: The guide's packages, then the install command
-        if: matrix.round == 'libraries'
         run: python3 -u scripts/first-start/walk.py libraries "$OUT"
+      - name: Install the app built from the pinned commit over the public app
+        run: sh install.sh --archive "$ARCHIVE"
       # Only after the install, which may need libraries that these bring along. The service
       # needs the user's own systemd, which a desktop's login starts.
       - name: A desktop, and what drives and reads it
@@ -56,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         if: always()
         with:
-          name: first-start-ubuntu-24.04-${{ matrix.round }}
+          name: first-start-ubuntu-24.04
           path: first-start/
           if-no-files-found: error
           retention-days: 7
