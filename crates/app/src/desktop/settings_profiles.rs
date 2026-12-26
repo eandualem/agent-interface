@@ -241,8 +241,7 @@ impl Profiles {
     }
 
     /// After Pro ended, the one card at the top with Renew Pro; while its
-    /// sign-in runs, the same card. Once Pro is back the list is read again,
-    /// and the locked profiles ask to be signed in again.
+    /// sign-in runs, the same card. Once Pro is back the list is read again.
     fn renew_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let key = Self::key(cx);
         let ended = pro::without(cx).is_some_and(|(phase, _)| phase == pro::Phase::Ended);
@@ -262,7 +261,7 @@ impl Profiles {
             self.renew = Some((field, back));
         }
         let gate = pro::Gate::new(key, Feature::SecondProfile).holding(
-            "Your locked profiles come back as soon as you are signed in.",
+            "If this account has Pro, your locked profiles come back as soon as you are signed in.",
             "Reading your profiles again\u{2026}",
             "Your locked profiles are kept, and nothing in them was deleted.",
             ("Your locked profiles are back.", "Show profiles"),
@@ -591,19 +590,7 @@ impl Render for Profiles {
                                     .child(label),
                                 // Its state, not the instruction again:
                                 // the card at the top says what to do.
-                                None if item.state == State::Locked => div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(t.space.s8))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child("Signed out"),
-                                    )
-                                    .child(ui::pill("Locked")),
+                                None if item.state == State::Locked => ui::pill("Locked"),
                                 None => div().text_color(c.muted).child(state),
                             },
                         )

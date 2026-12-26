@@ -141,9 +141,12 @@ impl Browser {
                 } else {
                     "Agent Interface Core unavailable".into()
                 };
-                let line = quiet()
-                    .child(ui::icon("unplug", t.size.icon, c.muted))
-                    .child(div().flex_1().min_w_0().child(label));
+                let line = match self.service_notice(cx) {
+                    Some(notice) => notice.line().px(px(t.space.s10)),
+                    None => quiet()
+                        .child(ui::icon("unplug", t.size.icon, c.muted))
+                        .child(div().flex_1().min_w_0().child(label)),
+                };
                 let (notice, height) = self.measured_notice(line, cx);
                 notice_height = height;
                 rows = rows.child(notice);

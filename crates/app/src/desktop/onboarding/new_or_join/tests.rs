@@ -46,8 +46,10 @@ impl Machine {
                 r#"#!/bin/sh
 cd '{root}' || exit 9
 case "$1 $2" in
+  '--version ') echo 'agent-interface 0.5.6' ;;
+  'upgrade --machine') [ "$3 $4" = '--status --json' ] && cat upgrade ;;
   'profiles list') cat list 2>/dev/null || exit 3 ;;
-  'profiles show') cat "show-$5" 2>/dev/null || exit 1 ;;
+  'profiles show') [ ! -e lookups ] || echo asked >> lookups; [ -e list ] || exit 3; cat "show-$5" 2>/dev/null || exit 1 ;;
   'sandbox check') echo asked >> checks; cat sandbox.json 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
@@ -1146,12 +1148,10 @@ fn a_profile_that_is_not_served_is_said_with_a_way_on_and_no_name(cx: &mut TestA
 #[gpui::test]
 fn the_line_says_why_core_does_not_serve_the_profile(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    let locked = "This profile is locked without Pro. Your main profile stays fully usable.";
     let unsaid = "Agent Interface Core isn\u{2019}t serving this profile.";
     let (mut said, mut expected) = (Vec::new(), Vec::new());
     for (state, reason, why) in [
         ("failed", Some(CANNOT_OPEN), CANNOT_OPEN),
-        ("inactive", None, locked),
         ("failed", None, unsaid),
         ("failed", Some(""), unsaid),
     ] {
@@ -1161,6 +1161,20 @@ fn the_line_says_why_core_does_not_serve_the_profile(cx: &mut TestAppContext) {
         expected.push(Some(why.to_owned()));
     }
     assert_eq!(said, expected);
+
+    // The first and only profile was joined here. It is this computer's
+    // main profile, and Core says it is locked.
+    let mut joined = unserved(WORK, "inactive", None);
+    joined["home"] = json!(false);
+    machine.lists(&[joined]);
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    assert_not_reached(&view, cx);
+    assert_eq!(
+        line(&view, cx).as_deref(),
+        Some(
+            "It can\u{2019}t be opened yet. This profile is locked without Pro. Nothing in it was deleted."
+        )
+    );
 }
 
 /// The one served, by the lowest ID, whatever the list's order. One this computer

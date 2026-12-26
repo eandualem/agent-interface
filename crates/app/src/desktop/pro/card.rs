@@ -571,20 +571,7 @@ fn ended(status: &Status, gate: &Gate, actions: &Actions) -> Div {
     );
     let (title, body) = match gate.feature {
         Feature::InactiveProfile => (gate.title.to_string(), format!("{ended}. {}", gate.line)),
-        feature => {
-            let locked = status.lapsed.as_ref().map_or(0, |l| l.locked_profiles);
-            let paused = match feature {
-                Feature::Connections => "Connections are paused.".to_owned(),
-                Feature::Machines => "Machines are stopped, still joined.".to_owned(),
-                _ if locked == 1 => "1 profile is locked and signed out.".to_owned(),
-                _ if locked > 1 => format!("{locked} profiles are locked and signed out."),
-                _ => "Other profiles are locked and signed out.".to_owned(),
-            };
-            (
-                ended,
-                format!("{paused} Your main profile stays fully usable, and nothing was deleted."),
-            )
-        }
+        _ => (ended, copy::lapsed(status.lapsed.as_ref())),
     };
     let other = match actions.instead.clone() {
         Some((label, instead)) => {
@@ -598,10 +585,11 @@ fn ended(status: &Status, gate: &Gate, actions: &Actions) -> Div {
         .child(line(body))
         .child(
             row()
-                .children(
-                    renew_label(status)
-                        .map(|label| primary("pro-card-start", label).on_click(start(gate))),
-                )
+                .children(renew_label(status).map(|label| {
+                    primary("pro-card-start", label)
+                        .debug_selector(move || label.into())
+                        .on_click(start(gate))
+                }))
                 .child(other),
         )
 }
