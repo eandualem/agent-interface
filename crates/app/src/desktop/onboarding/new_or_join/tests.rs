@@ -1145,12 +1145,10 @@ fn a_profile_that_is_not_served_is_said_with_a_way_on_and_no_name(cx: &mut TestA
 #[gpui::test]
 fn the_line_says_why_core_does_not_serve_the_profile(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    let locked = "This profile is locked without Pro. Your main profile stays fully usable.";
     let unsaid = "Agent Interface Core isn\u{2019}t serving this profile.";
     let (mut said, mut expected) = (Vec::new(), Vec::new());
     for (state, reason, why) in [
         ("failed", Some(CANNOT_OPEN), CANNOT_OPEN),
-        ("inactive", None, locked),
         ("failed", None, unsaid),
         ("failed", Some(""), unsaid),
     ] {
@@ -1160,6 +1158,20 @@ fn the_line_says_why_core_does_not_serve_the_profile(cx: &mut TestAppContext) {
         expected.push(Some(why.to_owned()));
     }
     assert_eq!(said, expected);
+
+    // The first and only profile was joined here. It is this computer's
+    // main profile, and Core says it is locked.
+    let mut joined = unserved(WORK, "inactive", None);
+    joined["home"] = json!(false);
+    machine.lists(&[joined]);
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    assert_not_reached(&view, cx);
+    assert_eq!(
+        line(&view, cx).as_deref(),
+        Some(
+            "It can\u{2019}t be opened yet. This profile is locked without Pro. Nothing in it was deleted."
+        )
+    );
 }
 
 /// The one served, by the lowest ID, whatever the list's order. One this computer
