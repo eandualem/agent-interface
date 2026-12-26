@@ -344,6 +344,9 @@ impl Notices {
 
 #[cfg(test)]
 pub(super) mod tests {
+    mod dismissal;
+    mod profiles;
+
     use std::{
         sync::{
             Arc,
