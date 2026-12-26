@@ -11,7 +11,7 @@ mod words;
 pub(super) use joined::Joined;
 
 use super::{
-    components as ui,
+    components as ui, core_service,
     design::{colors, tokens},
     giving_up,
     name::{NameEvent, NameField},
@@ -719,7 +719,7 @@ impl Pane {
         match update {
             Update::Ran(action, ran) => {
                 self.busy = false;
-                let not_yet = matches!(&ran, Ok(event) if event.code.as_deref() == Some("service_unavailable"));
+                self.not_yet = false;
                 let answered = match ran {
                     Ok(event) => self.settle(*event),
                     Err(message) => {
@@ -727,7 +727,7 @@ impl Pane {
                         false
                     }
                 };
-                (self.unanswered, self.not_yet) = (!answered, !answered && not_yet);
+                self.unanswered = !answered;
                 if self.cancelling && !answered {
                     match action {
                         Action::Cancel => {
@@ -813,6 +813,18 @@ impl Pane {
 
     /// Move to what a result says; false when it said nothing new.
     fn settle(&mut self, event: Event) -> bool {
+        let code = event.code.as_deref();
+        if let Some(line) = core_service::update_message(
+            &event.status,
+            code,
+            event.retry.as_deref(),
+            event.message.as_deref(),
+        ) {
+            self.note = Some(line.into());
+            self.not_yet = true;
+            return false;
+        }
+        let waiting = code == Some("service_unavailable");
         match after(event, &self.profile_name(), self.cancelling) {
             Ok(stage) => {
                 if self.cancelling && !matches!(stage, Stage::Joined { .. } | Stage::Ended { .. }) {
@@ -826,6 +838,7 @@ impl Pane {
             }
             Err(note) => {
                 self.note = Some(note);
+                self.not_yet = waiting;
                 false
             }
         }

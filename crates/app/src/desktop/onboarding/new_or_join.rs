@@ -87,10 +87,14 @@ impl Onboarding {
                         view.service = Service::Ready;
                         view.start_service(cx);
                     }
-                    Err(reason) => {
-                        // The reason may be the service's own words, which stay out of the log.
-                        tracing::warn!(event = "setup_service_failed", "Agent service not started");
-                        view.service = Service::Failed(reason);
+                    Err(service) => {
+                        if matches!(service, Service::Failed(_)) {
+                            tracing::warn!(
+                                event = "setup_service_failed",
+                                "Agent service not started"
+                            );
+                        }
+                        view.service = service;
                     }
                 }
                 cx.notify();

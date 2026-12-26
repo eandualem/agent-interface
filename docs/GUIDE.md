@@ -46,6 +46,10 @@ first run opens a terminal at once. Until you choose
 These screens work without a mouse: Tab and Shift+Tab move through the buttons
 and fields, Enter presses the one marked, or the main button, and Esc goes back.
 
+If Agent Interface Core says it’s being updated or restarted, wait a moment
+and choose **Try again**. If you’re joining a profile, leave the page open.
+It keeps trying with the code and folder you entered.
+
 Choose a name for your new profile. If this computer already has a profile,
 setup uses it and skips the name step. Setup waits for the library to open
 before saving your workspace. If the save fails, your profile is already
