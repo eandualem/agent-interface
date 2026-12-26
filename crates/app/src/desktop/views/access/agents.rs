@@ -700,6 +700,7 @@ impl Pane {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
+                    .debug_selector(move || format!("access-value-{}", fold.label()))
                     .when(said.mono, |el| el.font_family(t.font.mono.clone()))
                     .text_color(color(said.tone))
                     .child(said.value),

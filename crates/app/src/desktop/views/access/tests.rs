@@ -3415,6 +3415,94 @@ fn access_tabs_fit_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
     }
 }
 
+/// Even beside a widened sidebar the chosen agent, its machine and the
+/// values of its authority rows stay in the detail. A restart still opens.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_detail_fits_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
+    const APPLY: &str = "access-restart-apply";
+    let core = FakeCore::start("access-detail-narrow");
+    let local = json!(core.connection().identity().installation_id);
+    let mut h = AccessHarness::open_on(cx, core, BROWSERS_FIXTURE, |agents| {
+        let worker = &mut agents["items"][0];
+        worker["machine"]["id"] = local;
+        worker["registration_id"] = json!(RESTART_REG_ID);
+        worker["access_revision"] = json!(9);
+    });
+    let width = px(220.);
+    // Tall enough to measure all three authority rows without scrolling.
+    h.visual.simulate_resize(gpui::size(width, px(700.)));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.select_agent_for_test("worker", window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let machine = if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This machine"
+    };
+    let header = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let selection = pane.selection.borrow();
+                let texts = selection.texts();
+                ["worker", machine].map(|text| {
+                    let part = texts.iter().position(|s| s == text).expect(text);
+                    selection.painted_at(part)
+                })
+            })
+            .unwrap()
+    };
+    let plain = header(&h);
+    let values = [
+        "access-value-Role",
+        "access-value-Manages",
+        "access-value-Sandbox",
+    ]
+    .map(|id| h.visual.debug_bounds(id));
+
+    h.visual.simulate_resize(gpui::size(width, px(301.)));
+    h.core.route(
+        "GET",
+        extras::RECORD,
+        FakeReply::ok(worker_access_with_restart_context()),
+    );
+    h.read_worker();
+    let due = header(&h);
+    let apply = h.visual.debug_bounds(APPLY);
+    let t = tokens();
+    let inset = px(t.space.s24);
+    // Each letter in the test font takes 0.6 of its size.
+    let whole = |at: Option<gpui::Bounds<gpui::Pixels>>, text: &str, size: f32| {
+        at.is_some_and(|at| {
+            at.left() >= inset
+                && at.right() <= width - inset
+                && at.size.width >= px((text.len() as f32 * 0.6 * size).floor())
+        })
+    };
+    assert!(
+        [plain, due].into_iter().all(
+            |[name, host]| whole(name, "worker", t.text.group_title.size)
+                && whole(host, machine, t.text.status.size)
+        ) && whole(apply, "Restart to apply", t.text.status.size)
+            && values
+                .into_iter()
+                .zip(["Coordinator", "Its team", "Sandboxed"])
+                .all(|(at, text)| whole(at, text, t.text.row.size)),
+        "name and machine {plain:?}, Role, Manages and Sandbox {values:?}, with restart {due:?}, button {apply:?}"
+    );
+    h.click(APPLY);
+    h.settle();
+    assert!(
+        h.window
+            .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some())
+            .unwrap()
+    );
+    h.finish();
+}
+
 /// Too narrow for the list beside the detail, the two take turns: choosing an
 /// agent opens it alone, and Agents or Escape returns to the list.
 #[cfg(debug_assertions)]
