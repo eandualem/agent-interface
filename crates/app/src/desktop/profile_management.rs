@@ -1457,9 +1457,11 @@ fn state_line(item: &Item) -> SharedString {
         (State::Failed, Some(reason)) => reason.clone().into(),
         (State::Failed, None) => "Creation didn't finish".into(),
         (State::Ready, _) => "Its own agents, skills and policies".into(),
-        (State::Locked, _) => agent_interface_roster::pro::Feature::InactiveProfile
-            .needs_pro()
-            .into(),
+        (State::Locked, _) => format!(
+            "{} Settings › Pro shows what you can do.",
+            agent_interface_roster::pro::Feature::InactiveProfile.needs_pro()
+        )
+        .into(),
     }
 }
 

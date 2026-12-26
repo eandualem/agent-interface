@@ -66,12 +66,17 @@ def expired(ui):
     ui.shot("7-banner")
     ui.resize(*SMALLEST)
     ui.shot("8-banner-smallest")
-    ui.resize(1710, 1076)  # Settings shows page names beside the icons.
+    wide = (1710, 1076)  # Settings shows page names beside the icons.
+    ui.resize(*wide)
     ui.key("ctrl+comma", settle=3)
     found += [ui.click("Profiles", tries=30), ui.wait("Work", tries=20)]
     ui.shot("9-profiles")
     ui.resize(*SMALLEST)
     ui.shot("10-profiles-smallest")
+    ui.resize(*wide)
+    found.append(ui.click("Work", tries=20))
+    ui.resize(*SMALLEST)
+    ui.shot("11-locked-detail-smallest")
     return all(found)
 
 
