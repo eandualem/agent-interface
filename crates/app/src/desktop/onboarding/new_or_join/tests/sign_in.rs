@@ -216,6 +216,25 @@ fn type_the_code_instead_takes_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_on_send_closes_the_field_before_leaving_sign_in(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(Step::Paste, cx);
+    tabs(3, &mut cx);
+    press("enter", &mut cx);
+    cx.simulate_input("example");
+    settle(&mut cx);
+    assert!(shows("sign-in-at-1", &mut cx));
+    press("tab", &mut cx); // Send code
+    press("escape", &mut cx);
+    assert!(shows("sign-in-type-code", &mut cx));
+    assert_eq!(posts(&machine, "/s1/code"), 0);
+    press("escape", &mut cx);
+    assert!(shows("setup-choice-submit", &mut cx));
+    assert_eq!(posts(&machine, "/s1/code"), 0);
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
 fn a_refused_sign_in_can_continue_in_the_browser_by_key(cx: &mut TestAppContext) {
     let (machine, _library, window, mut cx) = open(Step::Refused, cx);
     assert!(shows("sign-in-continue", &mut cx));

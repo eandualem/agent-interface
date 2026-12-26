@@ -180,11 +180,21 @@ fn a_click_beside_the_guide_leaves_arrows_and_enter_with_it(cx: &mut TestAppCont
 
 #[gpui::test]
 fn escape_after_tab_still_cancels_a_sign_in_in_the_guide(cx: &mut TestAppContext) {
+    cancel_sign_in_after_tabs(1, cx);
+}
+
+#[gpui::test]
+fn escape_from_interface_size_still_cancels_a_sign_in_in_the_guide(cx: &mut TestAppContext) {
+    // The only action on this waiting page is Cancel. Next is Interface size.
+    cancel_sign_in_after_tabs(2, cx);
+}
+
+fn cancel_sign_in_after_tabs(count: usize, cx: &mut TestAppContext) {
     let sign_in = |machine: &Machine, _: &mut Value| sign_in::waiting(machine, "none");
     let (machine, _library, window, mut cx) = open_with(true, sandbox::ready(), sign_in, cx);
     press("enter", &mut cx);
     assert!(shows("sign-in-cancel-running", &mut cx));
-    press("tab", &mut cx);
+    tabs(count, &mut cx);
     held("escape", &mut cx);
     assert!(shows("sign-in-cancel-running", &mut cx));
     press("escape", &mut cx);
