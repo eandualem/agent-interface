@@ -762,7 +762,9 @@ Core start its service, with the `start_service` below (`Onboarding::start_stopp
 if Core then lists a profile, first run goes on with that one as if it had been
 listed at once, and else with the name. A join is answered by Core. Once the question
 shows, no later check changes the way; only the person does. Back from the name
-screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+screen drops the flow, while nothing was sent (`Flow::unsent`). Starting Core
+can reveal a profile that disappears before Try again. The question was still
+asked, so Back and Escape still work on the name screen. Where Settings
 removes the profile setup goes on with, the question is asked anew, as on a
 computer without one.
 
@@ -889,7 +891,12 @@ system installer it opened is running. GitHub CLI is not checked: nothing in
 the app depends on it.
 
 The first profile's screens are New profile's `Flow` in first-run mode
-(`profile_management/flow.rs`): "Name your first profile", with Personal
+(`profile_management/flow.rs`). A saved or discovered profile opens on
+`Screen::Opening` through lookup and connection. Try again reads that same
+profile, and Continue with terminals is available throughout. If the list
+confirms its removal, first run drops the flow and asks New or Join again.
+
+A new profile starts at "Name your first profile", with Personal
 selected so typing replaces it. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
 another profile's. Change is available when adding a separate profile.
