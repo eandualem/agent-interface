@@ -1,8 +1,52 @@
 //! A join Core can't take on yet: the page says so, and asks again by itself.
 
 use super::*;
+use crate::desktop::tests::{UPDATING, upgrading};
 
 const SAID: &str = "The service is still starting.";
+
+#[gpui::test]
+fn joining_by_code_during_a_core_upgrade(cx: &mut gpui::TestAppContext) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [(3, upgrading("join_profile", "__REQ_ID__")), joined_reply()];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| Pane::for_first_run(client, Default::default(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let code = URL_SAFE_NO_PAD.encode(
+        json!({
+            "v": 2, "profile_id": "1a2b3c4d5e6f", "profile_name": "Team",
+            "home": "ab".repeat(32),
+            "addresses": ["192.0.2.10:7480", "198.51.100.7:7480", "https://relay.example.com/"],
+            "secret": URL_SAFE_NO_PAD.encode([0; 32]),
+        })
+        .to_string(),
+    );
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+    cx.simulate_keystrokes("secondary-v");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let quiet = pane.read_with(cx, |view, _| {
+        let (title, line) = view.words().unwrap();
+        assert_eq!(title.as_ref(), "Joining Team");
+        assert_eq!(line.as_ref(), "Not joined yet. The app keeps trying.");
+        assert_eq!(view.note.as_deref(), Some(UPDATING));
+        view.note_is_quiet()
+    });
+
+    cx.executor().advance_clock(ASK_AGAIN);
+    cx.run_until_parked();
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    // Neither the code nor a request containing it belongs in the test log.
+    assert!(sent[0]["join"]["code"].as_str() == Some(code.as_str()));
+    assert!(sent[0] == sent[1]);
+    pane.read_with(cx, |view, _| assert_eq!(view.joined(), Some("Team")));
+    assert!(quiet, "an upgrade is ordinary waiting");
+}
 
 /// Core can't take `action` on yet.
 fn not_yet(action: &str) -> (i32, serde_json::Value) {

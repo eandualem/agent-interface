@@ -5,6 +5,17 @@ use crate::library::Update;
 use agent_interface_model::Direction;
 use agent_interface_store::{Document, Error, Store};
 
+pub(super) const UPDATING: &str = "Agent Interface Core is being updated or restarted on this machine and comes back by itself; try again in a moment";
+
+/// Setup reaches the service while Core is being replaced.
+pub(super) fn upgrading(action: &str, id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 4, "request_id": id, "seq": 2, "type": "result",
+        "action": action, "status": "action_required", "code": "upgrade_in_progress",
+        "message": UPDATING, "data": {}, "completed_steps": ["preflight"], "retry": "same_request",
+    })
+}
+
 /// Write an executable test script at `dir/{name}` without this process holding
 /// the target open for writing.
 ///
