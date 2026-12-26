@@ -1,14 +1,14 @@
 //! Whether a key is still held from before, where GPUI doesn't say so.
 //!
 //! On X11 it tells each repeat of a held key as a press of its own, with
-//! `is_held` false. A screen that acts on Enter, Escape or a button's Space then
+//! `is_held` false. A screen that acts on Enter, Escape, Tab or Space then
 //! takes them all, and one long press goes through several screens. The guards
 //! against that ask [`is_held`] instead. No key is taken away or changed, so what
 //! repeats in a field or a terminal goes on repeating. This can go once a release
 //! of GPUI has zed-industries/gpui#540 and #759.
 //!
-//! What is known of the three keys is kept for the whole app: the press may have
-//! begun in a window that has closed since, as the Terms' does on Accept.
+//! The app tracks all four keys across windows. A press may have begun in a
+//! window that has since closed, as the Terms window does on Accept.
 
 use gpui::KeyDownEvent;
 
@@ -70,11 +70,12 @@ mod x11 {
     };
 
     /// GPUI's names of the keys, and X's symbols for them.
-    const KEYS: [(&str, &[u32]); 3] = [
+    const KEYS: [(&str, &[u32]); 4] = [
         // Return, and the one of the number pad.
         ("enter", &[0xff0d, 0xff8d]),
         ("escape", &[0xff1b]),
         ("space", &[0x20]),
+        ("tab", &[0xff09, 0xff89]),
     ];
 
     /// What was last told of a key.
