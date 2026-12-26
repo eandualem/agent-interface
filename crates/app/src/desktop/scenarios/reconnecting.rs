@@ -823,9 +823,15 @@ fn a_refused_resume_leaves_the_unsent_input_warning_in_sight(cx: &mut TestAppCon
     let words = vcx.debug_bounds("terminal-message-words").expect("warning");
     let card = vcx.debug_bounds("stopped-card").expect("refused resume");
     assert!(
-        !words.intersects(&card),
+        words.bottom() <= card.top(),
         "warning {words:?} behind {card:?}"
     );
+    // A forced refresh would hide a missed redraw of the pane.
+    vcx.simulate_click(words.center(), Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(vcx.debug_bounds("terminal-message-words").is_none());
+    assert!(vcx.debug_bounds("stopped-card").is_some());
     close_browser(window, &mut vcx);
 }
 

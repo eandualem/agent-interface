@@ -402,10 +402,7 @@ impl LiveTerminal {
         .children(buttons);
         Some(
             div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(t.space.s10))
+                .w_full()
                 .px(px(t.space.s10))
                 .flex()
                 .justify_center()

@@ -1127,7 +1127,8 @@ the pane goes on by itself.
 The same holds for a new pane: it opens the agent on another machine whose row you
 chose, or says that this one no longer has the name.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
-output says how long ago it stopped.
+output says how long ago it stopped. A warning about input that was not sent
+stays above the card if **Resume** fails. Click the terminal to dismiss it.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the
 agent's own CLI; when its machine can start it in others too, it opens a menu of

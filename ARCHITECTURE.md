@@ -1981,6 +1981,8 @@ falls back to a local path on failure. Watch-only views cannot upload.
 The next view of a pane that is opened again says that files still on their
 way were not pasted, until it is clicked. Neither that nor what the pane says of
 typed input that was not sent hides the other.
+When an agent stops, `LiveTerminal` lays out the terminal's notice and the card
+in one column so the notice clears the card at its actual height.
 Ordinary shells and local unsandboxed agents retain local paths.
 An agent needs a recent roster observation. A local path requires a known
 local placement and unsandboxed mode. An upload requires the registration
