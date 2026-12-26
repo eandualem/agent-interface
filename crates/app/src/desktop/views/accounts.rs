@@ -1976,7 +1976,8 @@ impl Pane {
                 (key.clone(), agent, *id)
             })
             .collect();
-        // The snapshot gets the first slot even with several histories due.
+        // Submit the snapshot first. At most two reads run at once for this
+        // profile. Show the snapshot only after all the histories return.
         let of = machine.clone();
         let snapshot = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             connection.runtime_accounts(&of, None)
