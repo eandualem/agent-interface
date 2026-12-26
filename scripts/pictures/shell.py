@@ -328,18 +328,26 @@ exit 2
             PANEL = 270
             upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
             if UNSENT:
-                if not ui.wait("design", tries=60, **upper):
+                # Give the keys to a live cell on the last line, also in a short split.
+                if not ui.click("scenarios", tries=60, **upper):
                     sys.exit("the session never opened")
                 tmux("kill-session", "-t", "issue-triage")
-                if not ui.wait("Resume", tries=30, **upper):
+                if not ui.wait("Stopped", tries=30, **upper):
                     sys.exit("the session never stopped")
-                ui.key("x")
-                if not ui.click("Resume", **upper):
+                ui.command("xdotool", "type", "x")
+                before = ui.wait("dismiss", **upper)
+                ui.shot("17-before-resume")
+                # The accent can hide Resume from OCR. It sits just left of Start new.
+                if resume := ui.find("Resume", **upper):
+                    ui.click_on(resume)
+                elif start := ui.wait("Start", **upper):
+                    ui.click_at(start["left"] - 52, ui.middle(start)[1])
+                else:
                     sys.exit("Resume out of reach")
                 refused = ui.wait("Could", tries=30, **upper)
-                warning = ui.wait("dismiss", **upper)
+                after = ui.wait("dismiss", **upper)
                 ui.shot("17-unsent")
-                sys.exit(0 if refused and warning else "missing refusal or unsent input")
+                sys.exit(0 if before and refused and after else "missing refusal or unsent input")
 
             # The stopped agents' sessions end once the two panes on screen have
             # drawn them, to the last word.
