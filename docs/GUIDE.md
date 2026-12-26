@@ -215,7 +215,10 @@ keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
 pinned tab shows a pin that unpins it instead and is never closed. You can also
 drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
-each with a state symbol. Click an agent to show the tab holding its session,
+each with a state symbol. When the panel narrows, the heading keeps the
+number of agents that need you. Other status messages appear only if they fit
+beside **AGENTS**. While you drag a note, the heading reads **DROP ON AN AGENT**.
+Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.

@@ -10,6 +10,39 @@ use super::super::{
 };
 use super::{Reorder, WorkspaceDrag, landing_line, section_toggle, start_drag};
 
+/// Whole parts give way, the last first, by wrapping onto a hidden line.
+/// The empty first item lets the first part go too.
+pub(super) fn summary_line(parts: impl IntoIterator<Item = gpui::Div>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let line = t.size.keycap;
+    let summary_parts = parts.into_iter().enumerate().map(|(index, label)| {
+        div()
+            .flex_shrink_0()
+            .h(px(line))
+            .flex()
+            .items_center()
+            .gap(px(t.space.s4))
+            .when(index > 0, |part| {
+                part.pl(px(t.space.s4))
+                    .child(div().text_color(c.muted).child("·"))
+            })
+            .child(label)
+    });
+    ui::text(
+        div()
+            .min_w_0()
+            .h(px(line))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .whitespace_nowrap(),
+        &t.text.meta,
+    )
+    .child(div().w(px(0.)).h(px(line)))
+    .children(summary_parts)
+}
+
 impl Browser {
     /// The connections of the current workspace's profile, at the foot of
     /// the tabs' column, with their whole height and the least they keep in
@@ -37,42 +70,11 @@ impl Browser {
                 .map(|(label, badge)| (label, peer_rows::badge_color(badge)))
                 .collect()
         };
-        // One line that sends a part that does not fit onto a second, hidden
-        // line, so whole parts give way, the last first: what waits on the
-        // person is kept longest and no part is cut. The empty first item
-        // lets the first part go too.
-        let line = t.size.keycap;
-        let summary_parts = parts
+        let labels = parts
             .into_iter()
-            .enumerate()
-            .map(|(index, (label, color))| {
-                div()
-                    .flex_shrink_0()
-                    .h(px(line))
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .when(index > 0, |part| {
-                        part.pl(px(t.space.s4))
-                            .child(div().text_color(c.muted).child("·"))
-                    })
-                    .child(div().text_color(color).child(label))
-            });
-        let summary_line = ui::text(
-            div()
-                .min_w_0()
-                .h(px(line))
-                .overflow_hidden()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .whitespace_nowrap(),
-            &t.text.meta,
-        )
-        .child(div().w(px(0.)).h(px(line)))
-        .children(summary_parts);
+            .map(|(label, color)| div().text_color(color).child(label));
         let heading = section_toggle("CONNECTIONS", self.connections_collapsed, false)
-            .child(summary_line)
+            .child(summary_line(labels))
             .on_click(cx.listener(|b, _, _, cx| {
                 b.connections_collapsed = !b.connections_collapsed;
                 cx.notify();

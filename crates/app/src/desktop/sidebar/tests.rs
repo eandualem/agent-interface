@@ -873,6 +873,36 @@ fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppCon
     harness.close(&mut vcx);
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_note_drag_heading_fits_without_moving_the_agents(cx: &mut gpui::TestAppContext) {
+    use gpui::{div, point, prelude::*, px, size};
+    let t = crate::desktop::design::tokens();
+    let vcx = cx.add_empty_window();
+    let width = px(t.size.panel_min);
+    let height = px(t.space.s28);
+    let border = px(t.size.focus_ring);
+    vcx.draw(point(px(0.), px(0.)), size(width, height), |_, _| {
+        div()
+            .w(width)
+            .flex()
+            .flex_col()
+            .font_family(t.font.ui.clone())
+            .child(
+                super::agents::note_heading(false)
+                    .border(border)
+                    .debug_selector(|| "note-heading".into()),
+            )
+    });
+    vcx.run_until_parked();
+    let heading = vcx.debug_bounds("note-heading").unwrap();
+    let label = vcx.debug_bounds("section-label-DROP ON AN AGENT").unwrap();
+    assert_eq!(heading.size.height, height);
+    assert_eq!(label.size.height, px(2. * t.space.s12));
+    assert!(label.top() >= heading.top() + border && label.bottom() <= heading.bottom() - border);
+    assert!(label.left() >= heading.left() + border && label.right() <= heading.right() - border);
+}
+
 /// What Core says of the tmux on this computer stands whole over the agents, and
 /// takes no row of theirs. It is gone once Core no longer says it, and while Core
 /// cannot be read.
