@@ -334,7 +334,6 @@ fn scroll(count: usize, how: &str) {
         theme: "dark".into(),
         size: (1430.0, 1000.0),
         build_all,
-        new: |_| false,
     };
     videos_trial(source, setup, step);
 }
@@ -363,27 +362,26 @@ fn picture(theme: &str, width: f32, out: String) {
             quiet + 1
         };
         // Between key presses nothing is pictured.
-        if quiet < if (4..9).contains(&steps) { 1 } else { 10 } {
+        if quiet < if (3..8).contains(&steps) { 1 } else { 10 } {
             return Step::Wait(Duration::from_millis(40));
         }
         quiet = 0;
         steps += 1;
         match steps {
-            1 => Step::Mark,
-            2 => {
+            1 => {
                 shoot("top");
                 Step::Menu
             }
-            3 => {
+            2 => {
                 shoot("order");
                 Step::Menu
             }
-            4..=9 => Step::Key("down"),
-            10 => {
+            3..=8 => Step::Key("down"),
+            9 => {
                 shoot("keys");
                 Step::Search("kite".into())
             }
-            11 => {
+            10 => {
                 shoot("search");
                 Step::Search("submarine".into())
             }
@@ -397,7 +395,6 @@ fn picture(theme: &str, width: f32, out: String) {
         theme: theme.into(),
         size: (width, height),
         build_all: false,
-        new: |place| place < 5,
     };
     println!("pictures at {}", Local::now().format("%H:%M"));
     videos_trial(Arc::new(videos(3_000, true)), setup, step);
