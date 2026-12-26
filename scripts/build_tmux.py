@@ -34,19 +34,23 @@ def need(holds, words):
         raise SystemExit("tmux: " + words)
 
 
-def unpacked(name, folder):
-    """The source `name`, checked against its sum, unpacked in `folder`."""
-    source = SOURCES[name]
-    archive = folder / source["url"].rsplit("/", 1)[1]
+def fetched(url):
+    """What `url` holds, asked for again after a while when the network fails."""
     for wait in (5, 20, 60, None):
         try:
-            with urllib.request.urlopen(source["url"], timeout=60) as response:
-                archive.write_bytes(response.read())
-            break
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
         except (OSError, http.client.HTTPException):
             if wait is None:
                 raise
             time.sleep(wait)
+
+
+def unpacked(name, folder):
+    """The source `name`, checked against its sum, unpacked in `folder`."""
+    source = SOURCES[name]
+    archive = folder / source["url"].rsplit("/", 1)[1]
+    archive.write_bytes(fetched(source["url"]))
     need(hashlib.sha256(archive.read_bytes()).hexdigest() == source["sha256"], f"{archive.name} is not the file it was")
     subprocess.run(["tar", "-xf", archive, "-C", folder], check=True)
     return folder / f"{name}-{source['version']}"
@@ -143,6 +147,7 @@ def main(out):
           f"SHA-256 {hashlib.sha256(file.read_bytes()).hexdigest()}")
 
 
-if len(sys.argv) != 2:
-    raise SystemExit(__doc__)
-main(Path(sys.argv[1]).resolve())
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    main(Path(sys.argv[1]).resolve())
