@@ -28,9 +28,20 @@ enum Save {
     Skip,
 }
 
+fn ready_profile(machine: &Machine) -> Value {
+    machine.answers(
+        "first_agent",
+        0,
+        ("completed", "agent_ready", "none"),
+        &json!({"agent_name":"orchestrator", "ready":"ready",
+            "launch_id":"019a8f3f2c4d7e5f9a0b1c2d3e4f5a6b", "evidence":"starting"}),
+    );
+    guide_keys::guide_profile(machine, true, sandbox::ready(), |_, _| {})
+}
+
 fn start(save: Save, cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    let profile = guide_keys::guide_profile(&machine, true, sandbox::ready(), |_, _| {});
+    let profile = ready_profile(&machine);
     machine.lists(&[]);
     machine.lists_after("initialize", &[profile]);
     machine.answers(
@@ -38,13 +49,6 @@ fn start(save: Save, cx: &mut TestAppContext) {
         0,
         ("completed", "initialized", "none"),
         &json!({"profile":{"profile_id":WORK}}),
-    );
-    machine.answers(
-        "first_agent",
-        0,
-        ("completed", "agent_ready", "none"),
-        &json!({"agent_name":"orchestrator", "ready":"ready",
-            "launch_id":"019a8f3f2c4d7e5f9a0b1c2d3e4f5a6b", "evidence":"starting"}),
     );
     let (library, window, mut cx) = first_run_on(&machine, cx);
     let original = reload_layout(library.path()).workspaces[0].id.clone();
@@ -133,14 +137,19 @@ fn start(save: Save, cx: &mut TestAppContext) {
         first_run_ends(window, &mut cx);
         assert_eq!(machine.actions(), ["initialize", "first_agent"]);
     }
-    let saved = reload_layout(library.path());
+    assert_workspace(library.path(), &original, matches!(save, Save::Skip));
+    close_browser(window, &mut cx);
+}
+
+fn assert_workspace(library: &std::path::Path, original: &str, skipped: bool) {
+    let saved = reload_layout(library);
     let [only] = saved.workspaces.as_slice() else {
         panic!("another workspace was made")
     };
     assert_eq!(only.id, original);
     assert_eq!(only.profile_id.as_deref(), Some(WORK));
     assert_eq!(only.name, "team");
-    if matches!(save, Save::Skip) {
+    if skipped {
         assert!(only.tabs.is_empty());
     } else {
         assert_eq!(only.tabs.len(), 1);
@@ -149,5 +158,45 @@ fn start(save: Save, cx: &mut TestAppContext) {
             "orchestrator"
         );
     }
+}
+
+#[gpui::test]
+fn a_profile_found_before_the_library_is_read_waits_to_start(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.starts(&[ready_profile(&machine)]);
+    let (library, window, mut cx) = first_run_on(&machine, cx);
+    let original = reload_layout(library.path()).workspaces[0].id.clone();
+    // Core finds a profile while the window's first read is still pending.
+    let layout = window
+        .update(&mut cx, |browser, _, _| {
+            browser.loading = true;
+            browser.layout.take()
+        })
+        .unwrap();
+    assert_asked(&mut cx);
+    press("enter", &mut cx);
+    wait_until(&mut cx, window, |browser, _| browser.first_bind.is_some());
+    settle(&mut cx);
+    press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["start_service"]);
+    assert!(!shows("setup-choice-submit", &mut cx));
+
+    window
+        .update(&mut cx, |browser, _, cx| {
+            browser.layout = layout;
+            browser.loading = false;
+            cx.notify();
+        })
+        .unwrap();
+    settle(&mut cx);
+    wait_for_save(window, &mut cx);
+    settle(&mut cx);
+    assert!(shows("setup-choice-submit", &mut cx));
+    held("enter", &mut cx);
+    assert_eq!(machine.actions(), ["start_service"]);
+    press("enter", &mut cx);
+    first_run_ends(window, &mut cx);
+    assert_eq!(machine.actions(), ["start_service", "first_agent"]);
+    assert_workspace(library.path(), &original, false);
     close_browser(window, &mut cx);
 }
