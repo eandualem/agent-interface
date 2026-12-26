@@ -192,7 +192,7 @@ these also work with selected text inside HTML Documents.
 
 The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
-The agents list shows at most nine rows at once, with agents needing you
+The agents list shows at most seven rows at once, with agents needing you
 first, then working and starting agents; scroll to reach the remaining
 agents. Each row shows the name and its status symbol. When messages wait
 for an agent's terminal, its view shows how many; when Agent Interface Core holds
