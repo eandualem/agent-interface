@@ -215,7 +215,10 @@ keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
 pinned tab shows a pin that unpins it instead and is never closed. You can also
 drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
-each with a state symbol. Click an agent to show the tab holding its session,
+each with a state symbol. When the panel narrows, the heading keeps the
+number of agents that need you. Other status messages appear only if they fit
+beside **AGENTS**. While you drag a note, the heading reads **DROP ON AN AGENT**.
+Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
@@ -267,9 +270,10 @@ Connections and the workspace switcher. The button under the tile expands it
 again, and the app keeps the choice. Panes are cards; a terminal pane's header
 names what runs there (Settings shows headers always, on hover or not at all)
 and a view draws its own. The focused pane has an accent ring and the others
-are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys while you
-rename or attach, in its middle (those that don't fit give way, the last
-first), and a failed save with **Retry saving** and **Discard**.
+are slightly dimmed; a pane that needs you has an attention border instead.
+While you rename or attach, the status row shows the action on the left
+and as many key hints as fit between it and the groups on the right.
+A failed save shows **Retry saving** and **Discard**.
 
 In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
@@ -283,8 +287,10 @@ view of a folded group is open, the name says which, such as **Fleet ·
 Interactions**. When the window is too narrow for the whole row, groups fold
 by themselves from the right, Setup first, then the Fleet, then For you, and
 when even that is not enough whole groups leave the row in the same order; your
-presence stays, and a group you just unfolded keeps its place. The sliders button at the row's end
-edits the row in place: click a view to take it out of the row or put it back,
+presence stays, and a group you just unfolded keeps its place. If **Fleet** or
+**Setup** is still too wide, scroll sideways over the group to see the rest.
+Use the sliders button at the row's end to edit the row in place. Click a
+view to take it out of the row or put it back,
 switch the panel's **Agents** and **Connections** sections on or off, then
 choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
@@ -891,8 +897,9 @@ run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
-Interface Core does not answer in time, the sidebar says "not answering" and how long
-ago it last read the agents. When the tmux server that runs on this machine and
+Interface Core does not answer in time, the sidebar says "not answering" and,
+if it has read the agents before, how long ago. The notice wraps to fit the
+panel. When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
 These are polled observations, so changes appear after the next successful response.
@@ -2003,6 +2010,9 @@ open **Swarm access**. A swarm and its members have no setting of their own here
 This works for an unsandboxed agent too. **Development Access** in its own list
 is then unavailable, as that switch is for the agent alone, but the members of
 its swarms start sandboxed and can have what you set here.
+
+A member can also open a [preview browser](#an-agents-preview-browser) for the
+pages it serves itself. That needs no setting and has no switch here.
 
 A swarm still starts when Core can't give its members all of it, such as a
 folder that is gone or tools that its machine doesn't have. The answer to
