@@ -177,8 +177,7 @@ pub enum State {
     Ready,
     /// The service could not start serving it.
     Failed,
-    /// Kept but not served without Pro: Agent Interface Core serves only the main
-    /// profile then. Nothing in it is deleted.
+    /// Kept but not served without Pro. Nothing in it is deleted.
     Locked,
 }
 
