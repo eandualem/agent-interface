@@ -736,7 +736,7 @@ struct Browser {
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
     /// Virtualized list state for `#agents` when the tree exceeds the visible
-    /// viewport cap (> 9 rows); preserves scroll position across status updates.
+    /// viewport cap (`TEAM_MOST`). Preserves scroll position across status updates.
     agents_list: Option<gpui::ListState>,
     agents_list_virtual: bool,
     /// The tab or workspace a drag is over, and whether it lands after it.
