@@ -783,7 +783,10 @@ where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
 press of its own, so `desktop::held` says which press is none: it notes the three
 keys for the whole app, by the releases GPUI tells and by asking the X server
 whether the key is down, at a release and as a window of ours gets the keys. The
-guards of first run, the Terms and the profile's screens ask it. When a focused button or field goes,
+guards of first run, the Terms and the profile's screens ask it, and so does every
+`NameField` before Enter sends what is in it. The choosers of a new pane and of a new
+workspace's profile take Enter before their field hears it, and don't ask yet. When a
+focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
 therefore holds its focus also while it gets things ready. The Terms window is
