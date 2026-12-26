@@ -413,6 +413,8 @@ pub struct ReviewRun {
     pub state: String,
     /// Its verdict, `approve` or `request_changes`, if it gave one.
     pub verdict: Option<String>,
+    /// Whether its answer could not be read, which leaves its verdict unsaid.
+    pub captured: bool,
     /// When it began, or was asked for while it waits, in seconds since
     /// the Unix epoch.
     pub began: f64,
@@ -588,6 +590,7 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
         state: String,
         #[serde(deserialize_with = "crate::lenient")]
         verdict: Option<String>,
+        captured: bool,
         requested_at: Option<Box<RawValue>>,
         started_at: Option<Box<RawValue>>,
         finished_at: Option<Box<RawValue>>,
@@ -613,6 +616,7 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
                     model: raw.model,
                     state: raw.state,
                     verdict: raw.verdict,
+                    captured: raw.captured,
                     began,
                     ended,
                 })
@@ -1132,7 +1136,8 @@ mod tests {
                                         "created_at": ago(600), "members": []}]});
         let reviews = json!({"items": [
             {"requester": {"name": "lead", "agent_id": "r1"}, "runtime": "codex", "model": null,
-             "state": "completed", "verdict": "approve", "requested_at": ago(500),
+             "state": "completed", "verdict": "approve", "captured": true,
+             "requested_at": ago(500),
              "started_at": ago(400), "finished_at": ago(300)},
             {"requester": {"name": "owner", "agent_id": null}, "runtime": "codex",
              "state": "running", "requested_at": ago(50)},
@@ -1214,6 +1219,7 @@ mod tests {
                 model: None,
                 state: "completed".into(),
                 verdict: Some("approve".into()),
+                captured: true,
                 began: at(400),
                 ended: Some(at(300)),
             }])

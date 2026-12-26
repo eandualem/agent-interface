@@ -341,7 +341,7 @@ impl NewPane {
                 let source = connection.clone();
                 let read =
                     super::profile_reads::read(cx.background_executor(), &connection, move || {
-                        agent_interface_roster::views::content::agent_plans(&source)
+                        agent_interface_roster::views::content::agent_plans(&source, &|| true)
                     })
                     .await;
                 // A read that failed keeps what was read before.
