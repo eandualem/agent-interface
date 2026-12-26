@@ -2043,19 +2043,21 @@ above the settings says it. The agent itself gets nothing by it.
   Swarms already running keep what they have, and only the profile owner can
   change it.
 - Under **ITS SWARMS**, it counts for all of the agent's swarms, running ones
-  too. A change reaches a running member by its next pause, unless its swarm's
-  line says otherwise, and nothing is stopped in the middle of a turn. The
-  profile owner can change it for every agent. A top-level orchestrator can for
-  the agents below it, never for itself, and only with folders and repositories
-  it could grant them directly.
+  too. Added access reaches a member by its next pause or start, unless the
+  swarm's line says otherwise. Removals can take longer (see **Revocation
+  pending** below). The profile owner can change it for every agent. A top-level
+  orchestrator can change it for agents below it, never for itself, and only
+  with folders and repositories it could grant them directly.
 
 Under **ITS SWARMS**, each running swarm has a line below the settings. With
 nothing set, only swarms that still have something, or may, are listed.
 
-- **Revocation pending**: members still have something you took away. The line
-  says what, and how many of them, as far as Agent Interface Core says. It stays
-  also when Core doesn't answer. When it turns into **Not known**, something may
-  still be there, and the line says what.
+- **Revocation pending** means members still have something you took away.
+  The line shows what they kept and how many still have it, if known. A member
+  can keep that access for as long as its turn lasts. There is no time limit.
+  To end that access at once, stop or restart the member. If its session ended
+  but something it started is still running, Core asks its machine to stop it.
+  The warning stays if Core doesn't answer.
 - **Not known**: Core can't say that nothing more is there, for example because
   a machine is away. The line says what may still be there, if Core can tell.
 - **Doesn't have it** and **Has a part**: the rest doesn't come by itself. The
@@ -2065,14 +2067,17 @@ nothing set, only swarms that still have something, or may, are listed.
 
 The closed row says the most pressing of these before what is set.
 
-A swarm that ran before Core counted the setting for running swarms gets it once
-you change it, or choose **Apply again** beside **Running swarms**. That button
-is there while Core says that it would give a swarm more. It sends the setting
-as it is, for all of the agent's swarms at once. Repositories then count at
-once. A member that needs a folder or Development Access gets it at its next
-pause, restarted with its conversation kept. What the members of such a swarm
-were given at their start or one by one stays, whatever is set here, and its
-line says so. It ends with the swarm.
+A swarm that ran before Core counted the setting for running swarms gets more
+access from it only after a save by the profile owner or by a top-level
+orchestrator that could grant the entire setting itself.
+
+To save the setting unchanged, choose **Apply again** beside **Running swarms**.
+The button appears when Core says the owner's save would give a swarm more.
+It sends the setting as it is, for all of the agent's swarms at once.
+Repositories then count at once. A member that needs a folder or Development
+Access gets it at its next pause, restarted with its conversation kept. What
+the members of such a swarm were given at their start or one by one stays,
+whatever is set here, and its line says so. It ends with the swarm.
 
 When Agent Interface Core refuses a change, the row says why, shows what is
 still saved and keeps what you typed. If the agent's access changed elsewhere

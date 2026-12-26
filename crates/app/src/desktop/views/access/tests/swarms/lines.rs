@@ -53,7 +53,7 @@ const LAB: [&str; 5] = [
 const DOCS: [&str; 3] = [
     "docs",
     "Revocation pending",
-    "2 of 5 members still have /work/docs, until their next pause.",
+    "2 of 5 members still have /work/docs.",
 ];
 
 /// The texts of the lines, in the order they are read and copied in.
@@ -84,7 +84,7 @@ fn each_running_swarm_has_a_line_and_what_one_still_has_comes_first(cx: &mut gpu
     let docs = [
         "docs",
         "Revocation pending",
-        "2 of 5 members still have some of this, until their next pause: \
+        "2 of 5 members still have some of this: \
          Development Access, /work/docs.",
         "docs-coder is working.",
     ];
@@ -298,7 +298,7 @@ fn an_entry_that_names_no_swarm_is_not_passed_over(cx: &mut gpui::TestAppContext
     assert_eq!(warned(&h), Some("Status unknown"));
 
     read(&mut h, &with(&json!([{"state": "ending"}, web])));
-    let still = "Some members still have access that was taken away, until their next pause.";
+    let still = "Some members still have access that was taken away.";
     assert_eq!(
         said(&h),
         [
@@ -454,13 +454,13 @@ fn a_count_is_said_in_words_and_left_out_when_it_cannot_be() {
         (json!(6), json!(5), "Some members"),
         (json!(null), json!(5), "Some members"),
     ] {
-        let sentence = format!("{who} still have {away}, until their next pause.");
+        let sentence = format!("{who} still have {away}.");
         assert_eq!(said("ending", some.clone(), all.clone()), sentence);
         let sentence = format!("{who} may still have {away}.");
         assert_eq!(said("unknown", some, all), sentence);
     }
     for (all, who) in [(1, "Its one member"), (5, "1 of 5 members")] {
-        let sentence = format!("{who} still has {away}, until its next pause.");
+        let sentence = format!("{who} still has {away}.");
         assert_eq!(said("ending", json!(1), json!(all)), sentence);
     }
     // Core's reason says who gets the rest, and when.
@@ -483,7 +483,7 @@ fn a_count_is_said_in_words_and_left_out_when_it_cannot_be() {
         "development_access": true, "grants": grants, "members": "two"}});
     assert_eq!(
         sentence(&serde_json::from_value(swarm).unwrap()).unwrap(),
-        "Some members still have some of this, until their next pause: Development Access, \
+        "Some members still have some of this: Development Access, \
          something this version can't read, /work, example/app (read + issues)."
     );
 }
