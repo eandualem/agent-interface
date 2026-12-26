@@ -570,26 +570,27 @@ pub(super) mod tests {
         let mut harness = open_still(
             "team-notice-each",
             |core| {
-                let path = "/api/agents/worker/start";
-                for reason in [FIRST, AGAIN] {
-                    let refused = FakeReply::refused(409, "start_refused", reason);
-                    core.enqueue("POST", path, refused);
-                }
                 let path = "/api/agents/helper/start";
                 core.route("POST", path, started("helper", false));
             },
             cx,
         );
-        // Before either reply, only another agent can be started.
+        // While one launch waits for Core, another agent can start.
+        let path = "/api/agents/worker/start";
+        let refused = |reason| FakeReply::refused(409, "start_refused", reason);
+        let held = harness.core.enqueue_held("POST", path, refused(FIRST));
+        harness.core.enqueue("POST", path, refused(AGAIN));
         let since = harness.core.request_cursor();
         ask(&mut harness, "worker", START);
+        held.wait_arrived();
         let resume = TeamAgentAction::Start { resume: true };
         ask(&mut harness, "worker", resume);
         ask(&mut harness, "helper", START);
+        answered(&mut harness, "helper");
         let pending = ["Starting worker…", "Starting helper…"];
         says(&harness, &pending, "pending");
+        held.release();
         answered(&mut harness, "worker");
-        answered(&mut harness, "helper");
         assert_eq!(harness.posts(since), 2);
         let first = format!("worker: {FIRST}");
         says(&harness, &[&first, "Starting helper…"], "both");
@@ -676,13 +677,16 @@ pub(super) mod tests {
             ),
         ] {
             let path = "/api/agents/worker/start";
-            let mut harness = open_still(label, |core| core.route("POST", path, reply), cx);
+            let mut harness = open_still(label, |_| {}, cx);
+            let held = harness.core.enqueue_held("POST", path, reply);
             let runs = [listed("worker", WORKER, "idle")];
             let before = Instant::now();
             ask(&mut harness, "worker", START);
+            held.wait_arrived();
             read(&mut harness, Instant::now(), &runs);
             says(&harness, &["Starting worker…"], "the request is out");
 
+            held.release();
             answered(&mut harness, "worker");
             says(&harness, &[answer], "answered");
             read(&mut harness, before, &runs);

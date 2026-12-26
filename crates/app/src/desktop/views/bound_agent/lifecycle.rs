@@ -32,10 +32,12 @@ impl Card {
         } else {
             self.notices.ask(&name, Some(registration.clone()), action);
         }
-        let work = cx.background_executor().spawn(async move {
-            let outcome = action.run(&connection, &name, Some(&registration));
-            (outcome, std::time::Instant::now())
-        });
+        let work = action.dispatch(
+            cx.background_executor(),
+            connection,
+            name,
+            Some(registration),
+        );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
             let _ = this.update(cx, |card, cx| {
