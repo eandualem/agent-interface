@@ -925,7 +925,9 @@ view after the stage, so both draw with the same `Stops`. A tab stop and the
 answer to Start scroll the same column. The guide leaves Enter on a focused
 button to GPUI, and composing keys and line breaks to the field. A click
 that focuses the stage gives the keys back to the guide. While sign-in
-replaces the guide, the stage leaves the keys to that dialog.
+replaces the guide, the stage leaves the keys to that dialog. Tool cards
+keep their focus handles across installation so Enter stays on the same
+tool even when the installer fails.
 Each tool card says whether that tool is
 signed in in the profile, needs a sign-in, can't be used yet, or needs installing.
 Signed in is read from one place, here and on Add agent's cards for this

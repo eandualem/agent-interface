@@ -920,7 +920,8 @@ the choices under More options when open, the sandbox help and Skip for now.
 Up and Down still pick a tool. Return in the name presses the main button,
 in My own it starts a line, and on a switch it changes only that switch.
 After a click beside the card, the arrows and Return still work in the
-guide. During sign-in, Escape still cancels after Tab.
+guide. Install keeps the keys on its card through Installing and Try again.
+During sign-in, Escape still cancels after Tab.
 
 Terms works the same way, the two links in its sentence included: Return opens
 the page there and accepts nothing. Return is Accept only where Accept shows:

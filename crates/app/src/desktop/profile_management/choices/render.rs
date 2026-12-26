@@ -729,7 +729,8 @@ impl Form {
                             installing,
                             action,
                         )
-                        .when(!busy && !installing, ui::stop_quiet)
+                        // Keep Enter on this card through Installing and Try again.
+                        .when(!busy, ui::stop_quiet)
                         .on_click(cx.listener(move |form, _, _, cx| {
                             if form.finished || form.busy(cx) || !form.ticket.accepts(&expected) {
                                 return;
