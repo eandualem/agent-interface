@@ -83,11 +83,19 @@ function scrollbar() {
   return {gutter, width};
 }
 const first = scrollbar();
+// A page can add rules to its first sheet while it is still being parsed.
+document.styleSheets[0].insertRule('#result { text-align: center; }');
+const centered = () => getComputedStyle(result).textAlign === 'center';
+const initiallyCentered = centered();
 // Read after the host has applied its palette, not the authored CSS alone.
 window.addEventListener('load', () => {
   const final = scrollbar();
   if (!(first.width > 0 && first.width === final.width && Math.abs(first.gutter - final.gutter) <= 1)) {
     document.querySelector('h1').textContent = 'LATEBAR';
+    return;
+  }
+  if (!initiallyCentered || !centered()) {
+    document.querySelector('h1').textContent = initiallyCentered ? 'RULELOST' : 'RULEFAILED';
     return;
   }
   const ctx = document.createElement('canvas').getContext('2d');
@@ -259,6 +267,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             def document_ready():
                 seen = {(word.get('text') or '').strip().rstrip('.,:;') for word in words()}
                 assert 'LATEBAR' not in seen, 'scrollbar did not have its final width at first layout'
+                assert 'RULEFAILED' not in seen, 'the first stylesheet rule did not take effect during parsing'
+                assert 'RULELOST' not in seen, 'the theme lost the rule inserted into the first stylesheet'
                 return 'DOCUMENTREADY' in seen
 
             wait_for(document_ready, 'rendered HTML with translucent background')
