@@ -106,7 +106,7 @@ document.styleSheets[0].insertRule('#result { text-align: center; }');
 const centered = () => getComputedStyle(result).textAlign === 'center';
 const initiallyCentered = centered();
 // Read after the host has applied its palette, not the authored CSS alone.
-window.addEventListener('load', () => {
+window.addEventListener('load', async () => {
   const final = scrollbar();
   if (!(first.width > 0 && first.width === final.width && Math.abs(first.gutter - final.gutter) <= 1)) {
     document.querySelector('h1').textContent = 'LATEBAR';
@@ -155,11 +155,33 @@ window.addEventListener('load', () => {
     const nav = contrast(style('nav span').color, ground, style('nav').backgroundColor);
     const shared = contrast(style('.light').color, ground);
     const badge = contrast(chip.color, ground, chip.backgroundColor);
+    const heading = document.querySelector('h1');
     // White maps to the theme's page on this paper. Leave it there on the chip.
     if (Math.min(nav, shared, badge) < 4.5 || pixel(chip.color).join() !== theme('--ai-background').join()) {
-      const heading = document.querySelector('h1');
       heading.textContent = 'BADINK';
       heading.after(`Nav ${nav.toFixed(3)}   Caption ${shared.toFixed(3)}   Chip ${badge.toFixed(3)}`);
+      return;
+    }
+    // Let the load pass finish. A spacing edit must keep the correction,
+    // but a new colour from the page must replace it and survive another edit.
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    const subject = document.querySelector('.light');
+    await settle();
+    subject.style.marginLeft = '1px';
+    await settle();
+    const margin = contrast(getComputedStyle(subject).color, ground);
+    if (margin < 4.5 || contrast(chip.color, ground, chip.backgroundColor) !== badge) {
+      heading.textContent = 'BADMARGIN';
+      return;
+    }
+    subject.style.color = '#000';
+    await settle();
+    const usesBlack = () => pixel(getComputedStyle(subject).color).join() === theme('--ai-text').join();
+    const changed = usesBlack();
+    subject.style.marginLeft = '2px';
+    await settle();
+    if (!changed || !usesBlack()) {
+      heading.textContent = 'BADSCRIPT';
       return;
     }
   } else if (sheet.join() !== theme('--ai-background').join()) return;
@@ -326,6 +348,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert 'RULELOST' not in seen, 'the theme lost the rule inserted into the first stylesheet'
                 assert 'BADPAPER' not in seen, 'warm paper needs a tinted body and readable text on both surfaces'
                 assert 'BADINK' not in seen, 'check contrast on the translucent nav, shared caption and unchanged chip'
+                assert 'BADMARGIN' not in seen, 'spacing edit lost the caption correction or changed the chip'
+                assert 'BADSCRIPT' not in seen, 'caption lost the colour set by the page'
                 return 'DOCUMENTREADY' in seen
 
             wait_for(document_ready, 'rendered HTML with translucent background')

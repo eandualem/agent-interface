@@ -1029,10 +1029,23 @@
   // One element's inline style, after the document changed it.
   const touch = (element) => {
     if (!(element instanceof Element) || element.closest('svg')) return;
+    const style = element.style;
     // A new channel property may be defined in rules mapped without it.
-    if (learn(element.style.cssText)) S.schedule();
-    restore(element.style);
-    remap(element.style);
+    if (learn(style.cssText)) S.schedule();
+    // An inline pass cannot recover a caption's colour from its shared rule.
+    // Keep our correction across other edits unless the page replaced it.
+    const caption = page.backdrop && S.saved.get(style)?.find(
+      ([name, before, , applied]) => name === 'color' && !before && style.color === applied,
+    );
+    const priority = caption && style.getPropertyPriority('color');
+    restore(style);
+    remap(style);
+    if (caption) {
+      style.setProperty('color', caption[3], priority);
+      const saved = S.saved.get(style) || [];
+      saved.push(caption);
+      S.saved.set(style, saved);
+    }
   };
 
   // Map the whole document again, once, shortly after a change to its rules.
