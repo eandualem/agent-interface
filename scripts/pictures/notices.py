@@ -141,9 +141,9 @@ def draw(ui):
     small(ui, "6-team-six", ["market", "marble"], ["barge"], "Resuming", "Resume")
     ui.key("Escape")
     ui.click("Plans", **status)
-    # A row of Plans is higher than the list there, with its Resume out of sight. So
-    # all three are started before, and the box stands at its first line.
-    small(ui, "7-plans-three", ["harbor", "parcel", "barge"], [], "conversation", "STOPPED")
+    # All three are started before, so the box stands at its first line, and "barge" in
+    # sight is the first row's name.
+    small(ui, "7-plans-three", ["harbor", "parcel", "barge"], [], "conversation", "barge", "Resume")
     ui.key("Escape")
 
     drag_edge(ui, PANEL, NARROWEST - 40)  # it stops at its least
