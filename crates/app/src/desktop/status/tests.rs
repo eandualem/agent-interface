@@ -26,6 +26,16 @@ fn attach_hints_leave_the_status_groups_whole(cx: &mut TestAppContext) {
         vcx.refresh().unwrap();
         let keys = vcx.debug_bounds("row-keys").expect("attach hints");
         let edit = vcx.debug_bounds("row-edit").expect("edit control");
+        if width == 1200. {
+            let first = vcx.debug_bounds("row-key-move").expect("move hint");
+            assert!(first.size.width > px(0.) && first.top() == keys.top());
+            assert!(first.left() >= keys.left() && first.right() <= keys.right());
+            assert!(
+                vcx.debug_bounds("quick-plans").is_some()
+                    || vcx.debug_bounds("row-group-fleet").is_some(),
+                "Fleet is missing"
+            );
+        }
         for item in [
             "quick-plans",
             "quick-usage",

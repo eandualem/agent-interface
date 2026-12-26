@@ -267,9 +267,10 @@ Connections and the workspace switcher. The button under the tile expands it
 again, and the app keeps the choice. Panes are cards; a terminal pane's header
 names what runs there (Settings shows headers always, on hover or not at all)
 and a view draws its own. The focused pane has an accent ring and the others
-are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys while you
-rename or attach, in its middle (those that don't fit give way, the last
-first), and a failed save with **Retry saving** and **Discard**.
+are slightly dimmed; a pane that needs you has an attention border instead.
+While you rename or attach, the status row shows the action on the left
+and as many key hints as fit between it and the groups on the right.
+A failed save shows **Retry saving** and **Discard**.
 
 In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
