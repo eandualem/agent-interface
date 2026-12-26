@@ -24,7 +24,10 @@ mod bound_agent;
 
 use agent_interface_model::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Request};
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
@@ -102,6 +105,25 @@ mod test_core;
 mod usage;
 pub(super) mod videos;
 mod web_placing;
+
+/// Give a blocking request its own thread so it leaves GPUI's shared workers
+/// available. None means the request never started.
+fn apart<T: Send + 'static>(
+    thread: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<oneshot::Receiver<T>> {
+    let (tell, told) = oneshot::channel();
+    let started = std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(move || {
+            let _ = tell.send(work());
+        });
+    if let Err(error) = started {
+        tracing::warn!(thread, %error, "Could not start a request thread");
+        return None;
+    }
+    Some(told)
+}
 
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.
@@ -234,14 +256,41 @@ impl TeamAgentAction {
         }
     }
 
-    /// Run this action for `name`, stopping only `registration` when it is
-    /// given, and say how it went. Runs on an I/O worker.
-    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> Outcome {
-        match self {
-            Self::Start { resume } => connection.start_agent(name, resume).into(),
-            Self::Stop => connection.stop_agent(name, registration).into(),
-            Self::Restart { resume } => connection.restart_agent(name, resume).into(),
+    /// Record when Core answered, before the view picks up the reply. A start
+    /// waits for the CLI and could occupy a shared GPUI worker for minutes.
+    fn dispatch(
+        self,
+        executor: &gpui::BackgroundExecutor,
+        connection: Connection,
+        name: String,
+        registration: Option<String>,
+    ) -> Task<(Outcome, std::time::Instant)> {
+        use agent_interface_roster::lifecycle;
+        use std::time::Instant;
+
+        let run = move || {
+            let outcome = match self {
+                Self::Start { resume } => connection.start_agent(&name, resume, true).into(),
+                Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
+                Self::Restart { resume } => connection.restart_agent(&name, resume).into(),
+            };
+            (outcome, Instant::now())
+        };
+        if !matches!(self, Self::Start { .. }) {
+            return executor.spawn(async move { run() });
         }
+
+        let Some(reply) = apart("agent-start", run) else {
+            let failure = lifecycle::Outcome::Refused(
+                "The agent was not started. Could not send the request.".into(),
+            );
+            return Task::ready((failure.into(), Instant::now()));
+        };
+        executor.spawn(async move {
+            reply
+                .await
+                .unwrap_or_else(|_| (lifecycle::Outcome::Unknown.into(), Instant::now()))
+        })
     }
 }
 
@@ -3264,11 +3313,12 @@ impl ViewPane {
             return;
         }
         self.team_notices.ask(&name, known, action);
-        let agent = name.clone();
-        let work = cx.background_executor().spawn(async move {
-            let outcome = action.run(&connection, &agent, registration.as_deref());
-            (outcome, std::time::Instant::now())
-        });
+        let work = action.dispatch(
+            cx.background_executor(),
+            connection,
+            name.clone(),
+            registration,
+        );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -3288,15 +3338,14 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// A card owns its restart line. Follow it on the same roster reads and
-    /// connection as the lines of a Team or Plans pane.
+    /// A card follows starts and restarts on the same roster reads as Team and Plans.
     fn with_notices<R>(
         &mut self,
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut Notices, &agent_status::LiveAgents) -> R,
     ) -> R {
         if let Some(card) = &self.bound_agent {
-            card.update(cx, |card, _| update(&mut card.restart, &self.agents))
+            card.update(cx, |card, _| update(&mut card.notices, &self.agents))
         } else {
             update(&mut self.team_notices, &self.agents)
         }

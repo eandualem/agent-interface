@@ -293,7 +293,7 @@ fn connection_agent_controls_reject_invalid_name_and_registration_without_reques
 
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.start_agent("../bad", false),
+        connection.start_agent("../bad", false, false),
         crate::lifecycle::Outcome::Refused(_)
     ));
     assert!(matches!(
@@ -324,11 +324,11 @@ fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
 
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.start_agent("coder", true),
+        connection.start_agent("coder", true, false),
         crate::lifecycle::Outcome::Accepted(_)
     ));
     assert!(matches!(
-        connection.start_agent("coder", false),
+        connection.start_agent("coder", false, true),
         crate::lifecycle::Outcome::Refused(msg) if msg.contains("profile binding was refused")
     ));
 
@@ -337,6 +337,8 @@ fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
     assert!(requests[1].starts_with("post /api/agents/coder/start "));
     assert!(requests[1].contains("\"resume\":true"));
     assert!(requests[1].contains("\"wait\":false"));
+    assert!(requests[2].contains("\"resume\":false"));
+    assert!(requests[2].contains("\"wait\":true"));
 }
 
 #[test]

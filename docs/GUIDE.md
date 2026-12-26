@@ -634,8 +634,10 @@ While Team follows a restart you requested there, it hides both **Restart**
 choices for that agent so you can see how the first request ends.
 If you close it while waiting, the request continues and the line stays closed
 even if Core refuses it.
-What a start or **Resume** left also goes by itself once the agent
-runs, however it was started. What **Stop** left goes once it is known whether the
+In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
+goes away once the agent runs, however it was started. If the CLI exits before
+the agent comes online, the message shows the reason Core reports.
+In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
 confirmed. Any line goes when its agent is no longer registered under that name,

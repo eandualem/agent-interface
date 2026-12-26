@@ -5926,6 +5926,13 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
+Team, Plans and agent cards send Start and Resume with `wait: true` so Core
+can report why the CLI exited before coming online. `TeamAgentAction::dispatch`
+gives each launch its own thread so waiting for Core leaves GPUI's shared
+workers available. The thread sends the result and reply time together. An offline
+roster entry alone cannot explain a launch failure. The navigation panel menu
+and terminal pane keep `wait: false`.
+
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. Each pane
 allows one request per name at a time, even if the person closes the line.
@@ -5951,8 +5958,8 @@ of at most two fifths of the view, so that many leave the list its room. It scro
 agent's line when something is asked for that agent, when the answer comes, and when its
 line turns into why a restart failed.
 
-An agent card uses the same numbered restart line, roster observer and history
-lookup for a restart requested on that card. The line takes the place of the
+An agent card follows Start, Resume and Restart through the same roster
+observer and looks up numbered restarts in the same history. The line replaces the
 card's ordinary action notice. Dismissing it, choosing Refresh or replacing it
 with another action's notice ends tracking. An automatic reread of the card
 leaves the line in place.

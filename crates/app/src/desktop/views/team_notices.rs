@@ -1,5 +1,5 @@
-//! What Team and Plans say of actions, and a card of its agent's restart:
-//! a line for each agent, with its own x. A line that a start left also goes once
+//! Team and Plans show one line per agent. A card follows its own starts and
+//! restarts here too. A line that a start left also goes once
 //! the roster says that the agent runs, however it was started, that of a stop once
 //! it knows how the agent is, and that of a restart once Core says that it worked.
 //! Any line goes with an agent that the roster no longer lists.
@@ -355,6 +355,7 @@ pub(super) mod tests {
     mod profiles;
     #[cfg(debug_assertions)]
     mod repeat;
+    mod start;
 
     use std::{
         sync::{
@@ -569,20 +570,28 @@ pub(super) mod tests {
         let mut harness = open_still(
             "team-notice-each",
             |core| {
-                let path = "/api/agents/worker/start";
-                for reason in [FIRST, AGAIN] {
-                    let refused = FakeReply::refused(409, "start_refused", reason);
-                    core.enqueue("POST", path, refused);
-                }
                 let path = "/api/agents/helper/start";
                 core.route("POST", path, started("helper", false));
             },
             cx,
         );
+        // While one launch waits for Core, another agent can start.
+        let path = "/api/agents/worker/start";
+        let refused = |reason| FakeReply::refused(409, "start_refused", reason);
+        let held = harness.core.enqueue_held("POST", path, refused(FIRST));
+        harness.core.enqueue("POST", path, refused(AGAIN));
+        let since = harness.core.request_cursor();
         ask(&mut harness, "worker", START);
-        answered(&mut harness, "worker");
+        held.wait_arrived();
+        let resume = TeamAgentAction::Start { resume: true };
+        ask(&mut harness, "worker", resume);
         ask(&mut harness, "helper", START);
         answered(&mut harness, "helper");
+        let pending = ["Starting worker…", "Starting helper…"];
+        says(&harness, &pending, "pending");
+        held.release();
+        answered(&mut harness, "worker");
+        assert_eq!(harness.posts(since), 2);
         let first = format!("worker: {FIRST}");
         says(&harness, &[&first, "Starting helper…"], "both");
 
@@ -668,13 +677,16 @@ pub(super) mod tests {
             ),
         ] {
             let path = "/api/agents/worker/start";
-            let mut harness = open_still(label, |core| core.route("POST", path, reply), cx);
+            let mut harness = open_still(label, |_| {}, cx);
+            let held = harness.core.enqueue_held("POST", path, reply);
             let runs = [listed("worker", WORKER, "idle")];
             let before = Instant::now();
             ask(&mut harness, "worker", START);
+            held.wait_arrived();
             read(&mut harness, Instant::now(), &runs);
             says(&harness, &["Starting worker…"], "the request is out");
 
+            held.release();
             answered(&mut harness, "worker");
             says(&harness, &[answer], "answered");
             read(&mut harness, before, &runs);
