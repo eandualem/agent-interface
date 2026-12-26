@@ -3237,6 +3237,10 @@ after it: once a page has loaded, and after the script of another theme has run.
 Where a view stands is `desktop::views::web_placing`, which knows nothing of
 the page: its place in the pane, those corners, what is cut out of it, whether
 it is hidden, parked or has the keyboard. `artifact_web::Surface` holds one.
+On macOS a page press selects the pane. When the page goes away or a menu
+opens, `release_focus` returns the keyboard to the parent only if the first
+responder in the page's own window is the web view or one of its descendants.
+That leaves typing in another Document uninterrupted.
 The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
@@ -5925,6 +5929,13 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
+Team, Plans and agent cards send Start and Resume with `wait: true` so Core
+can report why the CLI exited before coming online. `TeamAgentAction::dispatch`
+gives each launch its own thread so waiting for Core leaves GPUI's shared
+workers available. The thread sends the result and reply time together. An offline
+roster entry alone cannot explain a launch failure. The navigation panel menu
+and terminal pane keep `wait: false`.
+
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. Each pane
 allows one request per name at a time, even if the person closes the line.
@@ -5933,7 +5944,10 @@ to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was
-renamed. A restart's line keeps the number that Core answered with. The roster lists a
+renamed. A restart's line keeps the number that Core answered with. While the pane
+tracks that number, including during the history lookup, Team hides both Restart
+choices for that agent and ignores a Restart from an earlier menu. A restart
+listed only in the roster leaves both choices available. The roster lists a
 restart only while it is under way, and one that failed can leave the old session running, so
 once a read no longer lists that number the pane asks Core how it ended
 (`Connection::agent_restart`), one question at a time: the line goes when it worked, and says
@@ -5946,6 +5960,12 @@ that has its answer asks for one at once (`LiveAgents::read_now`). The lines sta
 of at most two fifths of the view, so that many leave the list its room. It scrolls to an
 agent's line when something is asked for that agent, when the answer comes, and when its
 line turns into why a restart failed.
+
+An agent card follows Start, Resume and Restart through the same roster
+observer and looks up numbered restarts in the same history. The line replaces the
+card's ordinary action notice. Dismissing it, choosing Refresh or replacing it
+with another action's notice ends tracking. An automatic reread of the card
+leaves the line in place.
 
 ### Runtime accounts
 

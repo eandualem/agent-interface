@@ -762,12 +762,20 @@ impl Surface {
                     // the press itself set `focused`, and a notice counts only
                     // while that stands: one may come once the keyboard went
                     // elsewhere, or without a press.
-                    .with_ipc_handler({ let (parked, focused) = (self.placing.parked(), self.placing.focused()); move |request| match request.body().as_str() {
-                        _ if parked.get() => {}
-                        "focus" => { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } }
-                        word if word.starts_with("open:") && word.len() <= 64 => on_notice(Notice::Open(generation, word.to_owned())),
-                        _ => {}
-                    } })
+                    .with_ipc_handler({
+                        let parked = self.placing.parked();
+                        #[cfg(target_os = "linux")]
+                        let focused = self.placing.focused();
+                        move |request| match request.body().as_str() {
+                            _ if parked.get() => {}
+                            #[cfg(target_os = "linux")]
+                            "focus" if focused.get() => on_notice(Notice::Focus),
+                            #[cfg(target_os = "macos")]
+                            "focus" => on_notice(Notice::Focus),
+                            word if word.starts_with("open:") && word.len() <= 64 => on_notice(Notice::Open(generation, word.to_owned())),
+                            _ => {}
+                        }
+                    })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);

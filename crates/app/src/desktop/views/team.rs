@@ -492,17 +492,19 @@ fn agent_row(
                             TeamAgentAction::Start { resume: false },
                         ))
                     } else {
-                        let menu = menu
-                            .child(item(
-                                "restart",
-                                ui::RESTART_NEW,
-                                TeamAgentAction::Restart { resume: false },
-                            ))
-                            .child(item(
-                                "restart-resume",
-                                ui::RESTART_RESUME,
-                                TeamAgentAction::Restart { resume: true },
-                            ));
+                        if !pane.team_notices.restarting(&name, registration.as_deref()) {
+                            menu = menu
+                                .child(item(
+                                    "restart",
+                                    ui::RESTART_NEW,
+                                    TeamAgentAction::Restart { resume: false },
+                                ))
+                                .child(item(
+                                    "restart-resume",
+                                    ui::RESTART_RESUME,
+                                    TeamAgentAction::Restart { resume: true },
+                                ));
+                        }
                         if stopping {
                             menu.child(
                                 entry("stop-confirm", "Stop agent")
@@ -772,7 +774,7 @@ mod tests {
             );
         });
         let req = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
-        assert_eq!(req.json(), json!({ "resume": false, "wait": false }));
+        assert_eq!(req.json(), json!({ "resume": false, "wait": true }));
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("worker"));
         harness.draw();
         assert_eq!(harness.read(|pane, _| lines(pane)), ["Starting worker…"]);

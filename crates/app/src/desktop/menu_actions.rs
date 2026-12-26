@@ -219,9 +219,9 @@ impl Browser {
         });
         let work = cx.background_executor().spawn(async move {
             match action {
-                AgentAction::Start { resume } => {
-                    connection.start_agent(&name, resume).roster_message()
-                }
+                AgentAction::Start { resume } => connection
+                    .start_agent(&name, resume, false)
+                    .roster_message(),
                 AgentAction::Stop => connection
                     .stop_agent(&name, registration.as_deref())
                     .message(),

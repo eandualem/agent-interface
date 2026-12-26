@@ -24,7 +24,10 @@ mod bound_agent;
 
 use agent_interface_model::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Request};
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
@@ -102,6 +105,25 @@ mod test_core;
 mod usage;
 pub(super) mod videos;
 mod web_placing;
+
+/// Give a blocking request its own thread so it leaves GPUI's shared workers
+/// available. None means the request never started.
+fn apart<T: Send + 'static>(
+    thread: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<oneshot::Receiver<T>> {
+    let (tell, told) = oneshot::channel();
+    let started = std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(move || {
+            let _ = tell.send(work());
+        });
+    if let Err(error) = started {
+        tracing::warn!(thread, %error, "Could not start a request thread");
+        return None;
+    }
+    Some(told)
+}
 
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.
@@ -234,14 +256,41 @@ impl TeamAgentAction {
         }
     }
 
-    /// Run this action for `name`, stopping only `registration` when it is
-    /// given, and say how it went. Runs on an I/O worker.
-    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> Outcome {
-        match self {
-            Self::Start { resume } => connection.start_agent(name, resume).into(),
-            Self::Stop => connection.stop_agent(name, registration).into(),
-            Self::Restart { resume } => connection.restart_agent(name, resume).into(),
+    /// Record when Core answered, before the view picks up the reply. A start
+    /// waits for the CLI and could occupy a shared GPUI worker for minutes.
+    fn dispatch(
+        self,
+        executor: &gpui::BackgroundExecutor,
+        connection: Connection,
+        name: String,
+        registration: Option<String>,
+    ) -> Task<(Outcome, std::time::Instant)> {
+        use agent_interface_roster::lifecycle;
+        use std::time::Instant;
+
+        let run = move || {
+            let outcome = match self {
+                Self::Start { resume } => connection.start_agent(&name, resume, true).into(),
+                Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
+                Self::Restart { resume } => connection.restart_agent(&name, resume).into(),
+            };
+            (outcome, Instant::now())
+        };
+        if !matches!(self, Self::Start { .. }) {
+            return executor.spawn(async move { run() });
         }
+
+        let Some(reply) = apart("agent-start", run) else {
+            let failure = lifecycle::Outcome::Refused(
+                "The agent was not started. Could not send the request.".into(),
+            );
+            return Task::ready((failure.into(), Instant::now()));
+        };
+        executor.spawn(async move {
+            reply
+                .await
+                .unwrap_or_else(|_| (lifecycle::Outcome::Unknown.into(), Instant::now()))
+        })
     }
 }
 
@@ -1114,7 +1163,7 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn focus_page_for_test(&self) {
         self.documents
             .surface
@@ -1123,7 +1172,7 @@ impl ViewPane {
             .set_focused_for_test(true);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn page_focused_for_test(&self) -> bool {
         self.documents
             .surface
@@ -1199,7 +1248,7 @@ impl ViewPane {
         }
     }
 
-    /// Take the keyboard back from its page if the page was pressed.
+    /// Take the keyboard back from its page if the page has it.
     pub(super) fn release_native(&self) {
         self.documents.surface.borrow().placing.release_focus();
         self.video.borrow().release_focus();
@@ -1452,7 +1501,7 @@ impl ViewPane {
                     menu.stopping = None;
                 }
                 // Also a read that changes nothing says how an agent is now.
-                let (went, ended) = pane.team_notices.read(&pane.agents);
+                let (went, ended) = pane.with_notices(cx, Notices::read);
                 for (name, id) in ended {
                     pane.ask_how_it_ended(name, id, cx);
                 }
@@ -3252,18 +3301,24 @@ impl ViewPane {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        if !self.team_actions_in_flight.insert(name.clone()) {
-            return;
-        }
         // Plans knows the agent's name alone.
         let known = registration.clone();
         let known = known.or_else(|| self.agents.registration_id(&name));
+        if matches!(action, TeamAgentAction::Restart { .. })
+            && self.team_notices.restarting(&name, known.as_deref())
+        {
+            return;
+        }
+        if !self.team_actions_in_flight.insert(name.clone()) {
+            return;
+        }
         self.team_notices.ask(&name, known, action);
-        let agent = name.clone();
-        let work = cx.background_executor().spawn(async move {
-            let outcome = action.run(&connection, &agent, registration.as_deref());
-            (outcome, std::time::Instant::now())
-        });
+        let work = action.dispatch(
+            cx.background_executor(),
+            connection,
+            name.clone(),
+            registration,
+        );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -3283,6 +3338,19 @@ impl ViewPane {
         cx.notify();
     }
 
+    /// A card follows starts and restarts on the same roster reads as Team and Plans.
+    fn with_notices<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Notices, &agent_status::LiveAgents) -> R,
+    ) -> R {
+        if let Some(card) = &self.bound_agent {
+            card.update(cx, |card, _| update(&mut card.notices, &self.agents))
+        } else {
+            update(&mut self.team_notices, &self.agents)
+        }
+    }
+
     /// Ask Core how the restart `id` of the agent `name` ended, for its line.
     fn ask_how_it_ended(&mut self, name: String, id: i64, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
@@ -3296,7 +3364,7 @@ impl ViewPane {
         cx.spawn(async move |this, cx| {
             let (how, at) = work.await;
             let _ = this.update(cx, |pane, cx| {
-                pane.team_notices.ended(&name, id, how, at, &pane.agents);
+                pane.with_notices(cx, |lines, agents| lines.ended(&name, id, how, at, agents));
                 if pane.visible.get() {
                     cx.notify();
                 }

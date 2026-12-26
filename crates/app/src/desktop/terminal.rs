@@ -790,7 +790,7 @@ impl LiveTerminal {
         let work = cx.background_executor().spawn(async move {
             match runtime {
                 Some(runtime) => connection.start_agent_in(&name, &runtime),
-                None => connection.start_agent(&name, resume),
+                None => connection.start_agent(&name, resume, false),
             }
         });
         cx.spawn(async move |this, cx| {

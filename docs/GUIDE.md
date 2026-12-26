@@ -630,10 +630,14 @@ to start it, and both say why.
 Above the rows, one line for each agent you started, stopped or restarted there
 says how that went, until you close it with its **x** or do something else with
 that agent. The line stays with its profile when you switch workspaces.
+While Team follows a restart you requested there, it hides both **Restart**
+choices for that agent so you can see how the first request ends.
 If you close it while waiting, the request continues and the line stays closed
 even if Core refuses it.
-What a start or **Resume** left also goes by itself once the agent
-runs, however it was started. What **Stop** left goes once it is known whether the
+In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
+goes away once the agent runs, however it was started. If the CLI exits before
+the agent comes online, the message shows the reason Core reports.
+In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
 confirmed. Any line goes when its agent is no longer registered under that name,
@@ -890,8 +894,12 @@ reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
 Documents, Sheets, Code or Videos, when you open the library again.
 An agent's card rereads its overview and connections every three
-seconds, its usage every 15 and its skills and policies every 30. Its
-Background section lists the agent's runs, such as reviews and builds. Runs
+seconds, its usage every 15 and its skills and policies every 30.
+When you choose **Restart** on the card, the button disappears while the card
+follows that restart. The message goes away on success or tells you why the
+restart failed. Choosing **Refresh** or closing the message with its **x**
+stops these updates without cancelling the restart.
+The Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
 has them. Choose **View** to watch a run's output in a read-only pane beside
 the card. You can select and copy text while the run is on another machine.
