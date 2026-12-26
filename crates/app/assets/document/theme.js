@@ -165,8 +165,9 @@
     return { color, h, at: Math.min(1, Math.max(0.05, (l - page) / (text - page))) };
   });
   // Where a neutral sits between the page (0) and its text (1), in the theme.
+  const TINT = 0.07;
   const ramp = [
-    [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
+    [0, theme.page], [TINT, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
   // Page lightness and distance to text, measured before mapping, and where a
@@ -197,7 +198,7 @@
     // the first fifth of the way to the text move up in step, the body at most to
     // the tint, and so do lines, which would vanish in them; no text does.
     if (page.sheet < -0.005 && fill !== false && at < 0.2) {
-      const body = Math.min(0.07, (0.2 * page.sheet) / (page.sheet - 0.2));
+      const body = Math.min(TINT, (0.2 * page.sheet) / (page.sheet - 0.2));
       at = at < 0 ? Math.max(0, body * (1 - at / page.sheet)) : body + at * (1 - body / 0.2);
     }
     // Lighter than a light page, or darker than a dark one: a raised card.
@@ -555,10 +556,8 @@
     const black = { r: 0, g: 0, b: 0 };
     const ink = solid(document.body || document.documentElement, 'color');
     const text = ink ? oklch(ink).l : 0;
-    const fill =
-      solid(document.body, 'backgroundColor') ??
-      solid(document.documentElement, 'backgroundColor') ??
-      (text > 0.6 ? black : white);
+    const body = solid(document.body, 'backgroundColor');
+    const fill = body ?? solid(document.documentElement, 'backgroundColor') ?? (text > 0.6 ? black : white);
     const from = oklch(fill).l;
     // Text too close to its page says nothing about which end is which, nor does
     // text darker than a dark page: the black of a body that names no text colour.
@@ -568,12 +567,22 @@
         ? { from: 0, span: 1 }
         : { from: 1, span: -1 }
       : { from, span: text - from };
+    // On the light fallback, ink just lighter than a dark body can also be
+    // intended for the paper. Only the backdrop changes in either case.
+    const darkBody = body && page.from === 1 && from < 0.5 && contrast(fill, ink ?? black) < 3;
     // The sheet lies beyond the page, seen from the text.
     const at = holders().map((element) => {
       const own = solid(element, 'backgroundColor');
-      return own ? (oklch(own).l - page.from) / page.span : 0;
+      if (!own) return 0;
+      const { l, c } = oklch(own);
+      const position = (l - page.from) / page.span;
+      if (darkBody && own.a === 1 && c < 0.045 && position <= TINT) page.backdrop = true;
+      return position;
     });
     page.sheet = Math.min(0, ...at);
+    // On the fallback scale pale paper is already near the page. Tint only the
+    // body behind it, leaving the same colour elsewhere on its usual scale.
+    return page.backdrop ? `body{background-color:${css(theme.tint, body.a)}!important}` : '';
   };
 
   const host = () => {
@@ -607,8 +616,9 @@
       }
       const fill = parse(style.backgroundColor);
       if (fill && fill.a >= 0.999) {
-        base = fill;
-        cache?.set(at, fill);
+        // Mark the backdrop, never the parsed colour shared by other fills.
+        base = page.backdrop && at === document.body ? { ...fill, onBody: true } : fill;
+        cache?.set(at, base);
         break;
       }
       chain.push([at, fill && fill.a > 0 ? fill : null]);
@@ -616,7 +626,11 @@
     let result = base;
     for (let i = chain.length - 1; i >= 0; i -= 1) {
       const [at, fill] = chain[i];
-      if (result && fill) result = mix(result, fill, fill.a);
+      if (result && fill) {
+        const over = mix(result, fill, fill.a);
+        if (result.onBody || (page.backdrop && at === document.body)) over.onBody = true;
+        result = over;
+      }
       cache?.set(at, result);
     }
     return result;
@@ -782,8 +796,8 @@
     };
   };
 
-  // Keep mapped chromatic text readable against its backdrops by correcting
-  // the colour in its declaration; reads all declarations and backdrops first.
+  // Keep chromatic text and captions over a tinted body readable. Read all
+  // declarations and backdrops before correcting the colours.
   const recontrast = (all, scoped) => {
     const kept = new Set(S.kept || []);
     const cache = new Map();
@@ -814,7 +828,11 @@
     if (!scoped) S.scoped = nonTop;
     for (const [style, rule, element] of all) {
       if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json, .ai-video')) continue;
-      const raw = style.getPropertyValue('color');
+      // An inline edit can change the fill under a caption. Recheck the
+      // shared rule on this element alone unless the page supplied its own ink.
+      const color = style.getPropertyValue('color');
+      const source = scoped && !color ? page.captions?.get(style) : null;
+      const raw = color || source?.getPropertyValue('color');
       if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
       let fg = parse(raw);
       if (!fg) {
@@ -822,7 +840,9 @@
         if (!ref || ref[1].startsWith('--ai-') || nonTop.has(ref[1])) continue;
         fg = parse(rootStyle.getPropertyValue(ref[1]));
       }
-      if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
+      if (!fg || fg.a <= 0) continue;
+      const neutral = oklch(fg).c < 0.045;
+      if (neutral && !page.backdrop) continue;
       const matched = match(rule, element);
       if (rule && matched.length && Array.from(matched).every((el) => el.closest('svg'))) continue;
       const bgImg = style.getPropertyValue('background-image');
@@ -830,6 +850,8 @@
       const solidOwn = ownBg && ownBg.a >= 0.999 ? ownBg : null;
       const stateful = Boolean(rule?.selectorText && strip(rule.selectorText) !== rule.selectorText);
       const fills = new Map();
+      const captions = [];
+      let elsewhere = false;
       const fgCss = css(fg, fg.a);
       if (stateful && solidOwn) {
         if (Array.from(matched).some((el) => el.parentElement?.closest('svg'))) continue;
@@ -842,6 +864,10 @@
           if (!computed || css(computed, computed.a) !== fgCss) continue;
           const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
           if (!bg) { image = true; break; }
+          if (neutral) {
+            if (!bg.onBody) { elsewhere = true; continue; }
+            captions.push(el);
+          }
           fills.set(css(bg, 1), bg);
         }
         if (image) continue;
@@ -850,11 +876,23 @@
           else continue;
         }
       }
+      // A pale caption that read on the dark body may disappear on its tint.
+      if (neutral && !captions.length) continue;
       const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
       if (next) {
-        writes.push([style, raw, style.getPropertyPriority('color'), next]);
+        const priority = (source || style).getPropertyPriority('color');
+        // A rule shared with a chip must keep its ink there. Correct just
+        // the captions over the tint, saving their own inline declarations.
+        if (elsewhere) {
+          for (const el of captions) {
+            (page.captions ??= new WeakMap()).set(el.style, style);
+            writes.push([el.style, next, priority]);
+          }
+        } else {
+          writes.push([style, next, priority]);
+        }
         if (
           Array.from(matched).some(
             (el) => el === document.documentElement || el === document.body,
@@ -864,13 +902,15 @@
         }
       }
     }
-    for (const [style, before, priority, next] of writes) {
-      style.setProperty('color', next, priority);
+    for (const [style, next, priority] of writes) {
+      const before = style.getPropertyValue('color');
+      const originalPriority = style.getPropertyPriority('color');
+      style.setProperty('color', next, priority || originalPriority);
       const applied = style.getPropertyValue('color');
       const saved = S.saved.get(style) || [];
       const entry = saved.find(([name]) => name === 'color');
       if (entry) entry[3] = applied;
-      else { saved.push(['color', before, priority, applied]); S.saved.set(style, saved); }
+      else { saved.push(['color', before, originalPriority, applied]); S.saved.set(style, saved); }
     }
     return top;
   };
@@ -960,7 +1000,7 @@
       aliases = new Map();
       triples = new Map();
       for (const [style] of all) learn(style.cssText);
-      measure();
+      const backdrop = measure();
       all.forEach(([style, rule]) => remap(style, rule));
       const held = pinned();
       const variables = Object.entries(T.variables || {})
@@ -970,7 +1010,7 @@
       const view = `.ai-git.ai-git,.ai-json.ai-json,.ai-video.ai-video{color-scheme:${T.scheme}!important}`;
       const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${T.scrollbar}${view}${
         selecting ? '' : SELECTION
-      }${held}`;
+      }${held}${backdrop}`;
       style.textContent = HOLD + css;
       readable(document);
       column();
@@ -1139,6 +1179,8 @@
         // A sheet's href, media or disabled state changes which rules apply,
         // and a change around a graphic can change the values it holds.
         if (top(record.target) || sheet(record.target)) whole = true;
+        // A selector can now put a caption over the tinted body.
+        else if (page.backdrop && record.attributeName !== 'style') whole = true;
         else if (record.target.querySelector?.('svg')) whole = true;
         // The graphic's own class or attributes can match rules that set the
         // properties it holds; its own style changes need no new pins.
@@ -1158,6 +1200,7 @@
         }
         for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue;
+          if (page.backdrop) { whole = true; break; }
           if (node.hasAttribute('style')) elements.add(node);
           node.querySelectorAll('[style]').forEach((element) => elements.add(element));
         }

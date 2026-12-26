@@ -3131,7 +3131,10 @@ Stored HTML is not rewritten; the script changes the page in memory:
   become one; no text moves. Without such a sheet a fill beyond the body is a raised
   card. A dark body with darker text, as one that names no text colour, says nothing
   about the text the document shows: it is read as a light document, from white to
-  black. The mapper keeps authored alpha so the browser
+  black. So is one whose text is only just lighter. White or nearly white paper over
+  such a body leaves the body no place on that scale, so the body alone takes the
+  light tint, and neutral text that stands on it is corrected to stay readable. The
+  mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including

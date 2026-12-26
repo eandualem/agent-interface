@@ -465,7 +465,7 @@ impl Pane {
             self.pro = Some((field, resume));
         }
         let mut gate = pro::Gate::new(self.key(cx), Feature::SecondProfile).holding(
-            format!("This machine joins {name} as soon as you are signed in."),
+            format!("This machine joins {name} as soon as you are signed in with Pro."),
             format!("Joining {name}\u{2026}"),
             "Nothing was joined yet.",
             (format!("This machine can join {name} now."), "Join"),
