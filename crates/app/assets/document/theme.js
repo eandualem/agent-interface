@@ -1185,6 +1185,8 @@
         // A sheet's href, media or disabled state changes which rules apply,
         // and a change around a graphic can change the values it holds.
         if (top(record.target) || sheet(record.target)) whole = true;
+        // A selector can now put a caption over the tinted body.
+        else if (page.backdrop && record.attributeName !== 'style') whole = true;
         else if (record.target.querySelector?.('svg')) whole = true;
         // The graphic's own class or attributes can match rules that set the
         // properties it holds; its own style changes need no new pins.
@@ -1204,6 +1206,7 @@
         }
         for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue;
+          if (page.backdrop) { whole = true; break; }
           if (node.hasAttribute('style')) elements.add(node);
           node.querySelectorAll('[style]').forEach((element) => elements.add(element));
         }

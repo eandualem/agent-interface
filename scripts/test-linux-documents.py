@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
         ink = 'body' if INHERITED else 'main'
         colours = ('body { background: #1e293b; } main { background: #fffaf0; } footer { color: white; }'
                    'nav { background: rgba(255,255,255,.1); } nav span { color: #fff; }'
-                   '.light { color: #fff; } #chip { background: #1e293b; }'
+                   '.light { color: #fff; } #chip { background: #1e293b; } .late { color: #fff; }'
                    + ink + ' { color: #334155; }')
         # Split the outside text around main so it still holds the middle half.
         before_paper = ('<nav><span>Navigation</span></nav>'
@@ -182,6 +182,24 @@ window.addEventListener('load', async () => {
     await settle();
     if (!changed || !usesBlack()) {
       heading.textContent = 'BADSCRIPT';
+      return;
+    }
+    // One caption joins the shared rule. The other matches a previously
+    // unused rule only after a class change. Keep them on opposite sides of main.
+    const added = document.createElement('span');
+    added.className = 'light';
+    added.textContent = ' Added';
+    subject.after(added);
+    const late = document.createElement('span');
+    late.textContent = 'Later';
+    caption.before(late);
+    await settle();
+    const inserted = contrast(getComputedStyle(added).color, ground);
+    late.className = 'late';
+    await settle();
+    if (inserted < 4.5 || [added, late].some(el => contrast(getComputedStyle(el).color, ground) < 4.5)
+        || !usesBlack() || contrast(chip.color, ground, chip.backgroundColor) !== badge) {
+      heading.textContent = 'BADADDED';
       return;
     }
   } else if (sheet.join() !== theme('--ai-background').join()) return;
@@ -350,6 +368,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert 'BADINK' not in seen, 'check contrast on the translucent nav, shared caption and unchanged chip'
                 assert 'BADMARGIN' not in seen, 'spacing edit lost the caption correction or changed the chip'
                 assert 'BADSCRIPT' not in seen, 'caption lost the colour set by the page'
+                assert 'BADADDED' not in seen, 'adding captions or changing their class lost readable colours'
                 return 'DOCUMENTREADY' in seen
 
             wait_for(document_ready, 'rendered HTML with translucent background')
