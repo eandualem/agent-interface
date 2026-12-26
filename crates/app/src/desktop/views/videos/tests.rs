@@ -566,6 +566,71 @@ fn listed(pane: &mut BoundViewHarness, count: usize) {
 }
 
 #[gpui::test]
+fn leaving_videos_releases_stills_and_reads_all_only_on_return(cx: &mut gpui::TestAppContext) {
+    let all = format!("/api/videos?limit={}", api::PAGE_LIMIT);
+    let mut pane = BoundViewHarness::open_section(
+        "videos-leave",
+        Section::Videos,
+        |core| core.route("GET", &all, page_of(2)),
+        cx,
+    );
+    listed(&mut pane, 2);
+    let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
+
+    // Serve the search with a real still, then let Core record every read.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 9)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let source = api::Fake::new(with_stills(shelf(2)), move |_| Some(png.get_ref().clone()));
+    let core = videos.update(&mut pane.visual, |view, cx| {
+        let core = std::mem::replace(&mut view.source, Arc::new(source));
+        view.search
+            .update(cx, |field, cx| field.set_value("Title 1", cx));
+        core
+    });
+    pane.wait_until(|_, cx| {
+        let view = videos.read(cx);
+        view.held.records.len() == 1
+            && view.stills.count().bytes > 0
+            && view.reading.is_none()
+            && view.reading_authors.is_none()
+    });
+    videos.update(&mut pane.visual, |view, _| view.source = core);
+
+    let since = pane.core.request_cursor();
+    pane.update(|pane, _, cx| pane.show_records(ReportQuery::Documents(None, None), cx));
+    pane.wait_until(|_, cx| {
+        let view = videos.read(cx);
+        view.reading.is_none() && view.reading_authors.is_none()
+    });
+    let reads: Vec<_> = pane
+        .core
+        .requests()
+        .into_iter()
+        .skip(since)
+        .map(|request| request.path)
+        .filter(|path| path.starts_with("/api/videos"))
+        .collect();
+    let stills = pane.read(|_, cx| videos.read(cx).stills.count());
+    assert!(
+        reads.is_empty() && stills.held == 0,
+        "while away: {reads:?}, {stills:?}"
+    );
+
+    let since = pane.core.request_cursor();
+    pane.update(|pane, window, cx| {
+        pane.open_section(Section::Videos, window, cx);
+        // Before the first answer, the old search must not be on screen.
+        assert!(videos.read(cx).held.records.is_empty());
+    });
+    pane.drive_until_request(since, "GET", &all);
+    listed(&mut pane, 2);
+    drop(videos);
+    pane.finish();
+}
+
+#[gpui::test]
 fn a_video_published_while_its_list_is_on_screen_is_there_at_once(cx: &mut gpui::TestAppContext) {
     let mut pane = listening("videos-news", cx);
     // The first may still come with the read the open stream asks for.
