@@ -854,6 +854,22 @@ fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppCon
             "notice on one line at {width}: {line:?}"
         );
     }
+    // At the minimum width the heading must still say which list is missing.
+    #[cfg(debug_assertions)]
+    {
+        let label = vcx.debug_bounds("section-label-AGENTS").unwrap();
+        let needed = vcx.update(|window, _| {
+            let t = tokens();
+            let mut run = window.text_style().to_run("AGENTS".len());
+            run.font.family = t.font.ui.clone().into();
+            run.font.weight = t.text.label.weight();
+            window
+                .text_system()
+                .shape_line("AGENTS".into(), t.text.label.size(), &[run], None)
+                .width
+        });
+        assert!(label.size.width >= needed, "{label:?} needs {needed:?}");
+    }
     harness.close(&mut vcx);
 }
 

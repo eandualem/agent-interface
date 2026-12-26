@@ -374,6 +374,7 @@ fn section_toggle(label: &'static str, collapsed: bool, yields: bool) -> gpui::S
     ))
     .child(
         div()
+            .debug_selector(move || format!("section-label-{label}"))
             .flex_1()
             .when(yields, |el| el.min_w_0().truncate())
             .child(label),
