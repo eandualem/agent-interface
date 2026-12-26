@@ -1989,6 +1989,9 @@ work, whatever the agent that starts them has. If an agent's swarms always need
 the same ones, set it once on that agent: in **Access → Agents**, choose it and
 open **Swarm access**. A swarm and its members have no setting of their own here.
 
+A member can also open a [preview browser](#an-agents-preview-browser) for the
+pages it serves itself. That needs no setting and has no switch here.
+
 - **Development Access** lets each member read and run the installed developer
   tools, as the switch of that name does for one agent.
 - **Add a folder** gives a folder to read. Choose **External, read-only** for one
