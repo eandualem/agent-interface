@@ -284,8 +284,10 @@ view of a folded group is open, the name says which, such as **Fleet ·
 Interactions**. When the window is too narrow for the whole row, groups fold
 by themselves from the right, Setup first, then the Fleet, then For you, and
 when even that is not enough whole groups leave the row in the same order; your
-presence stays, and a group you just unfolded keeps its place. The sliders button at the row's end
-edits the row in place: click a view to take it out of the row or put it back,
+presence stays, and a group you just unfolded keeps its place. If **Fleet** or
+**Setup** is still too wide, scroll sideways over the group to see the rest.
+Use the sliders button at the row's end to edit the row in place. Click a
+view to take it out of the row or put it back,
 switch the panel's **Agents** and **Connections** sections on or off, then
 choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses

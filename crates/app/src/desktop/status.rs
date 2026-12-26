@@ -997,7 +997,8 @@ impl Browser {
             .items_center()
             .justify_center()
             .child(div().w(px(0.)).h(row));
-        let has_keys = !keys.is_empty() && centre.is_empty();
+        // A group that needs to scroll leaves no room for hints.
+        let has_keys = !scroll_groups && !keys.is_empty() && centre.is_empty();
         for (index, (key, word)) in keys.into_iter().enumerate() {
             keys_line = keys_line.child(
                 div()

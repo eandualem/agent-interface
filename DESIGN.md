@@ -312,7 +312,8 @@ extending an existing component to drawing a similar one in a view.
   (struck when hidden), the panel's Agents and Connections switches and Done.
   A mode (rename, attach) takes the place of presence and For you on the left.
   Its keys use the space the visible groups leave in the centre and give way
-  whole, the last first. A failed save shows its
+  whole, the last first. When an unfolded group on the right needs to scroll,
+  all keys give way and the edit control stays fixed. A failed save shows its
   error on the left with Retry saving and Discard on the right. That error, and a
   message in the middle, is one line; where the row cuts it, its tip has it whole,
   `list_tip` wide at most.
