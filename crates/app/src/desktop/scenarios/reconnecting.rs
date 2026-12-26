@@ -782,6 +782,53 @@ fn a_pane_whose_agent_exited_waits_for_the_roster_before_it_says_so(cx: &mut Tes
     close_browser(window, &mut vcx);
 }
 
+/// A key typed just after the program exits still matters when the person
+/// tries Resume and the card grows to say why it was refused.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_refused_resume_leaves_the_unsent_input_warning_in_sight(cx: &mut TestAppContext) {
+    let core = FakeCore::start("refused-resume");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    vcx.simulate_resize(gpui::size(px(900.), px(700.)));
+    focus_terminal_pane(window, &mut vcx, &pane);
+    end_session(window, &mut vcx, &pane, || {
+        core.stop_remote_terminal("worker")
+    });
+    type_terminal_text(&mut vcx, "x");
+    place_worker(&core, "other-machine", "offline");
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.terminals[&pane].read(cx).shows_stopped_agent()
+    });
+
+    core.route(
+        "POST",
+        "/api/agents/worker/start",
+        FakeReply::refused(500, "internal", "Account login expired on remote machine"),
+    );
+    let resume = vcx.debug_bounds("resume-agent").expect("Resume");
+    vcx.simulate_click(resume.center(), Modifiers::none());
+    let deadline = std::time::Instant::now() + super::SCENARIO_TIMEOUT;
+    let message = loop {
+        vcx.run_until_parked();
+        if let (true, message) = drawn("terminal-launch-result", window, &mut vcx, &pane) {
+            break message;
+        }
+        assert!(std::time::Instant::now() < deadline, "no refusal");
+        std::thread::yield_now();
+    };
+    assert!(message.unwrap().contains("was not sent"));
+    let words = vcx.debug_bounds("terminal-message-words").expect("warning");
+    let card = vcx.debug_bounds("stopped-card").expect("refused resume");
+    assert!(
+        !words.intersects(&card),
+        "warning {words:?} behind {card:?}"
+    );
+    close_browser(window, &mut vcx);
+}
+
 /// Let the open terminal print 60 more lines, which push its first screen and
 /// 40 of them above its 20 rows.
 pub(super) fn print_older_lines(
