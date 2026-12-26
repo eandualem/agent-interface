@@ -238,7 +238,7 @@ impl TeamAgentAction {
     /// given, and say how it went. Runs on an I/O worker.
     fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> Outcome {
         match self {
-            Self::Start { resume } => connection.start_agent(name, resume).into(),
+            Self::Start { resume } => connection.start_agent(name, resume, true).into(),
             Self::Stop => connection.stop_agent(name, registration).into(),
             Self::Restart { resume } => connection.restart_agent(name, resume).into(),
         }
@@ -3288,15 +3288,14 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// A card owns its restart line. Follow it on the same roster reads and
-    /// connection as the lines of a Team or Plans pane.
+    /// A card follows starts and restarts on the same roster reads as Team and Plans.
     fn with_notices<R>(
         &mut self,
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut Notices, &agent_status::LiveAgents) -> R,
     ) -> R {
         if let Some(card) = &self.bound_agent {
-            card.update(cx, |card, _| update(&mut card.restart, &self.agents))
+            card.update(cx, |card, _| update(&mut card.notices, &self.agents))
         } else {
             update(&mut self.team_notices, &self.agents)
         }

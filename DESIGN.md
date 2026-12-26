@@ -635,7 +635,9 @@ Views follow five rules:
   question ends with its menu, or once the agent is no longer running.
   In Team and Plans, each agent's action and its answer share one line above
   the rows. The line stays with its profile. Its **×** dismisses both the
-  pending message and any answer still to come.
+  pending message and any answer still to come. Here and on the agent's
+  card, **Starting** and **Resuming** name the agent. The line goes away
+  once the agent runs or shows Core's reason if the CLI exits first.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):
