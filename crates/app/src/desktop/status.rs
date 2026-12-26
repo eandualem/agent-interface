@@ -861,6 +861,7 @@ impl Browser {
             );
             right.push(
                 ui::button("retry-save", "Retry saving", ui::Button::Secondary)
+                    .debug_selector(|| "retry-save".into())
                     .h(px(t.size.status_item))
                     .on_click(cx.listener(|browser, _, _, cx| browser.save(cx)))
                     .into_any_element(),

@@ -31,21 +31,7 @@ fn open_with(
     VisualTestContext,
 ) {
     let machine = Machine::fresh();
-    let mut profile = machine.team(Some(true));
-    profile["profile_id"] = json!(WORK);
-    profile["capabilities"] = json!(["setup_agent_mode_v1"]);
-    profile["machine"]["id"] = json!("5f2c9e0d1b7a4e38");
-    machine
-        .team
-        .route("GET", "/api/profile", FakeReply::ok(&profile));
-    machine.lists(&[profile]);
-    let mut tools = json!({"schema_version": 1, "items": [{
-        "id": "codex", "display_name": "Codex", "available": installed,
-        "setup_supported": true, "models": [], "efforts": [], "authentication": "unknown"
-    }]});
-    configure(&machine, &mut tools);
-    machine.write("runtimes.json", &tools.to_string());
-    machine.write("sandbox.json", &check.to_string());
+    machine.lists(&[guide_profile(&machine, installed, check, configure)]);
     let (library, window, mut cx) = first_run_on(&machine, cx);
     window
         .update(&mut cx, |browser, _, cx| {
@@ -55,6 +41,29 @@ fn open_with(
         })
         .unwrap();
     (machine, library, window, cx)
+}
+
+pub(super) fn guide_profile(
+    machine: &Machine,
+    installed: bool,
+    check: Value,
+    configure: impl FnOnce(&Machine, &mut Value),
+) -> Value {
+    let mut profile = machine.team(Some(true));
+    profile["profile_id"] = json!(WORK);
+    profile["capabilities"] = json!(["setup_agent_mode_v1"]);
+    profile["machine"]["id"] = json!("5f2c9e0d1b7a4e38");
+    machine
+        .team
+        .route("GET", "/api/profile", FakeReply::ok(&profile));
+    let mut tools = json!({"schema_version": 1, "items": [{
+        "id": "codex", "display_name": "Codex", "available": installed,
+        "setup_supported": true, "models": [], "efforts": [], "authentication": "unknown"
+    }]});
+    configure(machine, &mut tools);
+    machine.write("runtimes.json", &tools.to_string());
+    machine.write("sandbox.json", &check.to_string());
+    profile
 }
 
 #[gpui::test]

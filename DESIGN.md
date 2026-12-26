@@ -902,6 +902,11 @@ has a spinner in the card and Continue with terminals below it. On failure,
 “Your profile can’t be opened yet” has the reason as its line and Try again
 in place of the spinner.
 
+While the window reads the library and saves the profile’s workspace, the
+name or opening step keeps the keyboard. If saving fails,
+“Your workspace couldn’t be saved” has Try again as the main button and
+Skip for now below it. The orchestrator step waits for the save.
+
 The question, the Join page in first run, the orchestrator's choices and
 every page there for what is missing or didn't work, such as Install Git, work by keyboard alone
 (`components::Stops`). Tab and Shift+Tab reach every button and field in the

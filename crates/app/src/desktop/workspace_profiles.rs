@@ -1574,6 +1574,7 @@ impl Browser {
                         browser.first_bind = Some((**bind).clone());
                     }
                 }
+                Event::RetryBind => browser.retry_guide_binding(cx),
                 Event::Open(open) => {
                     browser.first_open = true;
                     browser.open_from_setup(open.clone(), None, Some(String::new()), window, cx);

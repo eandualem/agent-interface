@@ -46,9 +46,14 @@ first run opens a terminal at once. Until you choose
 These screens work without a mouse: Tab and Shift+Tab move through the buttons
 and fields, Enter presses the one marked, or the main button, and Esc goes back.
 
-A new profile is set up under the name you give it; a computer that has a
-profile isn't asked and carries on with that one. First run then
-starts its first agent, the orchestrator, in Claude Code, Codex or
+Choose a name for your new profile. If this computer already has a profile,
+setup uses it and skips the name step. Setup waits for the library to open
+before saving your workspace. If the save fails, your profile is already
+set up. Check that you can write to the library and choose **Try again**.
+**Skip for now** takes you to the workspace where you can **Retry saving**
+or **Discard** the unsaved change.
+
+First run starts your first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. After an install the step says **Checking…** for up to two
 minutes, until Agent Interface Core has seen the tool; there is nothing to do
 meanwhile. Under **More options**, the **Orchestrator** switch gives it

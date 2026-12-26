@@ -5,6 +5,7 @@
 //! Git, when missing, is one Install button. When the guide's pane opens the
 //! layer fades and the workspace is there.
 
+mod binding;
 pub(super) mod install;
 mod joined;
 mod new_or_join;
@@ -25,6 +26,7 @@ use gpui::{
 
 pub(super) use self::new_or_join::SetUpFrom;
 use self::{
+    binding::Binding,
     joined::{Carried, Joined, carry_on},
     new_or_join::{Clicked, Way},
     probe::{Core, Probe},
@@ -226,6 +228,7 @@ fn remember(update: impl FnOnce(&mut Settings)) {
 pub(in crate::desktop) enum Event {
     /// The first profile exists: bind the starting workspace to it.
     Bind(Box<FirstBind>),
+    RetryBind,
     /// The guide is up: open its pane.
     Open(Open),
     /// No guide for now: the workspace opens on the New pane page.
@@ -274,6 +277,7 @@ fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -
 /// Which needs screen first run offers and whether terminal-only fallback is available.
 #[derive(Clone)]
 enum NeedsScreen {
+    BindFailed,
     OpenFailed {
         open: Open,
         reason: &'static str,
@@ -299,6 +303,7 @@ enum NeedsScreen {
 /// An interactive choice offered on a needs screen.
 #[derive(Clone)]
 enum NeedsChoice {
+    RetryBind,
     RetryOpen(Open),
     OpenFailedTerminals,
     InstallMissing,
@@ -395,6 +400,8 @@ pub(in crate::desktop) struct Onboarding {
     starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
+    /// The window is waiting to bind the guide's workspace, or needs a retry.
+    binding: Option<Binding>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -442,6 +449,7 @@ impl Onboarding {
             repaired: false,
             starting: None,
             setup_request: None,
+            binding: None,
             opening: None,
             directory,
         }
@@ -695,6 +703,9 @@ impl Onboarding {
     }
 
     fn needs_screen(&self) -> Option<NeedsScreen> {
+        if self.binding == Some(Binding::Failed) {
+            return Some(NeedsScreen::BindFailed);
+        }
         if let Some((open, Some(reason))) = &self.opening {
             return Some(NeedsScreen::OpenFailed {
                 open: open.clone(),
@@ -742,6 +753,7 @@ impl Onboarding {
     /// button is busy.
     fn main_choice(&self, screen: &NeedsScreen) -> Option<NeedsChoice> {
         Some(match screen {
+            NeedsScreen::BindFailed => NeedsChoice::RetryBind,
             NeedsScreen::OpenFailed { open, .. } => NeedsChoice::RetryOpen(open.clone()),
             NeedsScreen::OwnTmuxFailed { .. } if self.checking => return None,
             NeedsScreen::OwnTmuxFailed { .. } => NeedsChoice::CheckMissingAgain,
@@ -756,6 +768,7 @@ impl Onboarding {
 
     fn apply_choice(&mut self, choice: NeedsChoice, cx: &mut Context<Self>) {
         match choice {
+            NeedsChoice::RetryBind => cx.emit(Event::RetryBind),
             NeedsChoice::RetryOpen(open) => {
                 self.opening = Some((open.clone(), None));
                 cx.emit(Event::Open(open));
@@ -1102,7 +1115,7 @@ impl Onboarding {
     /// What the person sees next, once it is known: what needs them, else the
     /// first profile. `None` while the check or the service is still going.
     fn next(&self) -> Option<Stage> {
-        if matches!(self.opening, Some((_, Some(_)))) {
+        if self.binding == Some(Binding::Failed) || matches!(self.opening, Some((_, Some(_)))) {
             return Some(Stage::Needs);
         }
         let probe = self.probe.as_ref()?;
@@ -1193,6 +1206,7 @@ impl Onboarding {
         let main = self.main_choice(&screen);
         let busy = main.is_none();
         match screen {
+            NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
                 let body = ui::setup_card(
                     div().w_full().flex().flex_col().child(Self::main_button(
@@ -1455,6 +1469,14 @@ impl Onboarding {
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
+        }
+        // The window has reconciled its saves before drawing first run.
+        // A profile already bound on an earlier run needs no save at all.
+        if self.binding.is_none()
+            && let Some((flow, _)) = &self.flow
+            && flow.read(cx).waiting_for_workspace()
+        {
+            flow.update(cx, |flow, cx| flow.workspace_ready(cx));
         }
         if let Some(reveal) = self.reveal() {
             if reveal >= 1.0 {
@@ -2244,6 +2266,7 @@ mod tests {
             cx.subscribe(&onboarding, move |_, event, _| {
                 let kind = match event {
                     Event::Bind(_) => "bind",
+                    Event::RetryBind => "retry bind",
                     Event::Open(_) => "open",
                     Event::Skip => "skip",
                     Event::Terminal => "terminal",

@@ -1194,6 +1194,7 @@ impl Render for Browser {
         {
             self.first_bind = None;
         }
+        self.sync_guide_binding(cx);
         self.first_run_bound(cx);
         self.unbind_removed_profile(cx);
         let sidebar = self.sidebar(window, cx);
