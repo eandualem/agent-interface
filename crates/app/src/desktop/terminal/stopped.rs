@@ -540,7 +540,8 @@ impl LiveTerminal {
                    cli: Option<String>| {
             let ticked = runtime.is_none() && cli.is_some();
             div()
-                .id(id)
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
                 .flex()
                 .items_center()
                 .gap(px(t.space.s10))
@@ -590,6 +591,7 @@ impl LiveTerminal {
         });
         let body = ui::menu()
             .id("start-menu")
+            .debug_selector(|| "start-menu".into())
             .w(px(t.size.start_menu))
             .min_w(px(t.size.start_menu))
             .occlude()
