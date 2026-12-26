@@ -3177,6 +3177,15 @@ Stored HTML is not rewritten; the script changes the page in memory:
   theme's field and text colours. Code, a code block or a table header takes
   the default fill only where all the text in it reads on it. It exposes the
   theme as `--ai-*` custom properties that a document may use.
+- **Scrollbars.** WebKit can keep a native scrollbar with a stale thumb if a
+  page lays out before `DOMContentLoaded`. At document start the host adopts
+  a temporary sheet with just `assets/document/scrollbar.css`. This leaves
+  `document.styleSheets[0]` available for scripts that add rules to the
+  page's first sheet during parsing. Once the host style carries the rules
+  for colour measurement, the host removes only its own adopted sheet.
+  Older WebKit without constructable sheets gets the rules at this point.
+  The full theme supplies the thumb colour and keeps the rules after the
+  reading styles.
 - **Coloured text** the document sets is measured against the fill it is drawn
   on once the page is mapped. Where it reads below 4.5:1, the colour in its
   declaration moves toward white or black, whichever is the smaller move,
