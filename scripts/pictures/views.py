@@ -184,12 +184,15 @@ def review(n, who, rt, a, z, state, verdict=None):
                 summary="One blocking issue in the refresh lock and one missing test." if found else None, findings=found, captured=False)
 
 
-REVIEWS = sorted([review(1, CORE, "codex", 402, 391, "completed", "request_changes"), review(2, CORE, "antigravity", 330, 322, "failed"),
+CAPTURED = dict(review(10, IFACE, "codex", 18, 9, "completed"), captured=True,
+                parse_error="The answer has no verdict.",
+                summary="**Check the lock**\nA second process can still read the old token before `refresh` finishes.")
+REVIEWS = sorted([CAPTURED, review(1, CORE, "codex", 402, 391, "completed", "request_changes"), review(2, CORE, "antigravity", 330, 322, "failed"),
                   review(3, CORE, "codex", 205, 193, "completed", "approve"), review(4, CORE, "codex", 52, 41, "completed", "request_changes"),
                   review(5, CORE, "codex", 1740, 1720, "completed", "approve"), review(6, IFACE, "codex", 128, 119, "completed", "request_changes"),
                   review(7, IFACE, "codex", 60, 47, "failed"), review(8, IFACE, "codex", 4, 0, "running"),
                   review(9, SITE, "codex", 78, 66, "completed", "approve")], key=lambda r: r["started_at"], reverse=True)
-DETAIL_ONLY = ("instructions", "summary", "findings", "captured")
+DETAIL_ONLY = ("instructions", "summary", "findings", "parse_error")
 
 
 def run(n, who, prog, argv, a, z, code=0):
@@ -967,6 +970,11 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 click("Lead", tries=3)
 
             def reviews(v):
+                if click("answer", tries=3) or click("Completed", tries=3):
+                    shot(v, "captured-answer")
+                    ui.key("Escape")
+                else:
+                    print("missing the captured review")
                 if click("Changes"):
                     shot(v, "review-open")
                     scroll()

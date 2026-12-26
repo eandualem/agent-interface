@@ -3152,12 +3152,13 @@ appears only in the open review. These settings don't prove what the
 reviewer used.
 **Show older** adds the next ones.
 
-Only a review that ran to its end and approves reads **Approved**, with the
-number of findings if it has any. The others say what they are:
+Only a completed review with an explicit approval that Core could read says
+**Approved**, with the number of findings if it has any.
 
 | It reads | What it means |
 | --- | --- |
 | **Changes requested** | The reviewer wants changes first |
+| **Completed, its answer could not be read** | Core kept the reviewer's last message. Open the review to read the full answer and any explanation from Core. |
 | **Completed, no verdict** | It ran to its end without a verdict, which is not an approval: read its summary |
 | **Queued**, **Running** | It has not ended |
 | **Failed** | It ended with an error, which the open review gives |
@@ -3171,9 +3172,9 @@ in the code, the instructions, the review policy version and token usage.
 doesn't enforce that) and **Allowed** for a review started with
 Development Access.
 
-If the reviewer left a final message but submitted no result or an invalid
-one, Core uses that message as the summary. Read the summary for any
-findings, since Core doesn't record them separately in this case.
+When Core could not read the result, **Answer** shows the reviewer's message
+as plain text. You can select and copy it exactly as written. Read it for
+any findings. There is no separate count or list in this case.
 
 To stop a queued or running review, open it, choose **Stop**, then **Stop
 review**; **Keep** leaves it running. If Agent Interface Core refuses, or no
