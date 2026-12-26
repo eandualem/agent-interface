@@ -105,18 +105,23 @@ impl Source {
     /// its author and a finished direction to read with its work, as a plan
     /// holds one without. A refused binding refuses the whole read; another
     /// failure beyond the fleet is said over what was read.
-    fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
+    /// Once `live` is false the requests end.
+    fn read(
+        &self,
+        focus: Option<(&str, Option<&str>)>,
+        live: crate::desktop::profile_reads::Live<'_>,
+    ) -> Result<Read, Error> {
         let (fleet_res, plan_res, detail_res) = std::thread::scope(|scope| {
             let plan_handle = focus.map(|(author, _)| {
                 let conn = &self.0;
-                scope.spawn(move || content::agent_plan(conn, author, None))
+                scope.spawn(move || content::agent_plan(conn, author, None, live))
             });
             let detail_handle = focus.and_then(|(author, closed)| {
                 let direction = closed?;
                 let conn = &self.0;
-                Some(scope.spawn(move || content::plan_node(conn, author, direction)))
+                Some(scope.spawn(move || content::plan_node(conn, author, direction, live)))
             });
-            let fleet_res = content::agent_plans(&self.0);
+            let fleet_res = content::agent_plans(&self.0, live);
             let plan_res = plan_handle.map(|h| {
                 h.join().unwrap_or(Err(content::Error::Content(
                     agent_interface_roster::views::UNAVAILABLE,
@@ -191,6 +196,8 @@ pub(super) struct Plans {
     applied: u64,
     /// A read is in flight; another waits for it rather than pile up.
     reading: bool,
+    /// Held for the read under way; another in its place ends it.
+    wanted: Arc<()>,
     /// Whether this section is selected and its pane visible; it reads only then.
     shown: bool,
     /// The agent whose plan to open once the plans are first read, and the
@@ -485,6 +492,7 @@ impl Plans {
             asked: 0,
             applied: 0,
             reading: false,
+            wanted: Arc::default(),
             shown: true,
             reveal: None,
             pending: None,
@@ -554,7 +562,7 @@ impl Plans {
             .is_some_and(|(_, unread)| unread || entered);
         if other || read {
             // Another read may be under way for the earlier focus; this one
-            // is numbered after it, so it is the one kept.
+            // takes its place and ends it.
             self.reading = false;
             self.refresh(cx);
             // A read asked for the earlier focus lands for nothing.
@@ -657,7 +665,7 @@ impl Plans {
         let author = plan.author_id.clone();
         let read = cx.background_executor().spawn({
             let (author, before) = (author.clone(), before.clone());
-            async move { content::agent_plan(&connection, &author, Some(&before)) }
+            async move { content::agent_plan(&connection, &author, Some(&before), &|| true) }
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -959,11 +967,14 @@ impl Plans {
             .focus
             .as_ref()
             .map(|focus| (focus.author.clone(), detail));
+        self.wanted = Arc::new(());
+        let going = Arc::downgrade(&self.wanted);
         let read = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             source.read(
                 focus
                     .as_ref()
                     .map(|(author, direction)| (author.as_str(), direction.as_deref())),
+                &|| going.strong_count() > 0,
             )
         });
         cx.spawn(async move |this, cx| {
@@ -1101,7 +1112,7 @@ fn search(
             if going.strong_count() == 0 {
                 return Ok(searched);
             }
-            match content::plan_node(connection, author, &direction) {
+            match content::plan_node(connection, author, &direction, &|| true) {
                 Ok(Some(detail)) if holds(&detail.node, node) => {
                     searched.node = Some(detail.node);
                     return Ok(searched);
@@ -1117,7 +1128,7 @@ fn search(
         let Some(before) = older.take().filter(|_| going.strong_count() > 0) else {
             return Ok(searched);
         };
-        match content::agent_plan(connection, author, Some(&before)) {
+        match content::agent_plan(connection, author, Some(&before), &|| true) {
             Ok(Some(page)) => {
                 // One read with its work on the page needs no other read.
                 if let Some(direction) = page.closed.items.iter().find(|d| holds(d, node)) {
@@ -1462,6 +1473,45 @@ mod tests {
             self.visual.run_until_parked();
             drop(self.core);
         }
+    }
+
+    /// Opening and closing agents faster than Core answers leaves one read, of
+    /// what is open now: the others would keep the profile's readers.
+    #[gpui::test]
+    fn a_read_for_an_earlier_focus_ends_with_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = PlansHarness::open(cx, "plans-superseded", |_| {});
+        let cursor = harness.core.request_cursor();
+        harness
+            .window
+            .update(&mut harness.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    let builder = || Focus {
+                        author: BUILDER_ID.into(),
+                        ..Focus::default()
+                    };
+                    for _ in 0..4 {
+                        plans.focus(Some(builder()), cx);
+                        plans.focus(None, cx);
+                    }
+                    plans.focus(Some(builder()), cx);
+                });
+            })
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |pane, cx| {
+                let plans = pane.plans.as_ref().unwrap().read(cx);
+                plans.frame.plan.is_some() && !plans.reading
+            },
+        );
+        harness.visual.run_until_parked();
+        let asked = harness.core.requests().split_off(cursor);
+        let fleets = asked.iter().filter(|r| r.path == "/api/agent-plans");
+        assert_eq!(fleets.count(), 1);
+        harness.finish();
     }
 
     #[test]
