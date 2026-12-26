@@ -2031,8 +2031,13 @@ impl Browser {
             .editing
             .as_ref()
             .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
+            || self
+                .jump
+                .as_ref()
+                .is_some_and(|jump| jump.field.read(cx).focus.is_focused(window))
         {
-            // A name being typed keeps the keys: losing them cancels it.
+            // A name or Jump query being typed keeps the keys. Losing them
+            // cancels a rename and leaves an open Jump unable to take input.
         } else if self.code_has_keys(window, cx) {
             // So does the one-time code in Pro's banner, also after its
             // sign-in ended and the field went: nothing else may be given it.
