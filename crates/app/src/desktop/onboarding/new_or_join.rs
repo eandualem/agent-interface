@@ -154,13 +154,9 @@ impl Onboarding {
 
     /// A profile this computer only joined and is to open now. Setup that was
     /// asked for goes back to where that was instead, where it is listed.
-    pub(super) fn joined_to_open(&mut self, probe: &Probe) -> Option<String> {
+    pub(super) fn joined_to_open(&self, probe: &Probe) -> Option<String> {
         if matches!(self.clicked, Some(Clicked::SetUp(_))) {
             return None;
-        }
-        // The question was for a computer without a profile.
-        if self.clicked == Some(Clicked::NewProfile) && self.flow.is_none() && !lists_none(probe) {
-            self.asked = false;
         }
         probe.joined.clone().filter(|_| self.undecided())
     }
@@ -174,9 +170,10 @@ impl Onboarding {
         probe.own.first().cloned().filter(|_| self.undecided())
     }
 
-    /// Whether nothing was chosen, asked or carried on with yet.
+    /// A check leaves the question or join page alone. Once New was clicked,
+    /// use any profile found, but remember the question if it goes away.
     pub(super) fn undecided(&self) -> bool {
-        !self.asked
+        self.way.is_none()
             && self.flow.is_none()
             && self.pending_flow.is_none()
             && self.resume.is_none()
@@ -218,9 +215,8 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Settings removed the profile `id`, so nothing carries on with it. Where
-    /// first run made or kept it, its guide stands on nothing, and the question
-    /// is asked anew.
+    /// Settings removed the profile or a lookup confirmed it was gone.
+    /// Drop its opening screen or guide and ask the question anew.
     pub(in crate::desktop) fn profile_removed(&mut self, id: &str, cx: &mut Context<Self>) {
         let ours = self.resume.as_deref() == Some(id)
             || self
@@ -281,10 +277,17 @@ impl Onboarding {
 
     /// Whether the screen shown is one of those the keyboard goes through:
     /// the question, the join's page, or one that needs the person.
-    pub(super) fn goes_by_keys(&self, next: Option<Stage>) -> bool {
-        matches!(next, Some(Stage::Way | Stage::Needs))
-            && self.stage != Stage::Scene
+    pub(super) fn goes_by_keys(&self, next: Option<Stage>, cx: &gpui::App) -> bool {
+        self.stage != Stage::Scene
             && self.leaving.is_none()
+            && match next {
+                Some(Stage::Way | Stage::Needs) => true,
+                Some(Stage::Profile) => self
+                    .flow
+                    .as_ref()
+                    .is_some_and(|(flow, _)| flow.read(cx).opening_profile()),
+                _ => false,
+            }
     }
 
     /// Tab goes through the screen. A key still held from the one before is
@@ -324,6 +327,11 @@ impl Onboarding {
             }
         } else if matches!(self.way, Some(Way::Asked)) {
             self.new_profile(cx);
+        } else if let Some((flow, _)) = &self.flow
+            && flow.read(cx).opening_profile()
+        {
+            // A click beside the card gives first run itself the keys.
+            flow.update(cx, |flow, cx| flow.retry_open(cx));
         } else {
             return;
         }

@@ -11,6 +11,21 @@
   const T = /*PALETTE*/ {};
   const KEY = Symbol.for('agent-interface.theme');
   const S = window[KEY] || (window[KEY] = { saved: new WeakMap(), parsed: new Map() });
+
+  // WebKit can keep a native scrollbar if the page lays out before
+  // DOMContentLoaded. Adopt a sheet so the page's first <style> remains
+  // document.styleSheets[0]. Do this before wrapping replaceSync below.
+  if (!S.booted && document.readyState === 'loading' && document.adoptedStyleSheets) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(T.scrollbar);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      S.earlyScrollbar = sheet;
+    } catch {
+      // Older WebKit without constructable sheets gets the rules at apply().
+    }
+  }
+
   const KEEP = new Set([
     'transparent', 'currentcolor', 'inherit', 'initial', 'unset', 'revert',
     'revert-layer', 'none', 'auto',
@@ -492,7 +507,7 @@
       }
     };
     for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) {
-      if (ownStyle(sheet.ownerNode)) continue;
+      if (sheet === S.earlyScrollbar || ownStyle(sheet.ownerNode)) continue;
       if (sheet.media?.length > 0) responsive = true;
       sheets.push([sheet, sheet.disabled, sheet.media?.mediaText || '']);
       try {
@@ -715,6 +730,8 @@
   // Held while colours are restored, measured and mapped, so the document's
   // own transitions neither show the old colours nor are read mid-way.
   const HOLD = '*,*::before,*::after{transition:none!important;}';
+  // Measuring colours forces layout. Keep the scrollbar in place throughout.
+  const MEASURE = HOLD + T.scrollbar;
   // A document using light-dark() is measured in the scheme it will be drawn
   // in. Any other keeps its own, since the scheme also sets the browser's
   // default text colour, which the measurement reads.
@@ -925,9 +942,16 @@
     S.busy = true;
     try {
       const style = host();
-      style.textContent = HOLD;
+      style.textContent = MEASURE;
+      // The host now carries the rules. Keep any sheets the page adopted.
+      if (S.earlyScrollbar) {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+          (sheet) => sheet !== S.earlyScrollbar,
+        );
+        S.earlyScrollbar = null;
+      }
       if (all.some(([declared]) => declared.cssText.includes('light-dark('))) {
-        style.textContent = SCHEME + HOLD;
+        style.textContent = SCHEME + MEASURE;
       }
       all.forEach(([style]) => restore(style));
       const pinned = pin(all);
@@ -944,7 +968,7 @@
         .join('');
       // Inline Git and JSON views and videos' cards follow the reader's colour scheme.
       const view = `.ai-git.ai-git,.ai-json.ai-json,.ai-video.ai-video{color-scheme:${T.scheme}!important}`;
-      const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${view}${
+      const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${T.scrollbar}${view}${
         selecting ? '' : SELECTION
       }${held}`;
       style.textContent = HOLD + css;

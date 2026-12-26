@@ -762,7 +762,9 @@ Core start its service, with the `start_service` below (`Onboarding::start_stopp
 if Core then lists a profile, first run goes on with that one as if it had been
 listed at once, and else with the name. A join is answered by Core. Once the question
 shows, no later check changes the way; only the person does. Back from the name
-screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+screen drops the flow, while nothing was sent (`Flow::unsent`). Starting Core
+can reveal a profile that disappears before Try again. The question was still
+asked, so Back and Escape still work on the name screen. Where Settings
 removes the profile setup goes on with, the question is asked anew, as on a
 computer without one.
 
@@ -889,7 +891,12 @@ system installer it opened is running. GitHub CLI is not checked: nothing in
 the app depends on it.
 
 The first profile's screens are New profile's `Flow` in first-run mode
-(`profile_management/flow.rs`): "Name your first profile", with Personal
+(`profile_management/flow.rs`). A saved or discovered profile opens on
+`Screen::Opening` through lookup and connection. Try again reads that same
+profile, and Continue with terminals is available throughout. If the list
+confirms its removal, first run drops the flow and asks New or Join again.
+
+A new profile starts at "Name your first profile", with Personal
 selected so typing replaces it. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
 another profile's. Change is available when adding a separate profile.
@@ -3170,6 +3177,15 @@ Stored HTML is not rewritten; the script changes the page in memory:
   theme's field and text colours. Code, a code block or a table header takes
   the default fill only where all the text in it reads on it. It exposes the
   theme as `--ai-*` custom properties that a document may use.
+- **Scrollbars.** WebKit can keep a native scrollbar with a stale thumb if a
+  page lays out before `DOMContentLoaded`. At document start the host adopts
+  a temporary sheet with just `assets/document/scrollbar.css`. This leaves
+  `document.styleSheets[0]` available for scripts that add rules to the
+  page's first sheet during parsing. Once the host style carries the rules
+  for colour measurement, the host removes only its own adopted sheet.
+  Older WebKit without constructable sheets gets the rules at this point.
+  The full theme supplies the thumb colour and keeps the rules after the
+  reading styles.
 - **Coloured text** the document sets is measured against the fill it is drawn
   on once the page is mapped. Where it reads below 4.5:1, the colour in its
   declaration moves toward white or black, whichever is the smaller move,
