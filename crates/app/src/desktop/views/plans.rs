@@ -1978,6 +1978,75 @@ mod tests {
         not(debug_assertions),
         ignore = "debug_bounds is recorded only with debug assertions"
     )]
+    fn a_long_waiting_name_leaves_room_for_the_title(cx: &mut gpui::TestAppContext) {
+        const NAME: &str = "release_engineering_packaging_worker";
+        let waits = json!([{
+            "kind": "plan_node", "author_id": FIRST, "node_id": WORK_GUIDED_SETUP,
+            "agent_name": NAME, "title": "Sign", "state": "open"
+        }]);
+        let plan = json!({
+            "author_id": BUILDER_ID, "author_name": "builder", "agent_name": "builder",
+            "directions": [{
+                "node_id": DIRECTION_RELEASE, "title": "Release", "state": "active",
+                "shown_as": "waiting_on_agent", "work": [
+                    { "node_id": WORK_INSTALLER, "title": "Package", "steps": [],
+                      "shown_as": "waiting_on_agent", "waits_on": waits },
+                    { "node_id": "019b0d4e000001037a108b203c40d5e6", "title": "Ship",
+                      "shown_as": "waiting_on_agent", "waits_on": waits }
+                ]
+            }]
+        });
+        let mut h = PlansHarness::open(cx, "plans-wait-name", |core| {
+            let fleet = json!({ "plans": [plan] });
+            core.route("GET", "/api/agent-plans", FakeReply::ok(fleet));
+            let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
+            core.route("GET", &path, FakeReply::ok(plan));
+        });
+        // The smallest width, tall enough to see both items in the open plan.
+        h.visual
+            .simulate_resize(gpui::size(SMALLEST.width, px(700.)));
+        h.focus_builder_plan();
+        let row = h.visual.debug_bounds("plans-row-work").unwrap();
+        let parts = h
+            .window
+            .read_with(&h.visual, |pane, _| {
+                let selection = pane.selection.borrow();
+                let texts = selection.texts();
+                // The agent's row, the chosen item's link and the other item's row.
+                [
+                    format!("Waits on {NAME}"),
+                    "Sign".into(),
+                    format!("Waits on {NAME} · Sign ›"),
+                    "Ship".into(),
+                    format!("waits on {NAME}"),
+                ]
+                .map(|text| {
+                    let at = texts
+                        .iter()
+                        .position(|s| s == &text)
+                        .and_then(|i| selection.painted_at(i));
+                    (text, at)
+                })
+            })
+            .unwrap();
+        // Even the smaller type needs this much room for "Sign".
+        let least = px(4. * 0.6 * tokens().text.status.size);
+        for (text, at) in &parts {
+            assert!(
+                at.is_some_and(|at| at.left() >= row.left()
+                    && at.right() <= row.right()
+                    && at.size.width >= least),
+                "{text} outside the work column {row:?}: {parts:?}"
+            );
+        }
+        h.finish();
+    }
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn a_stopped_agents_name_and_resume_stay_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let mut agent = listed("agent-00", FIRST, "offline");
