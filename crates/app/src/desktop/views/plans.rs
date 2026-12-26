@@ -1986,6 +1986,7 @@ mod tests {
         }]);
         let plan = json!({
             "author_id": BUILDER_ID, "author_name": "builder", "agent_name": "builder",
+            "revision_id": "019b0d4e000003017a108b203c40d5e6",
             "directions": [{
                 "node_id": DIRECTION_RELEASE, "title": "Release", "state": "active",
                 "shown_as": "waiting_on_agent", "work": [
