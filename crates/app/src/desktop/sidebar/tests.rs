@@ -822,8 +822,20 @@ fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppCon
     let size = &tokens().size;
     vcx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(420.)));
     for width in [size.panel_width, size.panel_min] {
-        settings::set_sidebar_width(width as u32);
-        settle(&mut vcx);
+        // Notify once as a drag does. The panel must request its own redraw
+        // after measuring the notice at the new width.
+        harness
+            .window
+            .update(&mut vcx, |_, _, cx| {
+                settings::set_sidebar_width(width as u32);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        for _ in 0..3 {
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+        }
         let (line, list) = harness
             .window
             .read_with(&vcx, |browser, _| {
@@ -834,6 +846,7 @@ fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppCon
                 (line, browser.agents_viewport_bounds())
             })
             .unwrap();
+        assert_eq!(list.size.width, gpui::px(width));
         assert!(wholly_in(line, list), "{line:?} cut by {list:?}");
         assert!(line.left() >= list.left() && line.right() <= list.right());
         assert!(
