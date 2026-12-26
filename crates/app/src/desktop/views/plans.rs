@@ -196,8 +196,8 @@ pub(super) struct Plans {
     applied: u64,
     /// A read is in flight; another waits for it rather than pile up.
     reading: bool,
-    /// The read under way; another in its place ends it.
-    _read: Task<()>,
+    /// Held for the read under way; another in its place ends it.
+    wanted: Arc<()>,
     /// Whether this section is selected and its pane visible; it reads only then.
     shown: bool,
     /// The agent whose plan to open once the plans are first read, and the
@@ -492,7 +492,7 @@ impl Plans {
             asked: 0,
             applied: 0,
             reading: false,
-            _read: Task::ready(()),
+            wanted: Arc::default(),
             shown: true,
             reveal: None,
             pending: None,
@@ -967,18 +967,21 @@ impl Plans {
             .focus
             .as_ref()
             .map(|focus| (focus.author.clone(), detail));
-        let read = crate::desktop::profile_reads::owned_while(cx, &self.source.0, move |live| {
+        self.wanted = Arc::new(());
+        let going = Arc::downgrade(&self.wanted);
+        let read = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             source.read(
                 focus
                     .as_ref()
                     .map(|(author, direction)| (author.as_str(), direction.as_deref())),
-                live,
+                &|| going.strong_count() > 0,
             )
         });
-        self._read = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let read = read.await.unwrap_or(Err(Error::Unreachable));
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
-        });
+        })
+        .detach();
     }
 
     /// Open the plan of the agent `author` names, by its ID, at `node` when
