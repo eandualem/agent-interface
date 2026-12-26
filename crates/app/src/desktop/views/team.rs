@@ -492,17 +492,19 @@ fn agent_row(
                             TeamAgentAction::Start { resume: false },
                         ))
                     } else {
-                        let menu = menu
-                            .child(item(
-                                "restart",
-                                ui::RESTART_NEW,
-                                TeamAgentAction::Restart { resume: false },
-                            ))
-                            .child(item(
-                                "restart-resume",
-                                ui::RESTART_RESUME,
-                                TeamAgentAction::Restart { resume: true },
-                            ));
+                        if !pane.team_notices.restarting(&name, registration.as_deref()) {
+                            menu = menu
+                                .child(item(
+                                    "restart",
+                                    ui::RESTART_NEW,
+                                    TeamAgentAction::Restart { resume: false },
+                                ))
+                                .child(item(
+                                    "restart-resume",
+                                    ui::RESTART_RESUME,
+                                    TeamAgentAction::Restart { resume: true },
+                                ));
+                        }
                         if stopping {
                             menu.child(
                                 entry("stop-confirm", "Stop agent")

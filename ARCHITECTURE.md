@@ -5930,7 +5930,10 @@ to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was
-renamed. A restart's line keeps the number that Core answered with. The roster lists a
+renamed. A restart's line keeps the number that Core answered with. While the pane
+tracks that number, including during the history lookup, Team hides both Restart
+choices for that agent and ignores a Restart from an earlier menu. A restart
+listed only in the roster leaves both choices available. The roster lists a
 restart only while it is under way, and one that failed can leave the old session running, so
 once a read no longer lists that number the pane asks Core how it ended
 (`Connection::agent_restart`), one question at a time: the line goes when it worked, and says
@@ -5943,6 +5946,12 @@ that has its answer asks for one at once (`LiveAgents::read_now`). The lines sta
 of at most two fifths of the view, so that many leave the list its room. It scrolls to an
 agent's line when something is asked for that agent, when the answer comes, and when its
 line turns into why a restart failed.
+
+An agent card uses the same numbered restart line, roster observer and history
+lookup for a restart requested on that card. The line takes the place of the
+card's ordinary action notice. Dismissing it, choosing Refresh or replacing it
+with another action's notice ends tracking. An automatic reread of the card
+leaves the line in place.
 
 ### Runtime accounts
 

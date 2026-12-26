@@ -1452,7 +1452,7 @@ impl ViewPane {
                     menu.stopping = None;
                 }
                 // Also a read that changes nothing says how an agent is now.
-                let (went, ended) = pane.team_notices.read(&pane.agents);
+                let (went, ended) = pane.with_notices(cx, Notices::read);
                 for (name, id) in ended {
                     pane.ask_how_it_ended(name, id, cx);
                 }
@@ -3252,12 +3252,17 @@ impl ViewPane {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        if !self.team_actions_in_flight.insert(name.clone()) {
-            return;
-        }
         // Plans knows the agent's name alone.
         let known = registration.clone();
         let known = known.or_else(|| self.agents.registration_id(&name));
+        if matches!(action, TeamAgentAction::Restart { .. })
+            && self.team_notices.restarting(&name, known.as_deref())
+        {
+            return;
+        }
+        if !self.team_actions_in_flight.insert(name.clone()) {
+            return;
+        }
         self.team_notices.ask(&name, known, action);
         let agent = name.clone();
         let work = cx.background_executor().spawn(async move {
@@ -3283,6 +3288,20 @@ impl ViewPane {
         cx.notify();
     }
 
+    /// A card owns its restart line. Follow it on the same roster reads and
+    /// connection as the lines of a Team or Plans pane.
+    fn with_notices<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Notices, &agent_status::LiveAgents) -> R,
+    ) -> R {
+        if let Some(card) = &self.bound_agent {
+            card.update(cx, |card, _| update(&mut card.restart, &self.agents))
+        } else {
+            update(&mut self.team_notices, &self.agents)
+        }
+    }
+
     /// Ask Core how the restart `id` of the agent `name` ended, for its line.
     fn ask_how_it_ended(&mut self, name: String, id: i64, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
@@ -3296,7 +3315,7 @@ impl ViewPane {
         cx.spawn(async move |this, cx| {
             let (how, at) = work.await;
             let _ = this.update(cx, |pane, cx| {
-                pane.team_notices.ended(&name, id, how, at, &pane.agents);
+                pane.with_notices(cx, |lines, agents| lines.ended(&name, id, how, at, agents));
                 if pane.visible.get() {
                     cx.notify();
                 }
