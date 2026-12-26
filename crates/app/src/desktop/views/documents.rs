@@ -2607,6 +2607,7 @@ mod tests {
 
     /// Back and Escape leave the Document open under it; another Document or
     /// section ends it. It has no web view here: it is refused as WebM.
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_video_opened_from_a_document_goes_back_to_it(cx: &mut gpui::TestAppContext) {
         use super::super::{
