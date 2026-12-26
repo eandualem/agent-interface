@@ -15,6 +15,27 @@ fn read<T: Send + 'static>(
     result
 }
 
+/// Leave the same two GPUI workers available on larger Linux machines, until
+/// what this returns is dropped.
+pub(in crate::desktop) fn leave_two_workers(
+    executor: &gpui::BackgroundExecutor,
+) -> Vec<mpsc::Sender<()>> {
+    (2..thread::available_parallelism().unwrap().get())
+        .map(|_| {
+            let (ready, started) = mpsc::channel();
+            let (release, wait) = mpsc::channel::<()>();
+            executor
+                .spawn(async move {
+                    let _ = ready.send(());
+                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                })
+                .detach();
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            release
+        })
+        .collect()
+}
+
 #[test]
 fn silent_profile_leaves_linux_workers_and_other_profiles_available() {
     let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
@@ -25,20 +46,7 @@ fn silent_profile_leaves_linux_workers_and_other_profiles_available() {
     live.route("GET", JOIN, empty());
     let command = quiet.enqueue_held("GET", COMMAND, FakeReply::ok(json!({"items": []})));
 
-    // Leave the same two GPUI workers available on larger Linux machines.
-    let mut parked = Vec::new();
-    for _ in 2..thread::available_parallelism().unwrap().get() {
-        let (ready, started) = mpsc::channel();
-        let (release, wait) = mpsc::channel::<()>();
-        executor
-            .spawn(async move {
-                let _ = ready.send(());
-                let _ = wait.recv_timeout(Duration::from_secs(10));
-            })
-            .detach();
-        parked.push(release);
-        started.recv_timeout(Duration::from_secs(5)).unwrap();
-    }
+    let parked = leave_two_workers(&executor);
 
     let c = quiet.connection();
     let commands = read(&quiet.connection(), move || c.command_requests());

@@ -484,11 +484,16 @@ impl Card {
         let connection = self.connection.clone();
         let name = self.name.clone();
         let registration = self.registration.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { remove_checked(&connection, &name, &registration) });
+        let work = super::apart("agent-lifecycle", move || {
+            remove_checked(&connection, &name, &registration)
+        });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let result = match work {
+                Some(reply) => reply.await.unwrap_or(Err(
+                    "Couldn't confirm the removal. Check Team before trying again.",
+                )),
+                None => Err(super::NOT_SENT),
+            };
             let _ = this.update(cx, |card, cx| {
                 match result {
                     Ok(()) => {

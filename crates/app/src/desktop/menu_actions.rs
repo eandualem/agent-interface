@@ -5,10 +5,14 @@ use std::rc::Rc;
 use gpui::{Context, Window};
 
 use super::{
-    AgentAction, AgentMenu, Browser, TabAction, TabMenu, agent_status::LiveAgents,
-    navigation_origin, workspace_profiles,
+    AgentAction, AgentMenu, Browser, TabAction, TabMenu,
+    agent_status::LiveAgents,
+    navigation_origin,
+    views::{NOT_SENT, apart},
+    workspace_profiles,
 };
 use crate::library::Library;
+use agent_interface_roster::lifecycle::ActionOutcome;
 
 /// Whether a question to stop `name` still stands: not once the roster shows
 /// the agent stopped, gone, or replaced under its name.
@@ -217,22 +221,23 @@ impl Browser {
             AgentAction::Restart { .. } => format!("Restarting {name}…"),
             AgentAction::OpenTerminal => unreachable!(),
         });
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                AgentAction::Start { resume } => connection
-                    .start_agent(&name, resume, false)
-                    .roster_message(),
-                AgentAction::Stop => connection
-                    .stop_agent(&name, registration.as_deref())
-                    .message(),
-                AgentAction::Restart { resume } => {
-                    connection.restart_agent(&name, resume).message()
-                }
-                AgentAction::OpenTerminal => unreachable!(),
-            }
+        let work = apart("agent-lifecycle", move || match action {
+            AgentAction::Start { resume } => connection
+                .start_agent(&name, resume, false)
+                .roster_message(),
+            AgentAction::Stop => connection
+                .stop_agent(&name, registration.as_deref())
+                .message(),
+            AgentAction::Restart { resume } => connection.restart_agent(&name, resume).message(),
+            AgentAction::OpenTerminal => unreachable!(),
         });
         cx.spawn(async move |this, cx| {
-            let message = work.await;
+            let message = match work {
+                Some(reply) => reply
+                    .await
+                    .unwrap_or_else(|_| ActionOutcome::Unknown.message()),
+                None => NOT_SENT.into(),
+            };
             let _ = this.update(cx, |browser, cx| {
                 browser.agent_actions_in_flight.remove(&key);
                 // The person may have moved on: the result still replaces the

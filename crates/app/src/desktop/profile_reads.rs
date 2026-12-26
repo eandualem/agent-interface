@@ -143,4 +143,4 @@ fn worker(profile: String, wake: Arc<Condvar>) {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(super) mod tests;
