@@ -25,15 +25,13 @@ const RESTART_ASK: Duration = Duration::from_secs(5);
 /// After this many reads in a row that failed, nobody asks any more.
 const RESTART_UNREAD: usize = 24;
 
-/// A restart that Core took from the agent menu and carries out later.
-struct TakenRestart {
-    id: i64,
+/// A restart asked for in the agent menu, which Core carries out later. The
+/// window says that it is under way for as long as it keeps this.
+pub(super) struct MenuRestart {
     name: String,
     /// The one it was asked through, whatever profile is shown meanwhile.
     connection: Connection,
     origin: navigation_origin::Origin,
-    /// What the window says of it.
-    notice: String,
 }
 
 /// Whether a question to stop `name` still stands: not once the roster shows
@@ -50,20 +48,23 @@ pub(super) fn stop_stands(agents: &LiveAgents, name: &str, registration: Option<
     }
 }
 
-impl TakenRestart {
-    /// Ask Core how it went until it has ended, then take its notice away or
-    /// say why it failed.
-    fn follow(self, cx: &mut Context<Browser>) {
+impl MenuRestart {
+    /// Ask Core how the restart `id` went until it has ended or the window no
+    /// longer keeps it. One can wait for long, so there is no other limit.
+    fn follow(self: Rc<Self>, id: i64, cx: &mut Context<Browser>) {
         cx.spawn(async move |this, cx| {
             let mut unread = 0;
             let ended = loop {
                 cx.background_executor().timer(RESTART_ASK).await;
-                let (connection, name, id) = (self.connection.clone(), self.name.clone(), self.id);
-                let Ok(read) = this.update(cx, |_, cx| {
-                    profile_reads::owned(cx, &self.connection, move || {
-                        connection.agent_restart(&name, id)
+                let (connection, name) = (self.connection.clone(), self.name.clone());
+                let read = this.update(cx, |browser, cx| {
+                    browser.keeps_restart(&self).then(|| {
+                        profile_reads::owned(cx, &self.connection, move || {
+                            connection.agent_restart(&name, id)
+                        })
                     })
-                }) else {
+                });
+                let Ok(Some(read)) = read else {
                     return;
                 };
                 match read.await {
@@ -80,50 +81,71 @@ impl TakenRestart {
                     }
                 }
             };
-            let _ = this.update(cx, |browser, cx| self.tell(ended, browser, cx));
+            let _ = this.update(cx, |browser, cx| browser.restart_ended(&self, ended, cx));
         })
         .detach();
-    }
-
-    /// `ended` is what Core's history says, with nothing in it where the restart
-    /// is no longer kept, or none where the history could not be read.
-    fn tell(
-        &self,
-        ended: Option<Option<Restarted>>,
-        browser: &mut Browser,
-        cx: &mut Context<Browser>,
-    ) {
-        let here = browser.selected_origin_is_current(Some(&self.origin));
-        let name = &self.name;
-        let elsewhere = format!("{name} in {}", self.connection.profile_name());
-        // Only a failure takes the place of what the window says by now.
-        let own = browser.save_notice.as_deref() == Some(self.notice.as_str());
-        browser.save_notice = match ended {
-            Some(Some(Restarted {
-                status: RestartStatus::Failed,
-                result,
-            })) => Some(match (start_reason(result.reason.as_deref()), here) {
-                (Some(reason), true) => named(name, reason),
-                (Some(reason), false) => format!("{elsewhere}: {reason}"),
-                (None, true) => format!("{name} couldn't be restarted."),
-                (None, false) => format!("{elsewhere} couldn't be restarted."),
-            }),
-            _ if !own => return,
-            Some(_) => None,
-            None => {
-                let message = ActionOutcome::Unknown.message();
-                Some(if here {
-                    named(name, message)
-                } else {
-                    format!("{elsewhere}: {message}")
-                })
-            }
-        };
-        cx.notify();
     }
 }
 
 impl Browser {
+    fn keeps_restart(&self, restart: &Rc<MenuRestart>) -> bool {
+        self.restarts.iter().any(|own| Rc::ptr_eq(own, restart))
+    }
+
+    /// What the status row says while a restart from the agent menu is under way.
+    pub(super) fn restarting(&self) -> Option<String> {
+        let restart = self.restarts.last()?;
+        let name = &restart.name;
+        Some(if self.selected_origin_is_current(Some(&restart.origin)) {
+            format!("Restarting {name}…")
+        } else {
+            let profile = restart.connection.profile_name();
+            format!("Restarting {name} in {profile}…")
+        })
+    }
+
+    /// `ended` is what Core's history says, with nothing in it where the restart
+    /// is no longer kept, or none where the history could not be read.
+    fn restart_ended(
+        &mut self,
+        restart: &Rc<MenuRestart>,
+        ended: Option<Option<Restarted>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.keeps_restart(restart) {
+            return;
+        }
+        self.restarts.retain(|own| !Rc::ptr_eq(own, restart));
+        let here = self.selected_origin_is_current(Some(&restart.origin));
+        let name = &restart.name;
+        let elsewhere = format!("{name} in {}", restart.connection.profile_name());
+        let say = |text: String| {
+            if here {
+                named(name, text)
+            } else {
+                format!("{elsewhere}: {text}")
+            }
+        };
+        match ended {
+            Some(Some(Restarted {
+                status: RestartStatus::Failed,
+                result,
+            })) => {
+                self.save_notice = Some(match start_reason(result.reason.as_deref()) {
+                    Some(reason) => say(reason),
+                    None if here => format!("{name} couldn't be restarted."),
+                    None => format!("{elsewhere} couldn't be restarted."),
+                });
+            }
+            // Only a failure takes the place of what the window says by now.
+            None if self.save_notice.is_none() => {
+                self.save_notice = Some(say(ActionOutcome::Unknown.message()));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_tab_menu(
         &mut self,
         origin: Option<&navigation_origin::Origin>,
@@ -309,14 +331,22 @@ impl Browser {
         let name = menu.name;
         let registration = menu.registration_id;
         let elsewhere = format!("{name} in {}", connection.profile_name());
-        let (asked, asked_through) = (name.clone(), connection.clone());
-        self.save_notice = Some(match action {
-            AgentAction::Start { resume: true } => format!("Resuming {name}…"),
-            AgentAction::Start { resume: false } => format!("Starting {name}…"),
-            AgentAction::Stop => format!("Stopping {name}…"),
-            AgentAction::Restart { .. } => format!("Restarting {name}…"),
-            AgentAction::OpenTerminal => unreachable!(),
+        let restart = matches!(action, AgentAction::Restart { .. }).then(|| {
+            Rc::new(MenuRestart {
+                name: name.clone(),
+                connection: connection.clone(),
+                origin: origin.clone(),
+            })
         });
+        self.restarts.extend(restart.clone());
+        self.save_notice = match action {
+            AgentAction::Start { resume: true } => Some(format!("Resuming {name}…")),
+            AgentAction::Start { resume: false } => Some(format!("Starting {name}…")),
+            AgentAction::Stop => Some(format!("Stopping {name}…")),
+            // `restarting` says it.
+            AgentAction::Restart { .. } => None,
+            AgentAction::OpenTerminal => unreachable!(),
+        };
         let work = apart("agent-lifecycle", move || {
             let outcome = match action {
                 AgentAction::Start { resume } => {
@@ -327,14 +357,14 @@ impl Browser {
                 AgentAction::Restart { resume } => connection.restart_agent(&name, resume),
                 AgentAction::OpenTerminal => unreachable!(),
             };
-            let restart = match &outcome {
+            let taken = match &outcome {
                 ActionOutcome::Restarting { id, .. } => *id,
                 _ => None,
             };
-            (outcome.message(), restart)
+            (outcome.message(), taken)
         });
         cx.spawn(async move |this, cx| {
-            let (message, restart) = match work {
+            let (message, taken) = match work {
                 Some(reply) => reply
                     .await
                     .unwrap_or_else(|_| (ActionOutcome::Unknown.message(), None)),
@@ -342,24 +372,24 @@ impl Browser {
             };
             let _ = this.update(cx, |browser, cx| {
                 browser.agent_actions_in_flight.remove(&key);
+                if let Some(restart) = restart {
+                    // Another library was opened meanwhile.
+                    if !browser.keeps_restart(&restart) {
+                        return;
+                    }
+                    if let Some(id) = taken {
+                        restart.follow(id, cx);
+                        return;
+                    }
+                    browser.restarts.retain(|own| !Rc::ptr_eq(own, &restart));
+                }
                 // The person may have moved on: the result still replaces the
                 // notice of what was asked, naming the agent it is about.
-                let notice = if browser.selected_origin_is_current(Some(&origin)) {
+                browser.save_notice = Some(if browser.selected_origin_is_current(Some(&origin)) {
                     message
                 } else {
                     format!("{elsewhere}: {message}")
-                };
-                browser.save_notice = Some(notice.clone());
-                if let Some(id) = restart {
-                    let restart = TakenRestart {
-                        id,
-                        name: asked,
-                        connection: asked_through,
-                        origin,
-                        notice,
-                    };
-                    restart.follow(cx);
-                }
+                });
                 cx.notify();
             });
         })

@@ -5990,11 +5990,14 @@ agent's line when something is asked for that agent, when the answer comes, and 
 line turns into why a restart failed.
 
 A restart from the navigation panel's agent menu is followed by its number too, but
-not through the roster, since another workspace's may be shown by then: every five
-seconds the window asks Core's history over the connection that the restart was asked
-through (`TakenRestart` in `menu_actions.rs`). Its notice goes when the restart worked or is
-no longer kept, unless another has taken its place; a failure is said in any case. After
-24 reads in a row that failed, the notice says that the restart could not be confirmed.
+not through the roster, since another workspace's may be shown by then. The window
+keeps each one (`Browser::restarts`) and asks Core's history every five seconds over
+the connection that the restart was asked through, for as long as Core lists it as
+pending. The status row's words come from the newest one kept, as it is drawn, so they name
+the profile once another workspace is shown and never replace a notice. A failure
+becomes a notice in any case; a restart that worked or is no longer kept there says nothing.
+After 24 reads in a row that failed, a notice says that the restart could not be
+confirmed, unless there is another. Opening another library ends the asking.
 
 An agent card follows Start, Resume and Restart through the same roster
 observer and looks up numbered restarts in the same history. The line replaces the
