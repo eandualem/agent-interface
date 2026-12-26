@@ -176,6 +176,8 @@ pub(in crate::desktop) struct Flow {
     pub(in crate::desktop) shown: std::rc::Rc<std::cell::Cell<bool>>,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
+    /// Shared with the guide, which renders after the first-run screen.
+    stops: Option<ui::Stops>,
     /// First run's setup, which makes or keeps the first profile.
     first_run_setup: Option<FirstRunSetup>,
     /// The profile first run's setup named, while it is waited for.
@@ -309,6 +311,7 @@ impl Flow {
             focus: cx.focus_handle(),
             shown: std::rc::Rc::new(std::cell::Cell::new(true)),
             first: false,
+            stops: None,
             first_run_setup: None,
             adopted: None,
             chosen: None,
@@ -330,8 +333,14 @@ impl Flow {
     /// ready to type over, and has nothing to go back to.
     /// First run: `setup` sets this computer up with the profile named, or
     /// keeps the one it has, rather than the service making another.
-    pub fn for_first_run(&mut self, setup: Option<FirstRunSetup>, cx: &mut Context<Self>) {
+    pub fn for_first_run(
+        &mut self,
+        setup: Option<FirstRunSetup>,
+        stops: ui::Stops,
+        cx: &mut Context<Self>,
+    ) {
         self.first = true;
+        self.stops = Some(stops);
         self.first_run_setup = setup;
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
@@ -424,6 +433,27 @@ impl Flow {
 
     pub fn opening_profile(&self) -> bool {
         matches!(self.screen, Screen::Opening(_))
+    }
+
+    pub fn uses_stops(&self, cx: &gpui::App) -> bool {
+        // The stage asks before the guide makes its form on arrival.
+        self.opening_profile() || self.pending_guide.is_some() || self.guide_focus(cx).is_some()
+    }
+
+    /// The guide itself, while its choices are on screen.
+    pub fn guide_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        if self.screen != Screen::Guide || self.setup.is_some() {
+            return None;
+        }
+        self.form.as_ref()?.0.read(cx).guide_focus()
+    }
+
+    /// Let the field take composing keys and repeated newlines before
+    /// first run handles Tab and drops held keys.
+    pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|(form, _)| form.read(cx).writing(event, window, cx))
     }
 
     /// Try the same profile again, even if it was read but didn't connect.
@@ -962,6 +992,9 @@ impl Flow {
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
+            if let Some(stops) = &self.stops {
+                form.use_stops(stops.clone(), cx);
+            }
             form.shown = shown;
             form
         });
@@ -2033,6 +2066,27 @@ pub(in crate::desktop) mod tests {
     pub(in crate::desktop) mod plans;
     pub(in crate::desktop) mod title_bar;
     mod workspaces;
+
+    impl Flow {
+        /// Keep the stub running across frames until the test releases it.
+        pub(in crate::desktop) fn hold_tool_installs(
+            &self,
+            cx: &mut gpui::App,
+        ) -> std::sync::mpsc::Receiver<choices::HeldInstall> {
+            let (requests, installs) = std::sync::mpsc::channel();
+            let (form, _) = self.form.as_ref().expect("the guide is open");
+            form.update(cx, |form, _| {
+                form.stub_installer();
+                form.hold_installs = Some(requests);
+            });
+            installs
+        }
+
+        pub(in crate::desktop) fn stub_tool_installer(&self, cx: &mut gpui::App) {
+            let (form, _) = self.form.as_ref().expect("the guide is open");
+            form.update(cx, |form, _| form.stub_installer());
+        }
+    }
 
     #[test]
     fn first_run_offers_terminals_from_every_stalled_state() {
@@ -3589,7 +3643,7 @@ exit 2
                     cx,
                 );
                 if first_run {
-                    flow.for_first_run(None, cx);
+                    flow.for_first_run(None, Default::default(), cx);
                 }
                 flow
             });
@@ -3638,7 +3692,7 @@ exit 2
                 window,
                 cx,
             );
-            flow.for_first_run(Some(setup), cx);
+            flow.for_first_run(Some(setup), Default::default(), cx);
             flow
         });
         cx.refresh().unwrap();

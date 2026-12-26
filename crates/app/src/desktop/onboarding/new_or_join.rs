@@ -276,7 +276,7 @@ impl Onboarding {
     }
 
     /// Whether the screen shown is one of those the keyboard goes through:
-    /// the question, the join's page, or one that needs the person.
+    /// the question, the join's page, opening a profile, its guide, or a refusal.
     pub(super) fn goes_by_keys(&self, next: Option<Stage>, cx: &gpui::App) -> bool {
         self.stage != Stage::Scene
             && self.leaving.is_none()
@@ -285,7 +285,7 @@ impl Onboarding {
                 Some(Stage::Profile) => self
                     .flow
                     .as_ref()
-                    .is_some_and(|(flow, _)| flow.read(cx).opening_profile()),
+                    .is_some_and(|(flow, _)| flow.read(cx).uses_stops(cx)),
                 _ => false,
             }
     }
@@ -298,6 +298,12 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.stage == Stage::Profile
+            && let Some((flow, _)) = &self.flow
+            && flow.read(cx).writing(event, window, cx)
+        {
+            return;
+        }
         if self.stops.drops(event, window) || self.stops.key(event, &self.focus, window, cx) {
             cx.stop_propagation();
         }

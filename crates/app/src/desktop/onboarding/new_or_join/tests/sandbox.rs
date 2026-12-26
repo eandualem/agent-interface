@@ -9,7 +9,7 @@ use crate::desktop::tests::click_unanswered;
 use gpui::Keystroke;
 
 /// One thing is missing.
-fn lacks() -> Value {
+pub(super) fn lacks() -> Value {
     json!({
         "ready": false,
         "missing": [{"what": "user_namespaces", "title": "Example title", "why": "Example reason.",
@@ -18,7 +18,7 @@ fn lacks() -> Value {
     })
 }
 
-fn ready() -> Value {
+pub(super) fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
 }
 

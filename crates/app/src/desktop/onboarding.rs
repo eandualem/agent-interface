@@ -939,7 +939,7 @@ impl Onboarding {
         });
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(setup, cx);
+            flow.for_first_run(setup, self.stops.clone(), cx);
             if let Some(id) = self.resume.take() {
                 flow.open_existing(id, self.resume_identity.take(), cx);
             }
@@ -1575,6 +1575,21 @@ impl Onboarding {
                     .child(scene::ticker(self.clock.clone()))
             })
             .when(waits, |root| root.track_focus(&self.focus))
+            .when(by_keys && self.stage == Stage::Profile, |root| {
+                root.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        // A click beside the card gave the stage the keys. Return
+                        // them to the guide, leaving a focused field or button alone.
+                        if view.focus.is_focused(window)
+                            && let Some((flow, _)) = &view.flow
+                            && let Some(guide) = flow.read(cx).guide_focus(cx)
+                        {
+                            window.focus(&guide, cx);
+                        }
+                    }),
+                )
+            })
             .when(by_keys, |root| {
                 root.track_focus(&self.focus)
                     .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {

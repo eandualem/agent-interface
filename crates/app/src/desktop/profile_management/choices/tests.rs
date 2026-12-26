@@ -10,6 +10,17 @@ mod in_sight;
 mod sandbox;
 mod upgraded;
 
+impl Form {
+    pub(in crate::desktop::profile_management) fn stub_installer(&mut self) {
+        self.installer = |_| {
+            (
+                install::Outcome::Failed("Example failure".into()),
+                "/usr/bin:/bin".into(),
+            )
+        };
+    }
+}
+
 /// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {
     let entry = json!({

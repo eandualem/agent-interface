@@ -230,6 +230,7 @@ impl Form {
                 )
                 .child(
                     ui::switch("without-sandbox", self.without_sandbox)
+                        .when(self.first, ui::stop_quiet)
                         .debug_selector(|| "without-sandbox".into())
                         .on_click(cx.listener(move |form, _, _, cx| {
                             if form.finished || !form.ticket.accepts(&expected) {

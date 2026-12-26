@@ -43,6 +43,9 @@ mod names;
 mod render;
 mod sandbox;
 
+#[cfg(test)]
+pub(super) type HeldInstall = (String, futures::channel::oneshot::Sender<()>);
+
 pub(super) enum Event {
     Back,
     Recover,
@@ -130,11 +133,14 @@ pub(super) struct Form {
     guide: bool,
     /// The guide is part of first run, which has nothing to go back to.
     first: bool,
+    stops: Option<ui::Stops>,
     /// Agent tools being installed or updated from their cards: none while it
     /// runs, or why it failed.
     installing: BTreeMap<String, Option<String>>,
     /// How an installer is run: [`run_installer`], but in a test.
     installer: fn(&str) -> (install::Outcome, String),
+    #[cfg(test)]
+    pub(super) hold_installs: Option<std::sync::mpsc::Sender<HeldInstall>>,
     /// The tool an installer was last asked for, chosen as that ends: none once
     /// the person went on with another one.
     wanted: Option<String>,
@@ -260,8 +266,11 @@ impl Form {
             skip,
             guide: false,
             first: false,
+            stops: None,
             installing: BTreeMap::new(),
             installer: run_installer,
+            #[cfg(test)]
+            hold_installs: None,
             wanted: None,
             select: None,
             connection: None,
@@ -591,6 +600,29 @@ impl Form {
                 }
             }),
         );
+    }
+
+    /// The guide and its answers scroll in first run's own column.
+    pub fn use_stops(&mut self, stops: ui::Stops, cx: &mut gpui::App) {
+        self.scroll = stops.scroll.clone();
+        self.stops = Some(stops);
+        for field in [&self.name, &self.brief] {
+            field.update(cx, |field, _| {
+                field.focus = field.focus.clone().tab_stop(true)
+            });
+        }
+    }
+
+    /// Sign-in replaces the guide and handles its own keys.
+    pub fn guide_focus(&self) -> Option<FocusHandle> {
+        self.signing_in.is_none().then(|| self.focus.clone())
+    }
+
+    pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        let brief = self.brief.read(cx);
+        self.name.read(cx).composing()
+            || brief.composing()
+            || (event.keystroke.key == "enter" && brief.focus.is_focused(window))
     }
 
     /// Another machine is chosen: what was read of the last one is never
@@ -1060,9 +1092,19 @@ impl Form {
         let update = self.needs_update(&runtime);
         self.installing.insert(runtime.clone(), None);
         let installer = self.installer;
-        let work = cx
-            .background_executor()
-            .spawn(async move { installer(command) });
+        #[cfg(test)]
+        let wait = self.hold_installs.as_ref().map(|requests| {
+            let (release, wait) = futures::channel::oneshot::channel();
+            requests.send((runtime.clone(), release)).unwrap();
+            wait
+        });
+        let work = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(wait) = wait {
+                let _ = wait.await;
+            }
+            installer(command)
+        });
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {

@@ -902,8 +902,8 @@ has a spinner in the card and Continue with terminals below it. On failure,
 “Your profile can’t be opened yet” has the reason as its line and Try again
 in place of the spinner.
 
-The question, the Join page in first run and every page there for what is
-missing or didn't work, such as Install Git, work by keyboard alone
+The question, the Join page in first run, the orchestrator's choices and
+every page there for what is missing or didn't work, such as Install Git, work by keyboard alone
 (`components::Stops`). Tab and Shift+Tab reach every button and field in the
 order they stand, Interface size last, and stay on the screen; what they land
 on scrolls into view and has a `focus_ring` border in `focus`, on an accent
@@ -914,6 +914,14 @@ a button that has the keys it does what a click does, also then. Esc is Back
 where there is one, and never gives a running join up. A key still held from
 the screen before does nothing, a held Space included where a button has the
 keys.
+
+On the orchestrator's step, Tab reaches the tool cards, including Install,
+the choices under More options when open, the sandbox help and Skip for now.
+Up and Down still pick a tool. Return in the name presses the main button,
+in My own it starts a line, and on a switch it changes only that switch.
+After a click beside the card, the arrows and Return still work in the
+guide. Install keeps the keys on its card through Installing and Try again.
+During sign-in, Escape still cancels after Tab.
 
 Terms works the same way, the two links in its sentence included: Return opens
 the page there and accepts nothing. Return is Accept only where Accept shows:
