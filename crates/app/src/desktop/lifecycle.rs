@@ -1881,7 +1881,7 @@ mod tests {
         fn said(harness: &BrowserHarness, vcx: &gpui::VisualTestContext) -> Option<String> {
             harness
                 .window
-                .read_with(vcx, |b, _| b.save_notice.clone().or_else(|| b.restarting()))
+                .read_with(vcx, |b, _| b.message().or_else(|| b.restarting()))
                 .unwrap()
         }
 
@@ -1994,10 +1994,14 @@ mod tests {
             ] {
                 let (harness, mut vcx) = restart_coder(label, cx);
                 let server = harness.server.as_ref().unwrap();
-                server.route("POST", "/api/agents/coder/restart", taken(8));
+                let held = server.enqueue_held("POST", "/api/agents/coder/restart", taken(8));
                 let history = serde_json::json!([listed(8, "pending", None), first]);
                 server.route("GET", RESTARTS, FakeReply::ok(history));
                 choose_restart(&harness, &mut vcx);
+                held.wait_arrived();
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
+                held.release();
                 harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
 
                 for _ in 0..2 {

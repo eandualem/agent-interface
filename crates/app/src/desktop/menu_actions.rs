@@ -51,7 +51,7 @@ pub(super) fn stop_stands(agents: &LiveAgents, name: &str, registration: Option<
 impl MenuRestart {
     fn same_agent(&self, other: &Self) -> bool {
         self.name == other.name
-            && self.connection.connection_key() == other.connection.connection_key()
+            && self.connection.identity().profile_id == other.connection.identity().profile_id
     }
 
     /// Ask Core how the restart `id` went until it has ended or the window no
@@ -63,14 +63,23 @@ impl MenuRestart {
                 cx.background_executor().timer(RESTART_ASK).await;
                 let (connection, name) = (self.connection.clone(), self.name.clone());
                 let read = this.update(cx, |browser, cx| {
-                    browser.keeps_restart(&self).then(|| {
+                    if !browser.keeps_restart(&self) {
+                        return None;
+                    }
+                    // If Core takes the agent's next one, this no longer matters.
+                    let key = (connection.connection_key(), name.clone());
+                    let waits = browser.agent_actions_in_flight.contains(&key);
+                    Some((!waits).then(|| {
                         profile_reads::owned(cx, &self.connection, move || {
                             connection.agent_restart(&name, id)
                         })
-                    })
+                    }))
                 });
                 let Ok(Some(read)) = read else {
                     return;
+                };
+                let Some(read) = read else {
+                    continue;
                 };
                 match read.await {
                     Ok(Ok(Some(Restarted {
@@ -136,13 +145,7 @@ impl Browser {
                 });
             }
             // Only a failure takes the place of what the window says by now.
-            None if self.save_notice.is_none()
-                && !self
-                    .presence_notice
-                    .as_ref()
-                    .is_some_and(|notice| self.presence_notice_shown(notice))
-                && self.restarts.is_empty() =>
-            {
+            None if self.message().is_none() && self.restarts.is_empty() => {
                 let unknown = ActionOutcome::Unknown.message();
                 self.save_notice = Some(format!("{agent}: {unknown}"));
             }
