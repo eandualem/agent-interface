@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """New pane and Attach session when Core goes away, returns, then answers
 for another machine. Run with scripts/pictures/draw.sh OUT sessions.
+At 640x420, sessions:narrow shows the narrowest panel and unfolds Fleet by hand.
 """
 import http.server, sys, tempfile
 from pathlib import Path
@@ -10,8 +11,38 @@ from linux_smoke import prepare_profile_env, run_command, send_json, start_unix_
 from window import open_window, window_manager
 
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+NARROW = sys.argv[3] == "narrow"
 THEME, W, H = sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
-PANE = dict(min_x=270)
+PANEL = 140 if NARROW else 270
+PANE = dict(min_x=PANEL)
+
+
+def narrow(ui):
+    ui.shot("1-narrow-panel")
+    # Drag the panel back to its usual width before opening Attach session.
+    move = ("mousemove", "--window", ui.id)
+    y = str(H // 2)
+    ui.command("xdotool", *move, "140", y, "mousedown", "1", *move, "205", y, "sleep", "0.5",
+               *move, "270", y, "sleep", "0.5", "mouseup", "1")
+    ui.key("ctrl+shift+a")
+    row = dict(min_x=270, min_y=H - 40)
+    if not ui.wait("Attach", **row):
+        sys.exit("missing Attach session")
+    ui.shot("2-folded")
+    plans = ui.click("Fleet", **row) and ui.wait("Plans", **row)
+    ui.shot("3-unfolded")
+    if not plans:
+        sys.exit("missing unfolded Fleet")
+    x, y = ui.middle(plans)
+    ui.command("xdotool", *move, str(x), str(y), "click", "--repeat", "8", "--delay", "60", "7")
+    scrolled = ui.wait("Usage", **row)
+    ui.shot("4-scrolled")
+    # The edit control stays 8 + 4 + half its width from the window's right.
+    ui.click_at(W - 25, H - 23)
+    editing = ui.wait("Done", **row)
+    ui.shot("5-editing")
+    if not scrolled or not editing:
+        sys.exit("missing Usage after scrolling or Done after pressing edit")
 
 
 def choosers(ui, name, word):
@@ -32,7 +63,8 @@ def choosers(ui, name, word):
 
 with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
     root = Path(d)
-    env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+    panel = f"sidebar_width = {PANEL}\n" if NARROW else ""
+    env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n{panel}')
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -59,8 +91,10 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
             # The agents panel keeps its last good read through a short outage.
-            if not ui.wait("Interface", max_x=270, min_y=H // 2, tries=50):
+            if not ui.wait("Interface", max_x=PANEL, min_y=H // 2, tries=50):
                 sys.exit("missing Core notice in the agents panel")
+            if NARROW:
+                sys.exit(narrow(ui))
             choosers(ui, "1-unavailable", "automatically")
             away.rename(socket_path)
             if not ui.wait("Example", tries=30, **PANE):
