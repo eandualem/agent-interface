@@ -165,8 +165,9 @@
     return { color, h, at: Math.min(1, Math.max(0.05, (l - page) / (text - page))) };
   });
   // Where a neutral sits between the page (0) and its text (1), in the theme.
+  const TINT = 0.07;
   const ramp = [
-    [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
+    [0, theme.page], [TINT, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
   // Page lightness and distance to text, measured before mapping, and where a
@@ -197,7 +198,7 @@
     // the first fifth of the way to the text move up in step, the body at most to
     // the tint, and so do lines, which would vanish in them; no text does.
     if (page.sheet < -0.005 && fill !== false && at < 0.2) {
-      const body = Math.min(0.07, (0.2 * page.sheet) / (page.sheet - 0.2));
+      const body = Math.min(TINT, (0.2 * page.sheet) / (page.sheet - 0.2));
       at = at < 0 ? Math.max(0, body * (1 - at / page.sheet)) : body + at * (1 - body / 0.2);
     }
     // Lighter than a light page, or darker than a dark one: a raised card.
@@ -555,10 +556,8 @@
     const black = { r: 0, g: 0, b: 0 };
     const ink = solid(document.body || document.documentElement, 'color');
     const text = ink ? oklch(ink).l : 0;
-    const fill =
-      solid(document.body, 'backgroundColor') ??
-      solid(document.documentElement, 'backgroundColor') ??
-      (text > 0.6 ? black : white);
+    const body = solid(document.body, 'backgroundColor');
+    const fill = body ?? solid(document.documentElement, 'backgroundColor') ?? (text > 0.6 ? black : white);
     const from = oklch(fill).l;
     // Text too close to its page says nothing about which end is which, nor does
     // text darker than a dark page: the black of a body that names no text colour.
@@ -568,12 +567,22 @@
         ? { from: 0, span: 1 }
         : { from: 1, span: -1 }
       : { from, span: text - from };
+    // On the light fallback, ink just lighter than a dark body can also be
+    // intended for the paper. Only the backdrop changes in either case.
+    const darkBody = body && page.from === 1 && from < 0.5 && contrast(fill, ink ?? black) < 3;
     // The sheet lies beyond the page, seen from the text.
     const at = holders().map((element) => {
       const own = solid(element, 'backgroundColor');
-      return own ? (oklch(own).l - page.from) / page.span : 0;
+      if (!own) return 0;
+      const { l, c } = oklch(own);
+      const position = (l - page.from) / page.span;
+      if (darkBody && own.a === 1 && c < 0.045 && position <= TINT) page.backdrop = true;
+      return position;
     });
     page.sheet = Math.min(0, ...at);
+    // On the fallback scale pale paper is already near the page. Tint only the
+    // body behind it, leaving the same colour elsewhere on its usual scale.
+    return page.backdrop ? `body{background-color:${css(theme.tint, body.a)}!important}` : '';
   };
 
   const host = () => {
@@ -607,8 +616,9 @@
       }
       const fill = parse(style.backgroundColor);
       if (fill && fill.a >= 0.999) {
-        base = fill;
-        cache?.set(at, fill);
+        // Distinguish the tinted body from another fill of the same colour.
+        base = page.backdrop && at === document.body ? { ...fill } : fill;
+        cache?.set(at, base);
         break;
       }
       chain.push([at, fill && fill.a > 0 ? fill : null]);
@@ -782,8 +792,8 @@
     };
   };
 
-  // Keep mapped chromatic text readable against its backdrops by correcting
-  // the colour in its declaration; reads all declarations and backdrops first.
+  // Keep chromatic text and captions over a tinted body readable. Read all
+  // declarations and backdrops before correcting the colours.
   const recontrast = (all, scoped) => {
     const kept = new Set(S.kept || []);
     const cache = new Map();
@@ -822,7 +832,9 @@
         if (!ref || ref[1].startsWith('--ai-') || nonTop.has(ref[1])) continue;
         fg = parse(rootStyle.getPropertyValue(ref[1]));
       }
-      if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
+      if (!fg || fg.a <= 0) continue;
+      const neutral = oklch(fg).c < 0.045;
+      if (neutral && !page.backdrop) continue;
       const matched = match(rule, element);
       if (rule && matched.length && Array.from(matched).every((el) => el.closest('svg'))) continue;
       const bgImg = style.getPropertyValue('background-image');
@@ -830,6 +842,7 @@
       const solidOwn = ownBg && ownBg.a >= 0.999 ? ownBg : null;
       const stateful = Boolean(rule?.selectorText && strip(rule.selectorText) !== rule.selectorText);
       const fills = new Map();
+      let onBody = false;
       const fgCss = css(fg, fg.a);
       if (stateful && solidOwn) {
         if (Array.from(matched).some((el) => el.parentElement?.closest('svg'))) continue;
@@ -842,6 +855,7 @@
           if (!computed || css(computed, computed.a) !== fgCss) continue;
           const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
           if (!bg) { image = true; break; }
+          if (neutral && bg === cache.get(document.body)) onBody = true;
           fills.set(css(bg, 1), bg);
         }
         if (image) continue;
@@ -850,6 +864,8 @@
           else continue;
         }
       }
+      // A pale caption that read on the dark body may disappear on its tint.
+      if (neutral && !onBody) continue;
       const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
@@ -960,7 +976,7 @@
       aliases = new Map();
       triples = new Map();
       for (const [style] of all) learn(style.cssText);
-      measure();
+      const backdrop = measure();
       all.forEach(([style, rule]) => remap(style, rule));
       const held = pinned();
       const variables = Object.entries(T.variables || {})
@@ -970,7 +986,7 @@
       const view = `.ai-git.ai-git,.ai-json.ai-json,.ai-video.ai-video{color-scheme:${T.scheme}!important}`;
       const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${T.scrollbar}${view}${
         selecting ? '' : SELECTION
-      }${held}`;
+      }${held}${backdrop}`;
       style.textContent = HOLD + css;
       readable(document);
       column();

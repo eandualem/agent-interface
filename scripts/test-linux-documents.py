@@ -30,6 +30,8 @@ from linux_smoke import (
 SCALE = int(os.environ.get("DOCUMENT_TEST_SCALE", "100"))
 DPI = int(os.environ.get("DOCUMENT_TEST_DPI", "96"))
 assert SCALE in (100, 150) and DPI in (96, 144, 192)
+INHERITED = (SCALE, DPI) == (100, 144)
+THEME = "light" if INHERITED else "dark"
 OUTPUT = prepare_output(ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}")
 
 
@@ -43,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
         root,
         # An address of ibus given here would go before that of this script's own.
         extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "IBUS_ADDRESS", "IBUS_ADDRESS_FILE"),
-        settings_prefix=f"interface_size = {SCALE}\n",
+        settings_prefix=f'theme = "{THEME}"\ninterface_size = {SCALE}\n',
     )
     # Once installed, ibus' module for GTK is taken for each language that no other
     # module names, as for C, its daemon running or not. Only the start that is about
@@ -62,8 +64,18 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     trap = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trap)
     threading.Thread(target=trap.serve_forever, daemon=True).start()
     target = f'http://127.0.0.1:{trap.server_port}'
+    # Warm paper with either its own ink or ink inherited from the dark body.
+    # Keep white paper over grey at the other sizes.
+    warm = INHERITED or (SCALE, DPI) == (150, 96)
+    if warm:
+        ink = 'body' if INHERITED else 'main'
+        colours = ('body { background: #1e293b; } main { background: #fffaf0; } footer { color: white; }'
+                   + ink + ' { color: #334155; }')
+    else:
+        colours = 'body { background: #ddd; color: black; } main { background: white; }'
     html = '''<!doctype html><html><head><meta charset="utf-8"><style>
-body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } main { background: white; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
+PAGE_COLOURS
+body { font: 24px sans-serif; padding: 24px; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
 </style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
@@ -71,7 +83,7 @@ body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } m
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button>
 <label><span>WORDTEST</span> <input size="4" onfocus="this.previousElementSibling.textContent='WORDREADY'" oninput="this.previousElementSibling.textContent={'안 ':'WORDFINISHED','안 안':'WORDENDED'}[this.value]||'WORDOTHER'"></label>
-<button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer><p></p></footer>
+<button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer>CAPTION</footer>
 <p style="margin-top: 100vh">FURTHERDOWN</p>
 <script>
 // Force layout while the parser is still running. The scrollbar must
@@ -106,17 +118,39 @@ window.addEventListener('load', () => {
     return [...ctx.getImageData(0, 0, 1, 1).data];
   };
   const [r, g, b, alpha] = pixel(getComputedStyle(result).backgroundColor);
-  // The white sheet that holds the text is the theme's page, not a card on it.
-  const sheet = pixel(getComputedStyle(document.querySelector('main')).backgroundColor);
-  const page = pixel(getComputedStyle(document.documentElement).getPropertyValue('--ai-background').trim());
-  if (r + g + b > 0 && sheet.join() === page.join()
-      && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
+  const main = getComputedStyle(document.querySelector('main'));
+  const sheet = pixel(main.backgroundColor);
+  const theme = name => pixel(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
+  const caption = document.querySelector('footer');
+  if (caption.textContent) {
+    const bodyStyle = getComputedStyle(document.body);
+    const body = pixel(bodyStyle.backgroundColor);
+    const luminance = ([r, g, b]) => {
+      const linear = v => v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4;
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    };
+    const reads = (colour, fill) => {
+      const a = luminance(pixel(colour)) + 0.05, b = luminance(fill) + 0.05;
+      return Math.max(a, b) / Math.min(a, b) >= 4.5;
+    };
+    const page = luminance(theme('--ai-background'));
+    if (body.join() !== theme('--ai-surface').join()
+        || Math.abs(luminance(sheet) - page) > Math.abs(luminance(body) - page)
+        || !reads(main.color, sheet) || (INHERITED_INK && !reads(bodyStyle.color, body))
+        || !reads(getComputedStyle(caption).color, body)) {
+      document.querySelector('h1').textContent = 'BADPAPER';
+      return;
+    }
+  } else if (sheet.join() !== theme('--ai-background').join()) return;
+  if (r + g + b > 0 && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
 });
 let rtc = false; try { new RTCPeerConnection(); rtc = true; } catch (_) {}
 fetch('TARGET/fetch').then(()=>result.textContent='NETWORKFAILED',()=>result.textContent=rtc?'RTCFAILED':'ISOLATIONPASSED');
 let image = new Image(); image.src='TARGET/image';
 try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
-</script></body></html>'''.replace('TARGET', target)
+</script></body></html>'''.replace('TARGET', target).replace('PAGE_COLOURS', colours)
+    html = html.replace('CAPTION', 'Outside the paper' if warm else '<p></p>')
+    html = html.replace('INHERITED_INK', json.dumps(INHERITED))
     metadata = dict(id=1, document_id="d" * 32, author_id="a" * 32,
                     author_name="fixture", agent_name=None, title="Renderer fixture",
                     created_at="2026-01-01T00:00:00Z", content_bytes=len(html.encode()),
@@ -269,6 +303,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert 'LATEBAR' not in seen, 'scrollbar did not have its final width at first layout'
                 assert 'RULEFAILED' not in seen, 'the first stylesheet rule did not take effect during parsing'
                 assert 'RULELOST' not in seen, 'the theme lost the rule inserted into the first stylesheet'
+                assert 'BADPAPER' not in seen, 'warm paper needs a tinted body and readable text on both surfaces'
                 return 'DOCUMENTREADY' in seen
 
             wait_for(document_ready, 'rendered HTML with translucent background')
