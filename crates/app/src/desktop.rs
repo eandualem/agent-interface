@@ -689,8 +689,8 @@ struct Browser {
     /// than its tabs' column took as last drawn: the column shares the rest
     /// among the tabs, agents and connections.
     beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
-    /// How tall what Core says of tmux over the agents was as last drawn.
-    tmux_line_height: Rc<std::cell::Cell<f32>>,
+    /// Last drawn height of the agents panel's tmux or connection notice.
+    agents_notice_height: Rc<std::cell::Cell<f32>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,

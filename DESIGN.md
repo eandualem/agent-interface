@@ -161,8 +161,10 @@ extending an existing component to drawing a similar one in a view.
 - **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
   list scrolls. The heading says how many agents need the person, by their own
   state or with a held browser they ask to be taken over, each once; "all
-  quiet" only when none does. In a narrow panel AGENTS gives way to these
-  words. An empty list is one muted line, "No active agents"; with agents
+  quiet" only when none does. In a narrow panel AGENTS gives way only to the
+  "need you" count. Other summaries give way whole. During a note drag,
+  DROP ON AN AGENT takes the heading alone, on up to two lines of `s12`
+  within the same `s28`. An empty list is one muted line, "No active agents"; with agents
   offline it adds their number and is a row that opens Team, and in a narrow
   panel its words give way to the number. Each level of the tree is in by a symbol and its gap, with no
   lines joining the levels. A swarm's row is one line, its name, a merge
@@ -177,7 +179,8 @@ extending an existing component to drawing a similar one in a view.
   not fit together stands under the heading, over the rows and outside their
   scrolling: Core's own sentence, whole, in `muted` on as many lines as it takes.
   It adds its height to the section and takes no row, and it is not there while
-  Core is not answering.
+  Core is not answering. Then the list gives its whole height to the
+  connection notice, which wraps beside the unplug icon.
   An agent that asks so sorts with those that need the person, as does the one
   its swarm is under, and keeps a row while it is offline; the row that
   counts its browsers, open or folded, ends with the mark too, before its
@@ -309,8 +312,10 @@ extending an existing component to drawing a similar one in a view.
   whole in the same order; the presence never leaves, and the group unfolded
   last keeps its place. The edit control turns the row into outlined chips
   (struck when hidden), the panel's Agents and Connections switches and Done.
-  A mode (rename, attach) says what it is on the left and takes the centre
-  with its keys, which give way whole, the last first. A failed save shows its
+  A mode (rename, attach) takes the place of presence and For you on the left.
+  Its keys use the space the visible groups leave in the centre and give way
+  whole, the last first. When an unfolded group on the right needs to scroll,
+  all keys give way and the edit control stays fixed. A failed save shows its
   error on the left with Retry saving and Discard on the right. That error, and a
   message in the middle, is one line; where the row cuts it, its tip has it whole,
   `list_tip` wide at most.
