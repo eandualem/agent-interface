@@ -1917,13 +1917,13 @@ mod tests {
                     "lc-failed",
                     vec![failed.clone()],
                     false,
-                    Some("coder: Its machine went offline."),
+                    Some("coder in lc-failed: Its machine went offline."),
                 ),
                 (
                     "lc-no-reason",
                     vec![listed(7, "failed", None)],
                     false,
-                    Some("coder couldn't be restarted."),
+                    Some("coder in lc-no-reason couldn't be restarted."),
                 ),
                 // The person went to another workspace and got another notice.
                 (
@@ -1993,7 +1993,7 @@ mod tests {
             let history = serde_json::json!([listed(8, "failed", Some("No room.")), first]);
             server.route("GET", RESTARTS, FakeReply::ok(history));
             let notice = asked_again(&harness, &mut vcx);
-            assert_eq!(notice.as_deref(), Some("coder: No room."));
+            assert_eq!(notice.as_deref(), Some("coder in lc-twice: No room."));
             harness.close(&mut vcx);
         }
 
@@ -2034,7 +2034,7 @@ mod tests {
             }
             let unknown = agent_interface_roster::lifecycle::ActionOutcome::Unknown.message();
             let notice = asked_again(&harness, &mut vcx);
-            assert_eq!(notice, Some(format!("coder: {unknown}")));
+            assert_eq!(notice, Some(format!("coder in lc-unread: {unknown}")));
             harness.close(&mut vcx);
         }
 

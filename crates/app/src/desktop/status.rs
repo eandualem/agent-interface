@@ -796,13 +796,13 @@ impl Browser {
             .save_notice
             .clone()
             .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
-            .or_else(|| self.restarting())
             .or_else(|| {
                 self.presence_notice
                     .as_ref()
                     .filter(|notice| self.presence_notice_shown(notice))
                     .map(|notice| notice.text.clone())
-            });
+            })
+            .or_else(|| self.restarting());
         // A mode says what it is at the left; its keys take the middle.
         let mode: Option<Vec<(&'static str, bool)>> = if self
             .peer_edit

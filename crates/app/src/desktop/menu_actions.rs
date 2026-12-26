@@ -8,7 +8,7 @@ use super::{
     AgentAction, AgentMenu, Browser, TabAction, TabMenu,
     agent_status::LiveAgents,
     navigation_origin, profile_reads,
-    views::{NOT_SENT, apart, named},
+    views::{NOT_SENT, apart},
     workspace_profiles,
 };
 use crate::library::Library;
@@ -116,30 +116,24 @@ impl Browser {
             return;
         }
         self.restarts.retain(|own| !Rc::ptr_eq(own, restart));
-        let here = self.selected_origin_is_current(Some(&restart.origin));
+        // It stays while the person goes on to other workspaces, so it says
+        // which profile's agent it is about.
         let name = &restart.name;
-        let elsewhere = format!("{name} in {}", restart.connection.profile_name());
-        let say = |text: String| {
-            if here {
-                named(name, text)
-            } else {
-                format!("{elsewhere}: {text}")
-            }
-        };
+        let agent = format!("{name} in {}", restart.connection.profile_name());
         match ended {
             Some(Some(Restarted {
                 status: RestartStatus::Failed,
                 result,
             })) => {
                 self.save_notice = Some(match start_reason(result.reason.as_deref()) {
-                    Some(reason) => say(reason),
-                    None if here => format!("{name} couldn't be restarted."),
-                    None => format!("{elsewhere} couldn't be restarted."),
+                    Some(reason) => format!("{agent}: {reason}"),
+                    None => format!("{agent} couldn't be restarted."),
                 });
             }
             // Only a failure takes the place of what the window says by now.
-            None if self.save_notice.is_none() => {
-                self.save_notice = Some(say(ActionOutcome::Unknown.message()));
+            None if self.save_notice.is_none() && self.restarts.is_empty() => {
+                let unknown = ActionOutcome::Unknown.message();
+                self.save_notice = Some(format!("{agent}: {unknown}"));
             }
             _ => {}
         }
