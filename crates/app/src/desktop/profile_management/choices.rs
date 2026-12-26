@@ -43,6 +43,9 @@ mod names;
 mod render;
 mod sandbox;
 
+#[cfg(test)]
+pub(super) type HeldInstall = (String, futures::channel::oneshot::Sender<()>);
+
 pub(super) enum Event {
     Back,
     Recover,
@@ -136,6 +139,8 @@ pub(super) struct Form {
     installing: BTreeMap<String, Option<String>>,
     /// How an installer is run: [`run_installer`], but in a test.
     installer: fn(&str) -> (install::Outcome, String),
+    #[cfg(test)]
+    pub(super) hold_installs: Option<std::sync::mpsc::Sender<HeldInstall>>,
     /// The tool an installer was last asked for, chosen as that ends: none once
     /// the person went on with another one.
     wanted: Option<String>,
@@ -264,6 +269,8 @@ impl Form {
             stops: None,
             installing: BTreeMap::new(),
             installer: run_installer,
+            #[cfg(test)]
+            hold_installs: None,
             wanted: None,
             select: None,
             connection: None,
@@ -1085,9 +1092,19 @@ impl Form {
         let update = self.needs_update(&runtime);
         self.installing.insert(runtime.clone(), None);
         let installer = self.installer;
-        let work = cx
-            .background_executor()
-            .spawn(async move { installer(command) });
+        #[cfg(test)]
+        let wait = self.hold_installs.as_ref().map(|requests| {
+            let (release, wait) = futures::channel::oneshot::channel();
+            requests.send((runtime.clone(), release)).unwrap();
+            wait
+        });
+        let work = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(wait) = wait {
+                let _ = wait.await;
+            }
+            installer(command)
+        });
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {

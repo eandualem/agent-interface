@@ -214,3 +214,57 @@ fn escape_after_tab_still_cancels_a_sign_in_in_the_guide(cx: &mut TestAppContext
     assert!(machine.sent().is_empty());
     close_browser(window, &mut cx);
 }
+
+/// Codex is ready to start. Enter belongs to the card for Claude Code
+/// through the install and its failure, even as the card changes.
+fn install_second(press_while_running: bool, cx: &mut TestAppContext) {
+    let second = |_: &Machine, tools: &mut Value| {
+        tools["items"].as_array_mut().unwrap().push(json!({
+            "id": "claude", "display_name": "Claude Code", "available": false,
+            "setup_supported": true, "models": [], "efforts": [], "authentication": "unknown"
+        }));
+    };
+    let (machine, _library, window, mut cx) = open_with(true, sandbox::ready(), second, cx);
+    let installs = window
+        .update(&mut cx, |browser, _, cx| {
+            let (view, _) = browser.onboarding.as_ref().unwrap();
+            let flow = view.read(cx).flow.as_ref().unwrap().0.clone();
+            flow.update(cx, |flow, cx| flow.hold_tool_installs(cx))
+        })
+        .unwrap();
+    tabs(2, &mut cx);
+    press("enter", &mut cx);
+    let (tool, finish) = installs.try_recv().expect("Install on the second tool");
+    assert_eq!(tool, "claude");
+    window
+        .update(&mut cx, |_, window, _| window.refresh())
+        .unwrap();
+    settle(&mut cx);
+    if press_while_running {
+        press("enter", &mut cx);
+        assert!(installs.try_recv().is_err(), "already installing");
+        assert!(machine.actions().is_empty(), "started during installation");
+    }
+    finish.send(()).unwrap();
+    settle(&mut cx);
+    assert!(shows("setup-choice-problem", &mut cx));
+    press("enter", &mut cx);
+    assert!(machine.actions().is_empty(), "started instead of retrying");
+    let (tool, finish) = installs.try_recv().expect("Try again on the second tool");
+    assert_eq!(tool, "claude");
+    finish.send(()).unwrap();
+    settle(&mut cx);
+    assert!(installs.try_recv().is_err());
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn enter_during_install_does_not_start_another_tool(cx: &mut TestAppContext) {
+    install_second(true, cx);
+}
+
+#[gpui::test]
+fn enter_after_install_failure_retries_the_same_tool(cx: &mut TestAppContext) {
+    install_second(false, cx);
+}

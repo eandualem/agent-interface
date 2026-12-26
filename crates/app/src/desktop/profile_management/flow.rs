@@ -2068,6 +2068,20 @@ pub(in crate::desktop) mod tests {
     mod workspaces;
 
     impl Flow {
+        /// Keep the stub running across frames until the test releases it.
+        pub(in crate::desktop) fn hold_tool_installs(
+            &self,
+            cx: &mut gpui::App,
+        ) -> std::sync::mpsc::Receiver<choices::HeldInstall> {
+            let (requests, installs) = std::sync::mpsc::channel();
+            let (form, _) = self.form.as_ref().expect("the guide is open");
+            form.update(cx, |form, _| {
+                form.stub_installer();
+                form.hold_installs = Some(requests);
+            });
+            installs
+        }
+
         pub(in crate::desktop) fn stub_tool_installer(&self, cx: &mut gpui::App) {
             let (form, _) = self.form.as_ref().expect("the guide is open");
             form.update(cx, |form, _| form.stub_installer());
