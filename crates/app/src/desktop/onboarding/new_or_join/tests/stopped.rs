@@ -434,32 +434,73 @@ fn a_busy_start_keeps_enter_and_space_out_of_the_finder(cx: &mut TestAppContext)
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_held_space_after_the_upgrade_answer_does_not_type_into_the_finder(cx: &mut TestAppContext) {
+    hold_space_through_upgrade(cx, false);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_second_space_pressed_while_starting_stays_with_the_button(cx: &mut TestAppContext) {
+    hold_space_through_upgrade(cx, true);
+}
+
+#[cfg(debug_assertions)]
+fn hold_space_through_upgrade(cx: &mut TestAppContext, press_again: bool) {
     let machine = stopped_machine();
     let (_library, window, mut vcx) = bound_workspace(&machine, cx);
     second_check(&mut vcx);
     focus_panel(&mut vcx);
     vcx.simulate_keystrokes("tab");
     begin_upgrade(&machine);
-    // After the original press and its repeat, a fresh Space can type again.
-    for (is_held, query) in [(false, ""), (true, ""), (false, " ")] {
+    let space = gpui::Keystroke {
+        key: "space".into(),
+        key_char: Some(" ".into()),
+        ..Default::default()
+    };
+    let down = |is_held| {
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held,
+            prefer_character_input: false,
+        })
+    };
+    let up = || {
+        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+            keystroke: space.clone(),
+        })
+    };
+    // Keep the two presses in one update so the second lands before the answer.
+    vcx.update(|window, cx| {
+        if press_again {
+            window.dispatch_event(down(false), cx);
+            window.dispatch_event(up(), cx);
+        }
+        window.dispatch_event(down(false), cx);
+    });
+    settle(&mut vcx);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert_eq!(
+                browser.service_notice(cx).unwrap().words(),
+                "Agent Interface Core is being updated."
+            );
+        })
+        .unwrap();
+    // Only a fresh press after the answer should type.
+    for (is_held, query) in [(true, ""), (false, " ")] {
         vcx.update(|window, cx| {
-            let event = gpui::KeyDownEvent {
-                keystroke: gpui::Keystroke {
-                    key: "space".into(),
-                    key_char: Some(" ".into()),
-                    ..Default::default()
-                },
-                is_held,
-                prefer_character_input: false,
-            };
-            window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
+            if !is_held {
+                window.dispatch_event(up(), cx);
+            }
+            window.dispatch_event(down(is_held), cx);
         });
         settle(&mut vcx);
-        assert!(!shows("start-core", &mut vcx));
         window
-            .read_with(&vcx, |browser, cx| {
+            .update(&mut vcx, |browser, window, cx| {
                 let (finder, _) = browser.new_panes.values().next().unwrap();
                 assert_eq!(finder.read(cx).query_for_test(), query);
+                if is_held {
+                    assert!(browser.navigation.as_ref().unwrap().is_focused(window));
+                }
             })
             .unwrap();
     }
@@ -476,8 +517,13 @@ fn escape_on_a_busy_start_leaves_the_finder_query_alone(cx: &mut TestAppContext)
     focus_panel(&mut vcx);
     vcx.simulate_keystrokes("tab");
     vcx.update(|window, cx| {
-        for key in ["enter", "escape"] {
-            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        for (key, is_held) in [("enter", false), ("escape", false), ("escape", true)] {
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
         }
     });
     settle(&mut vcx);
