@@ -411,6 +411,8 @@ STEP = "Add direct executor unit test for Broker::Start membership_generation ad
 ASK = [dict(kind="decision", decision_id="d1", title="Which install line should the download page lead with?", state="open")]
 CUT = "Cut the release branch once the swarms merge"
 BRANCH = [dict(kind="plan_node", author_id=ID["harbor"], node_id="a2w1", agent_name="harbor", level="work", title=CUT, state="open")]
+PUBLISH = "Publish the upgrade notes with the release"
+NOTES = [dict(kind="plan_node", author_id=ID[CORE], node_id="c1w7", agent_name=CORE, level="work", title=PUBLISH, state="open")]
 
 
 def core_plan(whole):
@@ -419,7 +421,7 @@ def core_plan(whole):
     if whole:
         w1["steps"] = [node("s1", "done", "Verify #399 Git replacement protections and close it"), node("s2", "now", STEP, note="The test drives the executor directly.")]
     work = [node("c1w1", "done", "Read-only clean-session isolation and recovery trace across all CLIs"), w1,
-            node("c1w7", "waiting_on_agent", "Publish the upgrade notes with the release", waits_on=BRANCH),
+            node("c1w7", "waiting_on_agent", PUBLISH, waits_on=BRANCH),
             node("c1w5", "next", "Implement Local Web Previews with 10-port contiguous ranges (#1632)", progress=dict(done=1, of=3)),
             node("c1w6", "outline", "Profile measured SessionStart latency gap (#1368)")]
     dirs = [node("c1d", "now", "Deliver the accounts and delivery swarms", work=work), node("c2d", "next", "Make the CLI reliable through upgrades", work=[])]
@@ -430,6 +432,9 @@ def core_plan(whole):
 
 FLEET = [plan(SITE, [node("a1d", "now", "Ship the January site", work=[node("a1w1", "waiting_on_you", "Get the owner's call on the install line", waits_on=ASK)])]),
          plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", CUT)])]), core_plan(False),
+         plan(TRIAGE, [node("a3d", "waiting_on_agent", "Release", work=[
+             node("a3w1", "waiting_on_agent", "Package", waits_on=NOTES, steps=[]),
+             node("a3w2", "waiting_on_agent", "Ship", waits_on=NOTES, steps=[])])]),
          plan(IFACE, [node("a5d", "now", "Refined interface", work=[node("a5w1", "now", "Build the four designed states")])]),
          plan("atlas", [node("a6d", "now", "Profiles", work=[node("a6w1", "next", "Fix profile terminal starting directories")])]),
          plan("Beacon", [node("a7d", "now", "Policies", work=[node("a7w1", "now", "Keep the plan help equal to the live templates")])])]
@@ -752,9 +757,30 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 time.sleep(25)
                 shot(v, "new-waiting")
 
+            def widened_sidebar(v, name):
+                def drag(start, end):
+                    y = str(ui.size[1] // 2)
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), y, "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), y)
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+
+                drag(270, 370)
+                shot(v, name)
+                if v == "access":  # all three authority rows below the agent
+                    ui.resize(640, 700)
+                    shot(v, "core-tall-wide-sidebar")
+                    ui.resize(640, 420)
+                drag(370, 270)
+
             def access_view(v):
                 if click(CORE):
                     shot(v, "core")
+                    ui.resize(640, 420)
+                    shot(v, "core-small")
+                    widened_sidebar(v, "core-small-wide-sidebar")
+                    ui.resize(W, H)
                     if click("Folders", tries=5):
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
@@ -866,6 +892,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     click("anyone", last=True, tries=3)
 
             def plans(v):
+                # Both waiting labels and the dependency link in one narrow view.
+                ui.resize(640, H)
+                scroll(3)  # past the agents waiting for you
+                if click("Package"):
+                    shot(v, "waiting-narrow")
+                    ui.key("Escape")
+                ui.resize(W, H)
+                ui.scroll(W // 2, H // 2, up=True)
                 if click("Complete"):
                     time.sleep(2)
                     shot(v, "open")
@@ -990,9 +1024,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.key("Escape")
                 MODE["waiting"] = False
 
-            def small(v):  # the smallest window: the lines whole, the button below its own
+            def small_github(v):  # the smallest window: the lines whole, the button below its own
                 ui.resize(640, 420)
                 shot(v, "small")
+                widened_sidebar(v, "small-wide-sidebar")
                 ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=3)
                 shot(v, "small-lower")
                 ui.resize(W, H)
@@ -1010,7 +1045,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.resize(W, H)
 
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting, usage=signing_in, github=small, activity=small_head,
+            LAST = dict(connections=waiting, usage=signing_in, github=small_github, activity=small_head,
                         interactions=small_head, access=small_head, skills=small_skills)
 
             ui.shot("00-main")

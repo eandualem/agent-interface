@@ -1747,7 +1747,8 @@ answers.
 **Access** shows what each agent in a profile may reach and who it answers
 to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
-between **Agents**, **Browsers** and **GitHub**.
+between **Agents**, **Browsers** and **GitHub**. If the tabs don't fit on
+one line, they wrap below the title.
 
 The agent list, under a find field, shows one line per agent, grouped
 under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and
@@ -1779,6 +1780,9 @@ waiting for a restart or a state that isn't known. Click a row to open its
 controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
 (**This Mac** for this one); while saved changes wait for a restart,
 **Restart to apply** there opens the same confirmation as **Restart now**.
+If you widen the sidebar in a small window, the agent's name, machine and
+restart button can move to separate lines. Hover over a shortened name to
+read it in full. Each row shows its value and note below the label.
 Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
@@ -2976,7 +2980,8 @@ Agents are grouped by how they are, each group on its own card:
   terminal. **Decide** opens the decision.
 - **Working**: it is working now.
 - **Waiting**: it waits on other work, or on its own runs. Choose the
-  **Waits on** line to go to that work.
+  **Waits on** line to go to that work. If an agent's name ends in an
+  ellipsis, rest the pointer on it to see the full name.
 - **Idle**: it is running and not working.
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last

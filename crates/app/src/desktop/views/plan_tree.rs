@@ -534,6 +534,19 @@ fn one_line() -> Div {
         .text_ellipsis()
 }
 
+/// Leave room for the title beside a waiting label. Show the full name on
+/// hover and keep the whole label selectable.
+fn waiting_label(label: Stateful<Div>, name: String) -> Div {
+    let name = SharedString::from(name);
+    one_line()
+        .max_w(gpui::relative(0.5))
+        .flex_shrink_0()
+        .child(label.tooltip(move |_, cx| {
+            cx.new(|_| ui::Tip::new(name.clone()).max_width(tokens().size.plan_peek))
+                .into()
+        }))
+}
+
 /// An agent's row: its symbol and name, the work it is on with what it
 /// does now or waits on under it, an action when it needs one, and its work
 /// on a track. What its agent wrote wraps; none of it is cut. In a narrow
@@ -667,7 +680,7 @@ fn under(
     cx: &mut Context<ViewPane>,
 ) -> Option<AnyElement> {
     let (t, c) = (tokens(), colors());
-    let line = |word: String, said: &str| {
+    let beside = |label: Div, said: &str| {
         ui::text(
             div()
                 .flex()
@@ -676,24 +689,25 @@ fn under(
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(c.text_2)
-                .child(row_text(tree.pane, &word, cx)),
-        )
+        .child(label.text_color(c.text_2))
         .when(!said.is_empty(), |el| {
             el.child(div().min_w_0().child(row_text(tree.pane, said, cx)))
         })
     };
+    let line = |word: &str, said: &str| {
+        beside(
+            div().flex_shrink_0().child(row_text(tree.pane, word, cx)),
+            said,
+        )
+    };
     match group {
         Group::NeedsYou => Some(
             match direction.and_then(plan_words::decision) {
-                Some((_, question)) => line("Waits on you".into(), question),
+                Some((_, question)) => line("Waits on you", question),
                 None if status.is_some_and(|s| s.state == AgentState::Blocked) => {
-                    line("Blocked".into(), "")
+                    line("Blocked", "")
                 }
-                None => line("Waits on you".into(), "in its terminal"),
+                None => line("Waits on you", "in its terminal"),
             }
             .into_any_element(),
         ),
@@ -705,9 +719,11 @@ fn under(
             let Some(held) = held else {
                 let runs = status.is_some_and(|status| status.waiting_on_runs().is_some());
                 let on = if runs { "its own runs" } else { "other work" };
-                return Some(line(format!("Waits on {on}"), "").into_any_element());
+                return Some(line(&format!("Waits on {on}"), "").into_any_element());
             };
-            let line = line(format!("Waits on {}", other(plan, held)), &held.title);
+            let on = other(plan, held);
+            let label = row_text(tree.pane, &format!("Waits on {on}"), cx);
+            let line = beside(waiting_label(label, on), &held.title);
             Some(match &held.on {
                 On::PlanNode {
                     author_id, node_id, ..
@@ -730,7 +746,7 @@ fn under(
                 } else {
                     "Next"
                 };
-                line(word.into(), &step.title).into_any_element()
+                line(word, &step.title).into_any_element()
             }),
     }
 }
@@ -1091,9 +1107,10 @@ fn draw(
                 Shown::Dropped => Some(state("dropped".into(), c.muted)),
                 // The chosen one says whom under it.
                 Shown::WaitingOnYou if !chosen => Some(state("needs you".into(), c.attention_text)),
-                Shown::WaitingOnAgent if !chosen => {
-                    open_wait(plan, work).map(|on| state(format!("waits on {on}"), c.info))
-                }
+                Shown::WaitingOnAgent if !chosen => open_wait(plan, work).map(|on| {
+                    let label = waiting_label(words(&format!("waits on {on}")), on);
+                    ui::text(label.text_color(c.info), &t.text.status)
+                }),
                 shown if !shown.closed() => plan_words::progress(work).map(done),
                 _ => None,
             };
