@@ -14,6 +14,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
+mod existing;
 mod keys;
 mod pages;
 mod path;
