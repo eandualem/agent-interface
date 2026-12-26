@@ -630,6 +630,8 @@ to start it, and both say why.
 Above the rows, one line for each agent you started, stopped or restarted there
 says how that went, until you close it with its **x** or do something else with
 that agent. The line stays with its profile when you switch workspaces.
+While Team follows a restart you requested there, it hides both **Restart**
+choices for that agent so you can see how the first request ends.
 If you close it while waiting, the request continues and the line stays closed
 even if Core refuses it.
 What a start or **Resume** left also goes by itself once the agent

@@ -194,6 +194,14 @@ impl Notices {
         self.lines.iter()
     }
 
+    /// This pane is following a numbered restart, including while it asks how
+    /// that restart ended. A second request would replace the line and its number.
+    pub fn restarting(&self, name: &str, registration: Option<&str>) -> bool {
+        self.lines.iter().any(|line| {
+            matches!(line.until, Until::Restarted { .. }) && line.is_of(name, registration)
+        })
+    }
+
     /// The lines as `drawn`, one for each, in a box of their own: many together
     /// scroll in it and leave the view's list its room.
     pub fn boxed(&self, drawn: Vec<Div>) -> Option<Scrolls> {
@@ -345,6 +353,8 @@ impl Notices {
 pub(super) mod tests {
     mod dismissal;
     mod profiles;
+    #[cfg(debug_assertions)]
+    mod repeat;
 
     use std::{
         sync::{
@@ -907,10 +917,9 @@ pub(super) mod tests {
             let path = "/api/agents/coord/restart";
             harness.core.enqueue("POST", path, next);
             read(&mut harness, Instant::now(), &coord("idle"));
+            harness.update(|pane, _, _| pane.team_notices.dismiss(COORD));
             if replaced {
                 ask(&mut harness, "coord", RESTART);
-            } else {
-                harness.update(|pane, _, _| pane.team_notices.dismiss(COORD));
             }
             harness.visual.run_until_parked();
             assert_eq!(questions(&harness), 1, "{label}: its question was out");
