@@ -1632,7 +1632,7 @@ impl Render for Browser {
                         } else if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);
                             if let Some(watch) = &mut browser.service_watch {
-                                watch.panel_key = true;
+                                watch.focus_panel(cx);
                             }
                         }
                         browser.close_menus();

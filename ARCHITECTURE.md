@@ -1870,9 +1870,10 @@ child of that check.
 Only a press sends setup's shared request, after checking again on the
 worker. The upgrade can still change between that check and the request.
 Setup keeps its own conditions for starting. A returning listener clears
-the offer. Bound panes continue their own retries, and a workspace still
-waiting for its first connection retries only in its original navigation
-context.
+the offer and the previous outage's request ID. While a start is in
+flight its worker owns that ID until it answers. Bound panes continue
+their own retries, and a workspace still waiting for its first connection
+retries only in its original navigation context.
 
 No global selected source supplies
 status to readers. Authored records and historical events never update this model.

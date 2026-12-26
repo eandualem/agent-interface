@@ -8,7 +8,7 @@ use crate::desktop::{
     held,
     navigation_origin::Origin,
 };
-use gpui::{App, Context, Div, KeyDownEvent, Stateful, WeakEntity, Window, div, prelude::*, px};
+use gpui::{Context, Div, KeyDownEvent, Stateful, WeakEntity, Window, div, prelude::*, px};
 
 const START: &str = "Start Agent Interface Core";
 const STOPPED: &str = "Agent Interface Core isn’t running on this computer.";
@@ -130,12 +130,21 @@ impl Browser {
             return false;
         }
         let Some(notice) = self.service_notice(cx) else {
+            self.clear_service_keys(cx);
             return false;
         };
         let key = &event.keystroke;
         let cold = self.profile_content_unavailable();
         let watch = self.service_watch.as_mut().unwrap();
         let tab = std::mem::take(&mut watch.panel_key) || watch.selected;
+        if !key.modifiers.modified()
+            && watch.selected
+            && notice.phase == Phase::Starting
+            && matches!(key.key.as_str(), "enter" | "space")
+        {
+            // Both repeats and new presses belong to the busy button.
+            return true;
+        }
         if !key.modifiers.modified() && matches!(notice.phase, Phase::Ready | Phase::Failed(_)) {
             match key.key.as_str() {
                 "tab" if tab => {

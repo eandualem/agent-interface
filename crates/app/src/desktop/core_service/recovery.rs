@@ -97,6 +97,12 @@ impl Service {
                     break;
                 }
                 let _ = this.update(cx, |service, cx| {
+                    // A listener ends the previous outage even on the first
+                    // check after a window returns. A press suspends polling
+                    // and owns its request until the worker answers.
+                    if result == Availability::Listening {
+                        service.kept = None;
+                    }
                     let next = match result {
                         Availability::Listening if missed || offered => Phase::Returned,
                         Availability::Listening if service.phase == Phase::Returned => return,
@@ -107,9 +113,6 @@ impl Service {
                     };
                     if service.phase != next {
                         service.phase = next;
-                        if service.phase == Phase::Returned {
-                            service.kept = None;
-                        }
                         cx.notify();
                     }
                 });
@@ -139,7 +142,11 @@ impl Service {
             let _ = this.update(cx, |service, cx| {
                 service.kept = kept;
                 service.phase = match result {
-                    Ok(Availability::Listening) => Phase::Returned,
+                    Ok(Availability::Listening) => {
+                        // The listener may have returned before we sent anything.
+                        service.kept = None;
+                        Phase::Returned
+                    }
                     Ok(Availability::Updating) => Phase::Updating,
                     Ok(_) => Phase::Checking,
                     Err(reason) => Phase::Failed(reason),
@@ -160,11 +167,15 @@ pub(in crate::desktop) struct Watch {
     service: Entity<Service>,
     _changes: Subscription,
     _interest: Arc<()>,
-    pub(in crate::desktop) panel_key: bool,
+    pub(super) panel_key: bool,
     pub(super) selected: bool,
 }
 
 impl Watch {
+    pub(in crate::desktop) fn focus_panel(&mut self, cx: &App) {
+        self.panel_key = self.service.read(cx).offered();
+    }
+
     pub(super) fn phase<'a>(&'a self, cx: &'a App) -> &'a Phase {
         &self.service.read(cx).phase
     }
@@ -242,6 +253,12 @@ impl Browser {
             if service.read(cx).phase == Phase::Returned && browser.cold() {
                 let origin = watch.origin.clone();
                 browser.retry_profile(Some(&origin), cx);
+            }
+            if matches!(
+                service.read(cx).phase,
+                Phase::Checking | Phase::Updating | Phase::Returned
+            ) {
+                browser.clear_service_keys(cx);
             }
             cx.notify();
         });
