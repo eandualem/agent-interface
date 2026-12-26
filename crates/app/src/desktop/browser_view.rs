@@ -37,7 +37,7 @@ use super::{
     held_browsers::handover_view::HeldView,
     own_browsers::{BrowserRecords, BrowserRoute, OwnBrowser, OwnKind},
 };
-use agent_interface_roster::profiles::agent_browser::BrowserPage;
+use agent_interface_roster::profiles::{Error as ProfileError, agent_browser::BrowserPage};
 
 use crate::agent_browser::{
     self, Session, Viewport,
@@ -1916,27 +1916,27 @@ impl super::Browser {
             self.pages_asked += 1;
             let asked = self.pages_asked;
             self.pages_reading.insert(key.clone(), asked);
-            let connection = connection.clone();
+            let source = connection.clone();
+            let read = super::profile_reads::owned(cx, connection, move || {
+                let machine = &source.identity().installation_id;
+                match listed {
+                    Listed::Own(kind, agent) => kind
+                        .read(&source, &agent)
+                        .map(|read| read.pages.filter(|_| read.open)),
+                    // Another hold's pages are not this one's, nor
+                    // are those of a browser of another machine.
+                    Listed::Held(id, since) => source.browser(&id).map(|read| {
+                        let held = read.browser.id == id
+                            && &read.browser.machine == machine
+                            && read.holder.is_some_and(|holder| holder.since == since);
+                        read.pages.filter(|_| held)
+                    }),
+                }
+            });
             cx.spawn(async move |this, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let machine = &connection.identity().installation_id;
-                        match listed {
-                            Listed::Own(kind, agent) => kind
-                                .read(&connection, &agent)
-                                .map(|read| read.pages.filter(|_| read.open)),
-                            // Another hold's pages are not this one's, nor
-                            // are those of a browser of another machine.
-                            Listed::Held(id, since) => connection.browser(&id).map(|read| {
-                                let held = read.browser.id == id
-                                    && &read.browser.machine == machine
-                                    && read.holder.is_some_and(|holder| holder.since == since);
-                                read.pages.filter(|_| held)
-                            }),
-                        }
-                    })
-                    .await;
+                let read = read
+                    .await
+                    .unwrap_or_else(|_| Err(ProfileError::Unavailable.into()));
                 let _ = this.update(cx, |browser, cx| {
                     // No other read of it starts while this one is counted.
                     // Its row went meanwhile: what it found may be another

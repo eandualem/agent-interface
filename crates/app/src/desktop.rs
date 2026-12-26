@@ -55,6 +55,7 @@ mod pro;
 mod profile_join;
 mod profile_management;
 mod profile_picker;
+mod profile_reads;
 mod profile_shells;
 mod quick;
 pub(crate) mod reads;

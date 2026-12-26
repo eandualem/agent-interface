@@ -90,7 +90,7 @@ impl History {
         } else {
             (None, self.pages.max(1))
         };
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.service, move || {
             let mut items = Vec::new();
             for _ in 0..pages {
                 let page = service.command_runs(&name, cursor.as_deref(), PAGE)?;
@@ -103,7 +103,9 @@ impl History {
             Ok::<_, agent_interface_roster::profiles::Error>((items, cursor))
         });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = read
+                .await
+                .unwrap_or(Err(agent_interface_roster::profiles::Error::Unavailable));
             let _ = this.update(cx, |history, cx| {
                 history.reading = false;
                 if stops != history.stops || history.stopping.is_some() {

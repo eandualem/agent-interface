@@ -1016,11 +1016,13 @@ impl Management {
             .insert(op.clone(), LeaveDetail::Checking);
         cx.notify();
         let query_op = op.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { service.leave_status(&query_op) });
+        let work = crate::desktop::profile_reads::by_id(
+            cx.background_executor(),
+            &row.profile_id,
+            move || service.leave_status(&query_op),
+        );
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let result = work.await.unwrap_or(Err(agent_interface_roster::profiles::machines::ActionError::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 if pane.leave_history.sequence != seq {
                     return;

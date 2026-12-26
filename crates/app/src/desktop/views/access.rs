@@ -794,7 +794,7 @@ impl Pane {
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
@@ -807,7 +807,9 @@ impl Pane {
             (overview, browsers, detail, requests)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail, requests): Read = read.await;
+            let (overview, browsers, detail, requests): Read =
+                read.await
+                    .unwrap_or((Err(Error::Unavailable), None, None, None));
             // The shown browser's detail says who may use its sites.
             let sites: Vec<_> = detail
                 .iter()
@@ -983,11 +985,11 @@ impl Pane {
         }
         (self.cleanup_due, self.reading_cleanup) = (false, true);
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.cleanup_notices() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.cleanup_notices()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_cleanup = false;
                 if pane.cleanup_due {
@@ -1026,7 +1028,7 @@ impl Pane {
         self.reading_newest = true;
         let ids: Vec<String> = model.browsers.items.iter().map(|b| b.id.clone()).collect();
         let connection = self.connection.clone();
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             ids.into_iter()
                 .filter_map(|id| {
                     let newest = connection.browser_sessions(&id, None, Some(1)).ok()?;
@@ -1035,7 +1037,7 @@ impl Pane {
                 .collect::<HashMap<String, Session>>()
         });
         cx.spawn(async move |this, cx| {
-            let newest = read.await;
+            let newest = read.await.unwrap_or_default();
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_newest = false;
                 let changed = pane
@@ -1080,7 +1082,7 @@ impl Pane {
         self.reading_sites = true;
         let (writes, forgotten) = (self.writes, self.browsers_changed);
         let connection = self.connection.clone();
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             ids.into_iter()
                 .map(|id| {
                     let sites = connection
@@ -1094,7 +1096,7 @@ impl Pane {
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
-            let sites = read.await;
+            let sites = read.await.unwrap_or_default();
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_sites = false;
                 // A change settled since may have shown newer sites, and
@@ -1141,11 +1143,11 @@ impl Pane {
                 .map(|agent| agent.registration_id.clone())
         };
         let registered = registration(self, &name);
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.agent_access(&asked) });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.agent_access(&asked)
+        });
         cx.spawn(async move |this, cx| {
-            let record = read.await;
+            let record = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
                 let again = pane.records_again.remove(&name);

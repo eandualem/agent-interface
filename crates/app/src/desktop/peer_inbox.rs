@@ -373,11 +373,10 @@ impl Inbox {
         self.reading = true;
         self.read_started += 1;
         let c = self.service.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { Summary::read(&c) });
+        let read =
+            crate::desktop::profile_reads::owned(cx, &self.service, move || Summary::read(&c));
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |inbox, cx| {
                 inbox.reading = false;
                 // Whether what is drawn changed, for the global and the

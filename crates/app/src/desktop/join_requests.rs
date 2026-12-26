@@ -64,7 +64,7 @@ pub(super) struct Requests {
     closures: u64,
     service: Connection,
     alive: agent_interface_roster::StreamCancel,
-    reading: bool,
+    reading: Option<Task<()>>,
     dirty: bool,
     _events: Task<()>,
     _clear: Option<Task<()>>,
@@ -146,7 +146,7 @@ impl Requests {
             closures: 0,
             service,
             alive,
-            reading: false,
+            reading: None,
             dirty: false,
             _events: events,
             _clear: None,
@@ -158,21 +158,18 @@ impl Requests {
     /// Read the waiting requests again. A read that fails for a while keeps
     /// the requests shown and is tried again shortly.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
+        if self.reading.is_some() {
             self.dirty = true;
             return;
         }
-        self.reading = true;
         self._read_again = None;
         let c = self.service.clone();
         let started = self.closures;
-        let read = cx
-            .background_executor()
-            .spawn(async move { c.join_requests() });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
+        let read = super::profile_reads::owned(cx, &self.service, move || c.join_requests());
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |requests, cx| {
-                requests.reading = false;
+                requests.reading = None;
                 if requests.closures != started {
                     // It may list a request that closed since it started.
                     requests.dirty = true;
@@ -183,8 +180,7 @@ impl Requests {
                     requests.refresh(cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn read(&mut self, result: Result<Vec<Request>, Error>, cx: &mut Context<Self>) {

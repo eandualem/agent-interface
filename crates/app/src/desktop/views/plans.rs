@@ -959,7 +959,7 @@ impl Plans {
             .focus
             .as_ref()
             .map(|focus| (focus.author.clone(), detail));
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             source.read(
                 focus
                     .as_ref()
@@ -967,7 +967,7 @@ impl Plans {
             )
         });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read.await.unwrap_or(Err(Error::Unreachable));
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
         })
         .detach();

@@ -975,11 +975,11 @@ impl Pane {
         self.live.reading = true;
         let expected = selected.clone();
         let oldest = self.live.oldest.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { Snapshot::read(&connection, summary, selected, oldest) });
+        let read = crate::desktop::profile_reads::owned(cx, &self.live.connection, move || {
+            Snapshot::read(&connection, summary, selected, oldest)
+        });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 let live = &mut pane.live;
                 live.reading = false;

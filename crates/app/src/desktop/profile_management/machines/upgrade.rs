@@ -127,7 +127,7 @@ pub(super) fn fetch_upgrade(
 impl Section {
     /// Read `GET /api/profile/upgrade` on an I/O worker.
     pub(super) fn read_upgrade(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(source) = self.connection.as_ref() else {
             return;
         };
         if self.upgrade.polling {
@@ -136,11 +136,12 @@ impl Section {
         self.upgrade.polling = true;
         let reconnecting = self.upgrade.connection_lost;
         cx.notify();
-        let work = cx
-            .background_executor()
-            .spawn(async move { fetch_upgrade(&connection, reconnecting) });
+        let connection = source.clone();
+        let work = crate::desktop::profile_reads::owned(cx, source, move || {
+            fetch_upgrade(&connection, reconnecting)
+        });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let result = work.await.unwrap_or(Err(ProfileError::Unavailable));
             let _ = this.update(cx, |section, cx| {
                 section.upgrade.polling = false;
                 let was_lost = section.upgrade.connection_lost;

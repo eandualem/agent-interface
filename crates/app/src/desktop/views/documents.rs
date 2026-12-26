@@ -1267,10 +1267,15 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 return;
             }
             let (c, id) = (connection.clone(), watched.clone());
-            let read = cx
-                .background_executor()
-                .spawn(async move { content::newest_document_head(&c, &id) })
-                .await;
+            let read = crate::desktop::profile_reads::read(
+                cx.background_executor(),
+                &connection,
+                move || content::newest_document_head(&c, &id),
+            )
+            .await
+            .unwrap_or(Err(content::Error::Connection(
+                agent_interface_roster::profiles::Error::Unavailable,
+            )));
             let updated = pane.update(cx, |pane, cx| {
                 // One too large to open is shown from its record, unread.
                 let Some(shown) = pane

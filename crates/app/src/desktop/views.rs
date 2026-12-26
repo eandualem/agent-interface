@@ -3353,16 +3353,19 @@ impl ViewPane {
 
     /// Ask Core how the restart `id` of the agent `name` ended, for its line.
     fn ask_how_it_ended(&mut self, name: String, id: i64, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(source) = self.connection.as_ref() else {
             return;
         };
         let agent = name.clone();
-        let work = cx.background_executor().spawn(async move {
+        let connection = source.clone();
+        let work = super::profile_reads::owned(cx, source, move || {
             let how = connection.agent_restart(&agent, id).ok();
             (how, std::time::Instant::now())
         });
         cx.spawn(async move |this, cx| {
-            let (how, at) = work.await;
+            let (how, at) = work
+                .await
+                .unwrap_or_else(|_| (None, std::time::Instant::now()));
             let _ = this.update(cx, |pane, cx| {
                 pane.with_notices(cx, |lines, agents| lines.ended(&name, id, how, at, agents));
                 if pane.visible.get() {

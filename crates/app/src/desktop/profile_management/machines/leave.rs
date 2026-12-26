@@ -440,11 +440,13 @@ impl Section {
         self.leave.checking_status = true;
         cx.notify();
         let operation_id = pending.operation_id.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { service.leave_status(&operation_id) });
+        let work = crate::desktop::profile_reads::by_id(
+            cx.background_executor(),
+            &pending.profile_id,
+            move || service.leave_status(&operation_id),
+        );
         cx.spawn(async move |this, cx| {
-            let lookup = work.await;
+            let lookup = work.await.unwrap_or(Err(ActionError::Unavailable));
             let delivered = this
                 .update(cx, |section, cx| {
                     // Update globals while `checking_status` is still true so

@@ -169,11 +169,14 @@ impl Browser {
         for (key, hold, ask) in unread {
             let service = requests.read(cx).service.clone();
             let (requests, id) = (requests.clone(), hold.0.clone());
-            let read = cx
-                .background_executor()
-                .spawn(async move { service.browser(&id) });
+            let read =
+                crate::desktop::profile_reads::owned(cx, &requests.read(cx).service, move || {
+                    service.browser(&id)
+                });
             cx.spawn(async move |this, cx| {
-                let read = read.await;
+                let read = read.await.unwrap_or(Err(Failure::Connection(
+                    agent_interface_roster::profiles::Error::Unavailable,
+                )));
                 let _ = this.update(cx, |browser, cx| {
                     browser.followed(&key, &hold, ask, read, &requests, cx);
                 });

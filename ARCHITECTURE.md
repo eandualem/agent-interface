@@ -1761,6 +1761,30 @@ chooser refreshes session availability and Team data, preserving its text and
 selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
+The desktop schedules automatic Core reads through `desktop::profile_reads`.
+These include agent cards, account counts and sign-in status, request lists,
+Access, Connections, Plans, Interactions, conversation page refreshes, Document
+revision checks, the Sheets shelf, chooser lists, browser pages, restart
+history and machine upgrade and leave status. Streams and the roster keep
+their dedicated workers. A silent service can
+hold four reads for their full deadlines without occupying GPUI workers or
+another profile's readers. Each profile ID has one FIFO across windows and
+fresh handshakes. Only scheduling is shared. Each job keeps its own verified
+connection and the view still coalesces refreshes and rejects stale replies.
+Workers start on demand, up to four per profile. They skip abandoned reads,
+retire after a minute idle and remove the queue when the last worker leaves.
+Detached waiters for view-specific reads use weak view handles to discard
+queued work on close. Chat also uses the profile queue for two automatically
+retried writes. Read markers and worktree registration keep their receivers
+after chat closes so the writes can finish. Manual actions and pin batches
+stay on GPUI's background executor.
+Leave status reads can outlive the view so pending operations can settle.
+If the OS refuses a new worker, that read fails immediately through the
+view's usual failure and retry path.
+GPUI tests run the same jobs on their simulated executor so that draining
+it accounts for completed reads. The Linux starvation test submits directly
+to the production queue and checks progress on the real GPUI executor.
+
 The service also pushes agent state changes on `GET /api/stream`, as
 Server-Sent Events. One reader (`Frames` in `profiles/stream.rs`) takes every such
 stream of the service apart, and a line or a frame's data over 64 KiB ends the stream.
@@ -7064,7 +7088,7 @@ chooser already holds: the Documents and Sheets rows, the Team read, the session
 list, the connections the sidebar reads, and the documents and sheets lists.
 Typing sends no request. A bound chooser reads the documents list through a
 view `Source` of its own (the Documents view's read, up to five pages) and
-the sheets shelf with `sheets::Client::list_all` on the background executor,
+the sheets shelf with `sheets::Client::list_all` on a profile reader,
 each when shown and every 15 seconds after, both paused with the chooser;
 a failed read keeps the last list. A search of everything chooses its first
 row only once both have landed, as it waits for sessions, Team and roster,
