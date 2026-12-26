@@ -47,10 +47,11 @@ These screens work without a mouse: Tab and Shift+Tab move through the buttons
 and fields, Enter presses the one marked, or the main button, and Esc goes back.
 
 Choose a name for your new profile. If this computer already has a profile,
-setup uses it and skips the name step. Setup also saves your workspace.
-If that fails, your profile is already set up. Check that you can write to
-the library and choose **Try again**. **Skip for now** takes you to the
-workspace where you can **Retry saving** or **Discard** the unsaved change.
+setup uses it and skips the name step. Setup waits for the library to open
+before saving your workspace. If the save fails, your profile is already
+set up. Check that you can write to the library and choose **Try again**.
+**Skip for now** takes you to the workspace where you can **Retry saving**
+or **Discard** the unsaved change.
 
 First run starts your first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. After an install the step says **Checking…** for up to two

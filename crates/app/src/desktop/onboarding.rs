@@ -400,7 +400,7 @@ pub(in crate::desktop) struct Onboarding {
     starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
-    /// The window is saving the guide's workspace, or needs a retry.
+    /// The window is waiting to bind the guide's workspace, or needs a retry.
     binding: Option<Binding>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,

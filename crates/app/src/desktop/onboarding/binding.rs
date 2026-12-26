@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, Context, SharedString, prelude::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Binding {
-    Saving,
+    Pending,
     Failed,
 }
 
@@ -14,14 +14,24 @@ impl Browser {
     /// Only this guide's binding. Other failed edits belong to the window,
     /// and a joined profile has its own wait and retry.
     fn guide_binding(&self, cx: &App) -> Option<Binding> {
-        let (_, _, item, _) = self.pending_profile.as_ref()?;
         let (setup, _) = self.onboarding.as_ref()?;
         let (flow, _) = setup.read(cx).flow.as_ref()?;
         let profile = flow.read(cx).connected_profile()?;
+        // A queued binding waits only for work still in flight. It has no
+        // save of its own to retry if the read or another edit fails.
+        if (self.loading || self.saving)
+            && self
+                .first_bind
+                .as_ref()
+                .is_some_and(|bind| bind.item.profile_id == profile)
+        {
+            return Some(Binding::Pending);
+        }
+        let (_, _, item, _) = self.pending_profile.as_ref()?;
         (item.profile_id == profile).then_some(if self.save_failed {
             Binding::Failed
         } else {
-            Binding::Saving
+            Binding::Pending
         })
     }
 
