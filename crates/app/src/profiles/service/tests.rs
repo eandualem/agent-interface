@@ -62,3 +62,16 @@ fn a_silent_upgrade_command_times_out_without_offering_start() {
     assert_eq!(check("0.5.7", "exec sleep 60"), Unknown);
     assert!(began.elapsed() < Duration::from_secs(15));
 }
+
+#[test]
+fn version_and_upgrade_share_one_deadline() {
+    let stub = Stub::new(
+        r#"sleep 3
+case "$1" in
+  --version) echo 'agent-interface 0.5.7' ;;
+  upgrade) echo '{"upgrade":null}' ;;
+esac"#,
+    );
+    let client = stub.client.with_core_dir(stub.root.path());
+    assert_eq!(client.service_availability(), Unknown);
+}

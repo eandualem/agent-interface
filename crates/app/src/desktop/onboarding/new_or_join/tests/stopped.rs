@@ -170,8 +170,6 @@ fn a_returning_service_reconnects_the_saved_workspace_without_a_press(cx: &mut T
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_folded_panel_moves_start_to_new_pane_and_keeps_its_search(cx: &mut TestAppContext) {
-    use crate::desktop::shortcuts::{self, Command};
-
     let machine = stopped_machine();
     let (_library, window, mut vcx) = bound_workspace(&machine, cx);
     second_check(&mut vcx);
@@ -181,10 +179,6 @@ fn a_folded_panel_moves_start_to_new_pane_and_keeps_its_search(cx: &mut TestAppC
             .values()
             .any(|(pane, _)| pane.read(cx).shows_service_line())
     });
-    let panel = shortcuts::current()
-        .chord(Command::FocusPanel)
-        .unwrap()
-        .to_text();
     let start = vcx.debug_bounds("start-core").unwrap();
     window
         .update(&mut vcx, |browser, _, cx| {
@@ -215,7 +209,7 @@ fn a_folded_panel_moves_start_to_new_pane_and_keeps_its_search(cx: &mut TestAppC
         agent_interface_model::Direction::Right,
         false,
     );
-    vcx.simulate_keystrokes(&panel);
+    focus_panel(&mut vcx);
     vcx.simulate_keystrokes("tab");
     settle(&mut vcx);
     assert!(shows("start-core", &mut vcx));
@@ -226,6 +220,107 @@ fn a_folded_panel_moves_start_to_new_pane_and_keeps_its_search(cx: &mut TestAppC
         .read_with(&vcx, |browser, cx| {
             let (chooser, _) = browser.new_panes.values().next().unwrap();
             assert_eq!(chooser.read(cx).query_for_test(), "garden");
+        })
+        .unwrap();
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_new_outage_after_an_external_start_gets_a_new_request(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    click("start-core", &mut vcx);
+    assert_eq!(machine.actions(), ["start_service"]);
+
+    // Another start wins just before Try again checks the socket.
+    let service = machine.dir.path().join("service");
+    let listener =
+        agent_interface_test_support::unix_http::bind_private(&service, "service.sock").unwrap();
+    click("start-core", &mut vcx);
+    assert!(!shows("start-core", &mut vcx));
+    assert_eq!(machine.actions(), ["start_service"]);
+    drop(listener);
+    for _ in 0..2 {
+        vcx.executor().advance_clock(Duration::from_secs(4));
+        settle(&mut vcx);
+    }
+    click("start-core", &mut vcx);
+    let sent = machine.sent();
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+fn focus_panel(cx: &mut VisualTestContext) {
+    use crate::desktop::shortcuts::{self, Command};
+
+    let panel = shortcuts::current()
+        .chord(Command::FocusPanel)
+        .unwrap()
+        .to_text();
+    cx.simulate_keystrokes(&panel);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn focus_panel_before_the_offer_leaves_tab_with_the_finder(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.service_pane(cx).is_some()
+    });
+    focus_panel(&mut vcx);
+    vcx.simulate_keystrokes("down");
+    second_check(&mut vcx);
+    assert!(shows("start-core", &mut vcx));
+    vcx.simulate_keystrokes("tab");
+    settle(&mut vcx);
+    window
+        .read_with(&vcx, |browser, cx| {
+            let (finder, _) = browser.new_panes.values().next().unwrap();
+            assert!(
+                !finder.read(cx).shows_service_line(),
+                "Tab should enter Documents"
+            );
+        })
+        .unwrap();
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_busy_start_keeps_enter_and_space_out_of_the_finder(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    focus_panel(&mut vcx);
+    vcx.simulate_keystrokes("tab");
+    // Dispatch the repeats and a second press before the worker can answer.
+    vcx.update(|window, cx| {
+        for (key, is_held) in [
+            ("enter", false),
+            ("enter", true),
+            ("space", false),
+            ("space", true),
+        ] {
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
+        }
+    });
+    settle(&mut vcx);
+    assert_eq!(machine.actions(), ["start_service"]);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(browser.service_notice(cx).unwrap().selected);
+            let (finder, _) = browser.new_panes.values().next().unwrap();
+            assert_eq!(finder.read(cx).query_for_test(), "");
         })
         .unwrap();
     close_browser(window, &mut vcx);
