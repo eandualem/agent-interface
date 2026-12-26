@@ -1,5 +1,7 @@
 //! Unit tests for the new-pane chooser.
 
+mod held_enter;
+
 use super::*;
 
 #[test]

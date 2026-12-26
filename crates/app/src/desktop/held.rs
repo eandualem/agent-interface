@@ -24,6 +24,30 @@ pub fn is_held(event: &KeyDownEvent) -> bool {
 #[cfg(target_os = "linux")]
 pub use x11::{asks, let_go, watch};
 
+#[cfg(test)]
+pub(super) fn repeat_enter(cx: &mut gpui::VisualTestContext) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn repeat_enter_x11(cx: &mut gpui::VisualTestContext) {
+    // The test window has no X server. Give it the watch's answer for one
+    // repeat while GPUI reports an ordinary press.
+    let mut enter = x11::Mark::default();
+    enter.press();
+    x11::TEST_ENTER.set(enter.press());
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    x11::TEST_ENTER.set(false);
+}
+
 /// Elsewhere GPUI says it.
 #[cfg(not(target_os = "linux"))]
 mod elsewhere {
@@ -249,7 +273,16 @@ mod x11 {
         }
     }
 
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static TEST_ENTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     pub(super) fn repeats(name: &str) -> bool {
+        #[cfg(test)]
+        if name == "enter" && TEST_ENTER.get() {
+            return true;
+        }
         with(|watch| watch.key(name).is_some_and(|key| key.repeats)).unwrap_or(false)
     }
 }

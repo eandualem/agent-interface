@@ -817,6 +817,8 @@ impl Render for ProfilePicker {
 
 #[cfg(test)]
 mod tests {
+    mod held_enter;
+
     use super::*;
     fn item(id: &str, state: State) -> Item {
         Item {
