@@ -327,6 +327,11 @@ impl Onboarding {
             }
         } else if matches!(self.way, Some(Way::Asked)) {
             self.new_profile(cx);
+        } else if let Some((flow, _)) = &self.flow
+            && flow.read(cx).opening_profile()
+        {
+            // A click beside the card gives first run itself the keys.
+            flow.update(cx, |flow, cx| flow.retry_open(cx));
         } else {
             return;
         }

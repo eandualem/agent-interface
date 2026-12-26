@@ -427,7 +427,7 @@ impl Flow {
     }
 
     /// Try the same profile again, even if it was read but didn't connect.
-    fn retry_open(&mut self, cx: &mut Context<Self>) {
+    pub fn retry_open(&mut self, cx: &mut Context<Self>) {
         if !self.busy
             && let Screen::Opening(id) = &self.screen
         {

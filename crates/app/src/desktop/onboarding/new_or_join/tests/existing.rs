@@ -55,7 +55,7 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
 
     // The entry can be read again, but the profile won't connect yet.
     machine.lists(&[unserved("profile-team", "failed", Some(CANNOT_OPEN))]);
-    click("profile-again", cx);
+    keys::press("enter", cx);
     assert!(!shows("profile-flow-continue", cx));
     assert!(shows("profile-again", cx) && shows("terminals-only", cx));
     view.update_in(cx, |v, window, cx| {
@@ -79,6 +79,10 @@ fn retry_connection(removed: bool, cx: &mut TestAppContext) {
         return;
     }
 
+    // The same main action is available after a click beside the card.
+    let button = cx.debug_bounds("profile-again").unwrap();
+    cx.simulate_click(gpui::point(px(8.), button.center().y), Modifiers::default());
+    settle(cx);
     machine.lists(&[work]);
     keys::held("enter", cx);
     assert!(guide(&view, cx).is_none());
