@@ -1055,6 +1055,10 @@ impl Render for Browser {
                 });
                 let events =
                     cx.subscribe_in(&chooser, window, |browser, chooser, event, window, cx| {
+                        if matches!(event, new_pane::NewPaneEvent::ServiceLine) {
+                            cx.notify();
+                            return;
+                        }
                         if !browser
                             .new_panes
                             .get(chooser.read(cx).pane())
@@ -1117,6 +1121,13 @@ impl Render for Browser {
                     });
             (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
+        self.watch_service(cx);
+        let service = self.service_notice(cx);
+        let panel = self.panel_notice();
+        let service_pane = service
+            .as_ref()
+            .filter(|_| !panel)
+            .and_then(|_| self.service_pane(cx));
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self
@@ -1142,6 +1153,13 @@ impl Render for Browser {
                 None => new_pane::Purpose::Pane,
             };
             chooser.update(cx, |chooser, cx| {
+                chooser.set_service_notice(
+                    service
+                        .clone()
+                        .filter(|_| panel || service_pane == Some(id)),
+                    panel,
+                    cx,
+                );
                 chooser.set_purpose(purpose, cx);
                 chooser.set_visible(
                     !self.window_hidden
@@ -1267,6 +1285,7 @@ impl Render for Browser {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
+                browser.clear_service_keys(cx);
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
                 browser.close_peek(cx);
@@ -1276,6 +1295,15 @@ impl Render for Browser {
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
+                    // A Start press can outlive the notice and its watch.
+                    // On X11 a repeat may include a synthetic key release.
+                    if browser.service_press.as_ref() == Some(&event.keystroke.key) {
+                        if super::held::is_held(event) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        browser.service_press = None;
+                    }
                     if browser
                         .peer_edit
                         .as_ref()
@@ -1459,6 +1487,11 @@ impl Render for Browser {
                         return;
                     }
                     let command = shortcuts::command_for(key);
+                    if browser.service_key(event, window, cx) {
+                        browser.service_press = Some(key.key.clone());
+                        cx.stop_propagation();
+                        return;
+                    }
                     if command.is_some() || shortcuts::numbered(key).is_some() {
                         browser.leave_ended_code(window, cx);
                     }
@@ -1608,6 +1641,9 @@ impl Render for Browser {
                             browser.focus_selected(window, cx);
                         } else if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);
+                            if let Some(watch) = &mut browser.service_watch {
+                                watch.focus_panel(cx);
+                            }
                         }
                         browser.close_menus();
                         cx.stop_propagation();
@@ -1824,7 +1860,7 @@ impl Browser {
             // Offered only by the draft of a workspace without tabs.
             new_pane::NewPaneEvent::StartOrchestrator => {}
             // A saved empty pane is closed as any pane is.
-            new_pane::NewPaneEvent::Dismiss => {}
+            new_pane::NewPaneEvent::Dismiss | new_pane::NewPaneEvent::ServiceLine => {}
         }
     }
     /// Choose the pane of the terminal at `target`, which took the keys or

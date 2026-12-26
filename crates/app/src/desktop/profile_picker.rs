@@ -379,8 +379,7 @@ impl ProfilePicker {
         cx.notify();
     }
 
-    /// The profile that stays usable without Pro, as Agent Interface Core names it,
-    /// else the first one served.
+    /// The main profile if Core serves it, else the first one served.
     fn main_profile(&self, cx: &Context<Self>) -> Option<&Item> {
         let main = pro::read(cx)
             .and_then(pro::Session::status)
@@ -390,8 +389,8 @@ impl ProfilePicker {
             .or_else(|| self.catalog.items.iter().find(ready))
     }
 
-    /// The popover as the locked profile's card: Renew Pro, or the main
-    /// profile instead; `None` once Pro is on and nothing is under way.
+    /// The locked profile's card offers another profile if one is served.
+    /// `None` once Pro is on and nothing is under way.
     fn locked_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.locked.clone()?;
         let name = self.catalog.item(&id)?.display_name.clone();

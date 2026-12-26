@@ -25,6 +25,7 @@ use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
 mod components;
 mod connections;
+mod core_service;
 mod design;
 mod earlier_folders;
 mod ended_code;
@@ -522,6 +523,8 @@ struct Browser {
     pane_owners: HashMap<String, workspace_profiles::Owner>,
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     profile_client_loading: bool,
+    service_watch: Option<core_service::Watch>,
+    service_press: Option<String>,
     profile_picker_requested: bool,
     /// The requested picker chooses this workspace's profile instead of
     /// making a new workspace.

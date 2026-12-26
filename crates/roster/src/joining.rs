@@ -91,7 +91,7 @@ pub enum Error {
 }
 
 /// This machine's service: its socket, under the Core folder.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Machine {
     socket: PathBuf,
 }
@@ -119,6 +119,41 @@ impl Machine {
         Self {
             socket: folder.join("service.sock"),
         }
+    }
+
+    /// Is there a listener on this machine's own service socket? A silent
+    /// listener counts. Only absence and connection refusal mean stopped.
+    /// No request is sent. Run off the interface thread.
+    pub fn listening(&self) -> Option<bool> {
+        use std::{fs, io::ErrorKind, os::unix::fs::MetadataExt};
+
+        let folder = fs::metadata(self.socket.parent()?).ok()?;
+        if !folder.is_dir() || folder.uid() != rustix::process::geteuid().as_raw() {
+            return None;
+        }
+        if fs::symlink_metadata(&self.socket).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            return Some(false);
+        }
+        local::owned(&self.socket).ok()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        runtime.block_on(async {
+            let connect = tokio::net::UnixStream::connect(&self.socket);
+            match tokio::time::timeout(Duration::from_secs(1), connect)
+                .await
+                .ok()?
+            {
+                Ok(_) => Some(true),
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+                {
+                    Some(false)
+                }
+                Err(_) => None,
+            }
+        })
     }
 
     /// Read this Core installation's persistent machine identity from
@@ -199,3 +234,6 @@ impl Machine {
         self.socket.to_str().ok_or(Error::Invalid)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -229,7 +229,11 @@ impl NewPane {
             _ if self.loading && plain && !bound => Some("Looking for sessions…".to_owned()),
             _ => None,
         };
-        if let Some(status) = status {
+        if self.shows_service_line()
+            && let Some(notice) = &self.service_notice
+        {
+            list = list.child(notice.line().pl(px(t.space.s6)).pt(px(t.space.s6)));
+        } else if let Some(status) = status {
             list = list.child(
                 ui::text(
                     div()

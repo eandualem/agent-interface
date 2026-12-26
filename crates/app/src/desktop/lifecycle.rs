@@ -1176,6 +1176,7 @@ impl Browser {
             attaching.view.read(cx).set_active(!self.window_hidden);
         }
         if self.window_hidden {
+            self.service_watch = None;
             for terminal in self.terminals.values() {
                 terminal.update(cx, |terminal, cx| terminal.set_window_hidden(true, cx));
             }

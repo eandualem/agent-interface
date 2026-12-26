@@ -904,7 +904,17 @@ blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
 Interface Core does not answer in time, the sidebar says "not answering" and,
 if it has read the agents before, how long ago. The notice wraps to fit the
-panel. When the tmux server that runs on this machine and
+panel.
+
+If Agent Interface Core has stopped on this computer, choose **Start** under
+**AGENTS**. With that group folded or hidden, look in **New pane** instead.
+From the keyboard, focus the panel (Command-B on macOS, Ctrl-Shift-B on Linux),
+then press Tab and Enter. If the workspace opens to **Workspace profile
+unavailable**, **Start** is there and Enter starts it. The workspace stays
+open and reconnects when the service returns. If starting fails, the notice
+says why and offers **Try again**. During an update, wait for it to finish.
+
+When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
 These are polled observations, so changes appear after the next successful response.
@@ -2373,8 +2383,8 @@ Agent Interface Core changes.
 
 ## Pro
 
-Without signing up, one profile on one machine has every feature but
-Connections. Pro adds more profiles on a machine, more machines in a profile,
+The free plan lets you run one profile on its home computer.
+Pro adds more profiles on a machine, more machines in a profile,
 and sharing and Connections with other people's profiles. Pro starts with a
 7-day free trial; Founding Members who start by December 31, 2026 get one
 month. No credit card is needed.
@@ -2414,17 +2424,31 @@ In Pro's last 7 days a banner in each workspace window says when it ends, with
 in the banner, which says "Pro continues" for a few seconds once it's done;
 **×** hides the banner until the days left change. When Pro ends while the app
 is open, or on the day it ends, the banner says so, with **Renew Pro** or
-**Sign in**, and **See what's locked**, which opens Settings → Profiles. When
-Pro comes back, it says how many profiles are unlocked. In a narrow window the
-banner keeps a shorter sentence and one button; in the last days that is **Plan
-details** while Pro can't be bought.
+**Sign in**, and **See what's locked**, which opens Settings → Profiles.
+The banner and Pro card show counts of locked profiles, stopped machines
+and paused Connections. They show only counts above zero that Core reports.
+When Pro comes back, the banner says how many profiles were unlocked if
+Core reported a positive count.
+In a narrow window the banner keeps one button. In the last days that is
+**Plan details** while Pro can't be bought.
 
-When Pro ends, your main profile, the machine's first, stays fully usable.
-Other profiles are locked and their sign-ins are signed out: they show as
-**Locked** in Settings → Profiles, under a card with **Renew Pro** or **Sign
-in**, and in the profile picker, where choosing one opens the same card with an
-action that uses your main profile instead. Machine links stop, and Connections
-stop. Nothing is deleted, and renewing unlocks them.
+The first profile you create or join on this computer is its **main profile**.
+If you created it here, you can keep using it here when Pro ends, without
+sharing it across machines or using Connections. Every additional profile
+needs Pro on this computer.
+
+If you joined the main profile here, even if it's your only profile, it
+needs Pro on this computer or a valid licence its home sent here for that
+profile. That licence can keep the profile open offline until it expires.
+If this computer is offline when the home renews, it can miss the new licence.
+Renew Pro on the home computer and reconnect the machines. If the home
+already renewed, just reconnect. The home sends the new licence, and Core
+reopens the profile automatically once it has a valid licence again.
+Start any stopped agents again.
+
+Nothing in a locked profile is deleted. **Settings → Profiles** and the
+profile picker mark it **Locked**. Choose it in the picker to see the Pro
+card. If another profile is available, you can use that one instead.
 
 ## Rename and save changes
 
