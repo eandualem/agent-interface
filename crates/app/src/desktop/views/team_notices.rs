@@ -932,6 +932,7 @@ pub(super) mod tests {
             harness.update(|pane, _, _| pane.team_notices.dismiss(COORD));
             if replaced {
                 ask(&mut harness, "coord", RESTART);
+                answered(&mut harness, "coord");
             }
             harness.visual.run_until_parked();
             assert_eq!(questions(&harness), 1, "{label}: its question was out");

@@ -7,7 +7,7 @@ fn close_pending(reply: FakeReply, cx: &mut gpui::TestAppContext) -> BoundViewHa
         |core| core.enqueue("POST", path, reply),
         cx,
     );
-    // The test dispatcher runs the POST when we yield. Close the line first.
+    // An answer is applied only when we yield. Close the line first.
     harness.update(|pane, _, cx| {
         pane.run_team_action("coord".into(), None, RESTART, cx);
         assert_eq!(lines(pane), [RESTARTING]);
