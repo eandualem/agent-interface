@@ -616,8 +616,8 @@
       }
       const fill = parse(style.backgroundColor);
       if (fill && fill.a >= 0.999) {
-        // Distinguish the tinted body from another fill of the same colour.
-        base = page.backdrop && at === document.body ? { ...fill } : fill;
+        // Mark the backdrop, never the parsed colour shared by other fills.
+        base = page.backdrop && at === document.body ? { ...fill, onBody: true } : fill;
         cache?.set(at, base);
         break;
       }
@@ -626,7 +626,11 @@
     let result = base;
     for (let i = chain.length - 1; i >= 0; i -= 1) {
       const [at, fill] = chain[i];
-      if (result && fill) result = mix(result, fill, fill.a);
+      if (result && fill) {
+        const over = mix(result, fill, fill.a);
+        if (result.onBody || (page.backdrop && at === document.body)) over.onBody = true;
+        result = over;
+      }
       cache?.set(at, result);
     }
     return result;
@@ -842,7 +846,8 @@
       const solidOwn = ownBg && ownBg.a >= 0.999 ? ownBg : null;
       const stateful = Boolean(rule?.selectorText && strip(rule.selectorText) !== rule.selectorText);
       const fills = new Map();
-      let onBody = false;
+      const captions = [];
+      let elsewhere = false;
       const fgCss = css(fg, fg.a);
       if (stateful && solidOwn) {
         if (Array.from(matched).some((el) => el.parentElement?.closest('svg'))) continue;
@@ -855,7 +860,10 @@
           if (!computed || css(computed, computed.a) !== fgCss) continue;
           const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
           if (!bg) { image = true; break; }
-          if (neutral && bg === cache.get(document.body)) onBody = true;
+          if (neutral) {
+            if (!bg.onBody) { elsewhere = true; continue; }
+            captions.push(el);
+          }
           fills.set(css(bg, 1), bg);
         }
         if (image) continue;
@@ -865,12 +873,19 @@
         }
       }
       // A pale caption that read on the dark body may disappear on its tint.
-      if (neutral && !onBody) continue;
+      if (neutral && !captions.length) continue;
       const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
       if (next) {
-        writes.push([style, raw, style.getPropertyPriority('color'), next]);
+        const priority = style.getPropertyPriority('color');
+        // A rule shared with a chip must keep its ink there. Correct just
+        // the captions over the tint, saving their own inline declarations.
+        if (elsewhere) {
+          for (const el of captions) writes.push([el.style, next, priority]);
+        } else {
+          writes.push([style, next, priority]);
+        }
         if (
           Array.from(matched).some(
             (el) => el === document.documentElement || el === document.body,
@@ -880,13 +895,15 @@
         }
       }
     }
-    for (const [style, before, priority, next] of writes) {
-      style.setProperty('color', next, priority);
+    for (const [style, next, priority] of writes) {
+      const before = style.getPropertyValue('color');
+      const originalPriority = style.getPropertyPriority('color');
+      style.setProperty('color', next, priority || originalPriority);
       const applied = style.getPropertyValue('color');
       const saved = S.saved.get(style) || [];
       const entry = saved.find(([name]) => name === 'color');
       if (entry) entry[3] = applied;
-      else { saved.push(['color', before, priority, applied]); S.saved.set(style, saved); }
+      else { saved.push(['color', before, originalPriority, applied]); S.saved.set(style, saved); }
     }
     return top;
   };
