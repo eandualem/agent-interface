@@ -63,6 +63,8 @@ pub(super) mod code;
 mod connections;
 pub(super) use connections::clock as local_clock;
 mod decisions;
+#[cfg(all(test, target_os = "linux"))]
+mod dispatch_tests;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
@@ -108,7 +110,7 @@ mod web_placing;
 
 /// Give a blocking request its own thread so it leaves GPUI's shared workers
 /// available. None means the request never started.
-fn apart<T: Send + 'static>(
+pub(super) fn apart<T: Send + 'static>(
     thread: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<oneshot::Receiver<T>> {
@@ -124,6 +126,10 @@ fn apart<T: Send + 'static>(
     }
     Some(told)
 }
+
+/// What is said of an agent's start, stop, restart or removal when `apart`
+/// could not begin it.
+pub(super) const NOT_SENT: &str = "Could not send the request. Nothing was changed.";
 
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.
@@ -256,8 +262,8 @@ impl TeamAgentAction {
         }
     }
 
-    /// Record when Core answered, before the view picks up the reply. A start
-    /// waits for the CLI and could occupy a shared GPUI worker for minutes.
+    /// Record when Core answered, before the view picks up the reply. Core can
+    /// take minutes over each of these.
     fn dispatch(
         self,
         executor: &gpui::BackgroundExecutor,
@@ -276,20 +282,14 @@ impl TeamAgentAction {
             };
             (outcome, Instant::now())
         };
-        if !matches!(self, Self::Start { .. }) {
-            return executor.spawn(async move { run() });
-        }
-
-        let Some(reply) = apart("agent-start", run) else {
-            let failure = lifecycle::Outcome::Refused(
-                "The agent was not started. Could not send the request.".into(),
-            );
+        let Some(reply) = apart("agent-lifecycle", run) else {
+            let failure = lifecycle::ActionOutcome::Refused(NOT_SENT.into());
             return Task::ready((failure.into(), Instant::now()));
         };
         executor.spawn(async move {
             reply
                 .await
-                .unwrap_or_else(|_| (lifecycle::Outcome::Unknown.into(), Instant::now()))
+                .unwrap_or_else(|_| (lifecycle::ActionOutcome::Unknown.into(), Instant::now()))
         })
     }
 }

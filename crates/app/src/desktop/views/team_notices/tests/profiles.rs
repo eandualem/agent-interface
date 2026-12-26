@@ -1,5 +1,9 @@
 use super::*;
-use crate::desktop::{Browser, quick::Quick, scenarios::TwoProfileBrowser};
+use crate::desktop::{
+    Browser,
+    quick::Quick,
+    scenarios::{self, TwoProfileBrowser},
+};
 
 #[gpui::test]
 fn a_stop_and_its_refusal_stay_with_their_profile(cx: &mut gpui::TestAppContext) {
@@ -17,8 +21,8 @@ fn a_stop_and_its_refusal_stay_with_their_profile(cx: &mut gpui::TestAppContext)
     );
     let a = &two.workspace_a;
     let b = &two.workspace_b;
-    // Open Team on each visit. Do the first round trip before the test
-    // dispatcher runs the POST, so its answer cannot race the second Stop.
+    // Open Team on each visit. Do the first round trip in one update,
+    // so the answer to the POST cannot race the second Stop.
     let visit =
         |browser: &mut Browser, id: &str, window: &mut gpui::Window, cx: &mut Context<Browser>| {
             browser
@@ -49,7 +53,10 @@ fn a_stop_and_its_refusal_stay_with_their_profile(cx: &mut gpui::TestAppContext)
             back.update(cx, stop);
         })
         .unwrap();
-    two.vcx.run_until_parked();
+    scenarios::wait_until(&mut two.vcx, two.window, |browser, cx| {
+        let team = browser.quick.shown().expect("Team");
+        team.read(cx).team_actions_in_flight.is_empty()
+    });
     let requests = two.core_a.requests();
     assert_eq!(
         requests

@@ -18,7 +18,11 @@ pub(super) use retry::Observation;
 use retry::*;
 use stopped::Launch;
 
-use super::{components as ui, design, notes::NoteDrag};
+use super::{
+    components as ui, design,
+    notes::NoteDrag,
+    views::{NOT_SENT, apart},
+};
 use crate::{
     library,
     panes::Panes,
@@ -787,14 +791,16 @@ impl LiveTerminal {
             Launch::Fresh { runtime, .. } => (false, runtime.clone()),
         };
         self.card.ask(launch);
-        let work = cx.background_executor().spawn(async move {
-            match runtime {
-                Some(runtime) => connection.start_agent_in(&name, &runtime),
-                None => connection.start_agent(&name, resume, false),
-            }
+        let work = apart("agent-lifecycle", move || match runtime {
+            Some(runtime) => connection.start_agent_in(&name, &runtime),
+            None => connection.start_agent(&name, resume, false),
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            use agent_interface_roster::lifecycle::Outcome;
+            let result = match work {
+                Some(reply) => reply.await.unwrap_or(Outcome::Unknown),
+                None => Outcome::Refused(NOT_SENT.into()),
+            };
             let _ = this.update(cx, |terminal, cx| {
                 terminal.launching = false;
                 let remote = terminal.target.remote().is_some();
@@ -802,7 +808,6 @@ impl LiveTerminal {
                 // The roster may list a remote agent as running before its
                 // start returns; its pane still has to open.
                 if same || (remote && terminal.agent.is_none()) {
-                    use agent_interface_roster::lifecycle::Outcome;
                     // A remote stream that opened meanwhile stays as it is.
                     let closed = !remote || terminal.error.is_some();
                     let refused = matches!(result, Outcome::Refused(_));
