@@ -21,6 +21,7 @@ mod keys;
 mod pages;
 mod path;
 mod sandbox;
+mod sign_in;
 mod stopped;
 mod upgrade;
 

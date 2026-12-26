@@ -1,0 +1,184 @@
+//! First run's sign-in, through the guide in the workspace window.
+use super::{
+    keys::{held, press, tabs},
+    *,
+};
+use gpui::ClipboardItem;
+
+const ID: &str = "5f2c9e0d1b7a4e38";
+const PAGE: &str = "https://example.org/login";
+const DEVICE: &str = "TEST-CODE";
+const SIGN_INS: &str = "/api/runtime-accounts/sign-ins";
+
+pub(super) fn waiting(machine: &Machine, action: &str) {
+    let accounts = json!({
+        "schema_version": 1, "machine": ID, "revision": 1, "config_revision": 1,
+        "runtimes": [{"runtime": "codex", "default_account_id": null, "items": [],
+            "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}}]
+    });
+    let page = (action != "none").then_some(PAGE);
+    let code = (action == "enter_on_site").then_some(DEVICE);
+    let waiting = json!({
+        "id": "s1", "runtime": "codex", "machine": ID, "account_id": null,
+        "state": "waiting", "next_action": action, "url": page, "user_code": code,
+        "expires_at": "2099-01-01T00:00:00Z", "error": null
+    });
+    let one = format!("{SIGN_INS}/s1?machine={ID}");
+    machine.team.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={ID}"),
+        FakeReply::ok(accounts),
+    );
+    machine.team.route(
+        "POST",
+        &format!("{SIGN_INS}?machine={ID}"),
+        FakeReply::ok(&waiting),
+    );
+    machine.team.route("GET", &one, FakeReply::ok(&waiting));
+    machine.team.route("DELETE", &one, FakeReply::raw(204, ""));
+    machine.team.route(
+        "POST",
+        &format!("{SIGN_INS}/s1/code?machine={ID}"),
+        FakeReply::ok(waiting),
+    );
+}
+
+fn posts(machine: &Machine, suffix: &str) -> usize {
+    let path = format!("{SIGN_INS}{suffix}?machine={ID}");
+    machine
+        .team
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == path)
+        .inspect(|r| {
+            if suffix == "/s1/code" {
+                // Never include the submitted text in a diagnostic.
+                let body = serde_json::from_slice::<Value>(&r.body).unwrap();
+                assert!(body == json!({"code": "example"}));
+            }
+        })
+        .count()
+}
+
+enum Step {
+    Paste,
+    Device,
+    Refused,
+}
+
+fn open(
+    step: Step,
+    cx: &mut TestAppContext,
+) -> (
+    Machine,
+    tempfile::TempDir,
+    WindowHandle<Browser>,
+    VisualTestContext,
+) {
+    let sign_in = |machine: &Machine, _: &mut Value| {
+        waiting(
+            machine,
+            if matches!(step, Step::Device) {
+                "enter_on_site"
+            } else {
+                "paste_into_app"
+            },
+        );
+        if matches!(step, Step::Refused) {
+            machine.team.enqueue(
+                "POST",
+                &format!("{SIGN_INS}?machine={ID}"),
+                FakeReply::refused(422, "invalid_request", "Try again."),
+            );
+        }
+    };
+    let (machine, library, window, mut cx) =
+        guide_keys::open_with(true, sandbox::ready(), sign_in, cx);
+    cx.update(|window, _| window.activate_window());
+    press("enter", &mut cx);
+    assert_eq!(posts(&machine, ""), 1);
+    if !matches!(step, Step::Refused) {
+        // GPUI's test platform records the page instead of launching a browser.
+        assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
+        assert!(shows("sign-in-copy-page", &mut cx));
+    }
+    (machine, library, window, cx)
+}
+
+#[gpui::test]
+fn a_picked_up_code_can_be_declined_by_key(cx: &mut TestAppContext) {
+    confirm(false, cx);
+}
+
+#[gpui::test]
+fn a_picked_up_code_can_be_sent_once_by_key(cx: &mut TestAppContext) {
+    confirm(true, cx);
+}
+
+fn confirm(send: bool, cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(Step::Paste, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("example".into()));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(&mut cx);
+    assert!(shows("sign-in-at-1", &mut cx));
+    // Copy address, Not this, Send code.
+    tabs(if send { 3 } else { 2 }, &mut cx);
+    held("enter", &mut cx);
+    assert!(shows("sign-in-at-1", &mut cx));
+    assert_eq!(posts(&machine, "/s1/code"), 0);
+    press("enter", &mut cx);
+    assert!(shows("sign-in-at-0", &mut cx));
+    held("enter", &mut cx);
+    assert_eq!(posts(&machine, "/s1/code"), usize::from(send));
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn the_address_and_device_code_can_be_copied_by_key(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(Step::Device, cx);
+    for expected in [PAGE, DEVICE] {
+        press("tab", &mut cx);
+        press("space", &mut cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert!(copied.as_deref() == Some(expected));
+    }
+    assert_eq!(posts(&machine, "/s1/code"), 0);
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn type_the_code_instead_takes_the_keys(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(Step::Paste, cx);
+    // Past Copy address and Open the page again to Type the code instead.
+    assert!(shows("sign-in-type-code", &mut cx));
+    tabs(3, &mut cx);
+    press("enter", &mut cx);
+    assert!(!shows("sign-in-type-code", &mut cx));
+    cx.simulate_input("example");
+    settle(&mut cx);
+    assert!(shows("sign-in-at-1", &mut cx));
+    held("enter", &mut cx);
+    assert_eq!(posts(&machine, "/s1/code"), 0);
+    press("enter", &mut cx);
+    assert_eq!(posts(&machine, "/s1/code"), 1);
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn a_refused_sign_in_can_continue_in_the_browser_by_key(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(Step::Refused, cx);
+    assert!(shows("sign-in-continue", &mut cx));
+    tabs(2, &mut cx);
+    held("enter", &mut cx);
+    assert_eq!(posts(&machine, ""), 1);
+    press("enter", &mut cx);
+    assert_eq!(posts(&machine, ""), 2);
+    assert!(shows("sign-in-cancel-running", &mut cx));
+    press("escape", &mut cx);
+    assert!(shows("setup-choice-submit", &mut cx));
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}

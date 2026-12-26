@@ -19,7 +19,7 @@ fn open(
     open_with(installed, check, |_, _| {}, cx)
 }
 
-fn open_with(
+pub(super) fn open_with(
     installed: bool,
     check: Value,
     configure: impl FnOnce(&Machine, &mut Value),
@@ -180,37 +180,13 @@ fn a_click_beside_the_guide_leaves_arrows_and_enter_with_it(cx: &mut TestAppCont
 
 #[gpui::test]
 fn escape_after_tab_still_cancels_a_sign_in_in_the_guide(cx: &mut TestAppContext) {
-    let sign_in = |machine: &Machine, _: &mut Value| {
-        let id = "5f2c9e0d1b7a4e38";
-        let accounts = json!({
-            "schema_version": 1, "machine": id, "revision": 1, "config_revision": 1,
-            "runtimes": [{"runtime": "codex", "default_account_id": null, "items": [],
-                "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}}]
-        });
-        let waiting = json!({
-            "id": "s1", "runtime": "codex", "machine": id, "account_id": null,
-            "state": "waiting", "next_action": "none", "url": null, "user_code": null,
-            "expires_at": "2099-01-01T00:00:00Z", "error": null
-        });
-        let path = "/api/runtime-accounts";
-        let one = format!("{path}/sign-ins/s1?machine={id}");
-        machine.team.route(
-            "GET",
-            &format!("{path}?machine={id}"),
-            FakeReply::ok(accounts),
-        );
-        machine.team.route(
-            "POST",
-            &format!("{path}/sign-ins?machine={id}"),
-            FakeReply::ok(&waiting),
-        );
-        machine.team.route("GET", &one, FakeReply::ok(&waiting));
-        machine.team.route("DELETE", &one, FakeReply::raw(204, ""));
-    };
+    let sign_in = |machine: &Machine, _: &mut Value| sign_in::waiting(machine, "none");
     let (machine, _library, window, mut cx) = open_with(true, sandbox::ready(), sign_in, cx);
     press("enter", &mut cx);
     assert!(shows("sign-in-cancel-running", &mut cx));
     press("tab", &mut cx);
+    held("escape", &mut cx);
+    assert!(shows("sign-in-cancel-running", &mut cx));
     press("escape", &mut cx);
     assert!(shows("setup-choice-submit", &mut cx));
     assert!(
