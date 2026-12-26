@@ -746,10 +746,11 @@ mod pictures {
             |window, cx| trial::Stage(cx.new(|cx| Videos::new(source, window, cx))),
             |stage: &mut trial::Stage, _, cx| {
                 stage.0.update(cx, |view, _| {
-                    let held = view.held.records.iter();
-                    let ids: Vec<String> = held.map(|record| record.video_id.clone()).collect();
-                    view.list.cursor = ids.get(ring).cloned();
-                    view.new = ids.into_iter().take(4).collect();
+                    view.list.cursor = view
+                        .held
+                        .records
+                        .get(ring)
+                        .map(|record| record.video_id.clone());
                 })
             },
         );

@@ -7,13 +7,7 @@
 //! are built ([`listing::long`]) and read their stills ([`stills`]). A card
 //! opens its video in the list's place ([`player`]).
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use agent_interface_roster::{
     StreamCancel,
@@ -173,8 +167,6 @@ pub(in crate::desktop) struct Videos {
     /// The read of the authors, stopped by a later one.
     reading_authors: Option<(StreamCancel, Task<()>)>,
     _stay: Task<()>,
-    /// Videos not opened yet.
-    new: HashSet<String>,
     /// Where the cards' words start among the selectable words.
     first_word: usize,
     /// One past the last card built in this frame.
@@ -236,7 +228,6 @@ impl Videos {
             news: Default::default(),
             reading_authors: None,
             _stay: Task::ready(()),
-            new: Default::default(),
             first_word: 0,
             built: 0,
             stills: Default::default(),
@@ -789,7 +780,7 @@ fn published(record: &Record) -> f64 {
 }
 
 /// `record` as the list's shared parts show it.
-fn entry(record: &Record, new: bool) -> Entry {
+fn entry(record: &Record) -> Entry {
     Entry {
         key: record.video_id.clone(),
         title: record.title.clone(),
@@ -797,7 +788,7 @@ fn entry(record: &Record, new: bool) -> Entry {
         author: record.author_id.clone(),
         others: Vec::new(),
         at: published(record),
-        tag: new.then_some("new"),
+        tag: None,
         active: false,
         pinned: false,
         archived: false,

@@ -269,7 +269,6 @@ impl Videos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new.remove(&record.video_id);
         self.end(None, cx);
         let state = if let Some(lacks) = &self.lacks {
             State::Refused(lacks.clone())
