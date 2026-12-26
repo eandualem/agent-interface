@@ -58,11 +58,37 @@ fn start(save: Save, cx: &mut TestAppContext) {
     assert_asked(&mut cx);
     press("enter", &mut cx);
     assert!(shows("profile-flow-continue", &mut cx));
-    // Only the workspace save fails. Setup can keep its own journal.
-    if !matches!(save, Save::Writable) {
+    if matches!(save, Save::Writable) {
+        // Draw between Continue and the answer to the ordinary workspace save.
+        // Name should stay busy, without a stop on a different screen.
+        sandbox::press_unanswered("enter", &mut cx);
+        while window
+            .read_with(&cx, |browser, _| browser.pending_profile.is_none())
+            .unwrap()
+        {
+            assert!(cx.executor().tick(), "the binding never started");
+        }
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(!shows("setup-choice-submit", &mut cx));
+        assert!(
+            shows("profile-flow-continue", &mut cx),
+            "Name disappeared before the save finished"
+        );
+        window
+            .update(&mut cx, |browser, window, cx| {
+                let (view, _) = browser.onboarding.as_ref().unwrap();
+                let (flow, _) = view.read(cx).flow.as_ref().unwrap();
+                assert!(flow.read(cx).has_keys(window, cx));
+            })
+            .unwrap();
+    } else {
+        // Only the workspace save fails. Setup can keep its own journal.
         allow(0o400);
+        press("enter", &mut cx);
     }
-    press("enter", &mut cx);
     wait_for_save(window, &mut cx);
     settle(&mut cx);
     if !matches!(save, Save::Writable) {

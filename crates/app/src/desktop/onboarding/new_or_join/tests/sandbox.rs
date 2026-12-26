@@ -110,7 +110,7 @@ fn the_help_is_worked_with_keys_only(cx: &mut TestAppContext) {
 }
 
 /// Press `key` and draw what that shows, without running what it sends.
-fn press_unanswered(key: &str, cx: &mut VisualTestContext) {
+pub(super) fn press_unanswered(key: &str, cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse(key).unwrap();
     let pressed = keystroke.clone();
     cx.update(|window, cx| {
