@@ -1,4 +1,4 @@
-//! What Team and Plans say of the agents started, stopped and restarted there:
+//! What Team and Plans say of actions, and a card of its agent's restart:
 //! a line for each agent, with its own x. A line that a start left also goes once
 //! the roster says that the agent runs, however it was started, that of a stop once
 //! it knows how the agent is, and that of a restart once Core says that it worked.
@@ -34,7 +34,7 @@ pub(super) struct Outcome {
     pub went: Went,
     pub text: String,
     /// The number of the restart that Core took.
-    restart: Option<i64>,
+    pub restart: Option<i64>,
 }
 
 impl From<lifecycle::Outcome> for Outcome {
