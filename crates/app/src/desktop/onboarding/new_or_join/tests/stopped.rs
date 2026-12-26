@@ -29,12 +29,22 @@ fn cold_workspace(
     machine: &Machine,
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
+    cold_spaces(
+        machine,
+        cx,
+        &[("Garden", Some(machine.team.profile_id()), true)],
+    )
+}
+
+#[cfg(debug_assertions)]
+fn cold_spaces(
+    machine: &Machine,
+    cx: &mut TestAppContext,
+    spaces: &[(&str, Option<&str>, bool)],
+) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
     let client = machine.probe().client().unwrap().with_test_machine_id(None);
     let library = tempfile::tempdir().unwrap();
-    crate::desktop::scenarios::seed_library(
-        library.path(),
-        &[("Garden", Some(machine.team.profile_id()), true)],
-    );
+    crate::desktop::scenarios::seed_library(library.path(), spaces);
     let source = Err("no standalone tmux source".into());
     let (window, mut vcx) = open_browser(Some(library.path().into()), source, Some(client), cx);
     wait_until(&mut vcx, window, |browser, _| {
@@ -84,6 +94,13 @@ fn bound_workspace(
     (library, window, vcx)
 }
 
+#[cfg(debug_assertions)]
+fn measure_notice(cx: &mut VisualTestContext) {
+    // The panel reserves the notice's measured height on the next frame.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    settle(cx);
+}
+
 /// Bind with the connection verified while Core was up. Both sockets have
 /// disappeared by the time the workspace reads its roster.
 #[cfg(debug_assertions)]
@@ -94,9 +111,7 @@ fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
     crate::desktop::settings::set_sidebar_width(220);
     vcx.simulate_resize(gpui::size(px(640.), px(420.)));
     second_check(&mut vcx);
-    // Let the panel reserve the actual height the notice just measured.
-    vcx.update(|window, cx| window.simulate_next_frame(cx));
-    settle(&mut vcx);
+    measure_notice(&mut vcx);
     assert!(shows("agents-not answering", &mut vcx));
     assert!(machine.sent().is_empty());
     let start = vcx
@@ -116,15 +131,20 @@ fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
 }
 
 #[cfg(debug_assertions)]
+fn begin_upgrade(machine: &Machine) {
+    let update = json!({"upgrade": {
+        "id": "upgrade", "phase": "swapping", "from_version": "0.5.6", "to_version": "0.5.7"
+    }});
+    machine.write("upgrade", &update.to_string());
+}
+
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn an_upgrade_between_offer_and_press_prevents_start(cx: &mut TestAppContext) {
     let machine = stopped_machine();
     let (_library, window, mut vcx) = cold_workspace(&machine, cx);
     second_check(&mut vcx);
-    let update = json!({"upgrade": {
-        "id": "upgrade", "phase": "swapping", "from_version": "0.5.6", "to_version": "0.5.7"
-    }});
-    machine.write("upgrade", &update.to_string());
+    begin_upgrade(&machine);
     click("start-core", &mut vcx);
     assert!(!shows("start-core", &mut vcx));
     window
@@ -146,9 +166,11 @@ fn an_upgrade_between_offer_and_press_prevents_start(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn a_returning_service_reconnects_the_saved_workspace_without_a_press(cx: &mut TestAppContext) {
+fn a_returning_service_reconnects_both_saved_workspaces(cx: &mut TestAppContext) {
     let machine = stopped_machine();
-    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    let profile = Some(machine.team.profile_id());
+    let spaces = [("Garden", profile, true), ("Park", profile, true)];
+    let (_library, window, mut vcx) = cold_spaces(&machine, cx, &spaces);
     second_check(&mut vcx);
     assert!(shows("start-core", &mut vcx));
     let socket = machine.team.socket_path();
@@ -164,6 +186,47 @@ fn a_returning_service_reconnects_the_saved_workspace_without_a_press(cx: &mut T
     settle(&mut vcx);
     assert!(!shows("start-core", &mut vcx));
     assert!(machine.sent().is_empty());
+    // Both lookups failed together. Only the first workspace saw the
+    // outage. The second finds a listener on its very first check.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser
+                .layout
+                .as_mut()
+                .unwrap()
+                .navigate_mut(|model| model.choose_workspace(&model.workspaces[1].id.clone()));
+            cx.notify();
+        })
+        .unwrap();
+    settle(&mut vcx);
+    window
+        .read_with(&vcx, |browser, _| {
+            assert!(
+                browser.active_agents().is_some(),
+                "the second workspace stayed unavailable"
+            );
+        })
+        .unwrap();
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_listener_with_a_still_unavailable_profile_retries_only_once(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    machine.write("lookups", "");
+    let service = machine.dir.path().join("service");
+    let _listener =
+        agent_interface_test_support::unix_http::bind_private(&service, "service.sock").unwrap();
+    for _ in 0..3 {
+        vcx.executor().advance_clock(Duration::from_secs(4));
+        settle(&mut vcx);
+    }
+    let lookups = std::fs::read_to_string(machine.dir.path().join("lookups")).unwrap();
+    assert_eq!(lookups.lines().count(), 1);
+    assert!(shows("change-profile", &mut vcx));
     close_browser(window, &mut vcx);
 }
 
@@ -231,6 +294,7 @@ fn a_new_outage_after_an_external_start_gets_a_new_request(cx: &mut TestAppConte
     let machine = stopped_machine();
     let (_library, window, mut vcx) = bound_workspace(&machine, cx);
     second_check(&mut vcx);
+    measure_notice(&mut vcx);
     click("start-core", &mut vcx);
     assert_eq!(machine.actions(), ["start_service"]);
 
@@ -247,6 +311,7 @@ fn a_new_outage_after_an_external_start_gets_a_new_request(cx: &mut TestAppConte
     let service = machine.dir.path().join("service");
     let listener =
         agent_interface_test_support::unix_http::bind_private(&service, "service.sock").unwrap();
+    measure_notice(&mut vcx);
     click("start-core", &mut vcx);
     assert!(!shows("start-core", &mut vcx));
     assert_eq!(machine.actions(), ["start_service"]);
@@ -255,6 +320,29 @@ fn a_new_outage_after_an_external_start_gets_a_new_request(cx: &mut TestAppConte
         vcx.executor().advance_clock(Duration::from_secs(4));
         settle(&mut vcx);
     }
+    measure_notice(&mut vcx);
+    click("start-core", &mut vcx);
+    let sent = machine.sent();
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_return_while_hidden_ends_the_previous_retry(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    click("start-core", &mut vcx);
+    vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    vcx.run_until_parked();
+    let service = machine.dir.path().join("service");
+    let listener =
+        agent_interface_test_support::unix_http::bind_private(&service, "service.sock").unwrap();
+    drop(listener);
+    vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    second_check(&mut vcx);
     click("start-core", &mut vcx);
     let sent = machine.sent();
     assert_eq!(sent.len(), 2);
@@ -330,6 +418,65 @@ fn a_busy_start_keeps_enter_and_space_out_of_the_finder(cx: &mut TestAppContext)
             assert!(browser.service_notice(cx).unwrap().selected);
             let (finder, _) = browser.new_panes.values().next().unwrap();
             assert_eq!(finder.read(cx).query_for_test(), "");
+        })
+        .unwrap();
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_held_space_after_the_upgrade_answer_does_not_type_into_the_finder(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    focus_panel(&mut vcx);
+    vcx.simulate_keystrokes("tab");
+    begin_upgrade(&machine);
+    for is_held in [false, true] {
+        vcx.update(|window, cx| {
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    key: "space".into(),
+                    key_char: Some(" ".into()),
+                    ..Default::default()
+                },
+                is_held,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
+        });
+        settle(&mut vcx);
+        assert!(!shows("start-core", &mut vcx));
+    }
+    window
+        .read_with(&vcx, |browser, cx| {
+            let (finder, _) = browser.new_panes.values().next().unwrap();
+            assert_eq!(finder.read(cx).query_for_test(), "");
+        })
+        .unwrap();
+    close_browser(window, &mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn escape_on_a_busy_start_leaves_the_finder_query_alone(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    vcx.simulate_keystrokes("g a r d e n");
+    focus_panel(&mut vcx);
+    vcx.simulate_keystrokes("tab");
+    vcx.update(|window, cx| {
+        for key in ["enter", "escape"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    settle(&mut vcx);
+    assert_eq!(machine.actions(), ["start_service"]);
+    window
+        .read_with(&vcx, |browser, cx| {
+            let (finder, _) = browser.new_panes.values().next().unwrap();
+            assert_eq!(finder.read(cx).query_for_test(), "garden");
         })
         .unwrap();
     close_browser(window, &mut vcx);

@@ -48,7 +48,7 @@ case "$1 $2" in
   '--version ') echo 'agent-interface 0.5.6' ;;
   'upgrade --machine') [ "$3 $4" = '--status --json' ] && cat upgrade ;;
   'profiles list') cat list 2>/dev/null || exit 3 ;;
-  'profiles show') [ -e list ] || exit 3; cat "show-$5" 2>/dev/null || exit 1 ;;
+  'profiles show') [ ! -e lookups ] || echo asked >> lookups; [ -e list ] || exit 3; cat "show-$5" 2>/dev/null || exit 1 ;;
   'sandbox check') echo asked >> checks; cat sandbox.json 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
