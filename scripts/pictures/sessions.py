@@ -83,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
         cli.rename(cli.with_name("running"))
         cli.write_text("""#!/bin/sh
 if [ "$1" = --version ]; then echo 'agent-interface 0.5.6'; exit 0; fi
+if [ "$*" = "upgrade --machine --status --json" ]; then echo '{"upgrade":null}'; exit 0; fi
 if [ -S "$HOME/away.sock" ]; then exit 3; fi
 exec "$HOME/.local/bin/running" "$@"
 """)

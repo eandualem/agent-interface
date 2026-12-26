@@ -8,6 +8,7 @@ fn stopped_machine() -> Machine {
     let machine = Machine::fresh();
     std::fs::remove_file(machine.dir.path().join("service/service.sock")).unwrap();
     std::fs::remove_file(machine.team.socket_path()).unwrap();
+    machine.write("upgrade", r#"{"upgrade":null}"#);
     let refused = ("action_required", "service_unavailable", "same_request");
     machine.answers("start_service", 3, refused, &json!({}));
     machine
