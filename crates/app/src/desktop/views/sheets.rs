@@ -809,7 +809,7 @@ impl Sheets {
         let due = self
             .shelf_whole_at
             .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
-        let first = cx.background_executor().spawn(async move {
+        let first = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             let client = client.unwrap_or_else(|| source.connect());
             // Due for a whole read, the first page tells nothing more.
             if due {
@@ -819,7 +819,7 @@ impl Sheets {
             Ok((same_shelf(&shelf, &first), client))
         });
         cx.spawn(async move |this, cx| {
-            let first = first.await;
+            let first = first.await.unwrap_or(Err(api::Error::Unavailable));
             // Only a shelf still shown, and not read meanwhile, reads on.
             let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
             let failed = |s: &mut Self, error: api::Error, cx: &mut Context<Self>| {
@@ -845,11 +845,12 @@ impl Sheets {
                 None
             } else {
                 let reader = client.clone();
-                match cx
-                    .background_executor()
-                    .spawn(async move { reader.list_all() })
-                    .await
-                {
+                let Ok(next) = this.update(cx, |s, cx| {
+                    crate::desktop::profile_reads::owned(cx, &s.source.0, move || reader.list_all())
+                }) else {
+                    return;
+                };
+                match next.await.unwrap_or(Err(api::Error::Unavailable)) {
                     Ok(records) => Some(records),
                     Err(error) => {
                         let _ = this.update(cx, |s, cx| failed(s, error, cx));

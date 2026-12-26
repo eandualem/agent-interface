@@ -340,7 +340,8 @@ impl GitHub {
             .as_ref()
             .filter(|sign_in| sign_in.state == SignInState::Pending)
             .map(|sign_in| sign_in.id.clone());
-        let work = cx.background_executor().spawn(async move {
+        let signing_in = pending.is_some();
+        let work = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             // The sign-in first: one that connects mid-read is then seen
             // with the token it stored.
             let sign_in = pending.map(|id| connection.github_sign_in(&id));
@@ -349,7 +350,13 @@ impl GitHub {
             (identity, setup, sign_in)
         });
         cx.spawn(async move |this, cx| {
-            let (identity, setup, sign_in) = work.await;
+            let (identity, setup, sign_in) = work.await.unwrap_or_else(|_| {
+                (
+                    Err(Error::Unavailable),
+                    Err(Failure::Connection(Error::Unavailable)),
+                    signing_in.then_some(Err(Failure::Connection(Error::Unavailable))),
+                )
+            });
             let _ = this.update(cx, |view, cx| {
                 view.reading = false;
                 if writes == view.writes {

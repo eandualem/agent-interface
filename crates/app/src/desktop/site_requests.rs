@@ -211,7 +211,7 @@ impl SiteRequests {
         let (c, answered, asked) = (self.service.clone(), self.answered, self.asked);
         // The held browsers are read on their own: only their list says
         // whether a hold ended.
-        let read = super::profile_reads::read(&self.service, move || (read(&c), held(&c)));
+        let read = super::profile_reads::owned(cx, &self.service, move || (read(&c), held(&c)));
         self.reading = Some(cx.spawn(async move |this, cx| {
             let (result, held) = read.await.unwrap_or((Err(Error::Unavailable), None));
             let _ = this.update(cx, |requests, cx| {

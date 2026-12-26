@@ -338,16 +338,15 @@ impl NewPane {
         };
         self._plans = Some(cx.spawn(async move |this, cx| {
             loop {
-                let connection = connection.clone();
-                let read = cx
-                    .background_executor()
-                    .spawn(async move {
-                        agent_interface_roster::views::content::agent_plans(&connection)
+                let source = connection.clone();
+                let read =
+                    super::profile_reads::read(cx.background_executor(), &connection, move || {
+                        agent_interface_roster::views::content::agent_plans(&source)
                     })
                     .await;
                 // A read that failed keeps what was read before.
                 let updated = this.update(cx, |chooser, cx| {
-                    if let Ok(fleet) = read
+                    if let Ok(Ok(fleet)) = read
                         && chooser.visible
                         && keep(&mut chooser.directions, directions_now(&fleet))
                     {
@@ -389,10 +388,12 @@ impl NewPane {
         self._sheets = Some(cx.spawn(async move |this, cx| {
             loop {
                 let client = sheets::Client::bound(connection.clone());
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { client.list_all() })
-                    .await;
+                let read =
+                    super::profile_reads::read(cx.background_executor(), &connection, move || {
+                        client.list_all()
+                    })
+                    .await
+                    .unwrap_or(Err(sheets::Error::Unavailable));
                 if this
                     .update(cx, |chooser, cx| chooser.take_sheets(read, cx))
                     .is_err()

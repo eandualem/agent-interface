@@ -146,7 +146,7 @@ impl CommandRequests {
             })
             .collect();
         let service = self.service.clone();
-        let read = super::profile_reads::read(&self.service, move || {
+        let read = super::profile_reads::owned(cx, &self.service, move || {
             let mut open = match service.command_requests() {
                 Ok(open) => open,
                 Err(error) if inaccessible(&error) => {

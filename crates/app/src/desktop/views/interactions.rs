@@ -895,7 +895,7 @@ impl Interactions {
             )
         });
         let source = self.source.clone();
-        let worker = cx.background_executor().spawn(async move {
+        let worker = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             let live = || {
                 pane_visible.load(Ordering::Acquire)
                     && live_generation.load(Ordering::Acquire) == generation
@@ -990,7 +990,7 @@ impl Interactions {
             Ok((first, requested, has_more))
         });
         cx.spawn(async move |this, cx| {
-            let result = worker.await;
+            let result = worker.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |this, cx| {
                 if this.reading == Some((generation, epoch)) {
                     this.reading = None;
@@ -1134,7 +1134,7 @@ impl Interactions {
         let pane_visible = Arc::clone(&self.pane_visible);
         let live_generation = Arc::clone(&self.live_generation);
         let cancel_epoch = Arc::clone(&self.cancel_epoch);
-        let worker = cx.background_executor().spawn(async move {
+        let worker = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             source.continue_snapshot_while(
                 &stamp(period.start),
                 &stamp(period.end),
@@ -1148,7 +1148,7 @@ impl Interactions {
             )
         });
         cx.spawn(async move |this, cx| {
-            let result = worker.await;
+            let result = worker.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |this, cx| {
                 if this.continuing == Some((generation, epoch)) {
                     this.continuing = None;

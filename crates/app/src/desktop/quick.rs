@@ -422,10 +422,12 @@ impl RemoteAccounts {
         let reader = cx.spawn(async move |browser, cx| {
             loop {
                 let (source, id) = (connection.clone(), machine.clone());
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { source.runtime_accounts(&id, None) })
-                    .await;
+                let read =
+                    super::profile_reads::read(cx.background_executor(), &connection, move || {
+                        source.runtime_accounts(&id, None)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err(Error::Unavailable.into()));
                 let updated = browser.update(cx, |browser, cx| {
                     let counts = browser.quick.counts.as_mut()?;
                     let remote = counts.remote.get_mut(&machine)?;
@@ -588,19 +590,20 @@ impl Counts {
                 }
                 let machine = connection.identity().installation_id.clone();
                 let source = connection.clone();
-                let (read, needing) = super::profile_reads::read(&connection, move || {
-                    (
-                        source.runtime_accounts(&machine, None),
-                        source.account_attention(),
-                    )
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    (
-                        Err(Error::Unavailable.into()),
-                        Err(Error::Unavailable.into()),
-                    )
-                });
+                let (read, needing) =
+                    super::profile_reads::read(cx.background_executor(), &connection, move || {
+                        (
+                            source.runtime_accounts(&machine, None),
+                            source.account_attention(),
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        (
+                            Err(Error::Unavailable.into()),
+                            Err(Error::Unavailable.into()),
+                        )
+                    });
                 // A count that could not be read stands as it was.
                 let counted = needing.is_ok_and(|needing| {
                     let online = needing.online() as usize;

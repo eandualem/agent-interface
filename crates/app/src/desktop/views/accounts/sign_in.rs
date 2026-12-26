@@ -1524,11 +1524,13 @@ impl Dialog {
             .renewal_account
             .clone()
             .filter(|_| self.agent.is_none());
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.account_sign_in(&machine, &id, renewing.as_deref()) });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.account_sign_in(&machine, &id, renewing.as_deref())
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |dialog, cx| {
                 dialog.reading = false;
                 // A code sent or a cancel since says more than this read.

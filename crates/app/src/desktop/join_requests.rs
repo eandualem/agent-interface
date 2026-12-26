@@ -165,7 +165,7 @@ impl Requests {
         self._read_again = None;
         let c = self.service.clone();
         let started = self.closures;
-        let read = super::profile_reads::read(&self.service, move || c.join_requests());
+        let read = super::profile_reads::owned(cx, &self.service, move || c.join_requests());
         self.reading = Some(cx.spawn(async move |this, cx| {
             let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |requests, cx| {

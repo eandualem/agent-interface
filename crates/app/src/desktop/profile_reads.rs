@@ -1,5 +1,9 @@
 //! Run automatic Core reads off GPUI's shared executor. Only the limit is
 //! shared across handshakes. Each read keeps its own verified connection.
+//!
+//! GPUI tests drain a simulated executor and advance its clock. In test
+//! builds that executor runs the same jobs, including cancellation checks.
+//! The Linux regression submits directly to the production queue.
 
 use agent_interface_roster::profiles::Connection;
 use futures::channel::oneshot;
@@ -11,9 +15,11 @@ use std::{
     time::Duration,
 };
 
+type Job = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct Reads {
-    queued: VecDeque<Box<dyn FnOnce() + Send>>,
+    queued: VecDeque<Job>,
     wake: Arc<Condvar>,
     workers: usize,
     idle: usize,
@@ -24,15 +30,70 @@ static PROFILES: LazyLock<Mutex<HashMap<String, Reads>>> = LazyLock::new(Mutex::
 /// Drop the receiver to abandon a queued read. A closed channel means the
 /// read failed, including when the OS could not start the worker it needed.
 pub(super) fn read<T: Send + 'static>(
+    executor: &gpui::BackgroundExecutor,
     connection: &Connection,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> oneshot::Receiver<T> {
-    let profile = &connection.identity().profile_id;
+    by_id(executor, &connection.identity().profile_id, work)
+}
+
+/// A detached waiter can outlive its view. Check the weak handle without
+/// keeping the view alive or accessing its state on the worker.
+pub(super) fn owned<V: 'static, T: Send + 'static>(
+    cx: &gpui::Context<V>,
+    connection: &Connection,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> oneshot::Receiver<T> {
+    dispatch(
+        cx.background_executor(),
+        &connection.identity().profile_id,
+        Some(cx.weak_entity().into()),
+        work,
+    )
+}
+
+/// Machine queries carry the profile ID even without a profile connection.
+pub(super) fn by_id<T: Send + 'static>(
+    executor: &gpui::BackgroundExecutor,
+    profile: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> oneshot::Receiver<T> {
+    dispatch(executor, profile, None, work)
+}
+
+fn dispatch<T: Send + 'static>(
+    executor: &gpui::BackgroundExecutor,
+    profile: &str,
+    owner: Option<gpui::AnyWeakEntity>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> oneshot::Receiver<T> {
+    let (job, result) = job(owner, work);
+    if cfg!(test) {
+        executor.spawn(async move { job() }).detach();
+    } else {
+        submit(profile, job);
+    }
+    result
+}
+
+fn job<T: Send + 'static>(
+    owner: Option<gpui::AnyWeakEntity>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> (Job, oneshot::Receiver<T>) {
     let (reply, result) = oneshot::channel();
+    let run = move || {
+        if !reply.is_canceled() && owner.is_none_or(|owner| owner.is_upgradable()) {
+            let _ = reply.send(work());
+        }
+    };
+    (Box::new(run), result)
+}
+
+fn submit(profile: &str, job: Job) {
     let mut profiles = PROFILES.lock().unwrap();
-    let reads = profiles.entry(profile.clone()).or_default();
+    let reads = profiles.entry(profile.to_owned()).or_default();
     if reads.workers < 2 && reads.idle <= reads.queued.len() {
-        let id = profile.clone();
+        let id = profile.to_owned();
         let wake = reads.wake.clone();
         if let Err(error) = thread::Builder::new()
             .name("profile-read".into())
@@ -43,17 +104,12 @@ pub(super) fn read<T: Send + 'static>(
             }
             drop(profiles);
             tracing::warn!(%error, "Could not start a profile reader");
-            return result;
+            return;
         }
         reads.workers += 1;
     }
-    reads.queued.push_back(Box::new(move || {
-        if !reply.is_canceled() {
-            let _ = reply.send(work());
-        }
-    }));
+    reads.queued.push_back(job);
     reads.wake.notify_one();
-    result
 }
 
 fn worker(profile: String, wake: Arc<Condvar>) {

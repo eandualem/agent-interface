@@ -849,11 +849,13 @@ impl Pane {
         }
         self.migration.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.auth_migration() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.auth_migration()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| {
                 pane.migration.reading = false;
                 let again = std::mem::take(&mut pane.migration.again);
@@ -888,11 +890,13 @@ impl Pane {
         }
         self.alerts.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.account_alerts() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.account_alerts()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| {
                 pane.alerts.reading = false;
                 if std::mem::take(&mut pane.alerts.again) {
@@ -1021,11 +1025,13 @@ impl Pane {
         }
         self.strategies.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.account_strategies() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.account_strategies()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| pane.take_strategies(read, cx));
         })
         .detach();
@@ -1770,11 +1776,11 @@ impl Pane {
         }
         self.machines.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.machines() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.machines()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 pane.machines.reading = false;
                 // Polls with the same outcome need no redraw or dialog update.
@@ -1970,24 +1976,36 @@ impl Pane {
                 (key.clone(), agent, *id)
             })
             .collect();
-        // Side by side, so a slow history holds the snapshot no longer
-        // than one request's limit.
-        let executor = cx.background_executor().clone();
+        // The snapshot gets the first slot even with several histories due.
+        let of = machine.clone();
+        let snapshot = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.runtime_accounts(&of, None)
+        });
         let histories: Vec<_> = restarts
             .into_iter()
             .map(|(key, agent, id)| {
-                let connection = connection.clone();
-                executor.spawn(async move {
-                    let restarted = connection.agent_restart(&agent, id);
+                let connection = self.connection.clone();
+                let name = agent.clone();
+                let history =
+                    crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+                        connection.agent_restart(&name, id)
+                    });
+                async move {
+                    let restarted = history
+                        .await
+                        .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
                     (key, agent, id, restarted)
-                })
+                }
             })
             .collect();
-        let of = machine.clone();
-        let snapshot = executor.spawn(async move { connection.runtime_accounts(&of, None) });
         let read = async move {
             let restarts = futures::future::join_all(histories).await;
-            (snapshot.await, restarts)
+            (
+                snapshot
+                    .await
+                    .unwrap_or(Err(Failure::Connection(Error::Unavailable))),
+                restarts,
+            )
         };
         cx.spawn(async move |this, cx| {
             let (read, restarts) = read.await;

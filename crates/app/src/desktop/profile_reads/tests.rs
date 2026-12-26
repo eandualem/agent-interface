@@ -1,4 +1,3 @@
-use super::read;
 use crate::desktop::tests::{FakeCore, FakeReply};
 use futures::executor::block_on;
 use serde_json::json;
@@ -6,6 +5,15 @@ use std::{sync::mpsc, thread, time::Duration};
 
 const JOIN: &str = "/api/profile/join-requests";
 const COMMAND: &str = "/api/command-requests?state=open";
+
+fn read<T: Send + 'static>(
+    connection: &agent_interface_roster::profiles::Connection,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> futures::channel::oneshot::Receiver<T> {
+    let (job, result) = super::job(None, work);
+    super::submit(&connection.identity().profile_id, job);
+    result
+}
 
 #[test]
 fn silent_profile_leaves_linux_workers_and_other_profiles_available() {

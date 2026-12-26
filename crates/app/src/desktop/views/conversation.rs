@@ -2714,17 +2714,24 @@ impl Conversation {
         let started = std::time::Instant::now();
         stored.read_at = Some(started);
         let unsettled = stored.unsettled();
-        let worker = cx.background_executor().spawn(async move {
-            let mut newest = target.show(&stored::Page::Newest);
-            let older = (!unsettled.is_empty() && newest.is_ok())
-                .then(|| target.show(&stored::Page::Entries(unsettled.clone())));
-            if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
-                newest = Err(*error);
-            }
-            (newest, older, unsettled)
-        });
+        let worker =
+            crate::desktop::profile_reads::owned(cx, stored.bound.connection(), move || {
+                let mut newest = target.show(&stored::Page::Newest);
+                let older = (!unsettled.is_empty() && newest.is_ok())
+                    .then(|| target.show(&stored::Page::Entries(unsettled.clone())));
+                if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
+                    newest = Err(*error);
+                }
+                (newest, older, unsettled)
+            });
         cx.spawn(async move |this, cx| {
-            let (result, older, unsettled) = worker.await;
+            let (result, older, unsettled) = worker.await.unwrap_or((
+                Err(stored::Error::Connection(
+                    agent_interface_roster::profiles::Error::Unavailable,
+                )),
+                None,
+                Vec::new(),
+            ));
             let _ = this.update(cx, |conversation, cx| {
                 let shown = conversation.shown();
                 let seen = conversation.open && shown;

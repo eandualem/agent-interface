@@ -575,7 +575,7 @@ impl Card {
         self.waited = 0;
         // Keep the pinned target even if the worker cannot start.
         let previous = reader.clone();
-        let work = crate::desktop::profile_reads::read(&self.connection, move || {
+        let work = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             let live = || wanted(&generation, started);
             let result = if live() {
                 reader.read(section, &live)
