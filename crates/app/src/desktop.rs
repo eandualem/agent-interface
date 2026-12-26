@@ -716,6 +716,8 @@ struct Browser {
     /// In-flight Start/Stop/Restart actions keyed by connection and agent name.
     agent_actions_in_flight:
         std::collections::HashSet<(agent_interface_roster::profiles::ConnectionKey, String)>,
+    /// Restarts asked for in the agent menu, the newest last, until each has ended.
+    restarts: Vec<Rc<menu_actions::MenuRestart>>,
     /// Swarms seen running, by workspace and swarm name, with their server
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.

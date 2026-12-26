@@ -773,6 +773,19 @@ impl Browser {
             .into_any_element()
     }
 
+    /// What the status row has to say, but for a restart under way.
+    pub(super) fn message(&self) -> Option<String> {
+        self.save_notice
+            .clone()
+            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
+            .or_else(|| {
+                self.presence_notice
+                    .as_ref()
+                    .filter(|notice| self.presence_notice_shown(notice))
+                    .map(|notice| notice.text.clone())
+            })
+    }
+
     pub(super) fn status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let chosen = settings::status_row();
@@ -792,16 +805,7 @@ impl Browser {
         if !shows_workspace {
             self.row_editing = false;
         }
-        let message = self
-            .save_notice
-            .clone()
-            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
-            .or_else(|| {
-                self.presence_notice
-                    .as_ref()
-                    .filter(|notice| self.presence_notice_shown(notice))
-                    .map(|notice| notice.text.clone())
-            });
+        let message = self.message().or_else(|| self.restarting());
         // A mode says what it is at the left; its keys take the middle.
         let mode: Option<Vec<(&'static str, bool)>> = if self
             .peer_edit

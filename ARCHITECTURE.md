@@ -5993,6 +5993,19 @@ of at most two fifths of the view, so that many leave the list its room. It scro
 agent's line when something is asked for that agent, when the answer comes, and when its
 line turns into why a restart failed.
 
+A restart from the navigation panel's agent menu is followed by its number too, but
+not through the roster, since another workspace's may be shown by then. The window
+keeps each one (`Browser::restarts`) and asks Core's history every five seconds over
+the connection that the restart was asked through, for as long as Core lists it as
+pending. The status row's words come from the newest one kept, as it is drawn, so they name
+the profile once another workspace is shown and never replace a notice. A failure
+becomes a notice, always with the profile's name. Core takes an agent's next restart only
+when the last has ended, so the window then drops that one, whatever came of it, and
+asks nothing about it while the next request is out. A
+restart that worked or is no longer kept there says nothing. After 24 reads in a row that
+failed, a notice says that the restart could not be confirmed, unless another message is
+shown or a restart still under way. Opening another library ends the asking.
+
 An agent card follows Start, Resume and Restart through the same roster
 observer and looks up numbered restarts in the same history. The line replaces the
 card's ordinary action notice. Dismissing it, choosing Refresh or replacing it

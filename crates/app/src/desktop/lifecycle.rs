@@ -491,6 +491,7 @@ impl Browser {
         self.collapsed_swarms.clear();
         self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();
+        self.restarts.clear();
         self.save_notice = None;
         self.stop_reader(cx);
         self.terminals.clear();
@@ -1833,6 +1834,226 @@ mod tests {
                 .read_with(&vcx, |b, _| b.save_notice.clone())
                 .unwrap();
             assert_eq!(notice.as_deref(), Some("Starting…"));
+            harness.close(&mut vcx);
+        }
+
+        /// Core's history of the restarts of `coder`.
+        const RESTARTS: &str = "/api/agents/coder/restarts?limit=10&cursor=start";
+
+        /// Choose Restart in the menu of `coder`.
+        fn choose_restart(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext) {
+            harness
+                .window
+                .update(vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let restart = AgentAction::Restart { resume: false };
+                    browser.agent_action(&ticket, restart, window, cx);
+                })
+                .unwrap();
+        }
+
+        /// Core's answer to a restart that it takes as number `id`.
+        fn taken(id: i64) -> FakeReply {
+            FakeReply::ok(serde_json::json!({ "id": id, "status": "pending" }))
+        }
+
+        /// One restart in Core's history.
+        fn listed(id: i64, status: &str, reason: Option<&str>) -> serde_json::Value {
+            serde_json::json!({ "id": id, "status": status, "result": { "reason": reason } })
+        }
+
+        /// Restart `coder`, which Core takes as number 7.
+        fn restart_coder(
+            label: &'static str,
+            cx: &mut TestAppContext,
+        ) -> (BrowserHarness, gpui::VisualTestContext) {
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some(label), true, coder_snapshot("busy", None), cx);
+            let server = harness.server.as_ref().unwrap();
+            server.route("POST", "/api/agents/coder/restart", taken(7));
+            choose_restart(&harness, &mut vcx);
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            (harness, vcx)
+        }
+
+        /// What the window says of agents.
+        fn said(harness: &BrowserHarness, vcx: &gpui::VisualTestContext) -> Option<String> {
+            harness
+                .window
+                .read_with(vcx, |b, _| b.message().or_else(|| b.restarting()))
+                .unwrap()
+        }
+
+        /// Let the time pass after which Core is asked, and give what is said then.
+        fn asked_again(
+            harness: &BrowserHarness,
+            vcx: &mut gpui::VisualTestContext,
+        ) -> Option<String> {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            vcx.run_until_parked();
+            said(harness, vcx)
+        }
+
+        fn go_elsewhere(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext) {
+            harness
+                .window
+                .update(vcx, |browser, _, _| {
+                    let layout = browser.layout.as_mut().unwrap();
+                    layout.navigate_mut(|model| model.add_workspace("Elsewhere".into()));
+                })
+                .unwrap();
+        }
+
+        #[gpui::test]
+        fn a_restart_from_the_panel_says_how_it_ended(cx: &mut TestAppContext) {
+            let offline = Some("Its machine went offline.");
+            let (worked, failed) = (listed(7, "completed", None), listed(7, "failed", offline));
+            for (label, ended, away, end) in [
+                ("lc-worked", vec![worked.clone()], false, None),
+                ("lc-not-kept", vec![], false, None),
+                (
+                    "lc-failed",
+                    vec![failed.clone()],
+                    false,
+                    Some("coder in lc-failed: Its machine went offline."),
+                ),
+                (
+                    "lc-no-reason",
+                    vec![listed(7, "failed", None)],
+                    false,
+                    Some("coder in lc-no-reason couldn't be restarted."),
+                ),
+                // The person went to another workspace and got another notice.
+                (
+                    "lc-worked-away",
+                    vec![worked],
+                    true,
+                    Some("Something newer."),
+                ),
+                (
+                    "lc-failed-away",
+                    vec![failed],
+                    true,
+                    Some("coder in lc-failed-away: Its machine went offline."),
+                ),
+            ] {
+                let (harness, mut vcx) = restart_coder(label, cx);
+                let server = harness.server.as_ref().unwrap();
+                let pending = serde_json::json!([listed(7, "pending", None)]);
+                server.enqueue("GET", RESTARTS, FakeReply::ok(pending));
+                let page = serde_json::json!({ "items": ended, "next_cursor": null });
+                server.route("GET", RESTARTS, FakeReply::ok(page));
+                let cursor = server.request_cursor();
+                let asked = || {
+                    let requests = server.requests().split_off(cursor);
+                    requests.iter().filter(|req| req.path == RESTARTS).count()
+                };
+
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
+                assert_eq!(asked(), 1, "{label}");
+                if away {
+                    go_elsewhere(&harness, &mut vcx);
+                    let notice = said(&harness, &vcx);
+                    assert_eq!(notice, Some(format!("Restarting coder in {label}…")));
+                    harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            browser.save_notice = Some("Something newer.".into());
+                        })
+                        .unwrap();
+                }
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), end, "{label}");
+                asked_again(&harness, &mut vcx);
+                assert_eq!(asked(), 2, "{label}: nobody asks after its end");
+                harness.close(&mut vcx);
+            }
+        }
+
+        /// Core takes a second restart as soon as the first has ended, before the
+        /// window has asked about that one.
+        #[gpui::test]
+        fn a_restart_from_the_panel_does_not_end_the_next_one(cx: &mut TestAppContext) {
+            for (label, first, second, end) in [
+                (
+                    "lc-twice",
+                    listed(7, "completed", None),
+                    listed(8, "failed", Some("No room.")),
+                    Some("coder in lc-twice: No room."),
+                ),
+                // What the second try mended is not told any more.
+                (
+                    "lc-mended",
+                    listed(7, "failed", Some("No room.")),
+                    listed(8, "completed", None),
+                    None,
+                ),
+            ] {
+                let (harness, mut vcx) = restart_coder(label, cx);
+                let server = harness.server.as_ref().unwrap();
+                let held = server.enqueue_held("POST", "/api/agents/coder/restart", taken(8));
+                let history = serde_json::json!([listed(8, "pending", None), first]);
+                server.route("GET", RESTARTS, FakeReply::ok(history));
+                choose_restart(&harness, &mut vcx);
+                held.wait_arrived();
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
+                held.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+
+                for _ in 0..2 {
+                    let notice = asked_again(&harness, &mut vcx);
+                    assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
+                }
+                let history = serde_json::json!([second, first]);
+                server.route("GET", RESTARTS, FakeReply::ok(history));
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), end, "{label}");
+                harness.close(&mut vcx);
+            }
+        }
+
+        #[gpui::test]
+        fn a_restart_from_the_panel_taken_late_leaves_a_newer_notice(cx: &mut TestAppContext) {
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-late"), true, coder_snapshot("busy", None), cx);
+            let server = harness.server.as_ref().unwrap();
+            let held = server.enqueue_held("POST", "/api/agents/coder/restart", taken(7));
+            let history = serde_json::json!([listed(7, "completed", None)]);
+            server.route("GET", RESTARTS, FakeReply::ok(history));
+            choose_restart(&harness, &mut vcx);
+            held.wait_arrived();
+            harness
+                .window
+                .update(&mut vcx, |browser, _, _| {
+                    browser.save_notice = Some("Something newer.".into());
+                })
+                .unwrap();
+            held.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            for _ in 0..2 {
+                assert_eq!(said(&harness, &vcx).as_deref(), Some("Something newer."));
+                asked_again(&harness, &mut vcx);
+            }
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn a_restart_whose_end_cannot_be_read_is_given_up(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = restart_coder("lc-unread", cx);
+            let server = harness.server.as_ref().unwrap();
+            let refused = FakeReply::refused(503, "unavailable", "Try again later.");
+            server.route("GET", RESTARTS, refused);
+            for _ in 0..23 {
+                let notice = asked_again(&harness, &mut vcx);
+                assert_eq!(notice.as_deref(), Some("Restarting coder…"));
+            }
+            let unknown = agent_interface_roster::lifecycle::ActionOutcome::Unknown.message();
+            let notice = asked_again(&harness, &mut vcx);
+            assert_eq!(notice, Some(format!("coder in lc-unread: {unknown}")));
             harness.close(&mut vcx);
         }
 
