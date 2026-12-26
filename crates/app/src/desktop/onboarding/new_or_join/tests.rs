@@ -1244,6 +1244,47 @@ fn a_new_profile_goes_on_with_one_found_meanwhile_unless_it_was_removed(cx: &mut
     }
 }
 
+/// Core runs and serves the one that is left.
+#[gpui::test]
+fn after_a_removal_a_new_profile_goes_on_with_the_one_left(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let able = FakeCore::start("able");
+    route_default_core(&able);
+    let (own, removed) = (
+        machine.team(Some(true)),
+        machine.served_by(&able, Some(true)),
+    );
+    machine.lists(&[own.clone(), removed]);
+    let (view, bound, cx) = alone(&machine, None, cx);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-able"));
+
+    machine.lists(&[own]);
+    view.update(cx, |view, cx| view.profile_removed("profile-able", cx));
+    settle(cx);
+    assert_asked(cx);
+    click("first-new", cx);
+    assert_eq!(line(&view, cx), None);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+    assert_eq!(*bound.borrow(), ["profile-able", "profile-team"]);
+    assert!(machine.sent().is_empty());
+}
+
+/// The service runs then, so the line says what to do, not that it couldn't start.
+#[gpui::test]
+fn a_core_first_run_started_that_is_too_old_is_said_in_the_line(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.starts(&[]);
+    // What such a Core lists.
+    let older = json!({ "schema_version": 1, "items": [] });
+    machine.write("start_service.list", &older.to_string());
+    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    assert_eq!(machine.actions(), ["start_service"]);
+    let error = agent_interface_roster::profiles::Error::Earlier;
+    let error = crate::profiles::Error::Profile(error);
+    let what_to_do = crate::desktop::profile_picker::message(&error).to_string();
+    assert_eq!(line(&view, cx), Some(what_to_do));
+}
+
 #[gpui::test]
 fn a_saved_profile_from_a_core_that_does_not_name_its_home_goes_to_its_guide(
     cx: &mut TestAppContext,
