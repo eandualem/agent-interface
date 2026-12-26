@@ -828,7 +828,11 @@
     if (!scoped) S.scoped = nonTop;
     for (const [style, rule, element] of all) {
       if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json, .ai-video')) continue;
-      const raw = style.getPropertyValue('color');
+      // An inline edit can change the fill under a caption. Recheck the
+      // shared rule on this element alone unless the page supplied its own ink.
+      const color = style.getPropertyValue('color');
+      const source = scoped && !color ? page.captions?.get(style) : null;
+      const raw = color || source?.getPropertyValue('color');
       if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
       let fg = parse(raw);
       if (!fg) {
@@ -878,11 +882,14 @@
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
       if (next) {
-        const priority = style.getPropertyPriority('color');
+        const priority = (source || style).getPropertyPriority('color');
         // A rule shared with a chip must keep its ink there. Correct just
         // the captions over the tint, saving their own inline declarations.
         if (elsewhere) {
-          for (const el of captions) writes.push([el.style, next, priority]);
+          for (const el of captions) {
+            (page.captions ??= new WeakMap()).set(el.style, style);
+            writes.push([el.style, next, priority]);
+          }
         } else {
           writes.push([style, next, priority]);
         }
@@ -1172,6 +1179,8 @@
         // A sheet's href, media or disabled state changes which rules apply,
         // and a change around a graphic can change the values it holds.
         if (top(record.target) || sheet(record.target)) whole = true;
+        // A selector can now put a caption over the tinted body.
+        else if (page.backdrop && record.attributeName !== 'style') whole = true;
         else if (record.target.querySelector?.('svg')) whole = true;
         // The graphic's own class or attributes can match rules that set the
         // properties it holds; its own style changes need no new pins.
@@ -1191,6 +1200,7 @@
         }
         for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue;
+          if (page.backdrop) { whole = true; break; }
           if (node.hasAttribute('style')) elements.add(node);
           node.querySelectorAll('[style]').forEach((element) => elements.add(element));
         }
