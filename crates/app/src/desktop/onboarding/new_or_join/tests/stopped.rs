@@ -91,12 +91,24 @@ fn bound_workspace(
 fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
     let machine = stopped_machine();
     let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    crate::desktop::settings::set_sidebar_width(220);
+    vcx.simulate_resize(gpui::size(px(640.), px(420.)));
     second_check(&mut vcx);
+    // Let the panel reserve the actual height the notice just measured.
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    settle(&mut vcx);
     assert!(shows("agents-not answering", &mut vcx));
     assert!(machine.sent().is_empty());
     let start = vcx
         .debug_bounds("start-core")
         .expect("the workspace shows that Core is not answering but has no button to start it");
+    let list = window
+        .read_with(&vcx, |browser, _| browser.agents_viewport_bounds())
+        .unwrap();
+    assert!(
+        start.top() >= list.top() && start.bottom() <= list.bottom(),
+        "{start:?} cut by {list:?}"
+    );
     vcx.simulate_click(start.center(), Modifiers::default());
     wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
     assert_eq!(machine.actions(), ["start_service"]);
@@ -195,8 +207,19 @@ fn a_folded_panel_moves_start_to_new_pane_and_keeps_its_search(cx: &mut TestAppC
     vcx.simulate_keystrokes("escape");
     second_check(&mut vcx);
     vcx.simulate_keystrokes("g a r d e n");
+    // Even with the keys in an adjacent terminal, the visible finder owns
+    // the only Start. The shortcut must reach that same button.
+    crate::desktop::scenarios::split_current_pane(
+        window,
+        &mut vcx,
+        agent_interface_model::Direction::Right,
+        false,
+    );
     vcx.simulate_keystrokes(&panel);
-    vcx.simulate_keystrokes("tab enter");
+    vcx.simulate_keystrokes("tab");
+    settle(&mut vcx);
+    assert!(shows("start-core", &mut vcx));
+    vcx.simulate_keystrokes("enter");
     settle(&mut vcx);
     assert_eq!(machine.actions(), ["start_service"]);
     window
