@@ -876,24 +876,30 @@ fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppCon
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn the_note_drag_heading_fits_without_moving_the_agents(cx: &mut gpui::TestAppContext) {
-    use gpui::{div, point, prelude::*, px, size};
-    let t = crate::desktop::design::tokens();
-    let vcx = cx.add_empty_window();
-    let width = px(t.size.panel_min);
+    use crate::desktop::design::tokens;
+    use gpui::{Window, div, prelude::*, px};
+
+    struct Panel;
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = tokens();
+            div()
+                .w(px(t.size.panel_min))
+                .flex()
+                .flex_col()
+                .font_family(t.font.ui.clone())
+                .child(
+                    super::agents::note_heading(false)
+                        .border(px(t.size.focus_ring))
+                        .debug_selector(|| "note-heading".into()),
+                )
+        }
+    }
+
+    let t = tokens();
     let height = px(t.space.s28);
     let border = px(t.size.focus_ring);
-    vcx.draw(point(px(0.), px(0.)), size(width, height), |_, _| {
-        div()
-            .w(width)
-            .flex()
-            .flex_col()
-            .font_family(t.font.ui.clone())
-            .child(
-                super::agents::note_heading(false)
-                    .border(border)
-                    .debug_selector(|| "note-heading".into()),
-            )
-    });
+    let (_, vcx) = cx.add_window_view(|_, _| Panel);
     vcx.run_until_parked();
     let heading = vcx.debug_bounds("note-heading").unwrap();
     let label = vcx.debug_bounds("section-label-DROP ON AN AGENT").unwrap();
