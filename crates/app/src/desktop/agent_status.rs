@@ -551,6 +551,23 @@ impl LiveAgents {
         current.names.clone()
     }
 
+    /// The registered agents that the home calls offline, so those that are not in
+    /// [`Self::active`], sorted by name. Without the ones a swarm brought, as in
+    /// Team. None until a roster read without an error. What is known of each,
+    /// [`Self::known`] says: it may run all the same.
+    pub fn offline(&self) -> Option<Vec<String>> {
+        let names = self.names()?;
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref()?;
+        let offline = names.iter().filter(|name| {
+            let status = current.statuses.get(*name);
+            let details = snapshot.details.get(*name);
+            status.is_some_and(|status| status.state == AgentState::Offline)
+                && !details.is_some_and(|details| details.swarm_agent)
+        });
+        Some(offline.cloned().collect())
+    }
+
     pub fn get(&self, name: &str) -> Rc<Status> {
         let current = self.0.current.borrow();
         if name.is_empty() {
@@ -947,6 +964,18 @@ impl LiveAgents {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.observed_at)
+    }
+
+    /// When the roster shown was asked for, if it has been read.
+    pub fn asked_at(&self) -> Option<std::time::Instant> {
+        self.0.current.borrow().snapshot.as_ref()?.asked_at
+    }
+
+    /// Ask for one read of the roster now, not only when the next is due.
+    pub fn read_now(&self) {
+        if let Some(roster) = &self.0.roster.0 {
+            roster.read_now();
+        }
     }
 
     /// The background runs of the agent with this registration. While the

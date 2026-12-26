@@ -291,8 +291,13 @@ impl BoundRosterSource {
     /// Slow the reads while no window shows the roster; shown again, read at once.
     pub fn set_shown(&self, shown: bool) {
         if self.shown.swap(shown, Ordering::Relaxed) != shown && shown {
-            let _ = self.stop.send(false);
+            self.read_now();
         }
+    }
+
+    /// Read at once, or right after the read that is out.
+    pub fn read_now(&self) {
+        let _ = self.stop.send(false);
     }
 
     /// Take the newest complete update. Failures replace unread successes and

@@ -197,6 +197,29 @@ fn first_run_goes_on_by_itself_where_nothing_is_known_to_be_missing(cx: &mut Tes
     }
 }
 
+/// The guide of a profile that was there asks by itself: nothing was set up that
+/// could have said it.
+#[gpui::test]
+fn the_guide_of_a_profile_there_was_says_what_is_missing(cx: &mut TestAppContext) {
+    for stopped in [false, true] {
+        let machine = Machine::fresh();
+        machine.write("sandbox.json", &lacks().to_string());
+        let profiles = [machine.team(Some(true))];
+        if stopped {
+            machine.starts(&profiles);
+        } else {
+            machine.lists(&profiles);
+        }
+        let (view, _bound, cx) = alone(&machine, None, cx);
+        if stopped {
+            click("first-new", cx);
+        }
+        assert!(guide(&view, cx).is_some(), "stopped: {stopped}");
+        assert!(shows("sandbox-missing-0", cx), "stopped: {stopped}");
+        assert!(!machine.actions().contains(&"initialize".to_owned()));
+    }
+}
+
 /// The answer may come before the join is through or after it: each iteration
 /// runs them in another order.
 #[gpui::test(iterations = 20)]

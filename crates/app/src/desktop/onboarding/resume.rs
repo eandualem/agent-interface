@@ -4,6 +4,7 @@
 
 use super::{
     super::own_tmux,
+    Service,
     probe::{self, Core, Probe},
     wait_failure, wait_for_profile,
 };
@@ -25,23 +26,27 @@ fn fresh(action: Action) -> (Action, String) {
     (action, uuid::Uuid::now_v7().simple().to_string())
 }
 
-/// Resume this ID, even when another profile answers first.
-pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result<Resume, String> {
+/// Resume this ID, even when another profile answers first. Else the service is
+/// as the error says.
+pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result<Resume, Service> {
     let client = probe
         .client()
-        .ok_or("Agent Interface Core couldn't be reached.")?;
+        .ok_or_else(|| Service::Failed("Agent Interface Core couldn't be reached.".into()))?;
     let mut state = probe::answers(Some(client.clone()), Some(id));
     if state == Core::ListUnavailable {
         if let Err(reason) = start_service(probe, &client, kept) {
-            return Err(probe::saved_failure(Some(client), Some(id)).unwrap_or(reason));
+            return Err(match probe::saved_failure(Some(client), Some(id)) {
+                Some(own) => Service::Unserved(own),
+                None => Service::Failed(reason),
+            });
         }
         state = probe::answers(Some(client), Some(id));
     }
     match wait_for_profile(probe, id, state, true) {
         Core::Running => Ok(Resume::Ready),
         Core::Gone => Ok(Resume::Gone),
-        Core::Failed(reason) | Core::Outdated(reason) => Err(reason),
-        _ => Err(wait_failure(probe, id, None)),
+        Core::Failed(reason) | Core::Outdated(reason) => Err(Service::Unserved(reason)),
+        _ => Err(Service::Failed(wait_failure(probe, id, None))),
     }
 }
 

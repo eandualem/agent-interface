@@ -65,8 +65,9 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         Grouping::Tag => by_tag(pane, team, cx),
         Grouping::Machine => by_machine(pane, team, cx),
     };
-    let notice = pane.team_notice.as_ref().map(|message| {
-        ui::text(
+    let notices = pane.team_notices.iter().map(|notice| {
+        let (key, name) = (notice.key().to_owned(), notice.name.clone());
+        let strip = ui::text(
             div()
                 .flex()
                 .flex_shrink_0()
@@ -79,22 +80,26 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
                 .text_color(c.text_2),
             &t.text.status,
         )
-        .child(div().flex_1().min_w_0().child(line(message)))
+        .child(div().flex_1().min_w_0().child(line(&notice.text)))
         .child(
-            ui::icon_button("team-notice-dismiss", "x").on_click(cx.listener(|pane, _, _, cx| {
-                pane.team_notice = None;
-                cx.notify();
-            })),
-        )
+            ui::icon_button(format!("team-notice-dismiss-{key}"), "x")
+                .debug_selector(move || format!("team-notice-dismiss-{name}"))
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.team_notices.dismiss(&key);
+                    cx.notify();
+                })),
+        );
+        ui::grouped_strip(strip)
     });
+    let notices: Vec<_> = notices.collect();
     div()
         .size_full()
         .flex()
         .flex_col()
         // The header spans the panel, clear of its buttons.
         .child(header)
-        .children(notice.map(ui::grouped_strip))
-        .child(ui::grouped_page("team-rows", column))
+        .children(pane.team_notices.boxed(notices))
+        .child(ui::grouped_page("team-rows", column).debug_selector(|| "team-rows".into()))
         .into_any_element()
 }
 
@@ -428,11 +433,8 @@ fn agent_row(
         let button = ui::icon_button(selector.clone(), "ellipsis")
             .debug_selector(move || selector)
             .occlude()
-            .when(menu_open, |el| el.bg(c.selected))
-            .tooltip(|_, cx| {
-                cx.new(|_| ui::Tip::new("Open its card, start, restart, stop"))
-                    .into()
-            })
+            .when(menu_open, |el| el.bg(c.selected));
+        let button = ui::menu_tip(button, "Open its card, start, restart, stop", menu_open)
             .on_click(cx.listener(move |pane, _, _, cx| {
                 cx.stop_propagation();
                 let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, key.clone());
@@ -631,6 +633,7 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
+        team_notices::tests::lines,
         test_core::{BoundViewHarness, FakeReply},
     };
     use agent_interface_model::ViewKind;
@@ -772,10 +775,7 @@ mod tests {
         assert_eq!(req.json(), json!({ "resume": false, "wait": false }));
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("worker"));
         harness.draw();
-        assert_eq!(
-            harness.read(|pane, _| pane.team_notice.clone()),
-            Some("Starting…".into())
-        );
+        assert_eq!(harness.read(|pane, _| lines(pane)), ["Starting worker…"]);
         harness.finish();
     }
 
@@ -822,10 +822,7 @@ mod tests {
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
         harness.draw();
         assert_eq!(harness.posts(since), 1);
-        assert_eq!(
-            harness.read(|pane, _| pane.team_notice.clone()),
-            Some("Stopped coord.".into())
-        );
+        assert_eq!(harness.read(|pane, _| lines(pane)), ["Stopped coord."]);
         harness.finish();
     }
 
@@ -953,6 +950,23 @@ mod tests {
         harness.finish();
     }
 
+    /// The tip would lie over the menu that the same button opened.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_agents_open_menu_has_no_tip_over_it(cx: &mut gpui::TestAppContext) {
+        const TIP: &str = "Open its card, start, restart, stop";
+        let mut harness = open_team("team-menu-tip", |_| {}, cx);
+        harness.rest_on("team--coord-more");
+        assert!(harness.visual.debug_bounds(TIP).is_some(), "menu closed");
+
+        harness.click("team--coord-more");
+        harness.rest_on("team--coord-more");
+        let entry = harness.visual.debug_bounds("team--coord-stop");
+        assert!(entry.is_some(), "the menu is open");
+        assert!(harness.visual.debug_bounds(TIP).is_none(), "menu open");
+        harness.finish();
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_double_click_on_stop_only_asks(cx: &mut gpui::TestAppContext) {
@@ -1001,10 +1015,7 @@ mod tests {
             assert_eq!(req.json(), json!({ "resume": resume, "start": true }));
             harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
             harness.draw();
-            assert_eq!(
-                harness.read(|pane, _| pane.team_notice.clone()),
-                Some("Restarting coord…".into())
-            );
+            assert_eq!(harness.read(|pane, _| lines(pane)), ["Restarting coord…"]);
         }
         harness.finish();
     }

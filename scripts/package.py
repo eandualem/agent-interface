@@ -12,7 +12,8 @@ import subprocess
 import tarfile
 import tempfile
 import threading
-import urllib.request
+
+from build_tmux import fetched
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.eandualem.agent-interface"
@@ -65,8 +66,7 @@ def notices(destination, target, native, env, tmux):
               (ROOT / "packaging/extra-notices.txt").read_text()]
     sources = json.loads((ROOT / "packaging/native-licenses.json").read_text())
     for source in sources:
-        with urllib.request.urlopen(source["url"], timeout=60) as response:
-            data = response.read()
+        data = fetched(source["url"])
         if hashlib.sha256(data).hexdigest() != source["sha256"]:
             raise SystemExit("License source changed: " + source["name"])
         chunks += [source["name"] + "\n" + source["url"], data.decode("utf-8")]

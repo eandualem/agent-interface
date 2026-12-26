@@ -40,8 +40,9 @@ pub(super) enum Carried {
     Joined(Box<FirstBind>),
 }
 
-/// Why it can't be carried on with yet, and whether it is one that was joined.
-pub(super) type Stopped = (String, bool);
+/// How the service stands where it can't be carried on with yet, and whether it is
+/// one that was joined.
+pub(super) type Stopped = (Service, bool);
 
 /// Carry on with the profile `saved`, or with the one just `joined`, whose ID
 /// Core may not have said. Blocks for a while; runs off the UI thread.
@@ -51,15 +52,17 @@ pub(super) fn carry_on(
     saved: Option<&str>,
     joined: bool,
 ) -> Result<Carried, Stopped> {
-    let client = probe
-        .client()
-        .ok_or_else(|| ("Agent Interface Core couldn't be reached.".into(), joined))?;
+    let client = probe.client().ok_or_else(|| {
+        let reason = "Agent Interface Core couldn't be reached.";
+        (Service::Failed(reason.into()), joined)
+    })?;
     let elsewhere = |id: &str| {
         let shown = client.show(id, &|| true);
         shown.is_ok_and(|profile| profile.item().home == Some(false))
     };
     let open = |kept: &mut Kept| -> Result<Carried, Stopped> {
-        let bind = reach(probe, &client, kept, saved).map_err(|reason| (reason, true))?;
+        let bind =
+            reach(probe, &client, kept, saved).map_err(|reason| (Service::Failed(reason), true))?;
         Ok(Carried::Joined(Box::new(bind)))
     };
     let Some(id) = saved.filter(|&id| !joined && !elsewhere(id)) else {
@@ -74,7 +77,7 @@ pub(super) fn carry_on(
             now.ask();
             Ok(Carried::Gone(Box::new(now)))
         }
-        Err(reason) => Err((reason, elsewhere(id))),
+        Err(service) => Err((service, elsewhere(id))),
     }
 }
 
@@ -134,6 +137,7 @@ impl Onboarding {
     pub(super) fn keep_joined(&mut self, id: &str) {
         self.joined.get_or_insert_default();
         self.resume = Some(id.to_owned());
+        self.found = false;
         self.resume_identity = None;
         if self.directory.is_none() {
             remember(|settings| {

@@ -62,8 +62,9 @@ pub(super) const TERMINAL: &str = "Open terminal";
 pub(super) const TERMINAL_NAME: &str = "terminal";
 pub(super) const TERMINAL_DESCRIPTION: &str = "a shell in this tab's folder";
 
-/// How many rows a group shows under a search of everything, and how many
-/// agents that neither need you nor work the first screen lists.
+/// How many rows a group shows under a search of everything (of agents, as
+/// many offline ones after those that run), and how many agents that neither
+/// need you nor work the first screen lists.
 pub(super) const GROUP_ROWS: usize = 5;
 pub(super) const QUIET_AGENTS: usize = 3;
 /// How many documents or sheets a search inside their shelf lists; the
@@ -312,9 +313,9 @@ pub(super) fn marked(label: impl Into<SharedString>, query: &str) -> StyledText 
 }
 
 /// The note of a group's heading when it shows fewer rows than it found.
-pub(super) fn capped(found: usize) -> String {
-    if found > GROUP_ROWS {
-        format!("{GROUP_ROWS} of {found}")
+pub(super) fn capped(shown: usize, found: usize) -> String {
+    if found > shown {
+        format!("{shown} of {found}")
     } else {
         String::new()
     }
@@ -444,13 +445,56 @@ pub(super) fn group(
     let Some(best) = found.first().map(|(best, _)| *best) else {
         return;
     };
-    let note = if found.len() > cap {
-        capped(found.len())
-    } else {
-        String::new()
-    };
+    let note = capped(found.len().min(cap), found.len());
     let rows: Vec<Row> = found.into_iter().take(cap).map(|(_, row)| row).collect();
     groups.push((best, heading, note, rows));
+}
+
+/// The agents that a search shows, of `groups`, which answer it: those that run,
+/// then those that are offline, at most [`GROUP_ROWS`] of each. So one that is
+/// offline never comes before one that runs, nor is it cut off by those. In each
+/// half one named as `query` comes first, then the best answer; equals keep the
+/// tree's order.
+pub(super) fn found_agents(groups: Vec<(u8, Vec<Row>)>, query: &str) -> Vec<(u8, Vec<Row>)> {
+    let (offline, running): (Vec<_>, Vec<_>) =
+        groups.into_iter().partition(|(_, rows)| offline(rows));
+    let half = |mut agents: Vec<(u8, Vec<Row>)>| {
+        agents.sort_by_key(|(score, rows)| (!named(rows, query), *score));
+        agents.truncate(GROUP_ROWS);
+        agents
+    };
+    let mut shown = half(running);
+    shown.extend(half(offline));
+    shown
+}
+
+/// Whether the top-level agent of these rows is offline with nothing under it. The
+/// row says so itself: a search leaves out what is under it and does not answer.
+fn offline(rows: &[Row]) -> bool {
+    let Some(Row::Tree(agent, ..)) = rows.first() else {
+        return false;
+    };
+    matches!(
+        agent.as_ref(),
+        agent_groups::Row::Agent {
+            state: AgentState::Offline,
+            children: false,
+            ..
+        }
+    )
+}
+
+/// Whether an agent of these rows has exactly the name `query`, in lower case.
+fn named(rows: &[Row], query: &str) -> bool {
+    rows.iter().any(|row| match row {
+        Row::Tree(line, ..) => match line.as_ref() {
+            agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
+                name.to_lowercase() == query
+            }
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 /// The groups as the list shows them: the group with the best answer
@@ -872,16 +916,20 @@ pub(super) fn drawn_team(update: Result<Data, &'static str>) -> Option<Team> {
     }
 }
 
+/// Index `members` by name: all of them, and those that are listed. One of this
+/// computer is listed while it has a session, or when it is one of `offline`.
 pub(super) fn index_members<'a>(
     members: &'a [Member],
     sessions: &[String],
+    offline: &[String],
     origin: &Origin,
 ) -> (
     HashSet<&'a str>,
     std::collections::HashMap<&'a str, &'a Member>,
     Vec<&'a Member>,
 ) {
-    let sessions: HashSet<&str> = sessions.iter().map(String::as_str).collect();
+    let here = sessions.iter().chain(offline);
+    let here: HashSet<&str> = here.map(String::as_str).collect();
     let cap = members.len();
     let mut all_names = HashSet::with_capacity(cap);
     let mut listed_first = std::collections::HashMap::with_capacity(cap);
@@ -889,7 +937,7 @@ pub(super) fn index_members<'a>(
     for member in members {
         let name = member.name.as_str();
         all_names.insert(name);
-        if (origin.remote_profile(member).is_some() || sessions.contains(name))
+        if (origin.remote_profile(member).is_some() || here.contains(name))
             && !listed_first.contains_key(name)
         {
             listed_first.insert(name, member);

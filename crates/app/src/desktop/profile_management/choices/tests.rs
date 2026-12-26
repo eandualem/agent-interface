@@ -2450,6 +2450,7 @@ fn a_yes_to_no_sandbox_holds_for_one_request_after_a_refusal(cx: &mut gpui::Test
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
+    assert!(cx.debug_bounds("without-sandbox").is_none());
 
     // What the person does before each start, and the mode it is sent with.
     type Step = (fn(&mut Form, &mut Context<Form>), Option<&'static str>);
@@ -2487,6 +2488,7 @@ fn a_yes_to_no_sandbox_holds_for_one_request_after_a_refusal(cx: &mut gpui::Test
             assert!(view.offers_unsandboxed(cx));
             assert_eq!(view.mode(cx), Mode::Sandboxed);
         });
+        assert!(cx.debug_bounds("without-sandbox").is_some());
     }
 
     let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();

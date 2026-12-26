@@ -98,9 +98,14 @@ esac
     /// The team's profile as this computer's Core lists it; `home` says whether
     /// this computer is its home, and an older Core says nothing.
     fn team(&self, home: Option<bool>) -> Value {
-        let mut entry = self.team.identity_json();
+        self.served_by(&self.team, home)
+    }
+
+    /// The same of the profile that `core` serves.
+    fn served_by(&self, core: &FakeCore, home: Option<bool>) -> Value {
+        let mut entry = core.identity_json();
         entry["state"] = json!("serving");
-        entry["socket"] = json!(self.team.socket_path());
+        entry["socket"] = json!(core.socket_path());
         entry["tmux_socket"] = json!(self.dir.path().join("tmux.sock"));
         entry["credential_reference"] = json!({"type": "socket"});
         match home {
@@ -635,6 +640,24 @@ fn assert_not_reached(view: &Entity<Onboarding>, cx: &mut VisualTestContext) {
     });
 }
 
+/// The profile whose guide first run shows.
+fn guide(view: &Entity<Onboarding>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, cx| {
+        let flow = view.flow.as_ref();
+        flow.and_then(|(flow, _)| flow.read(cx).connected_profile().map(str::to_owned))
+    })
+}
+
+/// The line of the screen that says agents can't start, where that shows.
+fn line(view: &Entity<Onboarding>, cx: &mut VisualTestContext) -> Option<String> {
+    view.update(cx, |view, cx| match view.needs_screen() {
+        Some(NeedsScreen::ServiceFailed { .. }) => {
+            view.needs(cx).map(|(_, line, _)| line.to_string())
+        }
+        _ => None,
+    })
+}
+
 /// Try again, which finds `machine` as it is now.
 fn try_again(view: &Entity<Onboarding>, machine: &Machine, cx: &mut VisualTestContext) {
     let probe = machine.probe();
@@ -805,12 +828,6 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
     let machine = Machine::fresh();
     machine.lists(&[machine.team(Some(true))]);
     let (view, bound, cx) = alone(&machine, Some("profile-team"), cx);
-    let guide = |view: &Entity<Onboarding>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            let flow = view.flow.as_ref();
-            flow.and_then(|(flow, _)| flow.read(cx).connected_profile().map(str::to_owned))
-        })
-    };
     view.update(cx, |view, cx| view.profile_removed("another", cx));
     settle(cx);
     assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
@@ -1067,41 +1084,205 @@ fn a_check_that_ends_late_leaves_the_question_and_the_join_page(cx: &mut TestApp
     assert!(shows("join-folder", cx) && !shows("profile-flow-continue", cx));
 }
 
+/// First run goes on with the profile there is, as one cut off does: no name is
+/// asked for, which Core would drop.
 #[gpui::test]
 fn a_computer_that_has_a_profile_is_not_asked(cx: &mut TestAppContext) {
-    let failed = json!({
-        "state": "failed", "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
-        "reason": "Its database can't be opened.",
-    });
-    let locked = json!({
-        "state": "inactive", "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
-        "code": "pro_required",
-    });
     let machine = Machine::fresh();
-    let team = |home| machine.team(home);
-    for list in [
-        vec![team(Some(true))],
-        // A Core that doesn't say whose home it is.
-        vec![team(None)],
-        vec![failed],
-        vec![locked],
-    ] {
-        machine.lists(&list);
+    // The second is of a Core that doesn't say whose home it is.
+    for home in [Some(true), None] {
+        machine.lists(&[machine.team(home)]);
         let (view, bound, cx) = alone(&machine, None, cx);
-        assert!(!shows("first-join", cx), "{list:?}");
-        assert!(shows("profile-flow-continue", cx), "{list:?}");
+        assert!(!shows("first-join", cx), "{home:?}");
+        assert!(!shows("profile-flow-continue", cx), "{home:?}");
+        assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+        assert_eq!(*bound.borrow(), ["profile-team"], "{home:?}");
         // Nothing to go back to.
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(!shows("first-join", cx) && !shows("first-back", cx));
-        assert!(view.read_with(cx, |view, _| view.flow.is_some()));
-        assert!(bound.borrow().is_empty());
+        assert!(guide(&view, cx).is_some());
     }
     // One that runs and lists none is asked.
     machine.lists(&[]);
     let (_view, _bound, cx) = alone(&machine, None, cx);
     assert_asked(cx);
     assert!(machine.sent().is_empty());
+}
+
+/// A profile of this computer that Core doesn't serve, and why if it says so.
+fn unserved(id: &str, state: &str, reason: Option<&str>) -> Value {
+    let code = match state {
+        "inactive" => "pro_required",
+        _ => "start_failed",
+    };
+    json!({
+        "state": state, "profile_id": id, "display_name": "Work", "home": true,
+        "code": code, "reason": reason,
+    })
+}
+
+const WORK: &str = "0a1b2c3d4e5f";
+const CANNOT_OPEN: &str = "Its database can't be opened.";
+
+#[gpui::test]
+fn a_profile_that_is_not_served_is_said_with_a_way_on_and_no_name(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    for (state, reason) in [("failed", Some(CANNOT_OPEN)), ("inactive", None)] {
+        machine.lists(&[unserved(WORK, state, reason)]);
+        let (_view, bound, cx) = alone(&machine, None, cx);
+        assert!(!shows("first-join", cx), "{state}");
+        assert!(!shows("profile-flow-continue", cx), "{state}");
+        assert!(shows("service-again", cx) && shows("terminals-only", cx));
+        assert!(bound.borrow().is_empty());
+        // Another may be served the next time.
+        assert_eq!(Settings::current().setup_profile, None, "{state}");
+        assert!(machine.sent().is_empty());
+    }
+}
+
+/// The service runs, so the line doesn't say that it couldn't be started.
+#[gpui::test]
+fn the_line_says_why_core_does_not_serve_the_profile(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let locked = "This profile is locked without Pro. Your main profile stays fully usable.";
+    let unsaid = "Agent Interface Core isn\u{2019}t serving this profile.";
+    let (mut said, mut expected) = (Vec::new(), Vec::new());
+    for (state, reason, why) in [
+        ("failed", Some(CANNOT_OPEN), CANNOT_OPEN),
+        ("inactive", None, locked),
+        ("failed", None, unsaid),
+        ("failed", Some(""), unsaid),
+    ] {
+        machine.lists(&[unserved(WORK, state, reason)]);
+        let (view, _bound, cx) = alone(&machine, Some(WORK), cx);
+        said.push(line(&view, cx));
+        expected.push(Some(why.to_owned()));
+    }
+    assert_eq!(said, expected);
+}
+
+/// The one served, by the lowest ID, whatever the list's order. One this computer
+/// only joined is no choice beside its own.
+#[gpui::test]
+fn of_several_profiles_first_run_goes_on_with_the_one_core_would_keep(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let able = FakeCore::start("able");
+    route_default_core(&able);
+    let own = machine.team(Some(true));
+    for (list, chosen) in [
+        (
+            vec![own.clone(), machine.served_by(&able, Some(true))],
+            "profile-able",
+        ),
+        (
+            vec![unserved(WORK, "failed", None), own.clone()],
+            "profile-team",
+        ),
+        (
+            vec![machine.served_by(&able, Some(false)), own],
+            "profile-team",
+        ),
+    ] {
+        machine.lists(&list);
+        let (view, bound, cx) = alone(&machine, None, cx);
+        assert_eq!(*bound.borrow(), [chosen], "{list:?}");
+        assert_eq!(guide(&view, cx).as_deref(), Some(chosen), "{list:?}");
+    }
+    // None is served.
+    machine.lists(&[
+        unserved("0b1b2c3d4e5f", "failed", Some("The second.")),
+        unserved(WORK, "failed", Some("The first.")),
+    ]);
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    assert_eq!(line(&view, cx).as_deref(), Some("The first."));
+}
+
+/// But for the one a first run before this saved, which it stays with.
+#[gpui::test]
+fn try_again_goes_on_with_another_profile_served_by_then(cx: &mut TestAppContext) {
+    for saved in [None, Some(WORK)] {
+        let machine = Machine::fresh();
+        let failed = unserved(WORK, "failed", Some(CANNOT_OPEN));
+        machine.lists(std::slice::from_ref(&failed));
+        let (view, bound, cx) = alone(&machine, saved, cx);
+        assert!(shows("service-again", cx), "saved: {saved:?}");
+
+        machine.lists(&[failed, machine.team(Some(true))]);
+        try_again(&view, &machine, cx);
+        assert_eq!(shows("service-again", cx), saved.is_some());
+        let taken = guide(&view, cx);
+        let expected = saved.is_none().then_some("profile-team");
+        assert_eq!(taken.as_deref(), expected, "saved: {saved:?}");
+        assert_eq!(bound.borrow().is_empty(), saved.is_some());
+        assert!(machine.sent().is_empty());
+    }
+}
+
+/// A check that ended late found it, and changed nothing until the click.
+#[gpui::test]
+fn a_new_profile_goes_on_with_one_found_meanwhile_unless_it_was_removed(cx: &mut TestAppContext) {
+    for removed in [false, true] {
+        let machine = Machine::fresh();
+        let (view, _bound, cx) = alone(&machine, None, cx);
+        machine.lists(&[machine.team(Some(true))]);
+        let probe = machine.probe();
+        view.update(cx, |view, cx| view.apply_probe(probe, cx));
+        settle(cx);
+        assert_asked(cx);
+        if removed {
+            machine.lists(&[]);
+            view.update(cx, |view, cx| view.profile_removed("profile-team", cx));
+            settle(cx);
+            assert_asked(cx);
+        }
+        click("first-new", cx);
+        assert_eq!(guide(&view, cx).is_some(), !removed, "removed: {removed}");
+        assert_eq!(shows("profile-flow-continue", cx), removed);
+        assert_eq!(shows("first-back", cx), removed);
+        assert!(machine.sent().is_empty());
+    }
+}
+
+/// Core runs and serves the one that is left.
+#[gpui::test]
+fn after_a_removal_a_new_profile_goes_on_with_the_one_left(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let able = FakeCore::start("able");
+    route_default_core(&able);
+    let (own, removed) = (
+        machine.team(Some(true)),
+        machine.served_by(&able, Some(true)),
+    );
+    machine.lists(&[own.clone(), removed]);
+    let (view, bound, cx) = alone(&machine, None, cx);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-able"));
+
+    machine.lists(&[own]);
+    view.update(cx, |view, cx| view.profile_removed("profile-able", cx));
+    settle(cx);
+    assert_asked(cx);
+    click("first-new", cx);
+    assert_eq!(line(&view, cx), None);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+    assert_eq!(*bound.borrow(), ["profile-able", "profile-team"]);
+    assert!(machine.sent().is_empty());
+}
+
+/// The service runs then, so the line says what to do, not that it couldn't start.
+#[gpui::test]
+fn a_core_first_run_started_that_is_too_old_is_said_in_the_line(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.starts(&[]);
+    // What such a Core lists.
+    let older = json!({ "schema_version": 1, "items": [] });
+    machine.write("start_service.list", &older.to_string());
+    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    assert_eq!(machine.actions(), ["start_service"]);
+    let error = agent_interface_roster::profiles::Error::Earlier;
+    let error = crate::profiles::Error::Profile(error);
+    let what_to_do = crate::desktop::profile_picker::message(&error).to_string();
+    assert_eq!(line(&view, cx), Some(what_to_do));
 }
 
 #[gpui::test]

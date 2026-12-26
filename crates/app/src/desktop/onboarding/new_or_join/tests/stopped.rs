@@ -251,15 +251,16 @@ fn a_new_profile_starts_core_first_and_keeps_the_profile_there_is(cx: &mut TestA
             own => vec![machine.team(Some(own == "own"))],
         };
         machine.starts(&profiles);
-        let (_view, bound, cx) = alone(&machine, None, cx);
+        let (view, bound, cx) = alone(&machine, None, cx);
         assert_asked(cx);
         assert!(machine.sent().is_empty(), "started by itself: {listed}");
 
         click("first-new", cx);
         assert_eq!(machine.actions(), ["start_service"], "{listed}");
-        // A joined one is opened, the name is for the others.
-        assert_eq!(shows("profile-flow-continue", cx), listed != "joined");
-        assert_eq!(!bound.borrow().is_empty(), listed == "joined");
+        // The name is for a new one: Core would drop it.
+        assert_eq!(shows("profile-flow-continue", cx), listed == "none");
+        assert_eq!(!bound.borrow().is_empty(), listed != "none");
+        assert_eq!(guide(&view, cx).is_some(), listed == "own");
         // The question is for a computer without a profile.
         assert_eq!(shows("first-back", cx), listed == "none");
     }
@@ -274,6 +275,8 @@ fn a_new_profile_waits_for_a_core_that_does_not_start(cx: &mut TestAppContext) {
     click("first-new", cx);
     let reason = failure(&view, cx).expect("it says why");
     assert!(reason.contains("Core says service_unavailable"), "{reason}");
+    let not_started = "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.";
+    assert_eq!(line(&view, cx).as_deref(), Some(not_started));
     assert!(!shows("profile-flow-continue", cx));
 
     // The answer stands: once Core runs, the name is next.

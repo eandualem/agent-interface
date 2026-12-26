@@ -166,6 +166,7 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
     .unwrap();
     woken_b.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(source_a.take_update().is_none());
+    let answered = Instant::now();
     release.send(()).unwrap();
     woken_a.recv_timeout(Duration::from_secs(5)).unwrap();
     let first_a = {
@@ -179,6 +180,7 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
         Some("sentinel-a-1")
     );
     assert!(first_a.error.is_none() && first_a.snapshot.error.is_none());
+    assert!(first_a.snapshot.asked_at.unwrap() < answered);
     let first_b = source_b.take_update().unwrap();
     assert_eq!(first_b.identity, identity_b);
     assert_eq!(
@@ -202,6 +204,7 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
     assert_eq!(failed_a.error, Some(Error::BindingMismatch));
     assert!(failed_a.snapshot.error.is_some());
     assert_eq!(failed_a.snapshot.observed_at, first_a.snapshot.observed_at);
+    assert_eq!(failed_a.snapshot.asked_at, first_a.snapshot.asked_at);
     assert_eq!(failed_a.snapshot.states, first_a.snapshot.states);
     assert_eq!(failed_a.snapshot.details, first_a.snapshot.details);
     woken_b.recv_timeout(Duration::from_secs(5)).unwrap();

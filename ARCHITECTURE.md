@@ -196,7 +196,11 @@ the name, and a change of the roster alone draws the card anew. Core starts and
 restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
 while the roster has another registration under it. The agents panel and a new pane's
 list place, fold, order and count each agent by the home's state, and take only its mark
-and its word from `known`. Jump lists no agent that the home calls offline.
+and its word from `known`. `LiveAgents::offline` alone says which agents are offline:
+those the home calls so, without the ones a swarm brought. Jump and a new pane find them
+once something is typed, after all that run, with their mark and word from `known`. A new
+pane lists an agent of this computer otherwise only while it has a session. There an
+offline agent with anything under it, such as its swarm, stays among those that run.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -753,12 +757,21 @@ fresh computer Core's service doesn't run, and a stopped one with a profile
 looks the same. So where the list can't be read, Set up a new profile first has
 Core start its service, with the `start_service` below (`Onboarding::start_stopped`):
 if Core then lists a profile, first run goes on with that one as if it had been
-listed at once, and else with the name. A join is answered by Core. A list with a
-profile in it, also a failed or locked one, asks nothing. Once the question
+listed at once, and else with the name. A join is answered by Core. Once the question
 shows, no later check changes the way; only the person does. Back from the name
 screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
 removes the profile setup goes on with, the question is asked anew, as on a
 computer without one.
+
+A list with a profile of this computer in it, also a failed or locked one, asks
+nothing: no question, no name and no `initialize`, since Core would keep that
+profile and drop the name. First run goes on with it as an interrupted one does with
+its saved profile, below (`Onboarding::own_to_open`). Of several it takes the one
+Core would keep: the one served with the lowest ID, and where none is served the
+lowest ID (`Probe::own`); one this computer only joined counts only where it has no
+other. The choice is saved as `setup_profile` only once the workspace is bound, so
+Try again chooses anew from the new list. Setup asked for in New workspace, the
+profile popover or Settings goes back there instead.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
@@ -770,7 +783,10 @@ where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
 press of its own, so `desktop::held` says which press is none: it notes the three
 keys for the whole app, by the releases GPUI tells and by asking the X server
 whether the key is down, at a release and as a window of ours gets the keys. The
-guards of first run, the Terms and the profile's screens ask it. When a focused button or field goes,
+guards of first run, the Terms and the profile's screens ask it, and so does every
+`NameField` before Enter sends what is in it. The choosers of a new pane and of a new
+workspace's profile take Enter before their field hears it, and don't ask yet. When a
+focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
 therefore holds its focus also while it gets things ready. The Terms window is
@@ -799,10 +815,10 @@ says nothing of its home, it is carried on with as this computer's own.
 Nothing is set up before the person names a new profile. Its Continue
 runs Agent Interface Core's own setup, `agent-interface setup --file REQUEST --jsonl` with
 a schema-4 `initialize` request (`profile_name` as typed, `service: user` and
-the `core-v1` starter), which decides what the computer is: it keeps a profile
-the computer has (`existing_preserved`), or makes the first one with that name
-and the login service (`initialized`), starting this installation's own login
-service. First run goes on with the profile setup names in
+the `core-v1` starter), which decides what the computer is: it makes the first
+profile with that name and the login service (`initialized`), starting this
+installation's own login service, or keeps a profile the computer has
+(`existing_preserved`), which by now is only one that came since the list was read. First run goes on with the profile setup names in
 `data.profile.profile_id`, and never asks the service for another profile, as
 a second one needs Pro. The service is not named on screen unless the person
 opens Details, or no `agent-interface` command is installed. The
@@ -846,7 +862,11 @@ find the saved ID. Once that list shows the ID is gone, first run reads the
 computer anew and begins as above: with the question if it has no profile, else
 with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
-Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
+Details shows the reason and the service log location. Its line says that the
+service couldn't be started, unless Core lists the profile as failed or inactive, or
+turns out too old for this app (`Service::Unserved`): the service runs then, so the line
+is Core's reason, that the profile is locked without Pro, or, where Core gives none, that
+it isn't serving this profile, and for the older Core what to do. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
@@ -1814,7 +1834,8 @@ answers (`BoundRosterUpdate::core_run`): what it can do may differ, so
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
 verified identity and typed failure; a failed read retains only that worker's
-previous metadata and observation time, marked stale. A running worker cannot
+previous metadata and its times, marked stale: when the last good read was asked
+for (`Snapshot::asked_at`) and when it was through (`observed_at`). A running worker cannot
 be rebound. Dropping it interrupts the polling wait, stops the stream worker
 and joins its bounded in-flight request, so UI owners must dispose of it off the UI thread.
 Desktop status observations are owned by explicit `LiveAgents` handles passed
@@ -1993,7 +2014,7 @@ after the start of a good one while the push stream is open, or 15 seconds
 after each while no navigation window is visible. After a good
 roster it also reads, all at once, the swarms list and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
 navigation panel alone, folded under their initiator; machines are a tag in the panel and groups in the Team view. Team and Access leave out the agents swarms brought, told from an agent's own record (`is_swarm_agent`: a swarm role and a `swarm:NAME` tag) and not from the swarms list, so a failed read of that list shows or hides nobody there. Access keeps their records, since a browser given to one is still taken away in its Browsers tab. A failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
-states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
+states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. With no row to show, the panel counts the agents of `LiveAgents::offline` that `known` calls offline too, and that line opens Team; a roster that was not read gives no number. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
 
 The same swarms response supplies optional integration stages. The roster
 decodes known stage codes independently of each swarm’s identity. While the roster is current,
@@ -5846,6 +5867,25 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 ### Bound native Team
 
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+
+`views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
+each agent, by its registration, or by its name where none is known. A read of the roster
+takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
+stale, no silence), that of a stop that worked once it knows the agent's state, and any line
+whose agent it no longer lists under that name, so also that of a stopped agent that was
+renamed. A restart's line keeps the number that Core answered with. The roster lists a
+restart only while it is under way, and one that failed can leave the old session running, so
+once a read no longer lists that number the pane asks Core how it ended
+(`Connection::agent_restart`), one question at a time: the line goes when it worked, and says
+Core's reason when it failed. Without an answer, or while it is still pending, the next read
+that begins after that asks again. Where Core no longer keeps the restart, its line goes as
+that of a start does; an answer without a number asks nothing, and its line stays. Only a
+read that was asked for after the action's answer counts, since an earlier one can show how
+the agent was before. Every read is looked at, also one that changes nothing, and a start
+that has its answer asks for one at once (`LiveAgents::read_now`). The lines stand in a box
+of at most two fifths of the view, so that many leave the list its room. It scrolls to an
+agent's line when something is asked for that agent, when the answer comes, and when its
+line turns into why a restart failed.
 
 ### Runtime accounts
 

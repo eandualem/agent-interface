@@ -1160,7 +1160,7 @@ impl Pane {
             div()
                 .relative()
                 .flex_shrink_0()
-                .child(tipped(button, "Account actions"))
+                .child(ui::menu_tip(button, "Account actions", menu_open))
                 .when(menu_open, |el| {
                     el.child(dropdown_at_end(
                         self.account_menu(account, pool, snapshot, cx),

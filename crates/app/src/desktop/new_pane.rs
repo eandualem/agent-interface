@@ -534,7 +534,21 @@ impl NewPane {
             .team
             .as_ref()
             .map_or(&[][..], |team| team.members.as_slice());
-        index_members(members, &self.sessions, &self.origin)
+        index_members(
+            members,
+            &self.sessions,
+            &self.searched_offline(),
+            &self.origin,
+        )
+    }
+
+    /// The offline agents that are listed too, without a session here: all of
+    /// them once something is typed, else none.
+    fn searched_offline(&self) -> Vec<String> {
+        if self.query_lower.is_empty() {
+            return Vec::new();
+        }
+        self.agents.offline().unwrap_or_default()
     }
 
     /// The agents tree in groups, one for each top-level agent with what
@@ -768,16 +782,15 @@ impl NewPane {
                 GROUP_ROWS,
             );
         }
-        let mut agents = self.agent_groups();
-        agents.sort_by_key(|(score, _)| *score);
-        if let Some((best, _)) = agents.first() {
-            let (best, note) = (*best, capped(agents.len()));
-            let rows = agents
-                .into_iter()
-                .take(GROUP_ROWS)
-                .flat_map(|(_, rows)| rows)
-                .collect();
-            groups.push((best, "AGENTS", note, rows));
+        let agents = self.agent_groups();
+        let found = agents.len();
+        let agents = found_agents(agents, query);
+        // The first one shown places the group, and an offline one may answer
+        // better: Enter would then open one that runs and answers worse.
+        if let Some((first, _)) = agents.first() {
+            let (first, note) = (*first, capped(agents.len(), found));
+            let rows = agents.into_iter().flat_map(|(_, rows)| rows).collect();
+            groups.push((first, "AGENTS", note, rows));
         }
         if bound {
             group(
@@ -834,10 +847,13 @@ impl NewPane {
         self.origin.remote_profile(self.member(name)?)
     }
 
-    /// Whether a team member is listed: it has a session here, or it is
-    /// opened from another machine of the profile.
+    /// Whether a team member is listed, as [`index_members`] has it: it has a
+    /// session here, it is opened from another machine of the profile, or it is
+    /// offline and something is typed.
     fn listed(&self, member: &Member) -> bool {
-        self.origin.remote_profile(member).is_some() || self.sessions.contains(&member.name)
+        self.origin.remote_profile(member).is_some()
+            || self.sessions.contains(&member.name)
+            || self.searched_offline().contains(&member.name)
     }
 
     /// → or ← on the selected row.

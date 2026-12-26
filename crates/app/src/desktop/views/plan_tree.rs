@@ -536,7 +536,9 @@ fn one_line() -> Div {
 
 /// An agent's row: its symbol and name, the work it is on with what it
 /// does now or waits on under it, an action when it needs one, and its work
-/// on a track. What its agent wrote wraps; none of it is cut.
+/// on a track. What its agent wrote wraps; none of it is cut. In a narrow
+/// view its name and action stand alone in the first line, with the rest under
+/// them, and there is no track.
 fn agent_row(
     tree: &Tree<'_>,
     plan: &Plan,
@@ -556,6 +558,9 @@ fn agent_row(
         )),
         None => ui::text(div().text_color(c.muted), &t.text.row).child("No open direction"),
     };
+    let on = on.debug_selector(|| "plans-row-work".into());
+    let action = action(tree, plan, group, status.as_deref(), direction, cx)
+        .map(|action| action.debug_selector(|| "plans-row-action".into()));
     let symbol = match (group, status.as_deref()) {
         (Group::NeedsYou, _) => ui::agent_symbol(AgentState::NeedsYou),
         (Group::Waiting, Some(status)) if status.waiting_on_runs().is_some() => {
@@ -579,10 +584,11 @@ fn agent_row(
             // A machine's name can be long: the words wrap beside the work.
             div()
                 .flex_shrink_0()
-                .max_w(px(t.size.plan_name))
+                .when(!narrow, |el| el.max_w(px(t.size.plan_name)))
                 .text_color(c.muted),
             &t.text.status,
         )
+        .debug_selector(|| "plans-row-since".into())
         .child(row_text(tree.pane, &since, cx))
     });
     let chevron = if opened {
@@ -590,55 +596,63 @@ fn agent_row(
     } else {
         "chevron-right"
     };
-    hit(
+    let chevron = ui::icon(chevron, t.size.icon - 2., c.muted);
+    let name = ui::text(one_line().text_color(c.text), &t.text.row_selected)
+        .debug_selector(|| "plans-row-name".into())
+        .child(row_text(tree.pane, plan.name(), cx));
+    let words = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s2))
+        .child(on)
+        .children(under(
+            tree,
+            plan,
+            group,
+            status.as_deref(),
+            direction,
+            work,
+            cx,
+        ));
+    let row = hit(
         tree,
         format!("plans-row-{}", plan.author_id),
         Some(&plan.author_id),
     )
+    .debug_selector(|| "plans-row".into())
     .rounded_none()
     .flex()
     .flex_shrink_0()
-    .items_center()
-    .gap(px(t.space.s12))
     .min_h(px(t.size.plan_row))
     .px(px(t.space.s14))
-    .on_click(cx.listener(act(if opened { Act::Close } else { opens(plan) })))
-    .child(symbol)
-    .child(
-        ui::text(
-            one_line()
-                .flex_basis(px(t.size.plan_name))
-                .flex_shrink(1.)
-                .text_color(c.text),
-            &t.text.row_selected,
-        )
-        .child(row_text(tree.pane, plan.name(), cx)),
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
+    .on_click(cx.listener(act(if opened { Act::Close } else { opens(plan) })));
+    if narrow {
+        let first = div()
             .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .child(symbol)
+            .child(name.flex_1())
+            .children(action)
+            .child(chevron);
+        return row
             .flex_col()
-            .gap(px(t.space.s2))
+            .justify_center()
+            .gap(px(t.space.s4))
             .py(px(t.space.s8))
-            .child(on)
-            .children(under(
-                tree,
-                plan,
-                group,
-                status.as_deref(),
-                direction,
-                work,
-                cx,
-            )),
-    )
-    .children(since)
-    .children(action(tree, plan, group, status.as_deref(), direction, cx))
-    .when(!narrow, |el| {
-        el.child(track(plan, direction, work, status.as_deref(), cx))
-    })
-    .child(ui::icon(chevron, t.size.icon - 2., c.muted))
+            .child(first)
+            .child(words.children(since));
+    }
+    row.items_center()
+        .gap(px(t.space.s12))
+        .child(symbol)
+        .child(name.flex_basis(px(t.size.plan_name)).flex_shrink(1.))
+        .child(words.flex_1().py(px(t.space.s8)))
+        .children(since)
+        .children(action)
+        .child(track(plan, direction, work, status.as_deref(), cx))
+        .child(chevron)
 }
 
 /// The line under an agent's work: the step it is on, or what it waits on,

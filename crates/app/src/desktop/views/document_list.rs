@@ -936,6 +936,32 @@ mod tests {
         harness.finish();
     }
 
+    /// The tip is the chosen order's label, which the open menu has as a row
+    /// too, so the tip itself is asked for.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn the_open_sort_menu_has_no_tip_over_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_documents_list(
+            "docs-sort-tip",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let tip = |harness: &mut BoundViewHarness| {
+            harness.rest_on("documents-sort");
+            // Only what the next frame draws counts.
+            harness.update(|_, window, _| ui::take_tip(window));
+            harness.draw();
+            harness.update(|_, window, _| ui::take_tip(window))
+        };
+        assert!(tip(&mut harness).is_some(), "menu closed");
+
+        harness.click("documents-sort");
+        assert!(tip(&mut harness).is_none(), "menu open");
+        let row = harness.visual.debug_bounds("Newest first");
+        assert!(row.is_some(), "the menu is open");
+        harness.finish();
+    }
+
     #[gpui::test]
     fn toggling_pin_key_updates_document_pin_state(cx: &mut gpui::TestAppContext) {
         let mut harness = open_documents_list(

@@ -45,6 +45,19 @@ impl Browser {
         })
     }
 
+    /// How many agents are offline, as Team calls them: one of which nobody knows
+    /// whether it runs is not counted.
+    pub(super) fn offline_count(&self) -> usize {
+        let Some(agents) = self.active_agents() else {
+            return 0;
+        };
+        let offline = agents.offline().unwrap_or_default();
+        offline
+            .iter()
+            .filter(|name| agents.known(name).state == AgentState::Offline)
+            .count()
+    }
+
     /// What the heading says of the listed `entries`, and its colour.
     pub(super) fn agents_summary(
         &self,

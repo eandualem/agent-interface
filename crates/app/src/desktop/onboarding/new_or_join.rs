@@ -165,6 +165,15 @@ impl Onboarding {
         probe.joined.clone().filter(|_| self.undecided())
     }
 
+    /// A profile of this computer to carry on with, where nothing was chosen:
+    /// Core would keep it whatever name a new one got.
+    pub(super) fn own_to_open(&self, probe: &Probe) -> Option<String> {
+        if matches!(self.clicked, Some(Clicked::SetUp(_))) {
+            return None;
+        }
+        probe.own.first().cloned().filter(|_| self.undecided())
+    }
+
     /// Whether nothing was chosen, asked or carried on with yet.
     pub(super) fn undecided(&self) -> bool {
         !self.asked
@@ -209,8 +218,9 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Settings removed the profile `id`: where first run made or kept it, its
-    /// guide stands on nothing, and the question is asked anew.
+    /// Settings removed the profile `id`, so nothing carries on with it. Where
+    /// first run made or kept it, its guide stands on nothing, and the question
+    /// is asked anew.
     pub(in crate::desktop) fn profile_removed(&mut self, id: &str, cx: &mut Context<Self>) {
         let ours = self.resume.as_deref() == Some(id)
             || self
@@ -222,12 +232,16 @@ impl Onboarding {
             // What failed, or is still to be answered, is about it.
             (self.joined, self.starting, self.opening) = (None, None, None);
             self.service = Service::Ready;
-            // The last check still lists it. Core ran to remove it.
-            if let Some(probe) = &mut self.probe {
-                (probe.core, probe.joined) = (Core::NoProfile, None);
-            }
+            // Another profile may be left to go on with, which nothing was tried for.
+            (self.found, self.repaired) = (false, false);
             self.ask();
             cx.notify();
+        }
+        // The last check still lists it. Core ran to remove it.
+        if let Some(probe) = &mut self.probe
+            && (ours || probe.lists(id))
+        {
+            probe.forget(id);
         }
     }
 

@@ -393,11 +393,11 @@ fn connection_restart_agent_posts_resume_and_start_flags() {
     let connection = profile.connect().unwrap();
     assert!(matches!(
         connection.restart_agent("coder", false),
-        crate::lifecycle::ActionOutcome::Done(_)
+        crate::lifecycle::ActionOutcome::Restarting { .. }
     ));
     assert!(matches!(
         connection.restart_agent("coder", true),
-        crate::lifecycle::ActionOutcome::Done(_)
+        crate::lifecycle::ActionOutcome::Restarting { .. }
     ));
 
     let requests = server.join().unwrap();

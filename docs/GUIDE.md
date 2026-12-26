@@ -205,7 +205,8 @@ and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
 every workspace. Parts of words are enough, in any order: `ri spl` finds
 **Split right**. Each group shows its best answer first, and an agent is found
-by its machine too. Each tab shows a small picture of its panes, coloured where an
+by its machine too. An offline agent is listed once you type, after those that
+run; choose it to open its pane, which offers **Resume** and **Start new**. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
@@ -218,6 +219,10 @@ each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+The section lists an offline agent only while its reviews or swarms go on, or
+while its browser asks for you. Jump finds the others by name. With nobody
+active, the section also says how many agents are offline, as in **No active
+agents, 1 offline**; click that to see them in Team.
 
 If a session ends before you choose **Stop agent**, the notice says no
 session was running. If Core confirms it cleared a previous session record,
@@ -614,6 +619,14 @@ can be resumed, and **Stop** for a running one. After **Stop**, there and on an 
 choose **Stop agent** to confirm, or **Keep** to leave it running. While an agent's
 machine is out of reach, or has not reported it yet, neither calls it stopped or offers
 to start it, and both say why.
+Above the rows, one line for each agent you started, stopped or restarted there
+says how that went, until you close it with its **x** or do something else with
+that agent. What a start or **Resume** left also goes by itself once the agent
+runs, however it was started. What **Stop** left goes once it is known whether the
+agent runs, and what a restart left once it has worked; one that failed says why,
+and that stays, as does a stop or restart that was refused or couldn't be
+confirmed. Any line goes when its agent is no longer registered under that name,
+so also when you rename a stopped agent.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -938,7 +951,9 @@ Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five matches of a kind — five top-level
 agents, with their matching nested rows, for **AGENTS** (the heading says so,
-as `5 of 12`; sessions are all listed). Up and Down move through the rows and
+as `5 of 12`; sessions are all listed). An offline agent is found by its name
+too, once you type: up to five of them come after up to five that run. Choose
+one to get its pane, which offers **Resume** and **Start new**. Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
 the prompt; with nothing typed it drops a new tab or pane. Nothing is created
@@ -1234,7 +1249,7 @@ runs: its mark in the list is a question mark, and the menu says so. It offers
 **Resume** and **Start new** then, last and in grey, only while Core itself lists the
 agent as unknown and its machine is connected. This holds for an agent on this machine
 too. The Team view can group agents by **Machine**, and Jump shows each agent's
-state and machine.
+state and machine, or why its state is not known.
 
 An offline machine can still have a running agent. If the agent's menu
 offers **Stop**, once you confirm it the app shows **Stopping** with the
@@ -2955,7 +2970,8 @@ Agents are grouped by how they are, each group on its own card:
 - **Idle**: it is running and not working.
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
-  session.
+  session. How that went stands above the plans, one line for each agent, as in
+  **Team**.
 - **State not known**: the app cannot say how it is. When that is because of the
   agent's machine, the row says why: the machine is out of reach, or has not
   reported the agent yet.
@@ -2967,7 +2983,9 @@ text wraps instead of being cut. At the end is a track of its current
 direction. Finished work is left of the line they all share, what is on now
 sits on it, and what comes next is on the right. A track shows the last nine
 finished; its line runs on where there are more. Rest the pointer on a mark
-for its title, or click it to open the agent there.
+for its title, or click it to open the agent there. In a narrow view the first
+line holds the agent's name with its button, the work and how long the agent has
+been stopped stand under that, and there is no track.
 
 Choose a row to open the agent in its place, and again to close it. First is
 **Where this is going, and why**, the agent's explanation of the whole plan.

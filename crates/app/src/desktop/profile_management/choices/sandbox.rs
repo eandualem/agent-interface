@@ -229,14 +229,14 @@ impl Form {
                         .child(div().text_color(colors().muted).child(UNSANDBOXED)),
                 )
                 .child(
-                    ui::switch("without-sandbox", self.without_sandbox).on_click(cx.listener(
-                        move |form, _, _, cx| {
+                    ui::switch("without-sandbox", self.without_sandbox)
+                        .debug_selector(|| "without-sandbox".into())
+                        .on_click(cx.listener(move |form, _, _, cx| {
                             if form.finished || !form.ticket.accepts(&expected) {
                                 return;
                             }
                             form.switch_sandbox(cx);
-                        },
-                    )),
+                        })),
                 )
         });
         Some(help.children(without))

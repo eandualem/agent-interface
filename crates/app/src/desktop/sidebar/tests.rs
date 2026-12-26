@@ -1248,3 +1248,54 @@ fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui
         .unwrap();
     harness.close(&mut vcx);
 }
+
+/// With nobody running, the panel says how many agents are offline, and leads to
+/// Team, which lists them.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_empty_panel_says_how_many_agents_are_offline(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::{design::tokens, quick::Quick};
+    use agent_interface_roster::Snapshot;
+    let mut snapshot = Snapshot::default();
+    // One of a swarm, and one that may run, as its machine is out of reach.
+    snapshot.update(
+        br#"{"items":[
+            {"name":"worker","state":"offline"},
+            {"name":"fix-coder","state":"offline","role":"swarm_member","tags":["swarm:fix"]},
+            {"name":"far","state":"offline","machine":{"id":"other","name":"studio"}}
+        ]}"#,
+    );
+    let machines =
+        r#"{"machines":[{"id":"other","name":"studio","home":false,"state":"offline"}]}"#;
+    snapshot.update_machines(Some(machines.as_bytes()));
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("all-offline"), true, snapshot, cx);
+    let size = &tokens().size;
+    for panel in [size.panel_width, size.panel_min] {
+        crate::desktop::settings::set_sidebar_width(panel as u32);
+        settle(&mut vcx);
+        let count = vcx.debug_bounds("agents-offline-1").expect("one offline");
+        let row = vcx.debug_bounds("agents-offline").unwrap();
+        assert!(
+            row.left() <= count.left() && count.right() <= row.right(),
+            "at {panel}: {count:?} is cut by {row:?}"
+        );
+    }
+
+    let row = vcx.debug_bounds("agents-offline").unwrap();
+    vcx.simulate_click(row.center(), gpui::Modifiers::none());
+    settle(&mut vcx);
+    let open = harness.window.read_with(&vcx, |b, _| b.quick.open());
+    assert_eq!(open.unwrap(), Some(Quick::Team));
+
+    harness.agents.as_ref().unwrap().update(Snapshot {
+        error: Some("Agents are unavailable"),
+        ..Snapshot::default()
+    });
+    let window = harness.window;
+    window.update(&mut vcx, |_, _, cx| cx.notify()).unwrap();
+    settle(&mut vcx);
+    assert!(vcx.debug_bounds("agents-offline").is_none(), "not read");
+    harness.close(&mut vcx);
+}
