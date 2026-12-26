@@ -1568,7 +1568,7 @@ impl Render for Browser {
                             .map(|leaf| leaf.id.clone())
                         && let Some((chooser, _)) = browser.new_panes.get(&pane)
                         && chooser.update(cx, |chooser, cx| {
-                            chooser.key(key, cx) || chooser.type_into(key, window, cx)
+                            chooser.key(event, cx) || chooser.type_into(key, window, cx)
                         })
                     {
                         cx.stop_propagation();
