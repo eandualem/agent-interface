@@ -11,18 +11,24 @@ const DEVICE: &str = "TEST-CODE";
 const SIGN_INS: &str = "/api/runtime-accounts/sign-ins";
 
 pub(super) fn waiting(machine: &Machine, action: &str) {
+    let plan = action == "choose_plan";
+    let runtime = if plan { "antigravity" } else { "codex" };
     let accounts = json!({
         "schema_version": 1, "machine": ID, "revision": 1, "config_revision": 1,
-        "runtimes": [{"runtime": "codex", "default_account_id": null, "items": [],
-            "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}}]
+        "runtimes": [{"runtime": runtime, "default_account_id": null, "items": [],
+            "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"], "plan_choice": plan}}]
     });
-    let page = (action != "none").then_some(PAGE);
+    let page = (action != "none" && !plan).then_some(PAGE);
     let code = (action == "enter_on_site").then_some(DEVICE);
-    let waiting = json!({
-        "id": "s1", "runtime": "codex", "machine": ID, "account_id": null,
+    let mut waiting = json!({
+        "id": "s1", "runtime": runtime, "machine": ID, "account_id": null,
         "state": "waiting", "next_action": action, "url": page, "user_code": code,
         "expires_at": "2099-01-01T00:00:00Z", "error": null
     });
+    if plan {
+        waiting["plans"] =
+            json!([{"number":1, "label":"Business"}, {"number":2, "label":"Enterprise"}]);
+    }
     let one = format!("{SIGN_INS}/s1?machine={ID}");
     machine.team.route(
         "GET",
@@ -38,7 +44,10 @@ pub(super) fn waiting(machine: &Machine, action: &str) {
     machine.team.route("DELETE", &one, FakeReply::raw(204, ""));
     machine.team.route(
         "POST",
-        &format!("{SIGN_INS}/s1/code?machine={ID}"),
+        &format!(
+            "{SIGN_INS}/s1/{}?machine={ID}",
+            if plan { "plan" } else { "code" }
+        ),
         FakeReply::ok(waiting),
     );
 }
@@ -55,6 +64,8 @@ fn posts(machine: &Machine, suffix: &str) -> usize {
                 // Never include the submitted text in a diagnostic.
                 let body = serde_json::from_slice::<Value>(&r.body).unwrap();
                 assert!(body == json!({"code": "example"}));
+            } else if suffix == "/s1/plan" {
+                assert_eq!(r.json(), json!({"number": 1}));
             }
         })
         .count()
@@ -63,6 +74,7 @@ fn posts(machine: &Machine, suffix: &str) -> usize {
 enum Step {
     Paste,
     Device,
+    Plan,
     Refused,
 }
 
@@ -75,15 +87,17 @@ fn open(
     WindowHandle<Browser>,
     VisualTestContext,
 ) {
-    let sign_in = |machine: &Machine, _: &mut Value| {
-        waiting(
-            machine,
-            if matches!(step, Step::Device) {
-                "enter_on_site"
-            } else {
-                "paste_into_app"
-            },
-        );
+    let sign_in = |machine: &Machine, tools: &mut Value| {
+        let action = match step {
+            Step::Plan => {
+                tools["items"][0]["id"] = "antigravity".into();
+                tools["items"][0]["display_name"] = "Antigravity".into();
+                "choose_plan"
+            }
+            Step::Device => "enter_on_site",
+            _ => "paste_into_app",
+        };
+        waiting(machine, action);
         if matches!(step, Step::Refused) {
             machine.team.enqueue(
                 "POST",
@@ -97,12 +111,36 @@ fn open(
     cx.update(|window, _| window.activate_window());
     press("enter", &mut cx);
     assert_eq!(posts(&machine, ""), 1);
-    if !matches!(step, Step::Refused) {
+    if matches!(step, Step::Paste | Step::Device) {
         // GPUI's test platform records the page instead of launching a browser.
         assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
         assert!(shows("sign-in-copy-page", &mut cx));
     }
     (machine, library, window, cx)
+}
+
+#[gpui::test]
+fn a_plan_can_be_chosen_after_tab_reaches_cancel(cx: &mut TestAppContext) {
+    for cancel in [true, false] {
+        let (machine, _library, window, mut cx) = open(Step::Plan, cx);
+        assert!(shows("sign-in-plans", &mut cx));
+        // Continue needs a choice, so Tab reaches Cancel first.
+        press("tab", &mut cx);
+        press("down", &mut cx);
+        if !cancel {
+            press("shift-tab", &mut cx); // Back to the now available Continue.
+        }
+        held("enter", &mut cx);
+        assert!(shows("sign-in-plans", &mut cx));
+        assert_eq!(posts(&machine, "/s1/plan"), 0);
+        press("enter", &mut cx);
+        assert_eq!(posts(&machine, "/s1/plan"), usize::from(!cancel));
+        if cancel {
+            assert!(shows("setup-choice-submit", &mut cx));
+        }
+        assert!(machine.sent().is_empty());
+        close_browser(window, &mut cx);
+    }
 }
 
 #[gpui::test]
