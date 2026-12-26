@@ -1762,8 +1762,8 @@ selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
 The desktop schedules automatic Core reads through `desktop::profile_reads`.
-These include agent cards, account counts and sign-in status, request lists,
-Access, Connections, Plans, Interactions, conversation page refreshes, Document
+These include agent cards, the card beside an agent's name, account counts,
+refreshes and sign-in status, request lists, Access, Connections, Plans, Interactions, conversation page refreshes, Document
 revision checks, the Sheets shelf, chooser lists, browser pages, restart
 history and machine upgrade and leave status. Streams and the roster keep
 their dedicated workers. A silent service can
@@ -1774,10 +1774,14 @@ connection and the view still coalesces refreshes and rejects stale replies.
 Workers start on demand, up to four per profile. They skip abandoned reads,
 retire after a minute idle and remove the queue when the last worker leaves.
 Detached waiters for view-specific reads use weak view handles to discard
-queued work on close. Chat also uses the profile queue for two automatically
+queued work once the view is released; a hidden view keeps what it asked for.
+Plans and the card beside an agent's name also end a request under way once
+its answer is no longer wanted, which frees its reader. Chat also uses the profile queue for two automatically
 retried writes. Read markers and worktree registration keep their receivers
-after chat closes so the writes can finish. Manual actions and pin batches
-stay on GPUI's background executor.
+after chat closes so the writes can finish. An agent's start, stop, restart
+and removal run on a thread of their own (`views::apart`), as do reads of
+restarts on offline machines. Other manual actions and pin batches stay on
+GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
 view's usual failure and retry path.

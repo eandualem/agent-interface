@@ -1805,8 +1805,9 @@ impl Pane {
                             .collect();
                         pane.machines.list = list;
                         pane.prune_strategy_editors();
+                        // Closed meanwhile, it asks them all once shown again.
                         for machine in new {
-                            if !pane.offline(&machine) {
+                            if pane.visible.get() && !pane.offline(&machine) {
                                 pane.read(machine.clone(), cx);
                                 pane.ask(machine, cx);
                             }
@@ -1895,11 +1896,13 @@ impl Pane {
         held.asking = true;
         let connection = self.connection.clone();
         let of = machine.clone();
-        let asked = cx
-            .background_executor()
-            .spawn(async move { connection.refresh_accounts(&of) });
+        let asked = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.refresh_accounts(&of)
+        });
         cx.spawn(async move |this, cx| {
-            let asked = asked.await;
+            let asked = asked
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| {
                 let Some(held) = pane.held.get_mut(&machine) else {
                     return;

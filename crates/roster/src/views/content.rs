@@ -209,20 +209,26 @@ pub fn linked_document(
 }
 
 /// Every agent's plan, without steps and closed directions.
-pub fn agent_plans(connection: &Connection) -> Result<super::agent_plans::Fleet, Error> {
-    let api = Api::new(connection, &|| true);
+/// The read ends, as unavailable, once `live` is false.
+pub fn agent_plans(
+    connection: &Connection,
+    live: &dyn Fn() -> bool,
+) -> Result<super::agent_plans::Fleet, Error> {
+    let api = Api::new(connection, live);
     let result = super::agent_plans::read_fleet(&api);
     finish(&api, result)
 }
 
 /// One agent's plan at full depth, with a page of its closed directions
-/// from `before` when given; none when it has no plan.
+/// from `before` when given; none when it has no plan. The read ends, as
+/// unavailable, once `live` is false.
 pub fn agent_plan(
     connection: &Connection,
     author_id: &str,
     before: Option<&str>,
+    live: &dyn Fn() -> bool,
 ) -> Result<Option<super::agent_plans::Plan>, Error> {
-    let api = Api::new(connection, &|| true);
+    let api = Api::new(connection, live);
     let result = super::agent_plans::read_plan(&api, author_id, before);
     finish(&api, result)
 }
@@ -240,14 +246,16 @@ pub struct AgentPeek {
 
 /// The plan of agent `name`, registered as `registration`, and what it runs
 /// now. An agent whose record cannot be read keeps its plan. Its plan is read
-/// only when `planned`: a swarm's agent has none.
+/// only when `planned`: a swarm's agent has none. The read ends once `live`
+/// is false.
 pub fn agent_peek(
     connection: &Connection,
     name: &str,
     registration: &str,
     planned: bool,
+    live: &dyn Fn() -> bool,
 ) -> Result<AgentPeek, Error> {
-    let api = Api::new(connection, &|| true);
+    let api = Api::new(connection, live);
     let agent = crate::valid_agent(name)
         .then(|| {
             api.get(&format!(
@@ -281,13 +289,15 @@ pub fn agent_peek(
 }
 
 /// One node of an agent's plan with everything below it; none when the
-/// plan or the node does not exist.
+/// plan or the node does not exist. The read ends, as unavailable, once
+/// `live` is false.
 pub fn plan_node(
     connection: &Connection,
     author_id: &str,
     node_id: &str,
+    live: &dyn Fn() -> bool,
 ) -> Result<Option<super::agent_plans::NodeDetail>, Error> {
-    let api = Api::new(connection, &|| true);
+    let api = Api::new(connection, live);
     let result = super::agent_plans::read_node(&api, author_id, node_id);
     finish(&api, result)
 }
@@ -370,6 +380,30 @@ mod tests {
     }
 
     #[test]
+    fn a_card_closed_during_its_first_request_asks_for_no_plan() {
+        use agent_interface_test_support::unix_http;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let open = AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let until = Instant::now() + Duration::from_secs(5);
+                let mut inspect = unix_http::accept_until(&listener, until, "inspect").unwrap();
+                unix_http::read_headers(&mut inspect).unwrap();
+                open.store(false, Ordering::SeqCst);
+                unix_http::write_response(&mut inspect, 200, r#"{"name": "builder"}"#).unwrap();
+                let until = Instant::now() + Duration::from_millis(500);
+                unix_http::accept_until(&listener, until, "agent-plan").is_ok()
+            });
+            let live = || open.load(Ordering::SeqCst);
+            assert!(agent_peek(&conn, "builder", "r1", true, &live).is_err());
+            assert!(!server.join().unwrap(), "the plan was asked for");
+        });
+    }
+
+    #[test]
     fn agent_peek_keeps_plan_when_inspect_transport_fails() {
         use agent_interface_test_support::unix_http;
         use std::time::{Duration, Instant};
@@ -403,7 +437,7 @@ mod tests {
             paths
         });
 
-        let peek = agent_peek(&conn, "builder", reg, true);
+        let peek = agent_peek(&conn, "builder", reg, true, &|| true);
         let paths = server.join().unwrap();
         let peek = peek.unwrap_or_else(|err| {
             panic!("agent_peek should still return plan when inspect fails: err={err:?}, requests={paths:?}")
@@ -426,7 +460,7 @@ mod tests {
             Duration::ZERO,
         );
         assert_eq!(
-            agent_peek(&conn2, "builder", reg, true),
+            agent_peek(&conn2, "builder", reg, true, &|| true),
             Err(Error::Connection(ProfileError::BindingMismatch))
         );
         server2.join().unwrap();

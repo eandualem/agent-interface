@@ -5,7 +5,7 @@
 //!
 //! GPUI tests drain a simulated executor and advance its clock. In test
 //! builds that executor runs the same jobs, including cancellation checks.
-//! The Linux regression submits directly to the production queue.
+//! The Linux regressions submit directly to the production queue.
 
 use agent_interface_roster::profiles::Connection;
 use futures::channel::oneshot;
@@ -41,6 +41,24 @@ pub(super) fn read<T: Send + 'static>(
     by_id(executor, &connection.identity().profile_id, work)
 }
 
+/// Whether a read is still waited for, for the requests it makes to stop at.
+pub(super) type Live<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// As [`owned`], for a read that can take long: dropping the receiver also
+/// ends the request under way, so its reader is free for the next read.
+pub(super) fn owned_while<V: 'static, T: Send + 'static>(
+    cx: &gpui::Context<V>,
+    connection: &Connection,
+    work: impl FnOnce(Live<'_>) -> T + Send + 'static,
+) -> oneshot::Receiver<T> {
+    dispatch(
+        cx.background_executor(),
+        &connection.identity().profile_id,
+        Some(cx.weak_entity().into()),
+        work,
+    )
+}
+
 /// A detached waiter can outlive its view. Check the weak handle without
 /// keeping the view alive or accessing its state on the worker.
 pub(super) fn owned<V: 'static, T: Send + 'static>(
@@ -52,7 +70,7 @@ pub(super) fn owned<V: 'static, T: Send + 'static>(
         cx.background_executor(),
         &connection.identity().profile_id,
         Some(cx.weak_entity().into()),
-        work,
+        |_| work(),
     )
 }
 
@@ -62,14 +80,14 @@ pub(super) fn by_id<T: Send + 'static>(
     profile: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> oneshot::Receiver<T> {
-    dispatch(executor, profile, None, work)
+    dispatch(executor, profile, None, |_| work())
 }
 
 fn dispatch<T: Send + 'static>(
     executor: &gpui::BackgroundExecutor,
     profile: &str,
     owner: Option<gpui::AnyWeakEntity>,
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl FnOnce(Live<'_>) -> T + Send + 'static,
 ) -> oneshot::Receiver<T> {
     let (job, result) = job(owner, work);
     if cfg!(test) {
@@ -82,12 +100,15 @@ fn dispatch<T: Send + 'static>(
 
 fn job<T: Send + 'static>(
     owner: Option<gpui::AnyWeakEntity>,
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl FnOnce(Live<'_>) -> T + Send + 'static,
 ) -> (Job, oneshot::Receiver<T>) {
     let (reply, result) = oneshot::channel();
     let run = move || {
-        if !reply.is_canceled() && owner.is_none_or(|owner| owner.is_upgradable()) {
-            let _ = reply.send(work());
+        let live =
+            || !reply.is_canceled() && owner.as_ref().is_none_or(|owner| owner.is_upgradable());
+        if live() {
+            let read = work(&live);
+            let _ = reply.send(read);
         }
     };
     (Box::new(run), result)

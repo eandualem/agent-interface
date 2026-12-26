@@ -747,11 +747,12 @@ impl LiveTerminal {
                     return;
                 };
                 let name = attachment.session.clone();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { latest_restart(connection, &name) });
+                let from = connection.clone();
+                let work = super::profile_reads::owned(cx, &from, move || {
+                    latest_restart(connection, &name)
+                });
                 cx.spawn(async move |this, cx| {
-                    let answer = work.await;
+                    let answer = work.await.ok().flatten();
                     let _ = this.update(cx, |terminal, cx| {
                         let gone = terminal.client_gone(cx);
                         let step = terminal.restarts.inspected(

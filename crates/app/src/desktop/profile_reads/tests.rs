@@ -10,7 +10,7 @@ fn read<T: Send + 'static>(
     connection: &agent_interface_roster::profiles::Connection,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> futures::channel::oneshot::Receiver<T> {
-    let (job, result) = super::job(None, work);
+    let (job, result) = super::job(None, |_| work());
     super::submit(&connection.identity().profile_id, job);
     result
 }
@@ -34,6 +34,39 @@ pub(in crate::desktop) fn leave_two_workers(
             release
         })
         .collect()
+}
+
+/// A read nobody waits for any more ends its request, so four of them do not
+/// keep a profile's next read waiting until Core's time limit.
+#[test]
+fn abandoned_reads_free_their_readers_while_core_is_silent() {
+    use agent_interface_roster::views::content;
+    const PLANS: &str = "/api/agent-plans";
+    let core = FakeCore::start("abandoned");
+    core.route("GET", JOIN, FakeReply::ok(json!({"requests": []})));
+    let profile = core.connection().identity().profile_id.clone();
+    let mut waiting = Vec::new();
+    for _ in 0..super::READERS_PER_PROFILE {
+        let held = core.enqueue_held("GET", PLANS, FakeReply::ok(json!({"items": []})));
+        let c = core.connection();
+        let (job, result) = super::job(None, move |live| content::agent_plans(&c, live));
+        super::submit(&profile, job);
+        held.wait_arrived();
+        waiting.push((held, result));
+    }
+    // Core still holds every request; only the results are let go.
+    let held: Vec<_> = waiting.into_iter().map(|(held, _)| held).collect();
+    let (sent, answered) = mpsc::channel();
+    let c = core.connection();
+    let next = read(&core.connection(), move || {
+        let _ = sent.send(c.join_requests().is_ok());
+    });
+    let listed = answered.recv_timeout(Duration::from_secs(3));
+    for held in held {
+        held.release();
+    }
+    block_on(next).unwrap();
+    assert_eq!(listed, Ok(true));
 }
 
 #[test]

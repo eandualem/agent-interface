@@ -5,7 +5,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use agent_interface_roster::{
-    profiles::Identity,
+    profiles::{Error as ProfileError, Identity},
     views::{
         agent_plans::{Node, Plan, Shown},
         content::{self, AgentPeek},
@@ -53,6 +53,7 @@ struct Open {
     /// Whether the pointer has rested long enough.
     shown: bool,
     read: Option<Result<AgentPeek, content::Error>>,
+    /// Going with the card, it ends the read.
     _read: Task<()>,
 }
 
@@ -118,11 +119,14 @@ impl Browser {
         let shown = self.peek.open.as_ref().is_some_and(|open| open.shown);
         // Read while the pointer rests, so the card seldom opens unread.
         let (name, registered) = (agent.to_owned(), registration.clone());
-        let read = cx
-            .background_executor()
-            .spawn(async move { content::agent_peek(&connection, &name, &registered, planned) });
+        let from = connection.clone();
+        let read = super::profile_reads::owned_while(cx, &from, move |live| {
+            content::agent_peek(&connection, &name, &registered, planned, live)
+        });
         let read = cx.spawn(async move |browser, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(content::Error::Connection(ProfileError::Unavailable)));
             let _ = browser.update(cx, |browser, cx| {
                 if let Some(open) = &mut browser.peek.open {
                     open.read = Some(read);

@@ -4132,6 +4132,35 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     }
     settled(&mut harness, devbox, 105);
     assert_eq!(asked(&harness, devbox), 2);
+    // Closed before the list with the machine back in it is read, the view
+    // asks nothing of it until it is shown again.
+    harness
+        .core
+        .route("GET", "/api/profile/machines", machines(false));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && pane.machines.list.len() == 1
+    });
+    harness
+        .core
+        .route("GET", "/api/profile/machines", machines(true));
+    harness.update(|pane, _, cx| {
+        accounts.update(cx, |pane, cx| pane.read_machines(cx));
+        pane.set_visible(false, true, cx);
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && pane.machines.list.len() == 2
+    });
+    harness.visual.run_until_parked();
+    assert_eq!(asked(&harness, devbox), 2);
+    harness.update(|pane, _, cx| {
+        pane.set_visible(true, false, cx);
+        accounts.update(cx, |pane, cx| pane.wake(cx));
+    });
+    settled(&mut harness, devbox, 105);
+    assert_eq!(asked(&harness, devbox), 3);
     harness.finish();
 }
 
