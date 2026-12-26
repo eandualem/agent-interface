@@ -2034,6 +2034,13 @@ pub(in crate::desktop) mod tests {
     pub(in crate::desktop) mod title_bar;
     mod workspaces;
 
+    impl Flow {
+        pub(in crate::desktop) fn stub_tool_installer(&self, cx: &mut gpui::App) {
+            let (form, _) = self.form.as_ref().expect("the guide is open");
+            form.update(cx, |form, _| form.stub_installer());
+        }
+    }
+
     #[test]
     fn first_run_offers_terminals_from_every_stalled_state() {
         for (index, stalled) in [
