@@ -74,6 +74,7 @@ and press Enter to continue. If **Install** fails, focus stays on that
 tool so you can press Enter to try again.
 
 During sign-in, use Tab and Shift+Tab to reach the links and buttons.
+You can still select and copy the sign-in text while a button has focus.
 If asked for a plan, choose one with Up or Down. If **Cancel** has focus,
 press Shift+Tab to reach **Continue**, then press Enter.
 If the app picks up a code from the clipboard, choose **Send code** to

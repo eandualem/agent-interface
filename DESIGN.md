@@ -928,6 +928,7 @@ After a click beside the card, the arrows and Return still work in the
 guide. Install keeps the keys on its card through Installing and Try again.
 During sign-in, Tab reaches the links and buttons in reading order. Up
 and Down choose a plan even on Cancel. Return presses the focused button.
+Select All and Copy still work on the sign-in text after Tab reaches a button.
 Type the code instead brings the field into view and gives it the keys.
 Even outside the card, Escape closes the field first, then cancels sign-in
 on a separate press.

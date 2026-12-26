@@ -170,14 +170,20 @@ impl Render for FirstSignIn {
                     if first.composing(cx) {
                         return;
                     }
-                    // A code field copies its own text.
-                    let text = first.focus.is_focused(window);
                     let handled = first.dialog.update(cx, |dialog, cx| {
                         if dialog.stops.is_none() && event.keystroke.key == "escape" {
                             dialog.close(cx);
                             return true;
                         }
-                        text && dialog.key(&event.keystroke, cx)
+                        if first.focus.is_focused(window) {
+                            return dialog.key(&event.keystroke, cx);
+                        }
+                        // A button keeps Enter but still copies the dialog.
+                        // A code field copies only its own text.
+                        dialog
+                            .code_field()
+                            .is_none_or(|field| !field.read(cx).focus.is_focused(window))
+                            && dialog.selection.borrow_mut().key(&event.keystroke, cx)
                     });
                     if handled {
                         cx.stop_propagation();
