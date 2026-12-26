@@ -74,8 +74,22 @@ body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } m
 <button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer><p></p></footer>
 <p style="margin-top: 100vh">FURTHERDOWN</p>
 <script>
+// Force layout while the parser is still running. The scrollbar must
+// already have the width it will have once the host applies the theme.
+function scrollbar() {
+  const root = document.documentElement;
+  const gutter = innerWidth - root.clientWidth;
+  const width = parseFloat(getComputedStyle(root, '::-webkit-scrollbar').width);
+  return {gutter, width};
+}
+const first = scrollbar();
 // Read after the host has applied its palette, not the authored CSS alone.
 window.addEventListener('load', () => {
+  const final = scrollbar();
+  if (!(first.width > 0 && first.width === final.width && Math.abs(first.gutter - final.gutter) <= 1)) {
+    document.querySelector('h1').textContent = 'LATEBAR';
+    return;
+  }
   const ctx = document.createElement('canvas').getContext('2d');
   const pixel = (fill) => {
     ctx.clearRect(0, 0, 1, 1);
@@ -241,7 +255,13 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             click('Documents')
             wait_for(lambda: any(p.startswith('/api/documents?') for p in requests), 'document list request')
             click('Renderer')
-            wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML with translucent background')
+
+            def document_ready():
+                seen = {(word.get('text') or '').strip().rstrip('.,:;') for word in words()}
+                assert 'LATEBAR' not in seen, 'scrollbar did not have its final width at first layout'
+                return 'DOCUMENTREADY' in seen
+
+            wait_for(document_ready, 'rendered HTML with translucent background')
             wait_for(lambda: find('ISOLATIONPASSED'), 'native WebRTC restriction and CSP')
             if SCALE == 100 and DPI == 96:
                 # The pointer rests where it pressed the card, now over a page nobody

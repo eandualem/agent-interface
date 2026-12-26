@@ -925,9 +925,11 @@
     S.busy = true;
     try {
       const style = host();
-      style.textContent = HOLD;
+      // Keep the scrollbar through the first layout we force to measure colours.
+      const hold = S.last ? HOLD : HOLD + T.scrollbar;
+      style.textContent = hold;
       if (all.some(([declared]) => declared.cssText.includes('light-dark('))) {
-        style.textContent = SCHEME + HOLD;
+        style.textContent = SCHEME + hold;
       }
       all.forEach(([style]) => restore(style));
       const pinned = pin(all);
@@ -944,7 +946,7 @@
         .join('');
       // Inline Git and JSON views and videos' cards follow the reader's colour scheme.
       const view = `.ai-git.ai-git,.ai-json.ai-json,.ai-video.ai-video{color-scheme:${T.scheme}!important}`;
-      const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${view}${
+      const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${T.scrollbar}${view}${
         selecting ? '' : SELECTION
       }${held}`;
       style.textContent = HOLD + css;
@@ -1181,6 +1183,10 @@
   if (!S.booted) {
     S.booted = true;
     if (document.readyState === 'loading') {
+      // WebKit can keep a native scrollbar if the page forces layout before
+      // DOMContentLoaded. Start with just its rules. apply() moves this same
+      // style to the end of the head and keeps the usual cascade and colours.
+      if (document.documentElement) host().textContent = T.scrollbar;
       document.addEventListener('DOMContentLoaded', () => window[KEY].apply(), { once: true });
     } else {
       apply();
