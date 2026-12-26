@@ -836,12 +836,10 @@ fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppCon
             .unwrap();
         assert!(wholly_in(line, list), "{line:?} cut by {list:?}");
         assert!(line.left() >= list.left() && line.right() <= list.right());
-        if width == size.panel_min {
-            assert!(
-                line.size.height > gpui::px(size.row),
-                "notice on one line at {width}: {line:?}"
-            );
-        }
+        assert!(
+            line.size.height > gpui::px(size.row),
+            "notice on one line at {width}: {line:?}"
+        );
     }
     harness.close(&mut vcx);
 }

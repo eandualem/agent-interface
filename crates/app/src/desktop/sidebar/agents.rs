@@ -97,19 +97,17 @@ impl Browser {
         if self.agents_collapsed {
             return Some((heading.into_any_element(), t.space.s28, t.space.s28));
         }
-        let quiet = |label: SharedString, icon: Option<&'static str>| {
+        let quiet = || {
             ui::text(
                 div()
-                    .h(px(t.size.row))
+                    .min_h(px(t.size.row))
                     .px(px(t.space.s10))
                     .flex()
                     .items_center()
                     .gap(px(t.space.s8))
-                    .text_color(colors().muted),
-                &tokens().text.body,
+                    .text_color(c.muted),
+                &t.text.body,
             )
-            .children(icon.map(|name| ui::icon(name, tokens().size.icon, colors().muted)))
-            .child(label)
         };
         let mut rows = div()
             .id("agents")
@@ -126,22 +124,24 @@ impl Browser {
         let mut virtual_rows: Option<AnyElement> = None;
         // How many rows the list holds, a quiet line counting as one.
         let mut count = 1;
+        let mut notice_height = 0.0;
         self.agents_list_virtual = false;
         match &entries {
-            None if observed && not_answering => {
-                let read = self.active_agents().and_then(|agents| agents.observed_at());
-                rows = rows.child(quiet(
-                    super::super::agent_status::not_answering(read).into(),
-                    Some("unplug"),
-                ))
-            }
             None if observed => {
-                rows = rows.child(quiet(
-                    "Agent Interface Core unavailable".into(),
-                    Some("unplug"),
-                ))
+                let label = if not_answering {
+                    let read = self.active_agents().and_then(|agents| agents.observed_at());
+                    super::super::agent_status::not_answering(read)
+                } else {
+                    "Agent Interface Core unavailable".into()
+                };
+                let line = quiet()
+                    .child(ui::icon("unplug", t.size.icon, c.muted))
+                    .child(div().flex_1().min_w_0().child(label));
+                let (notice, height) = self.measured_notice(line, cx);
+                notice_height = height;
+                rows = rows.child(notice);
             }
-            None => rows = rows.child(quiet("Loading agents…".into(), None)),
+            None => rows = rows.child(quiet().child("Loading agents…")),
             Some(entries) => {
                 let swarms = self
                     .active_agents()
@@ -222,7 +222,7 @@ impl Browser {
                 count = tree.len().max(1);
                 if tree.is_empty() {
                     let line = match self.offline_count() {
-                        0 => quiet("No active agents".into(), None).into_any_element(),
+                        0 => quiet().child("No active agents").into_any_element(),
                         offline => offline_line(offline)
                             .on_click(cx.listener(|browser, _, window, cx| {
                                 browser.open_quick(Quick::Team, window, cx);
@@ -346,6 +346,7 @@ impl Browser {
         let (said, tall) = said.map(|said| self.tmux_line(said, cx)).unzip();
         let scale = window.scale_factor();
         let head = t.space.s28 + tall.unwrap_or_default();
+        let height = |rows| head + super::rows_height(rows, scale).max(notice_height);
         Some((
             div()
                 .flex()
@@ -356,8 +357,8 @@ impl Browser {
                 .children(said)
                 .child(body)
                 .into_any_element(),
-            head + super::rows_height(count.min(TEAM_MOST), scale),
-            head + super::rows_height(1, scale),
+            height(count.min(TEAM_MOST)),
+            height(1),
         ))
     }
 

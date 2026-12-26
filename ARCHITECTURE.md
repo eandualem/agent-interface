@@ -188,6 +188,9 @@ computer do not fit together (`BoundRosterUpdate::tmux_mismatch`), a start there
 see whether the agent runs, so `LiveAgents::may_start_unheard` leaves it out for the agents
 of that computer; one that is `offline` keeps it. The agents panel alone shows the sentence,
 as Core wrote it (`sidebar/tmux_line.rs`); nothing compares its text.
+The panel measures that sentence or the connection notice that replaces the
+list while Core is unavailable. Its last drawn height sets the space the
+panel reserves, including when a narrower panel makes the text wrap.
 A state that Core marks as stale stays as it is, with those words beside it
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`

@@ -58,6 +58,9 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
             if not ui.wait("documents", tries=60, **PANE):
                 sys.exit("missing New pane for the profile")
             away = socket_path.rename(root / "away.sock")
+            # The agents panel keeps its last good read through a short outage.
+            if not ui.wait("Interface", max_x=270, min_y=H // 2, tries=50):
+                sys.exit("missing Core notice in the agents panel")
             choosers(ui, "1-unavailable", "automatically")
             away.rename(socket_path)
             if not ui.wait("Example", tries=30, **PANE):

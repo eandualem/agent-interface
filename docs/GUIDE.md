@@ -891,8 +891,9 @@ run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
-Interface Core does not answer in time, the sidebar says "not answering" and how long
-ago it last read the agents. When the tmux server that runs on this machine and
+Interface Core does not answer in time, the sidebar says "not answering" and,
+if it has read the agents before, how long ago. The notice wraps to fit the
+panel. When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
 These are polled observations, so changes appear after the next successful response.

@@ -177,7 +177,8 @@ extending an existing component to drawing a similar one in a view.
   not fit together stands under the heading, over the rows and outside their
   scrolling: Core's own sentence, whole, in `muted` on as many lines as it takes.
   It adds its height to the section and takes no row, and it is not there while
-  Core is not answering.
+  Core is not answering. Then the list gives its whole height to the
+  connection notice, which wraps beside the unplug icon.
   An agent that asks so sorts with those that need the person, as does the one
   its swarm is under, and keeps a row while it is offline; the row that
   counts its browsers, open or folded, ends with the mark too, before its
