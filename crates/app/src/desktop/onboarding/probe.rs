@@ -3,7 +3,10 @@
 //! tmux, which it puts in place where there is none; `install` holds the fixes.
 
 use super::super::own_tmux::{self, Placed};
-use agent_interface_roster::profiles::{Item, State};
+use agent_interface_roster::{
+    pro::Feature,
+    profiles::{Item, State},
+};
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -78,6 +81,8 @@ pub struct Probe {
     /// A profile this computer only joined, served or not, where it has no
     /// other and Core says so.
     pub joined: Option<String>,
+    /// The profiles of this computer that Core lists, the one it would keep first.
+    pub own: Vec<String>,
     /// The Core folder a test's client uses, not that of whoever runs it.
     #[cfg(test)]
     pub(super) core_dir: Option<PathBuf>,
@@ -145,6 +150,7 @@ impl Probe {
             brew,
             core: Core::NotSetUp,
             joined: None,
+            own: Vec::new(),
             #[cfg(test)]
             core_dir: None,
         };
@@ -158,14 +164,33 @@ impl Probe {
     pub(super) fn ask(&mut self) {
         let client = self.client();
         let items = client.as_ref().map(|client| client.list(&|| true));
-        self.joined = match &items {
-            Some(Ok(items)) => only_joined(items),
-            _ => None,
+        (self.joined, self.own) = match &items {
+            Some(Ok(items)) => (only_joined(items), own(items)),
+            _ => Default::default(),
         };
         self.core = match (client, items) {
             (Some(client), Some(items)) => standing(&client, items, None),
             _ => Core::NotSetUp,
         };
+    }
+
+    /// Whether this check found the profile `id` to go on with.
+    pub(super) fn lists(&self, id: &str) -> bool {
+        self.own
+            .iter()
+            .chain(&self.joined)
+            .any(|listed| listed == id)
+    }
+
+    /// The profile `id` was removed after this check.
+    pub(super) fn forget(&mut self, id: &str) {
+        self.own.retain(|own| own != id);
+        if self.joined.as_deref() == Some(id) {
+            self.joined = None;
+        }
+        if self.own.is_empty() && self.joined.is_none() {
+            self.core = Core::NoProfile;
+        }
     }
 
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
@@ -203,6 +228,7 @@ impl Probe {
             brew: false,
             core,
             joined: None,
+            own: Vec::new(),
             core_dir: None,
         }
     }
@@ -517,6 +543,17 @@ fn only_joined(items: &[Item]) -> Option<String> {
     items.iter().all(away).then(|| joined.profile_id.clone())
 }
 
+/// The profiles this computer is the home of, or may be where Core doesn't say, in
+/// the order Core chooses the one it keeps: one it serves first, then by ID.
+fn own(items: &[Item]) -> Vec<String> {
+    let own = items.iter().filter(|item| item.home != Some(false));
+    let mut own: Vec<_> = own
+        .map(|item| (item.state != State::Ready, item.profile_id.clone()))
+        .collect();
+    own.sort();
+    own.into_iter().map(|(_, id)| id).collect()
+}
+
 /// [`answers`], from the listing already read.
 fn standing(
     client: &crate::profiles::Client,
@@ -548,11 +585,15 @@ fn standing(
         };
     };
     if served.state != State::Ready {
+        // Core gives no reason for one that is locked without Pro.
+        let reason = match served.state {
+            State::Locked => Some(Feature::InactiveProfile.needs_pro().to_owned()),
+            _ => served.reason.clone(),
+        };
         return Core::Failed(
-            served
-                .reason
-                .clone()
-                .unwrap_or_else(|| "Agent Interface Core isn't serving the saved profile.".into()),
+            reason.unwrap_or_else(|| {
+                "Agent Interface Core isn\u{2019}t serving this profile.".into()
+            }),
         );
     }
     let connected = client

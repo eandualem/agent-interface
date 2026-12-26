@@ -290,7 +290,9 @@ enum NeedsScreen {
     CoreMissing,
     ServiceFailed {
         reason: String,
-        outdated: Option<String>,
+        /// What the line says where it isn't that the service couldn't start: how
+        /// to update Core, or why it doesn't serve the profile.
+        line: Option<String>,
     },
 }
 
@@ -327,6 +329,8 @@ enum Service {
     Ready,
     /// It couldn't, and why, in technical words for Details.
     Failed(String),
+    /// It runs, but Core lists the profile as one it doesn't serve, and why.
+    Unserved(String),
 }
 
 /// An install the person asked for.
@@ -376,8 +380,11 @@ pub(in crate::desktop) struct Onboarding {
     copied: bool,
     /// The layer began to fade.
     leaving: Option<Instant>,
-    /// A first profile made before the app last closed, to carry on with.
+    /// A first profile made before the app last closed, or one found on this
+    /// computer, to carry on with.
     resume: Option<String>,
+    /// It was found: nothing saved it, so Try again chooses anew.
+    found: bool,
     /// The Git name and email typed for the profile made before.
     resume_identity: Option<(String, String)>,
     /// The service was started once for a first run carried on with; only
@@ -429,6 +436,7 @@ impl Onboarding {
             copied: false,
             leaving: None,
             resume,
+            found: false,
             resume_identity,
             repaired: false,
             starting: None,
@@ -709,7 +717,7 @@ impl Onboarding {
                 allows_terminals,
             });
         }
-        let Service::Failed(reason) = &self.service else {
+        let (Service::Failed(reason) | Service::Unserved(reason)) = &self.service else {
             return None;
         };
         // Nothing failed without a usable Agent Interface Core CLI: terminals
@@ -717,13 +725,15 @@ impl Onboarding {
         if probe.client().is_none() {
             return Some(NeedsScreen::CoreMissing);
         }
-        let outdated = match &probe.core {
+        let says_it =
+            matches!(self.service, Service::Unserved(_)) || reason == own_tmux::CORE_TOO_OLD;
+        let line = match &probe.core {
             Core::Outdated(note) => Some(note.clone()),
-            _ => (reason == own_tmux::CORE_TOO_OLD).then(|| reason.clone()),
+            _ => says_it.then(|| reason.clone()),
         };
         Some(NeedsScreen::ServiceFailed {
             reason: reason.clone(),
-            outdated,
+            line,
         })
     }
 
@@ -787,6 +797,10 @@ impl Onboarding {
                 self.service = Service::Checking;
                 self.repaired = false;
                 self.details = false;
+                // Core may serve another by now.
+                if std::mem::take(&mut self.found) {
+                    self.resume = None;
+                }
                 self.check(cx);
             }
             NeedsChoice::ToggleDetails => {
@@ -797,8 +811,8 @@ impl Onboarding {
     }
 
     /// Go on to the first profile once Agent Interface Core is here and nothing is
-    /// missing. Its setup runs when the person names that profile, and keeps
-    /// a profile this computer already has. A first run that closed partway
+    /// missing: a profile this computer has is carried on with, and else setup
+    /// runs when the person names a new one. A first run that closed partway
     /// carries on with what it made, so a service that doesn't answer is
     /// started first, with Agent Interface Core's own setup. So it is where the
     /// person clicked for a setup, and never by itself.
@@ -819,6 +833,10 @@ impl Onboarding {
         // A profile this computer only joined is opened, not made again.
         if let Some(id) = self.joined_to_open(&probe) {
             self.keep_joined(&id);
+            self.service = Service::Checking;
+        } else if let Some(id) = self.own_to_open(&probe) {
+            // Saved only once its workspace is bound to it.
+            (self.resume, self.found) = (Some(id), true);
             self.service = Service::Checking;
         }
         let (saved, joined) = (self.resume.clone(), self.joined.is_some());
@@ -880,13 +898,13 @@ impl Onboarding {
                         view.service = Service::Ready;
                         view.start_service(cx);
                     }
-                    Err((reason, joined)) => {
+                    Err((service, joined)) => {
                         if joined {
                             view.joined.get_or_insert_default();
                         }
                         // The reason may be the service's own words, which stay out of the log.
                         tracing::warn!(event = "setup_service_failed", "Agent service not started");
-                        view.service = Service::Failed(reason);
+                        view.service = service;
                     }
                 }
                 cx.notify();
@@ -979,6 +997,7 @@ impl Onboarding {
                 flow::Event::Close => {}
             }
         });
+        self.found = false;
         if let Some(id) = self.resume.take() {
             let typed = self.resume_identity.take();
             flow.update(cx, |flow, cx| {
@@ -1086,7 +1105,7 @@ impl Onboarding {
             return Some(Stage::Needs);
         }
         match (&self.service, &self.flow) {
-            (Service::Failed(_), _) => Some(Stage::Needs),
+            (Service::Failed(_) | Service::Unserved(_), _) => Some(Stage::Needs),
             (Service::Ready, Some(_)) => Some(Stage::Profile),
             (Service::Ready, None) if self.way.is_some() => Some(Stage::Way),
             _ => None,
@@ -1335,7 +1354,7 @@ impl Onboarding {
                     body,
                 ))
             }
-            NeedsScreen::ServiceFailed { reason, outdated } => {
+            NeedsScreen::ServiceFailed { reason, line } => {
                 if let Some(parts) = self.unreached(&reason, main.clone(), cx) {
                     return Some(parts);
                 }
@@ -1406,8 +1425,9 @@ impl Onboarding {
                         ),
                 )
                 .into_any_element();
-                // An older Core is not a failure to start: say what to do.
-                let line = match outdated {
+                // Neither an older Core nor a profile it doesn't serve is a failure
+                // to start: say what to do, or why.
+                let line = match line {
                     Some(reason) => reason.into(),
                     None => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
                 };
@@ -2169,7 +2189,7 @@ mod tests {
             assert!(matches!(
                 view.needs_screen(),
                 Some(NeedsScreen::ServiceFailed {
-                    outdated: Some(note),
+                    line: Some(note),
                     ..
                 }) if note == own_tmux::CORE_TOO_OLD
             ));
@@ -2323,7 +2343,7 @@ mod tests {
                 assert!(matches!(
                     view.needs_screen(),
                     Some(NeedsScreen::ServiceFailed {
-                        outdated: Some(note),
+                        line: Some(note),
                         ..
                     }) if note == "Upgrade Agent Interface Core to continue."
                 ));

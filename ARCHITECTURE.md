@@ -757,12 +757,21 @@ fresh computer Core's service doesn't run, and a stopped one with a profile
 looks the same. So where the list can't be read, Set up a new profile first has
 Core start its service, with the `start_service` below (`Onboarding::start_stopped`):
 if Core then lists a profile, first run goes on with that one as if it had been
-listed at once, and else with the name. A join is answered by Core. A list with a
-profile in it, also a failed or locked one, asks nothing. Once the question
+listed at once, and else with the name. A join is answered by Core. Once the question
 shows, no later check changes the way; only the person does. Back from the name
 screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
 removes the profile setup goes on with, the question is asked anew, as on a
 computer without one.
+
+A list with a profile of this computer in it, also a failed or locked one, asks
+nothing: no question, no name and no `initialize`, since Core would keep that
+profile and drop the name. First run goes on with it as an interrupted one does with
+its saved profile, below (`Onboarding::own_to_open`). Of several it takes the one
+Core would keep: the one served with the lowest ID, and where none is served the
+lowest ID (`Probe::own`); one this computer only joined counts only where it has no
+other. The choice is saved as `setup_profile` only once the workspace is bound, so
+Try again chooses anew from the new list. Setup asked for in New workspace, the
+profile popover or Settings goes back there instead.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
@@ -803,10 +812,10 @@ says nothing of its home, it is carried on with as this computer's own.
 Nothing is set up before the person names a new profile. Its Continue
 runs Agent Interface Core's own setup, `agent-interface setup --file REQUEST --jsonl` with
 a schema-4 `initialize` request (`profile_name` as typed, `service: user` and
-the `core-v1` starter), which decides what the computer is: it keeps a profile
-the computer has (`existing_preserved`), or makes the first one with that name
-and the login service (`initialized`), starting this installation's own login
-service. First run goes on with the profile setup names in
+the `core-v1` starter), which decides what the computer is: it makes the first
+profile with that name and the login service (`initialized`), starting this
+installation's own login service, or keeps a profile the computer has
+(`existing_preserved`), which by now is only one that came since the list was read. First run goes on with the profile setup names in
 `data.profile.profile_id`, and never asks the service for another profile, as
 a second one needs Pro. The service is not named on screen unless the person
 opens Details, or no `agent-interface` command is installed. The
@@ -850,7 +859,11 @@ find the saved ID. Once that list shows the ID is gone, first run reads the
 computer anew and begins as above: with the question if it has no profile, else
 with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
-Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
+Details shows the reason and the service log location. Its line says that the
+service couldn't be started, unless Core lists the profile as failed or inactive
+(`Service::Unserved`): the service runs then, so the line is Core's reason, that the
+profile is locked without Pro, or, where Core gives none, that it isn't serving
+this profile. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
