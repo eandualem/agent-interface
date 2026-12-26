@@ -3237,6 +3237,10 @@ after it: once a page has loaded, and after the script of another theme has run.
 Where a view stands is `desktop::views::web_placing`, which knows nothing of
 the page: its place in the pane, those corners, what is cut out of it, whether
 it is hidden, parked or has the keyboard. `artifact_web::Surface` holds one.
+On macOS a page press selects the pane. When the page goes away or a menu
+opens, `release_focus` returns the keyboard to the parent only if the first
+responder in the page's own window is the web view or one of its descendants.
+That leaves typing in another Document uninterrupted.
 The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
