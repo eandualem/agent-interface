@@ -203,7 +203,9 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Parts of words are enough, in any order: `ri spl` finds
+every workspace. When Enter opens the finder or the profile picker from Jump,
+release it and press it again to choose a row.
+Parts of words are enough, in any order: `ri spl` finds
 **Split right**. Each group shows its best answer first, and an agent is found
 by its machine too. An offline agent is listed once you type, after those that
 run; choose it to open its pane, which offers **Resume** and **Start new**. Each tab shows a small picture of its panes, coloured where an

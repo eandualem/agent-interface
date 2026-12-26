@@ -640,6 +640,10 @@ impl Render for ProfilePicker {
                         "escape" => picker.cancel(cx),
                         "up" => picker.step(-1),
                         "down" => picker.step(1),
+                        "enter" if super::held::is_held(event) => {
+                            cx.stop_propagation();
+                            return;
+                        }
                         "enter" => picker.confirm(window, cx),
                         _ => return,
                     }

@@ -787,9 +787,9 @@ press of its own, so `desktop::held` says which press is none: it notes the thre
 keys for the whole app, by the releases GPUI tells and by asking the X server
 whether the key is down, at a release and as a window of ours gets the keys. The
 guards of first run, the Terms and the profile's screens ask it, and so does every
-`NameField` before Enter sends what is in it. The choosers of a new pane and of a new
-workspace's profile take Enter before their field hears it, and don't ask yet. When a
-focused button or field goes,
+`NameField` before Enter sends what is in it. The finder and the profile picker
+check for a held Enter before their fields hear it. Both the window and the
+finder pass the full key event to `NewPane::key`. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
 therefore holds its focus also while it gets things ready. The Terms window is
@@ -2148,8 +2148,8 @@ it is never saved in the layout. Opened views are kept per profile connection, s
 When the shown workspace's profile changes, views without unfinished work are
 dropped, while non-Access views holding unfinished user work (unsent Decisions
 answers or unconfirmed retry batches, policy edits, unsent conversation drafts, unconfirmed
-sends/redeliveries, agent actions awaiting an answer in Team or Plans, or
-their remaining notices) are parked hidden in
+sends/redeliveries, pane-local messages, agent actions awaiting an answer
+in Team or Plans, or their remaining notices) are parked hidden in
 `QuickViews::parked` keyed by their `ConnectionKey` so returning to that
 workspace restores them cleanly; parked entries are pruned once their unfinished
 work clears or their connection is no longer bound to any workspace. Access is

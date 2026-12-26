@@ -974,7 +974,11 @@ mod gpui_tests {
         harness.agents.update(reordered);
 
         let key = lead_number.to_string();
-        let keystroke = gpui::Keystroke::parse(&key).unwrap();
+        let event = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(&key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
         harness
             .window
             .update(&mut vcx, |pane, _, cx| {
@@ -988,7 +992,7 @@ mod gpui_tests {
                     live_numbered[lead_number - 1].contains("coder"),
                     "live choices must have reordered coder into lead's slot: {live_numbered:?}"
                 );
-                assert!(pane.key(&keystroke, cx));
+                assert!(pane.key(&event, cx));
             })
             .unwrap();
         vcx.run_until_parked();

@@ -329,7 +329,7 @@ impl Render for NewPane {
                 if chooser.field.read(cx).composing() {
                     return;
                 }
-                if chooser.key(&event.keystroke, cx) {
+                if chooser.key(event, cx) {
                     cx.stop_propagation();
                 }
             }))

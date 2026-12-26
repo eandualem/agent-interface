@@ -61,7 +61,8 @@ token: where a drawing and a principle disagree, the principle wins.
     lines scroll. Every such field is the one growing `NameField`, never a
     copy in a view; fields that fill an editor stay as they are. Enter sends
     or saves what is written by a press alone: one still held, as from opening
-    what the field is in, does nothing there. Where Enter starts a line it repeats.
+    what the field is in, does nothing there. Choosing a row in the finder
+    or the profile picker also takes a fresh press. Where Enter starts a line it repeats.
 
 ## Where the design lives
 
