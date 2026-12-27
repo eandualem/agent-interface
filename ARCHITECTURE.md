@@ -905,7 +905,10 @@ profile, and Continue with terminals is available throughout. If the list
 confirms its removal, first run drops the flow and asks New or Join again.
 
 A new profile starts at "Name your first profile", with Personal
-selected so typing replaces it. Under the name, a line shows the Git name and email the profile's
+selected so typing replaces it. First run puts the profile and Git fields
+in the screen's `Stops`. Enter in a field submits the name. A focused
+button takes Enter itself. The separate New profile screen keeps its
+field cycle (`Flow::tab`). Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
 another profile's. Change is available when adding a separate profile.
 On a computer without both, the

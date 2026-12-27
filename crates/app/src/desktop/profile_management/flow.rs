@@ -344,6 +344,11 @@ impl Flow {
         self.first = true;
         self.stops = Some(stops);
         self.first_run_setup = setup;
+        for field in self.name_fields() {
+            field.update(cx, |field, _| {
+                field.focus = field.focus.clone().tab_stop(true);
+            });
+        }
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
             field.select_all(cx);
@@ -439,7 +444,10 @@ impl Flow {
 
     pub fn uses_stops(&self) -> bool {
         // The stage asks before the guide makes its form on arrival.
-        self.opening_profile() || self.pending_guide.is_some() || self.guide_form().is_some()
+        self.screen == Screen::Name
+            || self.opening_profile()
+            || self.pending_guide.is_some()
+            || self.guide_form().is_some()
     }
 
     fn guide_form(&self) -> Option<&Entity<choices::Form>> {
@@ -461,8 +469,21 @@ impl Flow {
     /// Let the field take composing keys and repeated newlines before
     /// first run handles Tab and drops held keys.
     pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        if self.screen == Screen::Name {
+            return self.composing_name(cx);
+        }
         self.guide_form()
             .is_some_and(|form| form.read(cx).writing(event, window, cx))
+    }
+
+    fn name_fields(&self) -> [&Entity<NameField>; 3] {
+        [&self.name, &self.git.name, &self.git.email]
+    }
+
+    fn composing_name(&self, cx: &gpui::App) -> bool {
+        self.name_fields()
+            .iter()
+            .any(|field| field.read(cx).composing())
     }
 
     /// Try the same profile again, even if it was read but didn't connect.
@@ -1189,7 +1210,11 @@ impl Flow {
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
             (false, Some(Stalled::NeedsPro) | None) => "Continue".to_owned(),
         };
-        let name_field = ui::setup_field(self.name.read(cx).focus.is_focused(window))
+        let frame = |field: &Entity<NameField>| {
+            let focus = &field.read(cx).focus;
+            ui::stop_field(ui::setup_field(focus.is_focused(window)), focus)
+        };
+        let name_field = frame(&self.name)
             .child(ui::profile_mark(
                 if typed.is_empty() { "?" } else { &typed },
                 t.size.profile_mark,
@@ -1246,7 +1271,7 @@ impl Flow {
         let git = if self.git.open && sent.is_none() {
             let field = |entity: &Entity<NameField>, hint: &'static str| {
                 let empty = entity.read(cx).value().is_empty();
-                ui::setup_field(entity.read(cx).focus.is_focused(window)).child(
+                frame(entity).child(
                     div()
                         .relative()
                         .flex_1()
@@ -1323,6 +1348,9 @@ impl Flow {
                             .on_click(cx.listener(|flow, _, window, cx| {
                                 flow.git.open = true;
                                 window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                                if let Some(stops) = &flow.stops {
+                                    stops.focus_moved(window, cx);
+                                }
                                 cx.notify();
                             })),
                     )
@@ -1522,11 +1550,7 @@ impl Flow {
             }
             return cancels;
         }
-        if self.screen != Screen::Name
-            || [&self.name, &self.git.name, &self.git.email]
-                .iter()
-                .any(|field| field.read(cx).composing())
-        {
+        if self.screen != Screen::Name || self.composing_name(cx) {
             return false;
         }
         match event.keystroke.key.as_str() {
@@ -1534,7 +1558,17 @@ impl Flow {
             // Cancel or Continue.
             "enter" | "escape" if crate::desktop::held::is_held(event) => {}
             "escape" if !self.first => self.close(cx),
-            "enter" => self.create(cx),
+            "enter" => {
+                // First run's buttons take Enter themselves, including Add and Skip.
+                let in_field = self
+                    .name_fields()
+                    .iter()
+                    .any(|field| field.read(cx).focus.is_focused(window));
+                if self.first && !in_field && !self.focus.is_focused(window) {
+                    return false;
+                }
+                self.create(cx);
+            }
             _ => return false,
         }
         true
@@ -1546,9 +1580,7 @@ impl Flow {
         self.screen == Screen::Name
             && !self.locked()
             && self.stalled.is_none()
-            && ![&self.name, &self.git.name, &self.git.email]
-                .iter()
-                .any(|field| field.read(cx).composing())
+            && !self.composing_name(cx)
     }
 
     /// Whether a create is under way or its outcome is pending, so nothing
@@ -1562,7 +1594,6 @@ impl Flow {
             )
     }
 
-    /// Tab moves between the name and, while open, the Git fields.
     /// The Git name and email typed for a request already sent, while it
     /// is pending: shown as they are, not as fields.
     fn sent(&self) -> Option<(String, String)> {
@@ -1573,8 +1604,9 @@ impl Flow {
         }
     }
 
+    /// New profile cycles through fields. First run handles Tab across its whole screen.
     fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.screen != Screen::Name || self.pro_shown(cx).is_some() {
+        if self.first || self.screen != Screen::Name || self.pro_shown(cx).is_some() {
             return false;
         }
         let mut fields = vec![self.name.read(cx).focus.clone()];
@@ -1583,7 +1615,7 @@ impl Flow {
             fields.push(self.git.email.read(cx).focus.clone());
         }
         // Drawn after Git, and only where a root is asked for.
-        if !self.first && !self.locked() {
+        if !self.locked() {
             fields.push(self.root.read(cx).focus.clone());
         }
         let at = fields
