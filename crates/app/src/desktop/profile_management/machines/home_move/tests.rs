@@ -166,6 +166,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
     section.read_with(cx, |section, cx| {
         assert!(section.pending_start(cx).is_none());
         assert!(section.home_move.under_way().is_some());
+        assert_eq!(section.home_move.note, None, "it was of the start");
     });
     assert!(cx.debug_bounds("home-move-start-again").is_none());
     assert_eq!(sent(&server, "POST", MOVE).len(), 2);

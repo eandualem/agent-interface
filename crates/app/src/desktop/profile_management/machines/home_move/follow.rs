@@ -74,9 +74,19 @@ impl HomeMoveFlow {
         }
     }
 
+    /// The latest move and whether it goes on: what a note was said beside.
+    fn shown(&self) -> Option<(String, bool)> {
+        match &self.latest {
+            Some(HomeMoves::Latest(latest)) => Some((latest.move_id.clone(), latest.under_way())),
+            _ => None,
+        }
+    }
+
     /// The page can't be told of the move any more.
     fn let_go(&mut self) {
         self.close_check();
+        // One still on its way is of before.
+        self.reads += 1;
         self.latest = None;
         self.following = false;
         self.paused = None;
@@ -223,14 +233,14 @@ impl Section {
         {
             forget(cx, |kept| &mut kept.cancels, profile, &cancel.request_id);
         }
-        let went_on = self.home_move.under_way().is_some();
+        let before = self.home_move.shown();
         self.home_move.latest = Some(moves);
+        if self.home_move.shown() != before {
+            self.home_move.note = None;
+        }
         if self.home_move.under_way().is_some() {
             self.home_move.close_check();
             self.home_move.following = true;
-        } else if went_on {
-            // What was said of the move while it went on.
-            self.home_move.note = None;
         }
         cx.notify();
     }
