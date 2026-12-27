@@ -1449,6 +1449,16 @@ impl BrowserHarness {
         snapshot: agent_interface_roster::Snapshot,
         cx: &mut gpui::TestAppContext,
     ) -> (Self, gpui::VisualTestContext) {
+        Self::start_on(bound_label.map(FakeCore::start), empty_pane, snapshot, cx)
+    }
+
+    /// [`Self::start`] on a fake Core already started.
+    pub fn start_on(
+        server: Option<FakeCore>,
+        empty_pane: bool,
+        snapshot: agent_interface_roster::Snapshot,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Self, gpui::VisualTestContext) {
         // Browser saves on a background executor and starts a Library watcher
         // OS thread on completion; keeping parking allowed permits cross-thread
         // wakes without advancing repeating view timers during teardown.
@@ -1456,8 +1466,7 @@ impl BrowserHarness {
         let dir = tempfile::tempdir().unwrap();
         drop(Store::open_or_create(dir.path()).unwrap());
 
-        let server = bound_label.map(|label| {
-            let server = FakeCore::start(label);
+        let server = server.inspect(|server| {
             server.route(
                 "GET",
                 "/api/agents",
@@ -1480,7 +1489,6 @@ impl BrowserHarness {
                     "next_cursor": null,
                 })),
             );
-            server
         });
 
         let mut store = Store::open_existing_writable(dir.path()).unwrap();

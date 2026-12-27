@@ -276,9 +276,14 @@ impl TeamAgentAction {
 
         let run = move || {
             let outcome = match self {
-                Self::Start { resume } => connection.start_agent(&name, resume, true).into(),
+                Self::Start { resume } => {
+                    let expected = registration.as_deref();
+                    connection.start_agent(&name, expected, resume, true).into()
+                }
                 Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
-                Self::Restart { resume } => connection.restart_agent(&name, resume).into(),
+                Self::Restart { resume } => connection
+                    .restart_agent(&name, registration.as_deref(), resume)
+                    .into(),
             };
             (outcome, Instant::now())
         };
@@ -3302,8 +3307,7 @@ impl ViewPane {
             return;
         };
         // Plans knows the agent's name alone.
-        let known = registration.clone();
-        let known = known.or_else(|| self.agents.registration_id(&name));
+        let known = registration.or_else(|| self.agents.registration_id(&name));
         if matches!(action, TeamAgentAction::Restart { .. })
             && self.team_notices.restarting(&name, known.as_deref())
         {
@@ -3312,13 +3316,8 @@ impl ViewPane {
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notices.ask(&name, known, action);
-        let work = action.dispatch(
-            cx.background_executor(),
-            connection,
-            name.clone(),
-            registration,
-        );
+        self.team_notices.ask(&name, known.clone(), action);
+        let work = action.dispatch(cx.background_executor(), connection, name.clone(), known);
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
             let _ = this.update(cx, |pane, cx| {

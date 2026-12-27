@@ -358,11 +358,14 @@ impl Browser {
         let work = apart("agent-lifecycle", move || {
             let outcome = match action {
                 AgentAction::Start { resume } => {
-                    let outcome = connection.start_agent(&name, resume, false);
+                    let outcome =
+                        connection.start_agent(&name, registration.as_deref(), resume, false);
                     return (outcome.roster_message(), None);
                 }
                 AgentAction::Stop => connection.stop_agent(&name, registration.as_deref()),
-                AgentAction::Restart { resume } => connection.restart_agent(&name, resume),
+                AgentAction::Restart { resume } => {
+                    connection.restart_agent(&name, registration.as_deref(), resume)
+                }
                 AgentAction::OpenTerminal => unreachable!(),
             };
             let taken = match &outcome {

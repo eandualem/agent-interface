@@ -1837,6 +1837,51 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        /// Whoever has the name by the time Core hears of it is not started or
+        /// restarted instead of the agent whose menu it was.
+        #[gpui::test]
+        fn agent_start_and_restart_name_the_agent_of_the_menu(cx: &mut TestAppContext) {
+            let reg = "019a7b201f007a528b136c4d2e9f0a17";
+            let listed = ["agent_start_restart_registration_v1"];
+            let core = FakeCore::start_listing("lc-names", &listed);
+            let snapshot = coder_snapshot("offline", Some(reg));
+            let (harness, mut vcx) = BrowserHarness::start_on(Some(core), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            for (action, path, sent) in [
+                (
+                    AgentAction::Start { resume: true },
+                    "/api/agents/coder/start",
+                    serde_json::json!({
+                        "resume": true, "wait": false, "expected_registration_id": reg
+                    }),
+                ),
+                (
+                    AgentAction::Restart { resume: false },
+                    "/api/agents/coder/restart",
+                    serde_json::json!({
+                        "resume": false, "start": true, "expected_registration_id": reg
+                    }),
+                ),
+            ] {
+                let changed = "coder is another agent now.";
+                let refused = FakeReply::refused(409, "registration_changed", changed);
+                server.route("POST", path, refused);
+                let cursor = server.request_cursor();
+                harness
+                    .window
+                    .update(&mut vcx, |browser, window, cx| {
+                        browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                        let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                        browser.agent_action(&ticket, action, window, cx);
+                    })
+                    .unwrap();
+                assert_eq!(server.wait_for_request(cursor, "POST", path).json(), sent);
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(changed));
+            }
+            harness.close(&mut vcx);
+        }
+
         /// Core's history of the restarts of `coder`.
         const RESTARTS: &str = "/api/agents/coder/restarts?limit=10&cursor=start";
 

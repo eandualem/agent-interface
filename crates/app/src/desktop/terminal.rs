@@ -787,14 +787,15 @@ impl LiveTerminal {
         self.restarts.launched();
         self.choose_listed(cx);
         let name = agent.clone();
+        let expected = self.registration.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
             Launch::Fresh { runtime, .. } => (false, runtime.clone()),
         };
         self.card.ask(launch);
         let work = apart("agent-lifecycle", move || match runtime {
-            Some(runtime) => connection.start_agent_in(&name, &runtime),
-            None => connection.start_agent(&name, resume, false),
+            Some(runtime) => connection.start_agent_in(&name, expected.as_deref(), &runtime),
+            None => connection.start_agent(&name, expected.as_deref(), resume, false),
         });
         cx.spawn(async move |this, cx| {
             use agent_interface_roster::lifecycle::Outcome;

@@ -408,6 +408,38 @@ fn a_pane_offers_no_start_of_an_agent_that_lost_its_name(cx: &mut TestAppContext
     close_browser(window, &mut vcx);
 }
 
+/// The card says whom the roster lists, and Resume starts that one and no third agent.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_resume_names_the_agent_that_the_card_is_of(cx: &mut TestAppContext) {
+    const LISTED: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    let core = FakeCore::start_listing("resume-names", &["agent_start_restart_registration_v1"]);
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    end_session(window, &mut vcx, &pane, || {
+        core.stop_remote_terminal("worker")
+    });
+    let other = worker_listed(&core, "other-machine", "offline", Some(LISTED));
+    core.route("GET", "/api/agents", other);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let agents = browser.active_agents().unwrap();
+        agents.registration_id("worker").as_deref() == Some(LISTED)
+            && browser.terminals[&pane].read(cx).shows_stopped_agent()
+    });
+    assert!(drawn("stopped-card", window, &mut vcx, &pane).0);
+
+    let since = core.request_cursor();
+    let resume = vcx.debug_bounds("resume-agent").expect("Resume");
+    vcx.simulate_click(resume.center(), gpui::Modifiers::none());
+    let start = "/api/agents/worker/start";
+    let request = super::wait_for_request(&core, &mut vcx, since, "POST", start);
+    let sent = json!({ "resume": true, "wait": false, "expected_registration_id": LISTED });
+    assert_eq!(request.json(), sent);
+    close_browser(window, &mut vcx);
+}
+
 /// A person's Open again goes by the name. When it finds no session, the pane waits for
 /// the next roster, as every pane does, and then says why. It shows no card of an agent
 /// that only an older roster lists. Once one read since lists it just the same, the card
