@@ -364,9 +364,13 @@ impl Browser {
         let slow = if let AgentAction::Start { resume } = action {
             let pending = self.save_notice.clone();
             let still = slow_start::still_starting(&name, resume);
+            let origin = origin.clone();
             Some(slow_start::when_slow(cx, move |browser: &mut Self, cx| {
-                // Something else may be said by now.
-                if browser.save_notice == pending {
+                // Something else may be said by now, or in another workspace the
+                // same of an agent with this name.
+                if browser.save_notice == pending
+                    && browser.selected_origin_is_current(Some(&origin))
+                {
                     browser.save_notice = Some(still);
                     cx.notify();
                 }
