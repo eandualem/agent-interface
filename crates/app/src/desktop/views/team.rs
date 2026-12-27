@@ -410,6 +410,8 @@ fn agent_row(
     let can_act = pane.connection.is_some();
     // An agent can appear in several groups; each row needs its own identity.
     let id = SharedString::from(format!("team-{group}-{name}"));
+    // A press begun on one agent's button is none on the next one's of its name.
+    let own = format!("{id}/{}", registration.as_deref().unwrap_or_default());
     let act = |action: TeamAgentAction| {
         let (name, registration) = (name.clone(), registration.clone());
         cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
@@ -419,12 +421,7 @@ fn agent_row(
         })
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
-        // A press begun on one agent's button is none on the next one's.
-        let key = format!(
-            "{id}-resume/{}",
-            registration.as_deref().unwrap_or_default()
-        );
-        let id = format!("{id}-resume");
+        let (id, key) = (format!("{id}-resume"), format!("{own}-resume"));
         ui::button_if(!busy, key, "Resume", ui::Button::Quiet)
             .debug_selector(move || id)
             .on_click(act(TeamAgentAction::Start { resume: true }))
@@ -454,7 +451,7 @@ fn agent_row(
     let more = (can_act || has_card).then(|| {
         let (row, agent) = (id.clone(), (name.clone(), registration.clone()));
         let selector = format!("{id}-more");
-        let button = ui::icon_button(selector.clone(), "ellipsis")
+        let button = ui::icon_button(format!("{own}-more"), "ellipsis")
             .debug_selector(move || selector)
             .occlude()
             .when(menu_open, |el| el.bg(c.selected));
@@ -854,16 +851,10 @@ mod tests {
         harness.finish();
     }
 
-    /// Its open menu is that of the agent it was opened for, and goes with it.
+    /// Another agent has the name `coord` from the next read on, which is in after this.
     #[cfg(debug_assertions)]
-    #[gpui::test]
-    fn a_menu_goes_when_another_agent_has_the_name(cx: &mut gpui::TestAppContext) {
+    fn give_the_name_away(harness: &mut BoundViewHarness) {
         const OTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
-        const RESTART: &str = "team--coord-restart";
-        let mut harness = open_team("team-menu-taken", |_| {}, cx);
-        harness.click("team--coord-more");
-        assert!(harness.visual.debug_bounds(RESTART).is_some());
-
         let list = agents_payload().to_string().replace(REG_ID, OTHER);
         let list: serde_json::Value = serde_json::from_str(&list).unwrap();
         harness
@@ -877,6 +868,38 @@ mod tests {
             let mut members = team.members.iter();
             members.any(|member| member.registration_id.as_deref() == Some(OTHER))
         });
+        harness.draw();
+    }
+
+    /// A press begun on one agent's button opens nothing on the next one's.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_held_press_opens_no_menu_of_the_next_agent(cx: &mut gpui::TestAppContext) {
+        const MORE: &str = "team--coord-more";
+        let mut harness = open_team("team-menu-held", |_| {}, cx);
+        let at = harness.visual.debug_bounds(MORE).unwrap().center();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        harness.visual.simulate_mouse_move(at, None, none);
+        harness.visual.simulate_mouse_down(at, left, none);
+        give_the_name_away(&mut harness);
+        let next = harness.visual.debug_bounds(MORE).unwrap();
+        assert!(next.contains(&at), "{next:?} is not where the press began");
+        harness.visual.simulate_mouse_up(at, left, none);
+        harness.draw();
+        assert!(harness.read(|pane, cx| !pane.menu_open(cx)));
+        harness.finish();
+    }
+
+    /// Its open menu is that of the agent it was opened for, and goes with it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_menu_goes_when_another_agent_has_the_name(cx: &mut gpui::TestAppContext) {
+        const RESTART: &str = "team--coord-restart";
+        let mut harness = open_team("team-menu-taken", |_| {}, cx);
+        harness.click("team--coord-more");
+        assert!(harness.visual.debug_bounds(RESTART).is_some());
+
+        give_the_name_away(&mut harness);
         assert!(harness.read(|pane, cx| !pane.menu_open(cx)));
         harness.draw();
         assert!(harness.visual.debug_bounds(RESTART).is_none());
