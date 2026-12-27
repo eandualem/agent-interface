@@ -194,7 +194,7 @@ impl Section {
                             section.offline.stale = true;
                             section.offline.note = Some(format!(
                                 "Whether Continue offline took effect is still unknown ({}).",
-                                copy::action_error(&error, "checking offline status")
+                                copy::check_error(&error, "checking offline status")
                             ));
                         } else {
                             section.offline.stale = false;
@@ -210,11 +210,11 @@ impl Section {
                         if section.offline.uncertain_membership.is_some() {
                             section.offline.note = Some(format!(
                                 "Whether Continue offline took effect is still unknown ({}).",
-                                copy::action_error(&error, "checking offline status")
+                                copy::check_error(&error, "checking offline status")
                             ));
                         } else if !preserve_note {
                             section.offline.note =
-                                Some(copy::action_error(&error, "checking offline status"));
+                                Some(copy::check_error(&error, "checking offline status"));
                         }
                     }
                 }

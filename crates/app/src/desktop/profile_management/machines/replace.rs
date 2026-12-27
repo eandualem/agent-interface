@@ -457,7 +457,7 @@ impl Section {
                     }
                     Err(error) => {
                         section.replace.note =
-                            Some(copy::action_error(&error, "checking replacement"));
+                            Some(copy::check_error(&error, "checking replacement"));
                     }
                 }
                 cx.notify();

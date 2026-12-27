@@ -4,11 +4,14 @@
 
 use agent_interface_roster::profiles::{
     Error as ProfileError,
+    home_move::{CopyKind, HomeCopy},
     machines::{
         ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineRemoved, OfflineState,
         OfflineStatus, ReplaceReply, UpgradePhase, UpgradeState,
     },
 };
+
+use crate::desktop::views::byte_size;
 
 pub(super) const LOCAL_UPGRADE_COMMAND: &str = "agent-interface upgrade --machine";
 pub(super) const LOCAL_UPGRADE_STATUS_COMMAND: &str = "agent-interface upgrade --machine --status";
@@ -80,6 +83,32 @@ pub(in crate::desktop::profile_management) fn action_error(
             format!("The outcome of {action} is unknown. Do not assume it failed or succeeded.")
         }
     }
+}
+
+/// As [`action_error`], for something only read or checked.
+pub(in crate::desktop::profile_management) fn check_error(
+    error: &ActionError,
+    action: &str,
+) -> String {
+    if let ActionError::Binding(away) = error
+        && let Some(unread) = away.home_unread()
+    {
+        return unread.into();
+    }
+    action_error(error, action)
+}
+
+/// What leaving the profile on `machine` deletes beside the profile.
+pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str) -> String {
+    let what = match copy.kind {
+        CopyKind::SetAside => format!("the finished copy that an ended move left on {machine}"),
+        CopyKind::BeforeMove => format!("what {machine} kept when the home moved"),
+        CopyKind::Other(_) => format!("a copy that a move of the home left on {machine}"),
+    };
+    format!(
+        "Leaving also deletes {what}, {}. This can\u{2019}t be undone.",
+        byte_size(copy.bytes)
+    )
 }
 
 fn non_empty_or(text: &str, fallback: &str) -> String {

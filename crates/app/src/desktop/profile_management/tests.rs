@@ -432,6 +432,7 @@ fn history_page_loads_leave_history_even_when_journal_unavailable_and_reconciles
                 machine_name: "desktop".into(),
                 operation_id: retained_op.into(),
                 expected_membership_generation: retained_gen.into(),
+                set_aside_move_id: None,
                 in_flight: true,
             },
         );

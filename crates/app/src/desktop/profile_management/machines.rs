@@ -41,7 +41,7 @@ mod replace;
 mod settings;
 mod upgrade;
 
-pub(super) use copy::{action_error, leave_outcome_label, leave_sync_label};
+pub(super) use copy::{check_error, leave_outcome_label, leave_sync_label};
 #[cfg(test)]
 pub(super) use leave::PendingLeaveRequest;
 pub(super) use leave::{UnansweredLeaves, settle_pending_leave};

@@ -975,7 +975,7 @@ impl Management {
                     Err(error) => {
                         pane.leave_history.entries = None;
                         pane.leave_history.error =
-                            Some(machines::action_error(&error, "reading leave history"));
+                            Some(machines::check_error(&error, "reading leave history"));
                     }
                 }
                 pane.schedule_leave_history_poll(cx);
@@ -1071,7 +1071,7 @@ impl Management {
                         LeaveDetail::NotKnown
                     }
                     Err(error) => {
-                        LeaveDetail::Error(machines::action_error(&error, "checking leave status"))
+                        LeaveDetail::Error(machines::check_error(&error, "checking leave status"))
                     }
                 };
                 pane.leave_history.details.insert(op, detail);

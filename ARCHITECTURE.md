@@ -6836,7 +6836,11 @@ generation pinning:
   when its file is unreadable). Unknown or unrecognized leave outcomes persist in
   app state and poll `GET /api/machine/leaves/{operation_id}` until resolved
   (HTTP 404 reports "no longer known"); `partial_stop` requires a fresh
-  preflight and new operation ID. **Saved requests** (`Page::History`, and even
+  preflight and new operation ID. A preflight with `set_aside` names the copy of
+  an ended move that leaving deletes; one that can't be read fails the preflight,
+  so nothing is deleted unseen. The request sends its `move_id`. After `409
+  copy_changed` nothing has begun: the page reads the preflight again and the
+  person answers anew, under a new operation ID. **Saved requests** (`Page::History`, and even
   when the local operations journal is unavailable) also lists
   `GET /api/machine/leaves` and merges retained unresolved leaves from
   `UnansweredLeaves` so lost replies stay checkable even after the last profile
