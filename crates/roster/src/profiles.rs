@@ -115,7 +115,7 @@ impl Error {
         matches!(self, Self::BindingRequired | Self::BindingMismatch) || self.home_is_away()
     }
 
-    /// What to say of a refusal because the profile's home moves or has moved;
+    /// What to say of a refused write because the profile's home moves or has moved;
     /// none for any other error.
     pub fn home_refusal(self) -> Option<&'static str> {
         match self {
@@ -126,6 +126,22 @@ impl Error {
             Self::HomeMoved => Some(
                 "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
                  follow it by itself. This didn\u{2019}t go through.",
+            ),
+            _ => None,
+        }
+    }
+
+    /// As [`Self::home_refusal`], of something the person asked to see, which
+    /// is not read again by itself.
+    pub fn home_unread(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some(
+                "The profile\u{2019}s home is moving to another machine, so this can\u{2019}t be \
+                 shown now. Try again once it has moved.",
+            ),
+            Self::HomeMoved => Some(
+                "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
+                 follow it by itself. This can\u{2019}t be shown here.",
             ),
             _ => None,
         }

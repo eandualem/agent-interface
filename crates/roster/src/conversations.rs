@@ -382,6 +382,15 @@ impl Error {
         matches!(self, Self::Connection(error) if error.home_is_away())
     }
 
+    /// As [`Self::message`], of a page the person asked for.
+    pub fn unread(self) -> &'static str {
+        match self {
+            Self::Connection(error) => error.home_unread(),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.message())
+    }
+
     /// Safe, fixed text for the person.
     pub fn message(self) -> &'static str {
         match self {

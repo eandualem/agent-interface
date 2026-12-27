@@ -1486,7 +1486,7 @@ impl Conversation {
             let thread = self.thread(cx);
             let alert = failed.map(|(error, earlier)| {
                 ui::thread_alert(
-                    selection::text(&*self, error.message(), cx),
+                    selection::text(&*self, error.unread(), cx),
                     div()
                         .id("conversation-reread")
                         .child("Try again")

@@ -108,6 +108,24 @@ fn a_chat_message_and_its_image_are_not_sent() {
     );
 }
 
+/// A sheet or a page of a chat that the person asks for says that it can't be
+/// shown, not that something was not sent.
+#[test]
+fn what_the_person_asks_to_see_is_said_not_to_be_shown() {
+    for (status, body, error) in codes() {
+        let (_dir, connection, listener) = served_connection();
+        let reply = (status, serde_json::from_str(body).unwrap());
+        let server = serve(listener, vec![reply]);
+        let sheets = crate::sheets::Client::bound(connection);
+        let refused = sheets.list(None, None).unwrap_err();
+        assert_eq!(Some(refused.message()), error.home_unread());
+        server.join().unwrap();
+        let page = conversations::Error::Connection(error);
+        assert_eq!(Some(page.unread()), error.home_unread());
+        assert_ne!(error.home_unread(), error.home_refusal());
+    }
+}
+
 #[test]
 fn an_agent_is_not_started_stopped_or_restarted() {
     refused("start", |connection| {

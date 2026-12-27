@@ -136,8 +136,13 @@ impl Client {
             (Some(body), Some(id)) => self.connection.post(path, body, &id.to_string(), limit),
             (body, _) => self.connection.response(path, body, limit),
         };
+        let home = if mutation {
+            crate::profiles::Error::home_refusal
+        } else {
+            crate::profiles::Error::home_unread
+        };
         let result = result.map_err(|error| match error {
-            _ if let Some(said) = error.home_refusal() => Error::HomeRefused(said),
+            _ if let Some(said) = home(error) => Error::HomeRefused(said),
             crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch => {
                 Error::BindingRefused
             }
