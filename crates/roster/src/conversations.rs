@@ -377,6 +377,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// As [`crate::profiles::Error::home_is_away`].
+    pub fn home_is_away(self) -> bool {
+        matches!(self, Self::Connection(error) if error.home_is_away())
+    }
+
     /// Safe, fixed text for the person.
     pub fn message(self) -> &'static str {
         match self {

@@ -624,6 +624,10 @@ impl Card {
                         super::settle_agent(&mut agent, card.snapshot.as_ref());
                         (Some(agent), None)
                     }
+                    // The profile's line says it, and what was read stays.
+                    Err(runtime_context::Error::Connection(error)) if error.home_is_away() => {
+                        (card.snapshot.clone(), None)
+                    }
                     // A refused/replaced registration must not leave a card
                     // looking current under a different agent's live state.
                     Err(error) => (

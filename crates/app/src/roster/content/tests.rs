@@ -352,6 +352,41 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     server.join().unwrap();
 }
 
+/// A Document is asked for once, but a refusal because the home moves is no
+/// answer about it: it is asked for again until the home is back.
+#[test]
+fn a_document_refused_while_the_home_moves_is_read_once_it_is_back() {
+    let moving = || Reply {
+        status: 503,
+        ..Reply::ok(
+            "/api/documents/7",
+            json!({"detail":{"code":"home_moving","message":"The home is moving."}}),
+        )
+    };
+    let read = Reply::ok("/api/documents/7", document("moved"));
+    let (_dir, connection, server) = provider("moved", vec![moving(), moving(), read]);
+    let (tx, rx) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        Request::Document(7),
+        Duration::from_millis(50),
+        true,
+        None,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !source.is_explicit_satisfied() {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("read again by itself");
+    }
+    assert!(source.take_update().unwrap().read.result.is_ok());
+    drop(source);
+    server.join().unwrap();
+}
+
 #[test]
 fn set_active_reopen_reuses_kept_responses_via_head_probe() {
     let (_dir, connection, server) = provider(

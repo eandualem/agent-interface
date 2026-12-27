@@ -6896,6 +6896,13 @@ generation pinning:
   person, `home_moved` included. Core's service restarts at the end of a move, so
   no answer within 30 seconds of the first one missed counts as part of it, for
   both; after that it is an outage as any other.
+- **What the views do meanwhile**: a read refused with either code changes
+  nothing. A view asks `Error::home_is_away` where its read failed, keeps what it
+  last read and shows no error, as the line says it; its next read is made as
+  always. `views::source::Source` does so for every feed, and a Document, which
+  is asked for once, is asked for again until the home is back. A refused write
+  always says so where it was made. A stream's refusal holds its status alone, so
+  the Connections inbox asks `GET /api/profile` whether the home is away.
 - **Moving the home** (`profiles::home_move`, whose writes no view uses yet):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers

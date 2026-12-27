@@ -2686,6 +2686,13 @@ impl Conversation {
             .as_ref()
             .filter(|stored| stored.live())
             .and_then(|stored| stored.failed_older.values().next().copied())
+            .filter(|error| !error.home_is_away())
+    }
+
+    /// Why the last read failed, to show: not while the profile's home is away,
+    /// which the profile's line says.
+    fn shown_read_error(&self) -> Option<stored::Error> {
+        self.read_error.filter(|error| !error.home_is_away())
     }
 
     /// Re-read the conversation on an explicit retry, prioritizing any older

@@ -1705,9 +1705,13 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    if let Some((request, update)) =
-                        pane.source.as_ref().and_then(Source::take_update)
-                    {
+                    let update = pane.source.as_ref().and_then(Source::take_update);
+                    // An error from before the home went away goes: the
+                    // profile's line says what holds now.
+                    if pane.agents.away().is_some() && pane.error.take().is_some() {
+                        cx.notify();
+                    }
+                    if let Some((request, update)) = update {
                         // A read for an earlier request must not be shown
                         // under the new one.
                         if request != pane.request() {

@@ -2987,6 +2987,59 @@ fn an_offline_machine_says_when_it_was_seen_in_the_local_day() {
 }
 
 #[gpui::test]
+fn usage_stays_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| {
+            let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+            ))
+            .unwrap();
+            fixture["machine"] = "machine-work".into();
+            let path = "/api/runtime-accounts?machine=machine-work";
+            core.route("GET", path, FakeReply::ok(fixture));
+            let busy = FakeReply::refused(503, "unavailable", "Busy");
+            core.route("GET", "/api/profile/machines", busy);
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let idle = |pane: &super::Pane| {
+        !pane.machines.reading
+            && !pane.migration.reading
+            && !pane.strategies.reading
+            && pane.held.values().all(|held| !held.reading)
+    };
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        idle(pane) && pane.machines.error.is_some() && pane.snapshot().is_some()
+    });
+    harness.core.set_away(true);
+    let read = accounts.clone();
+    harness.update(|_, _, cx| {
+        read.update(cx, |pane, cx| {
+            pane.read_machines(cx);
+            pane.read_migration(cx);
+            pane.read_strategies(cx);
+            pane.read("machine-work".into(), cx);
+        });
+    });
+    harness.wait_until(|_, cx| idle(accounts.read(cx)));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.machines.error, None);
+        assert!(!pane.migration.unread && !pane.strategies.unread);
+        assert!(pane.snapshot().is_some());
+        assert_eq!(pane.held["machine-work"].error, None);
+    });
+    harness.finish();
+}
+
+#[gpui::test]
 fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
     cx: &mut gpui::TestAppContext,
 ) {

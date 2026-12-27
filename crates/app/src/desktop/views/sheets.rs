@@ -664,7 +664,7 @@ impl Sheets {
                         }
                     }
                     Err(e) => {
-                        s.error = Some(e.message().into());
+                        s.error = shelf_error(&e).map(Into::into);
                         s.shelf_failed = true;
                         s.linked = None;
                     }
@@ -827,7 +827,11 @@ impl Sheets {
                 // Another message showing stays; a later check says this again.
                 if current(s) && (s.shelf_failed || s.error.is_none()) {
                     s.shelf_failed = true;
-                    s.fail(error.message(), cx);
+                    match shelf_error(&error) {
+                        Some(said) => s.fail(said, cx),
+                        None if s.error.take().is_some() => cx.notify(),
+                        None => {}
+                    }
                 }
             };
             let (same, client) = match first {
@@ -1513,6 +1517,12 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
         format!("{prefix}sheet|{}", record.revision_id),
         format!("{prefix}sheet-thing|{}", record.sheet_id),
     ]
+}
+
+/// What the shelf, which is read again by itself, says of a failed read: nothing
+/// while the profile's home is away, which the profile's line says.
+fn shelf_error(error: &api::Error) -> Option<&'static str> {
+    (!matches!(error, api::Error::HomeRefused(_))).then(|| error.message())
 }
 
 /// What became of feedback sent again after its earlier attempt's outcome
@@ -2875,6 +2885,12 @@ mod tests {
                 assert!(marked && error.is_some(), "{whole}");
                 assert_eq!(check(whole, FakeReply::ok(&list), None), (false, None));
             }
+            // That the home moves is the profile's line to say.
+            let moving = || FakeReply::refused(503, "home_moving", "The home is moving.");
+            assert!(check(false, failed(), None).1.is_some());
+            assert_eq!(check(false, moving(), None), (true, None));
+            assert_eq!(check(true, moving(), None), (true, None));
+            assert_eq!(check(false, FakeReply::ok(&list), None), (false, None));
             // Another message is not replaced.
             assert_eq!(
                 check(false, failed(), Some("Earlier")),

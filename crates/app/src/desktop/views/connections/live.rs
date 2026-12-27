@@ -1097,7 +1097,8 @@ impl Pane {
                             live.read_at = Some(chrono::Local::now().to_rfc3339());
                             live.status = None;
                         }
-                        Err(e) => live.status = Some(failure(e)),
+                        // The profile's line says it, and what was read stays.
+                        Err(e) => live.status = (!e.home_is_away()).then(|| failure(e)),
                     }
                 }
                 if std::mem::take(&mut live.dirty) {
@@ -2096,7 +2097,7 @@ mod tests {
 
     mod view_tests {
         use super::*;
-        use crate::desktop::views::test_core::{BoundViewHarness, FakeCore, FakeReply};
+        use crate::desktop::views::test_core::{BoundViewHarness, FakeCore, FakeReply, wait_until};
         use agent_interface_model::{View, ViewKind};
         use serde_json::{Value, json};
 
@@ -2504,6 +2505,27 @@ mod tests {
             );
             assert!(open, "the popover closed on a refusal");
             assert_eq!(notice, None);
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connections_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_connections("conn-home-moves", |_| {}, cx);
+            // The stream ends, and is tried again after 3 s.
+            let limit = std::time::Duration::from_secs(15);
+            let live = |harness: &mut BoundViewHarness, ready: fn(&Live) -> bool| {
+                wait_until(&mut harness.visual, harness.window, limit, |pane, cx| {
+                    ready(&pane.connections.as_ref().unwrap().read(cx).live)
+                });
+            };
+            harness.core.set_away(true);
+            live(&mut harness, |live| live.status.is_some());
+            live(&mut harness, |live| live.status.is_none() && !live.reading);
+            harness.read(|pane, cx| {
+                let live = &pane.connections.as_ref().unwrap().read(cx).live;
+                assert!(live.snapshot.is_some());
+                assert!(!live.inbox.read(cx).not_answering());
+            });
             harness.finish();
         }
 

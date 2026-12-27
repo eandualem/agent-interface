@@ -112,8 +112,7 @@ impl Error {
     /// Whether this answer to a write says that Core took nothing of it. Of an
     /// earlier try of the same request it says nothing: that one stays unknown.
     pub fn nothing_was_taken(self) -> bool {
-        matches!(self, Self::BindingRequired | Self::BindingMismatch)
-            || self.home_refusal().is_some()
+        matches!(self, Self::BindingRequired | Self::BindingMismatch) || self.home_is_away()
     }
 
     /// What to say of a refusal because the profile's home moves or has moved;
@@ -130,6 +129,13 @@ impl Error {
             ),
             _ => None,
         }
+    }
+
+    /// Whether the profile's home moves or has moved. The profile's own line says
+    /// that, so a read refused for it changes nothing in a view: what was read
+    /// before stays, and no error is shown beside it.
+    pub fn home_is_away(self) -> bool {
+        self.home_refusal().is_some()
     }
 
     /// Core's code for a [`Self::home_refusal`].

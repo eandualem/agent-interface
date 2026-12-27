@@ -3015,6 +3015,37 @@ macro_rules! github_fixture {
     };
 }
 
+#[gpui::test]
+fn access_and_github_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(404, "");
+    let mut h = AccessHarness::open_github(cx, "access-home-moves", setup);
+    h.settle();
+    h.core.set_away(true);
+    let since = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read(cx);
+            pane.read_record("worker".into(), cx);
+        })
+        .unwrap();
+    h.github(|github, cx| github.read(cx));
+    for path in ["/api/agents", "/api/github/identity"] {
+        drive_until_request(&h.core, &mut h.visual, since, "GET", path, TEST_TIMEOUT);
+    }
+    h.settle();
+    h.wait_github(|github| !github.reading);
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.error, None);
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert!(!worker.access.consequences.is_empty());
+            let read = pane.github.read(cx).read.as_ref().unwrap();
+            assert!(read.identity.is_some() && read.unread.is_none());
+            assert!(read.blocked.is_none());
+        })
+        .unwrap();
+}
+
 impl AccessHarness {
     /// Open Access on its GitHub tab, with `setup` as the App's setup reply.
     fn open_github(cx: &mut gpui::TestAppContext, label: &str, setup: FakeReply) -> Self {

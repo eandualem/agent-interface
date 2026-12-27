@@ -235,7 +235,7 @@ pub(super) struct GitHub {
     connection: Connection,
     visible: std::rc::Rc<std::cell::Cell<bool>>,
     pub(super) read: Option<Read>,
-    reading: bool,
+    pub(super) reading: bool,
     /// A read asked for while one was under way, made when it ends.
     again: bool,
     /// Bumped around each change, so a read that started before its reply
@@ -359,7 +359,9 @@ impl GitHub {
             });
             let _ = this.update(cx, |view, cx| {
                 view.reading = false;
-                if writes == view.writes {
+                // While the profile's home is away, what was read stays.
+                let away = matches!(identity, Err(error) if error.home_is_away());
+                if writes == view.writes && !away {
                     let read = read_of(identity, setup);
                     match sign_in {
                         Some(Ok(sign_in)) => {

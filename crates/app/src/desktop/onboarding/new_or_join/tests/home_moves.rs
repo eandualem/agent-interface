@@ -213,3 +213,29 @@ fn an_open_workspace_says_that_its_home_moves_and_goes_on_after_it(cx: &mut Test
     assert!(!shows("home-away", &mut vcx));
     close_browser(window, &mut vcx);
 }
+
+/// A Core that knows no moves refuses without either code: the roster and the
+/// views say so themselves, as before, and there is no line.
+#[gpui::test]
+fn a_refusal_of_an_older_core_shows_no_line(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (_library, window, mut vcx) =
+        crate::desktop::scenarios::open_bound_browser(&machine.team, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.observed())
+    });
+    let busy = FakeReply::refused(503, "unavailable", "Busy");
+    machine.team.route("GET", "/api/profile", busy.clone());
+    machine.team.route("GET", "/api/agents", busy);
+    let since = machine.team.request_cursor();
+    // The second read follows what came of the first.
+    wait_until(&mut vcx, window, |_, _| {
+        let asked = machine.team.requests().split_off(since);
+        asked.iter().filter(|r| r.path == "/api/agents").count() > 1
+    });
+    settle(&mut vcx);
+    assert!(!shows("home-away", &mut vcx));
+    close_browser(window, &mut vcx);
+}

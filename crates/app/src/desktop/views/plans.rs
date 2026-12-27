@@ -42,6 +42,8 @@ enum Error {
     Refused,
     /// The profile could not be reached.
     Unreachable,
+    /// The profile's home is away, which the profile's line says.
+    Away,
 }
 
 impl Error {
@@ -60,6 +62,7 @@ impl Error {
             content::Error::Connection(Profile::BindingRequired | Profile::BindingMismatch) => {
                 Self::Refused
             }
+            _ if error.home_is_away() => Self::Away,
             content::Error::Connection(_) | content::Error::Cancelled => Self::Unreachable,
             content::Error::Content(_) => Self::Unavailable,
         }
@@ -70,6 +73,7 @@ impl Error {
             Self::Unavailable => "Agent Interface Core could not provide plans.",
             Self::Refused => "The original Agent Interface Core profile binding was refused.",
             Self::Unreachable => "The original Agent Interface Core profile is unavailable.",
+            Self::Away => "The profile\u{2019}s home is moving or has moved.",
         }
     }
 }
@@ -154,7 +158,7 @@ impl Source {
             if Error::refused(&error) {
                 return Err(Error::Refused);
             }
-            partial = Some(Error::of(error));
+            partial = Some(Error::of(error)).filter(|error| *error != Error::Away);
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
@@ -947,9 +951,8 @@ impl Plans {
 
     /// Note why the latest read failed; whether that changed what is shown.
     fn fail(&mut self, error: Error) -> bool {
-        let changed = self.frame.error != Some(error);
-        self.frame.error = Some(error);
-        changed
+        let error = Some(error).filter(|error| *error != Error::Away);
+        std::mem::replace(&mut self.frame.error, error) != error
     }
 
     /// Read the plans now, as well as on the regular refresh.
@@ -1810,6 +1813,35 @@ mod tests {
             })
             .unwrap();
 
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn plans_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-home-moves", |_| {});
+        let read = |h: &mut PlansHarness| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| plans.refresh(cx));
+                })
+                .unwrap();
+            wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+                !pane.plans.as_ref().unwrap().read(cx).reading
+            });
+            h.window
+                .read_with(&h.visual, |pane, cx| {
+                    let frame = &pane.plans.as_ref().unwrap().read(cx).frame;
+                    (frame.fleet.plans.len(), frame.error)
+                })
+                .unwrap()
+        };
+        h.core
+            .route("GET", "/api/agent-plans", FakeReply::raw(500, ""));
+        assert_eq!(read(&mut h), (2, Some(Error::Unavailable)));
+        // What failed before the home went away is not said beside the line.
+        h.core.set_away(true);
+        assert_eq!(read(&mut h), (2, None));
         h.finish();
     }
 

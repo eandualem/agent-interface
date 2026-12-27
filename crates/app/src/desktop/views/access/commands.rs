@@ -27,7 +27,7 @@ pub(super) struct History {
     pages: usize,
     reading: bool,
     dirty: bool,
-    failed: bool,
+    failed: Option<agent_interface_roster::profiles::Error>,
     stopping: Option<String>,
     /// What each unresolved stop came to, by run. One stays until a read
     /// shows its run ended, also while that run is on a page not shown or
@@ -58,7 +58,7 @@ impl History {
             pages: 0,
             reading: false,
             dirty: false,
-            failed: false,
+            failed: None,
             stopping: None,
             stop_notes: HashMap::new(),
             stops: 0,
@@ -110,8 +110,10 @@ impl History {
                 history.reading = false;
                 if stops != history.stops || history.stopping.is_some() {
                     history.dirty = true;
+                } else if let Err(error) = result {
+                    history.failed = Some(error);
                 } else if let Ok((items, next)) = result {
-                    history.failed = false;
+                    history.failed = None;
                     if !older {
                         history.runs.clear();
                     }
@@ -123,8 +125,6 @@ impl History {
                             history.stop_notes.remove(&run.id);
                         }
                     }
-                } else {
-                    history.failed = true;
                 }
                 if history.dirty {
                     history.read(false, cx);
@@ -191,7 +191,7 @@ impl Pane {
         if let Some((history, _)) = &self.commands
             && history.read(cx).belongs_to(agent)
         {
-            if history.read(cx).failed {
+            if history.read(cx).failed.is_some() {
                 history.update(cx, |history, cx| history.read(false, cx));
             }
             return;
@@ -225,7 +225,8 @@ impl Pane {
         if !history.belongs_to(agent) {
             return section;
         }
-        if history.failed {
+        // While the profile's home is away its line says so, and this reads again.
+        if history.failed.is_some_and(|error| !error.home_is_away()) {
             section = section.child(line("Couldn't refresh runs. Trying again.".into()));
         } else if history.reading {
             section = section.child(line("Reading runs…".into()));

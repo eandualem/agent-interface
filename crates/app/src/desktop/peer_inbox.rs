@@ -45,11 +45,12 @@ fn lost(error: Error) -> bool {
     error == Error::Unavailable
 }
 
-/// [`failure`] for the overview: without its route, the service has no Connections.
-fn overview_failure(error: Error) -> String {
+/// [`failure`] for the overview: without its route, the service has no Connections,
+/// and that the profile's home is away the profile's line says.
+fn overview_failure(error: Error) -> Option<String> {
     match error {
-        Error::Refused(404) => UNSUPPORTED.into(),
-        _ => failure(error),
+        Error::Refused(404) => Some(UNSUPPORTED.into()),
+        _ => (!error.home_is_away()).then(|| failure(error)),
     }
 }
 
@@ -219,6 +220,9 @@ pub(super) struct Inbox {
     refused: Arc<AtomicBool>,
     /// Whether Core reported the peer-connections stream route unsupported (404).
     unsupported: Arc<AtomicBool>,
+    /// Whether the update stream was last refused because the profile's home is
+    /// away.
+    away: Arc<AtomicBool>,
     reading: bool,
     dirty: bool,
     _events: Task<()>,
@@ -257,6 +261,8 @@ impl Inbox {
         let ended = refused.clone();
         let unsupported = Arc::new(AtomicBool::new(false));
         let unsupported_flag = unsupported.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let gone = away.clone();
         let running = alive.clone();
         let c = service.clone();
         let (mut tx, mut rx) = mpsc::channel(1);
@@ -284,7 +290,16 @@ impl Inbox {
                         let _ = tx.try_send(());
                         return;
                     }
-                    let refused = watched.is_err_and(|e| !lost(e));
+                    // A stream's refusal is its status alone, so a read says
+                    // whether the profile's home is away.
+                    let said = match watched {
+                        Err(Error::Refused(409 | 503)) => c.verify().err(),
+                        _ => None,
+                    };
+                    gone.store(said.is_some_and(Error::home_is_away), Ordering::Release);
+                    // A move ends by itself, so it is not waited for longer.
+                    let refused = watched.is_err_and(|e| !lost(e))
+                        && !matches!(said, Some(Error::HomeMoving { .. }));
                     if refused {
                         ended.store(true, Ordering::Release);
                     }
@@ -324,6 +339,7 @@ impl Inbox {
             online,
             refused,
             unsupported,
+            away,
             reading: false,
             dirty: false,
             _events: events,
@@ -353,16 +369,18 @@ impl Inbox {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.online.load(Ordering::Acquire) {
             let (error, lost) = if self.unsupported.load(Ordering::Acquire) {
-                (UNSUPPORTED, false)
+                (Some(UNSUPPORTED), false)
+            } else if self.away.load(Ordering::Acquire) {
+                (None, false)
             } else {
                 (
-                    "Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}",
+                    Some("Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}"),
                     !self.refused.load(Ordering::Acquire),
                 )
             };
             // Each failed attempt says the same; only a change redraws.
-            if self.error.as_deref() != Some(error) || self.lost != lost {
-                self.error = Some(error.into());
+            if self.error.as_deref() != error || self.lost != lost {
+                self.error = error.map(Into::into);
                 self.lost = lost;
                 cx.emit(Updated);
                 cx.notify();
@@ -402,7 +420,7 @@ impl Inbox {
                         }
                         Err(error) => {
                             let unreached = lost(error);
-                            let error = Some(overview_failure(error));
+                            let error = overview_failure(error);
                             changed = inbox.lost != unreached || inbox.error != error;
                             inbox.lost = unreached;
                             inbox.error = error;
@@ -459,7 +477,10 @@ mod tests {
             failure(Error::Refused(404)),
             "That request or connection no longer exists."
         );
-        assert_eq!(overview_failure(Error::Refused(404)), UNSUPPORTED);
+        assert_eq!(
+            overview_failure(Error::Refused(404)).as_deref(),
+            Some(UNSUPPORTED)
+        );
 
         let mut overview = api::Overview {
             local_id: format!("v1:{}", "0".repeat(64)),

@@ -85,7 +85,8 @@ fn ensure_private_dir(directory: &Path) -> io::Result<()> {
 }
 
 impl BoundContentSource {
-    /// Read immediately, then `every` after each read, except explicit Documents.
+    /// Read immediately, then `every` after each read, except explicit Documents:
+    /// one is read again only while the profile's home is away.
     /// Started inactive, it makes no read until [`Self::set_active`].
     /// `wake` belongs to the original owner and runs after publishing an update.
     /// Streamed Documents stage into an unnamed private file inside
@@ -181,6 +182,7 @@ impl BoundContentSource {
                         continue;
                     }
                     let satisfied = request.explicit() && read.result.is_ok();
+                    let parked = request.explicit() && !read.home_is_away();
                     state.satisfied = satisfied;
                     state.update = Some(BoundContentUpdate { generation, read });
                     drop(state);
@@ -196,7 +198,7 @@ impl BoundContentSource {
                                 })
                                 .unwrap_or_else(|e| e.into_inner()),
                         );
-                    } else if request.explicit() {
+                    } else if parked {
                         drop(
                             changed
                                 .wait_while(state, |state| state.wants(generation))

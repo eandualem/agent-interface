@@ -46,6 +46,20 @@ pub struct Read {
     pub result: Result<Data, Error>,
 }
 
+impl Error {
+    /// As [`crate::profiles::Error::home_is_away`].
+    pub fn home_is_away(self) -> bool {
+        matches!(self, Self::Connection(error) if error.home_is_away())
+    }
+}
+
+impl Read {
+    /// Whether it was refused because the profile's home is away.
+    pub fn home_is_away(&self) -> bool {
+        matches!(self.result, Err(error) if error.home_is_away())
+    }
+}
+
 /// Read on an I/O worker, retaining the same connection for every chained GET.
 /// Pagination and later detail requests must use this same connection.
 pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool) -> Read {

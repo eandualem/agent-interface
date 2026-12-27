@@ -981,7 +981,7 @@ impl Conversation {
     /// earlier page, which is then the one to try again. A record Core has
     /// no conversation for just keeps its one-way messages.
     pub(super) fn failed_read(&self) -> Option<(stored::Error, bool)> {
-        self.read_error
+        self.shown_read_error()
             .filter(|error| *error != stored::Error::UnknownArtifact)
             .or_else(|| self.older_refresh_error())
             .map(|error| (error, false))
@@ -1162,7 +1162,7 @@ impl Conversation {
                 .items_center()
                 .justify_center()
                 .px(px(t.space.s28))
-                .children(self.read_error.filter(|_| self.fills).map(|error| {
+                .children(self.shown_read_error().filter(|_| self.fills).map(|error| {
                     ui::text(
                         div()
                             .max_w(px(t.size.empty_width))
@@ -1459,7 +1459,7 @@ impl Conversation {
         let failed = if self.has_thread() || self.fills {
             self.failed_read()
         } else {
-            self.read_error.map(|error| (error, false))
+            self.shown_read_error().map(|error| (error, false))
         };
         let note = if self.blocked {
             Some("Waiting to send".to_owned())

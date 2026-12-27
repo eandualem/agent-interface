@@ -729,6 +729,35 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn a_chat_stays_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let entries = vec![entry_json(10, true, "What changed?", Some("delivered"))];
+        let page = conversation_page(entries, Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-home-moves",
+            |core| core.route("GET", &path, FakeReply::ok(page)),
+            cx,
+        );
+        harness.core.set_away(true);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.refresh(cx))
+            .unwrap();
+        // Kept, so that it is soon read again.
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.read_error.is_some_and(|error| error.home_is_away())
+        });
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                assert_eq!(c.failed_read(), None);
+                assert!(c.stored.as_ref().unwrap().page.is_some());
+            })
+            .unwrap();
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn a_reply_read_after_a_failed_read_shows_where_it_begins(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
         let path = format!("{base}?limit=50");
