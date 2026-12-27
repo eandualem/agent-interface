@@ -113,7 +113,7 @@ gpui-pre-macos = { path = "native/gpui-macos" }
 cosmic-text = { path = "native/cosmic-text" }
 # Keep Zig's build cache for Ghostty's core outside target/.
 libghostty-vt-sys = { path = "native/libghostty-vt-sys" }
-# GPUI speaks D-Bus on Linux through zbus 5; PATCH.md says what this copy is for.
+# GPUI speaks D-Bus on Linux through zbus 5: backport the fix for RUSTSEC-2026-0724.
 zbus = { path = "native/zbus" }
 
 # Line tables keep backtraces readable. Full debug information made a clean

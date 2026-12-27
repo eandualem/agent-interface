@@ -16,12 +16,14 @@ mod fields;
 pub(crate) use fields::Fields;
 use fields::QuickFields;
 
+mod known_fields;
+
 mod body;
 pub use body::Body;
 
 pub(crate) mod header;
 pub use header::{EndianSig, Flags, Header, NATIVE_ENDIAN_SIG, PrimaryHeader, Type};
-use header::{MIN_MESSAGE_SIZE, PRIMARY_HEADER_SIZE};
+use header::MIN_MESSAGE_SIZE;
 
 /// A position in the stream of [`Message`] objects received by a single [`zbus::Connection`].
 ///
@@ -138,11 +140,15 @@ impl Message {
         }
 
         let (primary_header, fields_len) = PrimaryHeader::read_from_data(&bytes)?;
-        let fields_bytes = bytes.slice(PRIMARY_HEADER_SIZE..);
-        let (fields, _) = fields_bytes.deserialize()?;
+        let header_len = MIN_MESSAGE_SIZE + fields_len as usize;
+        let known_fields = known_fields::known_fields(&bytes, header_len)?;
+        let mut fields = Fields::new();
+        for field in &known_fields {
+            let ((code, value), _) = field.deserialize()?;
+            fields.set::<zvariant::Error>(code, value)?;
+        }
         let header = Header::new(primary_header.clone(), fields);
 
-        let header_len = MIN_MESSAGE_SIZE + fields_len as usize;
         let body_offset = header_len + padding_for_8_bytes(header_len);
         let quick_fields = QuickFields::new(&bytes, &header).into();
 
