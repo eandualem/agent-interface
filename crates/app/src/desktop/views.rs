@@ -302,6 +302,8 @@ impl TeamAgentAction {
 /// A Team row's open menu.
 struct TeamMenu {
     row: SharedString,
+    /// The agent whose row it is, by name and registration.
+    agent: (String, Option<String>),
     /// The agent, by name and registration, whose Stop waits to be confirmed.
     stopping: Option<(String, Option<String>)>,
 }
@@ -1753,6 +1755,7 @@ impl ViewPane {
                                 )
                             });
                         if changed {
+                            pane.follow_team_menu();
                             pane.data_rev = pane.data_rev.wrapping_add(1);
                         }
                         if queue_read {

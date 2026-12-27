@@ -787,13 +787,12 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        let expected = if connection.start_registration_listed() {
-            shown
+        let chosen = if connection.start_registration_listed() {
+            shown.clone()
         } else {
             self.listed_registration()
         };
-        // Also one that Core refused before: it says again whether it still does.
-        self.choose(expected.clone(), cx);
+        self.choose(chosen, cx);
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -801,8 +800,8 @@ impl LiveTerminal {
         };
         self.card.ask(launch);
         let work = apart("agent-lifecycle", move || match runtime {
-            Some(runtime) => connection.start_agent_in(&name, expected.as_deref(), &runtime),
-            None => connection.start_agent(&name, expected.as_deref(), resume, false),
+            Some(runtime) => connection.start_agent_in(&name, shown.as_deref(), &runtime),
+            None => connection.start_agent(&name, shown.as_deref(), resume, false),
         });
         cx.spawn(async move |this, cx| {
             use agent_interface_roster::lifecycle::Outcome;

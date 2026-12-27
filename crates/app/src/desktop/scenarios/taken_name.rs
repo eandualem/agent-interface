@@ -38,7 +38,7 @@ use crate::{
 pub(super) const CHECKS: &[&str] = &["terminal_registration_v1"];
 pub(super) const CHECKS_NOTHING: &[&str] = &[];
 pub(super) const ANOTHER: &str = "another-registration";
-const THIRD: &str = "third-registration";
+const THIRD: &str = "019a7b201f007a528b136c4d2e9f0a99";
 pub(super) const NO_LONGER: &str = "This pane's agent is no longer registered as worker.";
 
 /// The registration that each open of a terminal expected, if any.
