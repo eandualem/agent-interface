@@ -366,16 +366,21 @@ fn a_video_opens_as_the_version_the_decision_shows(cx: &mut gpui::TestAppContext
     // A still is read only as the version the decision names.
     details[0]["still"]["sha256"] = picture.digest().into();
     let gone = json!({"detail": {"reason": "missing"}});
-    let shown = |held: &Held| matches!(held, Held::Shown { .. });
-    let missing = |held: &Held| matches!(held, Held::Gone);
-    let cases: [(&str, FakeReply, fn(&Held) -> bool); 2] = [
-        ("dec-video-still", picture, shown),
-        ("dec-video-no-still", FakeReply::json(404, gone), missing),
+    let cases = [
+        ("dec-video-still", picture, true),
+        ("dec-video-no-still", FakeReply::json(404, gone), false),
     ];
-    for (label, reply, is) in cases {
+    for (label, reply, shown) in cases {
         let setup = |core: &FakeCore| core.route("GET", &still, reply);
         let mut h = open(label, FakeReply::ok(decisions.clone()), setup, cx);
-        h.wait_until(|pane, _| pane.reports.waiting.pictures.held.values().any(is));
+        h.wait_until(|pane, _| {
+            let mut held = pane.reports.waiting.pictures.held.values();
+            held.any(|held| match held {
+                Held::Shown { .. } => shown,
+                Held::Gone => !shown,
+                _ => false,
+            })
+        });
         h.draw();
         h.click(SCREEN);
         assert_eq!(
