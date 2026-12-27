@@ -269,6 +269,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         load.documents, load.document_bytes
     );
     let workload = serve::Workload {
+        freeze: options.flag("freeze")?,
         doc_spec: document::Spec {
             json_blocks: load.document_json_blocks,
             json_bytes: load.document_json_bytes,
@@ -458,6 +459,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             "history_limit": load.history_limit,
             "show_agents": load.show_agents,
             "agents": load.agents,
+            "freeze": workload.freeze,
             "swarms": load.swarms,
             "runs": load.runs,
             "document_json_blocks": load.document_json_blocks,
