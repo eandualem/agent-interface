@@ -164,6 +164,31 @@ fn an_upgrade_between_offer_and_press_prevents_start(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// Core can begin its update after the app looked and before setup answers.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_start_refused_by_an_upgrade_shows_only_what_core_says(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    upgrade::updating(&machine, "start_service");
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    click("start-core", &mut vcx);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert_eq!(
+                browser.service_notice(cx).unwrap().words(),
+                crate::desktop::tests::UPDATING
+            );
+        })
+        .unwrap();
+    // Try again sends the same request, as Core allows.
+    click("start-core", &mut vcx);
+    let sent = machine.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    close_browser(window, &mut vcx);
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_returning_service_reconnects_both_saved_workspaces(cx: &mut TestAppContext) {

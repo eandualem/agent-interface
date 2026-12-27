@@ -304,3 +304,45 @@ fn enter_starts_no_second_core_while_one_starts(cx: &mut TestAppContext) {
     assert!(shows("service-again", cx));
     assert_eq!(machine.actions(), ["start_service"]);
 }
+
+#[gpui::test]
+fn a_profile_list_of_another_protocol_is_named(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let mut entry = machine.team(Some(true));
+    entry["protocol_version"] = json!(3);
+    machine.lists(&[entry]);
+    another_protocol(&machine, cx);
+}
+
+#[gpui::test]
+fn a_profile_that_answers_with_another_protocol_is_named(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[machine.team(Some(true))]);
+    let mut reply = machine.team.identity_json();
+    reply["protocol_version"] = json!(3);
+    machine
+        .team
+        .route("GET", "/api/profile", FakeReply::ok(reply));
+    another_protocol(&machine, cx);
+}
+
+/// Core answers, so first run neither offers a new profile nor starts it. Once
+/// the app can read the profile, Try again goes on with that one.
+fn another_protocol(machine: &Machine, cx: &mut TestAppContext) {
+    let (view, bound, cx) = alone(machine, None, cx);
+    let said = line(&view, cx);
+    assert!(
+        said.as_deref()
+            .is_some_and(|line| line.contains("protocol version")),
+        "{said:?}"
+    );
+    assert!(!shows("first-new", cx));
+
+    machine.team.unroute("GET", "/api/profile");
+    machine.lists(&[machine.team(Some(true))]);
+    found(machine.probe());
+    press("enter", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+    assert_eq!(guide(&view, cx).as_deref(), Some("profile-team"));
+    assert!(machine.sent().is_empty());
+}
