@@ -52,8 +52,8 @@ def with_core(draw, *, workspace, away=None):
         served.update(home=True, capabilities=["home_moves_v1"], display_name="Work")
         served["machine"]["name"] = "laptop"
         other = json.loads((EXAMPLES / "home-check-request.json").read_text())["machine"]
-        machines = [dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online", version="0.5.6"),
-                    dict(id=other, name="desktop", home=False, state="online", version="0.5.6")]
+        machines = [dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online", version="0.5.6", membership_generation="1"),
+                    dict(id=other, name="desktop", home=False, state="online", version="0.5.6", membership_generation="1")]
         core = dict(away=away, held=threading.Event(), replies={
             "/health": (200, dict(healthy=True, version="0.5.6")),
             "/api/profile": (200, served),
@@ -100,8 +100,8 @@ def with_core(draw, *, workspace, away=None):
             def do_GET(self):
                 offline = self.path == f"/api/profiles/{DEFAULT_PROFILE}/offline"
                 send_json(self, 200 if offline else 404, dict(
-                    profile_id=DEFAULT_PROFILE, machine_id=DEFAULT_MACHINE, home=True, state="connected",
-                    allowed=False, agents=[]))
+                    profile_id=DEFAULT_PROFILE, machine_id=DEFAULT_MACHINE, home=served["home"], state="connected",
+                    membership_generation="1", allowed=False, agents=[]))
 
         server = start_unix_server(socket_path, Provider)
         (root / "data/agent-interface-core").mkdir(mode=0o700, parents=True)
