@@ -3039,6 +3039,68 @@ fn usage_stays_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppConte
     harness.finish();
 }
 
+/// What failed as the home went away is not said beside the profile's line, and
+/// is still not taken for a list that is empty.
+#[gpui::test]
+fn reads_that_failed_before_the_home_moves_are_silent_until_it_is_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    const ROUTES: [&str; 2] = [
+        "/api/profile/auth-migration",
+        "/api/runtime-accounts/strategies",
+    ];
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| {
+            for path in ROUTES {
+                core.route("GET", path, FakeReply::raw(500, ""));
+            }
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let agents = harness.read(|pane, _| pane.agents.clone());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.set_tab(super::Tab::Agents, cx)));
+    // Whether each failure is said, and whether each list is held as unread.
+    let state = |harness: &mut BoundViewHarness| {
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                pane.read_migration(cx);
+                pane.read_strategies(cx);
+            })
+        });
+        harness.wait_until(|_, cx| {
+            let pane = accounts.read(cx);
+            !pane.migration.reading && !pane.strategies.reading
+        });
+        harness.draw();
+        let said = ["accounts-retry-migration", "accounts-retry-strategies"]
+            .map(|notice| harness.visual.debug_bounds(notice).is_some());
+        let unread = harness.read(|_, cx| {
+            let pane = accounts.read(cx);
+            [pane.migration.unread, pane.strategies.unread]
+        });
+        (said, unread)
+    };
+    assert_eq!(state(&mut harness), ([true; 2], [true; 2]));
+    harness.core.set_away(true);
+    harness.wait_until(|_, _| agents.away().is_some());
+    assert_eq!(state(&mut harness), ([false; 2], [true; 2]));
+
+    let entries = serde_json::json!({ "revision": 1, "entries": [], "strategies": [] });
+    for path in ROUTES {
+        harness.core.route("GET", path, FakeReply::ok(&entries));
+    }
+    harness.core.set_away(false);
+    harness.wait_until(|_, _| agents.away().is_none());
+    assert_eq!(state(&mut harness), ([false; 2], [false; 2]));
+    harness.finish();
+}
+
 #[gpui::test]
 fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
     cx: &mut gpui::TestAppContext,

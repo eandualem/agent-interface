@@ -6906,6 +6906,8 @@ generation pinning:
   after a lost reply says that the earlier try isn't known
   (`Error::home_repeated`). A stream's refusal holds its status alone, so the
   Connections inbox asks `GET /api/profile` whether the home is away.
+  What a view failed to read just before is hidden where it is drawn while
+  `LiveAgents::away` holds, and stays unread, never shown as empty.
 - **Moving the home** (`profiles::home_move`, whose writes no view uses yet):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers

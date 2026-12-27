@@ -7636,3 +7636,38 @@ fn runs_never_read_are_not_said_to_be_none_while_the_home_moves(cx: &mut gpui::T
     read(&mut h);
     assert_eq!(said(&mut h), Some("No recent runs."));
 }
+
+/// A setup that couldn't be read before the home went away is not known in the
+/// pause: neither that failure nor the offer to set up a first App stands there.
+#[gpui::test]
+fn github_unread_before_the_home_moves_is_silent_until_it_is_read(cx: &mut gpui::TestAppContext) {
+    let failed = FakeReply::raw(500, "");
+    let mut h = AccessHarness::open_github(cx, "github-home-moves", failed);
+    let connection = h.core.connection();
+    let agents = cx
+        .update(|cx| crate::desktop::agent_status::start_bound(connection, cx))
+        .expect("the profile's agents");
+    h.github(|github, _| github.agents = agents.clone());
+    let read = |h: &mut AccessHarness| {
+        h.github(|github, cx| github.read(cx));
+        h.wait_github(|github| !github.reading);
+        h.visual.debug_bounds("access-github-row-app").is_some()
+    };
+    assert!(read(&mut h));
+    h.core.set_away(true);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        agents.away().is_some()
+    });
+    assert!(!read(&mut h));
+    // What keeps changes back is still held.
+    assert!(h.github(|github, _| github.read.as_ref().unwrap().unread.is_some()));
+
+    h.core
+        .route("GET", "/api/github/bot-setup", FakeReply::raw(404, ""));
+    h.core.set_away(false);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        agents.away().is_none()
+    });
+    assert!(read(&mut h));
+    assert!(h.github(|github, _| github.read.as_ref().unwrap().unread.is_none()));
+}

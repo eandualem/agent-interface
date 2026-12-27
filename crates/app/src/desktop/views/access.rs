@@ -618,7 +618,8 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
-        let github = cx.new(|_| github::GitHub::new(connection.clone(), visible.clone()));
+        let github =
+            cx.new(|_| github::GitHub::new(connection.clone(), visible.clone(), agents.clone()));
         let orders = BrowserOrders::shared(&connection, cx);
         let ordered = cx.observe(&orders, |pane, _, cx| {
             if pane.visible.get() {

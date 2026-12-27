@@ -9,6 +9,7 @@ use super::super::{connections::hinted, selection};
 use super::{inline_error, section};
 use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
+    agent_status::LiveAgents,
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
     name::{NameEvent, NameField},
@@ -231,6 +232,8 @@ pub(super) enum Form {
 }
 
 pub(super) struct GitHub {
+    /// The profile's agents, for whether its home is away.
+    pub(super) agents: LiveAgents,
     pub(super) selection: std::cell::RefCell<selection::Selection>,
     connection: Connection,
     visible: std::rc::Rc<std::cell::Cell<bool>>,
@@ -263,6 +266,8 @@ pub(super) struct GitHub {
     /// Why the sign-in couldn't be started or followed; the App's
     /// changes keep theirs in `note`.
     pub(super) sign_in_note: Option<String>,
+    /// Why a pending sign-in couldn't be read the last time.
+    sign_in_unread: Option<String>,
     /// Bumped on leaving the tab: a replace refusal answering an earlier
     /// visit asks no confirm.
     visit: u64,
@@ -288,8 +293,13 @@ pub(super) struct GitHub {
 }
 
 impl GitHub {
-    pub(super) fn new(connection: Connection, visible: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+    pub(super) fn new(
+        connection: Connection,
+        visible: std::rc::Rc<std::cell::Cell<bool>>,
+        agents: LiveAgents,
+    ) -> Self {
         Self {
+            agents,
             selection: Default::default(),
             connection,
             visible,
@@ -307,6 +317,7 @@ impl GitHub {
             sign_in_off: None,
             replacing_token: None,
             sign_in_note: None,
+            sign_in_unread: None,
             visit: 0,
             author_form: None,
             token_form: None,
@@ -359,10 +370,17 @@ impl GitHub {
             });
             let _ = this.update(cx, |view, cx| {
                 view.reading = false;
-                // While the profile's home is away, what was read stays.
-                let away = matches!(identity, Err(error) if error.home_is_away());
+                // While the profile's home is away, what was read stays. The
+                // pause can begin between the three reads.
+                let gone = |failure: Option<&Failure>| {
+                    matches!(failure, Some(Failure::Connection(error)) if error.home_is_away())
+                };
+                let away = matches!(identity, Err(error) if error.home_is_away())
+                    || gone(setup.as_ref().err())
+                    || gone(sign_in.as_ref().and_then(|read| read.as_ref().err()));
                 if writes == view.writes && !away {
                     let read = read_of(identity, setup);
+                    view.sign_in_unread = None;
                     match sign_in {
                         Some(Ok(sign_in)) => {
                             view.sign_in_note = None;
@@ -380,7 +398,7 @@ impl GitHub {
                             view.sign_in = None;
                             view.sign_in_note = Some(unsent(failure));
                         }
-                        Some(Err(failure)) => view.sign_in_note = Some(unsent(failure)),
+                        Some(Err(failure)) => view.sign_in_unread = Some(unsent(failure)),
                         None => {}
                     }
                     // The confirm names an App this read doesn't show as the
@@ -525,6 +543,7 @@ impl GitHub {
         self.replacing_token = None;
         self.sign_in_off = None;
         self.sign_in_note = None;
+        self.sign_in_unread = None;
         let visit = self.visit;
         self.send(
             move |connection| connection.start_github_sign_in(replace, &[]),
@@ -1039,6 +1058,7 @@ impl GitHub {
         self.form_error = None;
         self.sign_in_off = None;
         self.sign_in_note = None;
+        self.sign_in_unread = None;
         if self
             .sign_in
             .as_ref()
@@ -1588,6 +1608,10 @@ impl Render for GitHub {
 type Fold = (gpui::Stateful<Div>, Option<Div>);
 
 impl GitHub {
+    fn home_is_away(&self) -> bool {
+        self.agents.away().is_some()
+    }
+
     fn body(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         let t = tokens();
         let body = div()
@@ -1603,7 +1627,19 @@ impl GitHub {
             .px(px(t.space.s24))
             .pt(px(t.space.s14))
             .pb(px(t.space.s20));
-        let Some(read) = &self.read else {
+        let note = self.note.clone().map(|(text, warning)| {
+            if warning {
+                inline_error(selection::text(self, &text, cx))
+            } else {
+                meta(text)
+            }
+        });
+        // A part that couldn't be read before the profile's home went away is not
+        // known: the rows would take it for an App that isn't set up.
+        let partly = |read: &Read| read.unread.is_some() || read.identity.is_none();
+        let known = |read: &&Read| !(partly(read) && self.home_is_away());
+        let Some(read) = self.read.as_ref().filter(known) else {
+            let body = body.children(note.filter(|_| self.read.is_some()));
             // Nothing is read until a restart from here ends.
             return body.child(match self.tools.restarting() {
                 true => meta("Restarting the service…")
@@ -1611,13 +1647,7 @@ impl GitHub {
                 false => meta("Reading GitHub…"),
             });
         };
-        let body = body.children(self.note.clone().map(|(text, warning)| {
-            if warning {
-                inline_error(selection::text(self, &text, cx))
-            } else {
-                meta(text)
-            }
-        }));
+        let body = body.children(note);
         let body = body.children(self.tools_card(cx));
         let identity = read.identity.as_ref();
         if member(read) {
@@ -2384,7 +2414,12 @@ impl GitHub {
         if let Some(off) = &self.sign_in_off {
             column = column.child(meta(off.clone()));
         }
-        if let Some(note) = &self.sign_in_note {
+        // While the profile's home is away its line says why nothing is read.
+        let unread = self
+            .sign_in_unread
+            .as_ref()
+            .filter(|_| !self.home_is_away());
+        if let Some(note) = self.sign_in_note.as_ref().or(unread) {
             column = column.child(inline_error(selection::text(self, note, cx)));
         }
         column = column.children(self.error_in(Form::Token, cx));
