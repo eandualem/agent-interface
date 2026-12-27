@@ -613,12 +613,22 @@ impl Form {
         }
     }
 
-    /// Sign-in replaces the guide and handles its own keys.
-    pub fn guide_focus(&self) -> Option<FocusHandle> {
-        self.signing_in.is_none().then(|| self.focus.clone())
+    pub fn sign_in(&self) -> Option<&Entity<FirstSignIn>> {
+        self.signing_in.as_ref().map(|(sign_in, _)| sign_in)
+    }
+
+    /// After a click beside the guide, return the keys to the page it shows.
+    pub fn guide_focus(&self, cx: &gpui::App) -> FocusHandle {
+        match self.sign_in() {
+            Some(sign_in) => sign_in.read(cx).focus_handle(cx),
+            None => self.focus.clone(),
+        }
     }
 
     pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        if let Some(sign_in) = self.sign_in() {
+            return sign_in.read(cx).composing(cx);
+        }
         let brief = self.brief.read(cx);
         self.name.read(cx).composing()
             || brief.composing()
@@ -948,7 +958,17 @@ impl Form {
             return;
         };
         let shown = self.shown.clone();
-        let sign_in = cx.new(|cx| FirstSignIn::new(connection, held, runtime, shown, window, cx));
+        let sign_in = cx.new(|cx| {
+            FirstSignIn::new(
+                connection,
+                held,
+                runtime,
+                shown,
+                self.stops.clone(),
+                window,
+                cx,
+            )
+        });
         let ended = cx.subscribe_in(
             &sign_in,
             window,

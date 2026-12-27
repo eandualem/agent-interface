@@ -289,7 +289,7 @@ impl Onboarding {
                 Some(Stage::Profile) => self
                     .flow
                     .as_ref()
-                    .is_some_and(|(flow, _)| flow.read(cx).uses_stops(cx)),
+                    .is_some_and(|(flow, _)| flow.read(cx).uses_stops()),
                 _ => false,
             }
     }
@@ -309,6 +309,18 @@ impl Onboarding {
             return;
         }
         if self.stops.drops(event, window) || self.stops.key(event, &self.focus, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // Tab can take the keys past the sign-in card to Interface size.
+        let key = &event.keystroke;
+        if self.stage == Stage::Profile
+            && !key.modifiers.modified()
+            && matches!(key.key.as_str(), "escape" | "up" | "down")
+            && let Some((flow, _)) = &self.flow
+            && let Some(sign_in) = flow.read(cx).guide_sign_in(cx)
+            && sign_in.update(cx, |first, cx| first.screen_key(key, window, cx))
+        {
             cx.stop_propagation();
         }
     }

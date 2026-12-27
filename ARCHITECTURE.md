@@ -979,9 +979,15 @@ meanwhile.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it
-ends; behind another workspace it opens no page and leaves the clipboard and
-the keyboard alone (`Flow::shown`). In every other case Start stays, because an
-agent without an account signs in in its terminal: after a read that failed,
+ends. In first run the dialog draws its buttons, links and code field with
+the guide's `Stops`, so the same column scrolls to a focused control and
+the screen catches repeated keys before they reach the dialog. It routes
+Escape and plan arrows even when focus leaves the card. Enter stays with
+the focused control. Buttons pass selection shortcuts to the dialog,
+while the code field handles its own. Behind another workspace the dialog
+opens no page and leaves the clipboard and keyboard alone (`Flow::shown`).
+In every other case Start stays, because an agent without an account
+signs in in its terminal after a read that failed,
 unless a tool just installed still waits for it, or in a tool the app can't
 sign in to. A start that setup refuses with
 `account_required` reads the accounts again like every stopped start. While the

@@ -71,8 +71,16 @@ reach the tool cards, **Install**, **More options**, the sandbox help and
 name presses the main button. In your own instructions it starts a new line.
 If you click beside the card, you can still choose a tool with the arrows
 and press Enter to continue. If **Install** fails, focus stays on that
-tool so you can press Enter to try again. During sign-in, press Escape to
-cancel.
+tool so you can press Enter to try again.
+
+During sign-in, use Tab and Shift+Tab to reach the links and buttons.
+You can still select and copy the sign-in text while a button has focus.
+If asked for a plan, choose one with Up or Down. If **Cancel** has focus,
+press Shift+Tab to reach **Continue**, then press Enter.
+If the app picks up a code from the clipboard, choose **Send code** to
+confirm it or **Not this** to dismiss it. **Type the code instead** opens
+a field where Enter sends the code. Escape closes the field even if
+you've moved to another control. Press Escape again to cancel sign-in.
 
 When the tool you choose has no account in the profile yet, the button signs
 in first, such as **Sign in to Claude Code**: agents use their own sign-in, not

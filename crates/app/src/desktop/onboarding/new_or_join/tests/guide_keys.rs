@@ -19,7 +19,7 @@ fn open(
     open_with(installed, check, |_, _| {}, cx)
 }
 
-fn open_with(
+pub(super) fn open_with(
     installed: bool,
     check: Value,
     configure: impl FnOnce(&Machine, &mut Value),
@@ -180,37 +180,23 @@ fn a_click_beside_the_guide_leaves_arrows_and_enter_with_it(cx: &mut TestAppCont
 
 #[gpui::test]
 fn escape_after_tab_still_cancels_a_sign_in_in_the_guide(cx: &mut TestAppContext) {
-    let sign_in = |machine: &Machine, _: &mut Value| {
-        let id = "5f2c9e0d1b7a4e38";
-        let accounts = json!({
-            "schema_version": 1, "machine": id, "revision": 1, "config_revision": 1,
-            "runtimes": [{"runtime": "codex", "default_account_id": null, "items": [],
-                "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}}]
-        });
-        let waiting = json!({
-            "id": "s1", "runtime": "codex", "machine": id, "account_id": null,
-            "state": "waiting", "next_action": "none", "url": null, "user_code": null,
-            "expires_at": "2099-01-01T00:00:00Z", "error": null
-        });
-        let path = "/api/runtime-accounts";
-        let one = format!("{path}/sign-ins/s1?machine={id}");
-        machine.team.route(
-            "GET",
-            &format!("{path}?machine={id}"),
-            FakeReply::ok(accounts),
-        );
-        machine.team.route(
-            "POST",
-            &format!("{path}/sign-ins?machine={id}"),
-            FakeReply::ok(&waiting),
-        );
-        machine.team.route("GET", &one, FakeReply::ok(&waiting));
-        machine.team.route("DELETE", &one, FakeReply::raw(204, ""));
-    };
+    cancel_sign_in_after_tabs(1, cx);
+}
+
+#[gpui::test]
+fn escape_from_interface_size_still_cancels_a_sign_in_in_the_guide(cx: &mut TestAppContext) {
+    // The only action on this waiting page is Cancel. Next is Interface size.
+    cancel_sign_in_after_tabs(2, cx);
+}
+
+fn cancel_sign_in_after_tabs(count: usize, cx: &mut TestAppContext) {
+    let sign_in = |machine: &Machine, _: &mut Value| sign_in::waiting(machine, "none");
     let (machine, _library, window, mut cx) = open_with(true, sandbox::ready(), sign_in, cx);
     press("enter", &mut cx);
     assert!(shows("sign-in-cancel-running", &mut cx));
-    press("tab", &mut cx);
+    tabs(count, &mut cx);
+    held("escape", &mut cx);
+    assert!(shows("sign-in-cancel-running", &mut cx));
     press("escape", &mut cx);
     assert!(shows("setup-choice-submit", &mut cx));
     assert!(
@@ -276,4 +262,71 @@ fn enter_during_install_does_not_start_another_tool(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_after_install_failure_retries_the_same_tool(cx: &mut TestAppContext) {
     install_second(false, cx);
+}
+
+#[gpui::test]
+fn the_guide_can_decline_a_service_restart_by_key(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open_with(
+        true,
+        sandbox::ready(),
+        |machine, _| sandbox::cannot_confine(machine),
+        cx,
+    );
+    assert!(shows("sandbox-restart", &mut cx));
+    machine.team.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({
+            "items": [{"name": "worker", "state": "busy", "online": true}]
+        })),
+    );
+    press("enter", &mut cx);
+    assert!(shows("sandbox-restart-not-now", &mut cx));
+    // Past the tool, More options and Restart to Not now.
+    tabs(4, &mut cx);
+    held("enter", &mut cx);
+    assert!(shows("sandbox-restart-not-now", &mut cx));
+    press("space", &mut cx);
+    assert!(!shows("sandbox-restart-ask", &mut cx));
+    assert!(shows("sandbox-restart", &mut cx));
+    assert!(!machine.dir.path().join("restarts").exists());
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn the_guide_can_check_a_manual_service_restart_by_key(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open_with(
+        true,
+        sandbox::ready(),
+        |machine, _| sandbox::cannot_confine(machine),
+        cx,
+    );
+    assert!(shows("sandbox-restart", &mut cx));
+    press("enter", &mut cx);
+    assert!(shows("sandbox-restarted", &mut cx));
+    let before = sandbox::asked(&machine);
+    // The second Copy is for a service started by hand.
+    tabs(5, &mut cx);
+    press("space", &mut cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let core = machine.core.display();
+    assert!(copied == Some(format!("{core} down && {core} up --detach")));
+
+    machine.team.unroute("GET", "/health");
+    press("tab", &mut cx);
+    held("enter", &mut cx);
+    assert!(shows("sandbox-restarted", &mut cx));
+    assert_eq!(sandbox::asked(&machine), before);
+    press("enter", &mut cx);
+    held("enter", &mut cx);
+    assert!(!shows("sandbox-restart", &mut cx));
+    assert_eq!(sandbox::asked(&machine), before + 1);
+    let restarts = machine.dir.path().join("restarts");
+    assert_eq!(std::fs::read_to_string(restarts).unwrap(), "asked\n");
+    assert!(machine.sent().is_empty());
+    // A separate press starts the agent.
+    press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["first_agent"]);
+    close_browser(window, &mut cx);
 }

@@ -108,7 +108,11 @@ impl Dialog {
         self.plan_key(key, cx) || self.selection.borrow_mut().key(key, cx)
     }
 
-    fn plan_key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(in crate::desktop::views::accounts) fn plan_key(
+        &mut self,
+        key: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(plans) = self.plans().filter(|_| !key.modifiers.modified()) else {
             return false;
         };
