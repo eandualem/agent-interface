@@ -12,7 +12,7 @@ use agent_interface_roster::{
 };
 use gpui::{Div, ScrollHandle, div, prelude::*, relative};
 
-use super::TeamAgentAction;
+use super::{TeamAgentAction, slow_start::still_starting};
 use crate::desktop::{
     agent_status::{AgentState, LiveAgents},
     components::{Scrolling as _, Scrolls},
@@ -237,6 +237,14 @@ impl Notices {
             None => self.lines.push(notice),
         }
         self.scroll.scroll_to_item(at);
+    }
+
+    /// The start of `name` is still unanswered, and its line says that it goes on.
+    pub fn slow(&mut self, name: &str, resume: bool) {
+        let mut lines = self.lines.iter_mut();
+        if let Some(line) = lines.find(|line| line.name == name && line.answered.is_none()) {
+            line.text = still_starting(name, resume);
+        }
     }
 
     /// Only one request per name can be out. Its answer updates the pending

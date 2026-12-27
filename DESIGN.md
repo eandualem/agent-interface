@@ -641,7 +641,9 @@ Views follow five rules:
   In Team and Plans, each agent's action and its answer share one line above
   the rows. The line stays with its profile. Its **×** dismisses both the
   pending message and any answer still to come. Here and on the agent's
-  card, **Starting** and **Resuming** name the agent. The line goes away
+  card, **Starting** and **Resuming** name the agent, and after ten seconds
+  without an answer the line says that the start goes on, as does the status
+  row's for a start from the agent menu. The line goes away
   once the agent runs or shows Core's reason if the CLI exits first.
 
 Agent states always pair a shape with a colour, so they read without colour.

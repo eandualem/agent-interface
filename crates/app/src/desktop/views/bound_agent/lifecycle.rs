@@ -1,7 +1,7 @@
 //! The card's lifecycle actions share one line with the result of stopping a run.
 
 use super::{Card, Removal};
-use crate::desktop::views::TeamAgentAction;
+use crate::desktop::views::{TeamAgentAction, slow_start};
 use gpui::Context;
 
 impl Card {
@@ -32,7 +32,16 @@ impl Card {
         } else {
             self.notices.ask(&name, Some(registration.clone()), action);
         }
+        let slow = action.resumes().map(|resume| {
+            slow_start::when_slow(cx, move |card: &mut Self, cx| {
+                card.notices.slow(&card.name, resume);
+                if card.visible.get() {
+                    cx.notify();
+                }
+            })
+        });
         let work = action.dispatch(
+            "card",
             cx.background_executor(),
             connection,
             name,
@@ -40,6 +49,7 @@ impl Card {
         );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
+            drop(slow);
             let _ = this.update(cx, |card, cx| {
                 card.action_in_flight = false;
                 let start = matches!(action, TeamAgentAction::Start { .. });

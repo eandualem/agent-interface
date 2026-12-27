@@ -20,7 +20,7 @@ fn leaves_workers_free(action: TeamAgentAction, verb: &str) {
             &format!("/api/agents/{name}/{verb}"),
             FakeReply::refused(409, "conflict", "A restart is under way."),
         );
-        let answer = action.dispatch(&executor, core.connection(), name.into(), None);
+        let answer = action.dispatch("list", &executor, core.connection(), name.into(), None);
         held.wait_arrived();
         (held, answer)
     });
