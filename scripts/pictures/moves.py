@@ -56,6 +56,7 @@ def with_core(draw, *, workspace, away=None):
             "/health": (200, dict(healthy=True, version="0.5.6")),
             "/api/profile": (200, served),
             "/api/profile/machines": (200, dict(machines=machines)),
+            "/api/peer-connections": (200, dict(local_id="local", invitations=[], connections=[], pending_reviews=0)),
             MOVE: (200, dict(move=None)),
         })
 
@@ -67,9 +68,18 @@ def with_core(draw, *, workspace, away=None):
 
             def do_GET(self):
                 path = self.path.partition("?")[0]
-                # As a Core without these answers: no Connections, and no upgrade under way.
-                without = path.startswith("/api/conversations") or path in ("/api/stream", "/api/profile/upgrade")
-                if without and not core["away"]:
+                if core["away"]:
+                    return self.answer(path)
+                if path == "/api/stream" and "peer.connections.changed" in self.path:
+                    # The app reads the connections only while this stream is open.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'event: hello\ndata: {"cursor": "1"}\n\n')
+                    for _ in self.rfile:  # Until the app closes it.
+                        pass
+                    return
+                if path in ("/api/stream", "/api/profile/upgrade"):
                     return send_json(self, 404, {})
                 self.answer(path)
 
@@ -92,7 +102,7 @@ def with_core(draw, *, workspace, away=None):
                     allowed=False, agents=[]))
 
         server = start_unix_server(socket_path, Provider)
-        (root / "data/agent-interface-core").mkdir(parents=True)
+        (root / "data/agent-interface-core").mkdir(mode=0o700, parents=True)
         service = start_unix_server(root / "data/agent-interface-core/service.sock", Service)
         library = write_library(root, dict(version=2, focus=False, selected="000000000001", workspaces=[
             dict(id="000000000001", name="Sample space", selected="", tabs=[],
