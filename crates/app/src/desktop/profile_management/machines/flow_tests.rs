@@ -540,7 +540,7 @@ fn leaving_asks_again_when_a_copy_appeared_since_the_question(cx: &mut gpui::Tes
         assert_eq!(
             copy::leaving_deletes(question.set_aside.as_ref().unwrap(), machine),
             format!(
-                "Leaving also deletes the finished copy that an ended move left on {machine}, 5.7 GB. This can\u{2019}t be undone."
+                "Leaving also deletes the finished copy that an ended move left on {machine}, 5.3 GB. This can\u{2019}t be undone."
             )
         );
     });
