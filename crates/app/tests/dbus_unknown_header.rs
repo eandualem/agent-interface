@@ -66,16 +66,22 @@ fn reply(serial: [u8; 4], mut more: Vec<Vec<u8>>, body: &[u8]) -> Vec<u8> {
     message(RETURN, 1, &more, body)
 }
 
-/// When the bus sends its strange message.
-#[derive(PartialEq)]
-enum Sent {
-    BeforeTheAnswer,
-    /// With a file, in one go with the end of the sign-on.
-    AsTheAppSignsOn,
+/// Agree to take files, and send one right with that.
+fn agree_with_a_file(to_app: &UnixStream) {
+    let agree = b"AGREE_UNIX_FD\r\n";
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let files = [file.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    assert!(control.push(SendAncillaryMessage::ScmRights(&files)));
+    let bytes = [IoSlice::new(agree)];
+    let sent = sendmsg(to_app, &bytes, &mut control, SendFlags::empty()).unwrap();
+    assert_eq!(sent, agree.len());
 }
 
-/// A bus that lets the app in, and sends it `strange` before it answers its call.
-fn bus(stream: UnixStream, strange: Vec<u8>, sent: Sent) {
+/// A bus that lets the app in, and sends it `strange` before it answers its
+/// call. The file of that message may come `early`, as the app signs on.
+fn bus(stream: UnixStream, strange: Vec<u8>, early: bool) {
     let mut from_app = BufReader::new(stream.try_clone().unwrap());
     let mut to_app = stream;
     let mut line = String::new();
@@ -86,40 +92,28 @@ fn bus(stream: UnixStream, strange: Vec<u8>, sent: Sent) {
             to_app
                 .write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
                 .unwrap();
+        } else if line.contains("NEGOTIATE_UNIX_FD") && early {
+            agree_with_a_file(&to_app);
+        } else if line.contains("NEGOTIATE_UNIX_FD") {
+            to_app.write_all(b"AGREE_UNIX_FD\r\n").unwrap();
         }
     }
     let hello = next_serial(&mut from_app);
     let name = b"\x04\0\0\0:1.7\0";
     let named = reply(hello, vec![vec![8, 1, b'g', 0, 1, b's', 0]], name);
-    let mut last = b"AGREE_UNIX_FD\r\n".to_vec();
-    last.extend(named);
-    if sent == Sent::AsTheAppSignsOn {
-        last.extend(&strange);
-        let file = std::fs::File::open("/dev/null").unwrap();
-        let files = [file.as_fd()];
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut control = SendAncillaryBuffer::new(&mut space);
-        assert!(control.push(SendAncillaryMessage::ScmRights(&files)));
-        let bytes = [IoSlice::new(&last)];
-        let wrote = sendmsg(&to_app, &bytes, &mut control, SendFlags::empty()).unwrap();
-        assert_eq!(wrote, last.len());
-    } else {
-        to_app.write_all(&last).unwrap();
-    }
+    to_app.write_all(&named).unwrap();
 
     let call = next_serial(&mut from_app);
-    if sent == Sent::BeforeTheAnswer {
-        to_app.write_all(&strange).unwrap();
-    }
+    to_app.write_all(&strange).unwrap();
     // The app may have hung up on that.
     let _ = to_app.write_all(&reply(call, Vec::new(), &[]));
     let _ = from_app.read_to_end(&mut Vec::new());
 }
 
 /// The app's connection to a bus that sends it `strange`.
-fn connect(strange: Vec<u8>, sent: Sent) -> Connection {
+fn connect(strange: Vec<u8>, early: bool) -> Connection {
     let (ours, theirs) = UnixStream::pair().unwrap();
-    std::thread::spawn(move || bus(theirs, strange, sent));
+    std::thread::spawn(move || bus(theirs, strange, early));
     Builder::async_io_unix_stream(ours).build().unwrap()
 }
 
@@ -144,7 +138,7 @@ fn signal(flags: u8, field: Option<&[u8]>) -> Vec<u8> {
 
 /// The call is answered after such a signal, which comes through whole.
 fn assert_taken(what: &str, flags: u8, field: Option<&[u8]>) {
-    let app = connect(signal(flags, field), Sent::BeforeTheAnswer);
+    let app = connect(signal(flags, field), false);
     let messages = MessageIterator::from(&app);
     if let Err(error) = call(&app) {
         panic!("{what}: {error}");
@@ -165,7 +159,7 @@ fn assert_taken(what: &str, flags: u8, field: Option<&[u8]>) {
 
 /// The app hangs up on such a signal: the bus would still answer it.
 fn assert_ends(what: &str, field: &[u8]) {
-    let app = connect(signal(1, Some(field)), Sent::BeforeTheAnswer);
+    let app = connect(signal(1, Some(field)), false);
     assert!(call(&app).is_err(), "{what}");
     let end = Instant::now() + Duration::from_secs(10);
     while !app.is_closed() {
@@ -214,7 +208,7 @@ fn a_file_that_came_early_is_taken_with_what_we_do_not_know() {
         vec![9, 1, b'u', 0, 1, 0, 0, 0],
         vec![10, 1, b'h', 0, 9, 0, 0, 0],
     ];
-    let app = connect(message(SIGNAL, 1, &fields, &[]), Sent::AsTheAppSignsOn);
+    let app = connect(message(SIGNAL, 1, &fields, &[]), true);
     call(&app).unwrap();
     assert!(!app.is_closed());
 }

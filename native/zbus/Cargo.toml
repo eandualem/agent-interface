@@ -188,7 +188,7 @@ version = "5.19.0"
 version = "4.3.4"
 
 [dependencies.zvariant]
-version = "5.14.0"
+version = "5.15.1"
 features = ["enumflags2"]
 
 [target.'cfg(target_os = "linux")'.dependencies.tokio-vsock]

@@ -32,6 +32,9 @@ or of one that does not exist, and a value longer than the header still end the
 connection. So does a value in more than 64 containers, but for those inside an
 array: an array is passed over as a whole.
 
+The copy asks for `zvariant` 5.15.1, whose signatures can say whether they hold a
+type that D-Bus does not have.
+
 The tests are in `crates/app/tests/dbus_unknown_header.rs`, as the workspace does
 not run those of this directory.
 
