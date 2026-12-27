@@ -289,7 +289,8 @@ where
         .collect())
 }
 
-/// Why Core refused a start, a cancellation or a deletion.
+/// Why Core refused a start, a cancellation, a deletion, or to leave the
+/// profile with a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
     /// No current check is the one named: the owner looks at a new one.
@@ -304,8 +305,8 @@ pub enum Conflict {
     TooLate,
     /// The machine with the copy is offline. Nothing was deleted.
     MachineOffline,
-    /// Another move left the copy of this kind that is there now. Nothing was
-    /// deleted.
+    /// The copy there now is not the one that was named, or none was. Nothing
+    /// was deleted, and leaving the profile has not begun.
     CopyChanged,
 }
 

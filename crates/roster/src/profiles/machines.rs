@@ -101,13 +101,20 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
 }
 
 /// Shared request body pinning a machine's membership generation, used by
-/// Disconnect (`POST /api/profile/machines/{id}/remove`), Leave
-/// (`POST /api/profiles/{id}/leave`), and Continue offline
+/// Disconnect (`POST /api/profile/machines/{id}/remove`) and Continue offline
 /// (`POST /api/profiles/{id}/offline`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GenerationRequest {
     /// The membership generation the person saw; Core refuses the request if it changed.
     pub expected_membership_generation: String,
+}
+
+/// The body of Leave (`POST /api/profiles/{id}/leave`).
+#[derive(Serialize)]
+struct LeaveRequest<'a> {
+    expected_membership_generation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_set_aside_move_id: Option<&'a str>,
 }
 
 /// Unified typed failure across Disconnect, Leave, Offline, Replace, and a move
@@ -202,6 +209,9 @@ pub struct LeavePreflight {
     pub home_reachable: bool,
     /// How many changes have not reached Home.
     pub unsynced_count: u64,
+    /// The copy of a given-up move that leaving deletes too. One that can't be
+    /// read fails the whole reply: leaving would delete it unseen.
+    pub set_aside: Option<HomeCopy>,
 }
 
 /// Outcome of a member Leave operation.
@@ -844,6 +854,10 @@ impl Machine {
             if reply.profile_id != profile_id
                 || reply.machine_id.is_empty()
                 || !crate::is_one_line(&reply.membership_generation)
+                || reply
+                    .set_aside
+                    .as_ref()
+                    .is_some_and(|copy| !crate::is_one_line(&copy.move_id))
             {
                 return Err(ActionError::Invalid);
             }
@@ -854,11 +868,14 @@ impl Machine {
 
     /// Execute leaving a profile from this member machine:
     /// `POST /api/profiles/{id}/leave` on `service.sock` with `operation_id`
-    /// as `X-Agent-Interface-Request-ID`.
+    /// as `X-Agent-Interface-Request-ID`. `set_aside_move_id` names the copy
+    /// the person was told goes with it. With another there, or one they were
+    /// not told of, nothing begins: [`home_move::Conflict::CopyChanged`].
     pub fn leave_profile(
         &self,
         profile_id: &str,
         expected_membership_generation: &str,
+        set_aside_move_id: Option<&str>,
         operation_id: &str,
     ) -> Result<LeaveResult, ActionError> {
         if !valid_segment(profile_id)
@@ -867,8 +884,9 @@ impl Machine {
         {
             return Err(ActionError::Invalid);
         }
-        let body = serde_json::to_vec(&GenerationRequest {
-            expected_membership_generation: expected_membership_generation.to_owned(),
+        let body = serde_json::to_vec(&LeaveRequest {
+            expected_membership_generation,
+            expected_set_aside_move_id: set_aside_move_id,
         })
         .map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/profiles/{profile_id}/leave");

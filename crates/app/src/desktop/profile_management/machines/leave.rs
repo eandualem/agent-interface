@@ -351,6 +351,7 @@ impl Section {
             service.leave_profile(
                 &req.profile_id,
                 &req.expected_membership_generation,
+                None,
                 &req.operation_id,
             )
         });
