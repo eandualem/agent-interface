@@ -23,7 +23,13 @@ fn a_move_says_how_far_it_is_and_never_when_the_profile_is_back() {
         local_clock("2026-11-11T12:15:00Z")
     );
     let note = |change| words(&paused(change)).1;
-    assert_eq!(note(json!({})), format!("4.9 GB of 4.9 GB copied. {ends}"));
+    let left = "87.7 MB of 4.9 GB left to copy.";
+    assert_eq!(note(json!({})), format!("{left} {ends}"));
+    // The total is an estimate until the pause begins, and may be smaller then.
+    let less = json!({"bytes_done": 1_048_576, "bytes_total": 3_145_728});
+    assert_eq!(note(less), format!("2.0 MB of 3.0 MB left to copy. {ends}"));
+    let all = json!({"bytes_done": 3_145_728, "bytes_total": 3_145_728});
+    assert_eq!(note(all), format!("3.0 MB copied. {ends}"));
     // A size not known yet is left out, and so is a time that can't be read.
     assert_eq!(note(json!({"bytes_total": null})), ends);
     let unread = json!({"bytes_total": null, "pause_ends_at": "soon"});

@@ -71,13 +71,14 @@ fn progress(movement: &HomeMove) -> String {
     if movement.phase == Phase::HandingOver {
         return format!("{} is taking over.", movement.to.name);
     }
-    let copied = movement.bytes_total.map(|total| {
-        format!(
-            "{} of {} copied.",
-            byte_size(movement.bytes_done),
-            byte_size(total)
-        )
-    });
+    // What is left is small beside the whole for most of the pause.
+    let copied =
+        movement
+            .bytes_total
+            .map(|total| match total.saturating_sub(movement.bytes_done) {
+                0 => format!("{} copied.", byte_size(total)),
+                left => format!("{} of {} left to copy.", byte_size(left), byte_size(total)),
+            });
     let ends = movement
         .pause_ends_at
         .as_deref()
