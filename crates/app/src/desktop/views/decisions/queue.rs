@@ -871,19 +871,21 @@ pub(super) fn detail_prose<'a>(
             Block::Image { .. } | Block::Video { .. } => decision.option_of(block),
             _ => None,
         };
+        // Made before its block: text is selected and copied in that order.
+        let label = of.map(|option| {
+            div()
+                .text_color(c.text)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(selectable(pane, &option.label, cx))
+        });
         let element = block_element(pane, &key, block, cx);
-        prose = match of {
-            Some(option) => prose.child(
+        prose = match label {
+            Some(label) => prose.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s4))
-                    .child(
-                        div()
-                            .text_color(c.text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(selectable(pane, &option.label, cx)),
-                    )
+                    .child(label)
                     .child(element),
             ),
             None => prose.child(element),

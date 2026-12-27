@@ -172,6 +172,8 @@ fn what_shows_an_option_stands_on_it_and_a_press_only_opens_it(cx: &mut gpui::Te
         "waiting-option-019b4b7e200004017a108b203c40d5e6-019b4b7e200004117a108b203c40d5e6";
     const FORM: &str =
         "waiting-image-019b4b7e200004017a108b203c40d5e6-019b4b7e200004127a108b203c40d5e6-0";
+    const GROUND: &str =
+        "waiting-image-ground-019b4b7e200004017a108b203c40d5e6-019b4b7e200004127a108b203c40d5e6-0";
     const USE: &str =
         "waiting-video-019b4b7e200004017a108b203c40d5e6-019b4b7e200004117a108b203c40d5e6-0";
     let mut served: Value = serde_json::from_str(include_str!(
@@ -206,6 +208,8 @@ fn what_shows_an_option_stands_on_it_and_a_press_only_opens_it(cx: &mut gpui::Te
     });
     h.draw();
     let before = h.visual.debug_bounds(FULL).unwrap();
+    h.click(GROUND);
+    assert_eq!(h.read(|pane, _| pane.waiting_pick_option(ASKED)), None);
     held.release();
     wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
     assert_eq!(h.visual.debug_bounds(FULL), Some(before));

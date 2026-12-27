@@ -145,12 +145,19 @@ fn frame(
                 }),
             )
             .into_any_element(),
-        held => without(pane, key, source, held, cx, |ground| {
-            ground
-                .child(row_text(pane, "This picture can't be shown here.", cx))
-                .child(document)
-        })
-        .into_any_element(),
+        held => {
+            let id = SharedString::from(format!("waiting-image-ground-{key}"));
+            without(pane, key, source, held, cx, |ground| {
+                ground
+                    .child(row_text(pane, "This picture can't be shown here.", cx))
+                    .child(document)
+            })
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
+            .cursor_default()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .into_any_element()
+        }
     };
     div()
         .relative()
