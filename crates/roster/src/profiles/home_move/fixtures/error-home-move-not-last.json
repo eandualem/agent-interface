@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "This is not the latest move. Read the current move before cancelling.",
+    "reason": "not_last_move"
+  }
+}

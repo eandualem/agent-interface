@@ -323,6 +323,8 @@ pub(super) struct LocalMachine {
     /// Whether it listed `terminal_registration_v1` there, as a joined machine
     /// does for itself.
     pub terminal_registration_listed: bool,
+    /// Whether it listed `home_moves_v1` there, as a joined machine does too.
+    pub home_moves_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -386,6 +388,7 @@ pub(super) fn verify(
             home.then_some(false)
         },
         terminal_registration_listed: listed("terminal_registration_v1"),
+        home_moves_listed: listed("home_moves_v1"),
     })
 }
 

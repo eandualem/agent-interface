@@ -280,7 +280,7 @@ mod peer_shares;
 mod peers;
 mod preview_browser;
 mod ssh;
-mod swarm_access;
+pub(super) mod swarm_access;
 mod swarm_preflight;
 mod swarm_states;
 

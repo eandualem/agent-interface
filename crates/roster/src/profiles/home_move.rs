@@ -1,0 +1,389 @@
+//! Moving the profile's home to another of its machines, on the profile's
+//! socket: how a move stands, which every machine can read, and the check,
+//! start, cancellation and deletion of a copy left behind, which Core takes
+//! from the owner on the home's own machine only.
+//!
+//! Start, cancel and delete each go out once, under a request ID that the
+//! caller made and keeps. After [`ActionError::Unknown`] the same call with the
+//! same ID brings the first result and does nothing twice.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, value::RawValue};
+
+use super::{
+    Connection, Error,
+    machines::{ActionError, classify_refusal, required_nullable},
+    successful,
+};
+use crate::{Machine, RESPONSE_LIMIT, transport::local};
+
+const MOVE: &str = "/api/profile/home/move";
+
+/// What the profile's home says of moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeMoves {
+    /// It knows no moves: it is older than them.
+    Unsupported,
+    /// None has begun yet.
+    NoneYet,
+    /// The latest, which stays after it ended until the next one begins.
+    Latest(Box<HomeMove>),
+}
+
+/// One move of the home.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HomeMove {
+    /// Its ID, the same on both machines.
+    pub move_id: String,
+    /// The home when it began.
+    pub from: Machine,
+    /// The home it is to have.
+    pub to: Machine,
+    /// Where it stands.
+    pub phase: Phase,
+    /// In the pause, the latest end of the copying, in RFC 3339 UTC. Not when
+    /// the profile is back: a restart follows.
+    pub pause_ends_at: Option<String>,
+    /// Bytes copied over the whole move.
+    pub bytes_done: u64,
+    /// The size of the whole move; none until it is known.
+    pub bytes_total: Option<u64>,
+    /// Whether the owner can still cancel it, which nothing else says.
+    pub can_cancel: bool,
+    /// What became of it, once it failed.
+    pub failure: Option<MoveFailure>,
+    /// When it ended, in RFC 3339 UTC.
+    pub ended_at: Option<String>,
+}
+
+impl HomeMove {
+    /// Whether it still goes on, as in a phase this version does not know.
+    pub fn under_way(&self) -> bool {
+        !matches!(self.phase, Phase::Done | Phase::Failed)
+    }
+}
+
+/// Where a move stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Checking that it can go on.
+    Checking,
+    /// Copying while everything works.
+    Copying,
+    /// Closing the profile.
+    Pausing,
+    /// Copying the rest while the profile is closed.
+    CopyingRest,
+    /// Handing the profile over to its new home.
+    HandingOver,
+    /// The new home has taken over.
+    Done,
+    /// It was given up.
+    Failed,
+    /// A phase this version does not know: the home is moving.
+    #[serde(other)]
+    Moving,
+}
+
+/// What became of a failed move.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct MoveFailure {
+    /// Core's code, such as `cancelled`. More can be added.
+    pub code: String,
+    /// Why it ended, written for the owner.
+    pub message: String,
+    /// The machine that is the home now.
+    pub home: Machine,
+    /// Whether the profile runs again.
+    pub running: bool,
+}
+
+/// What a check of a move found. Each estimate is none where the check could
+/// not make it, which is not 0.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HomeCheck {
+    /// Names this check when the move starts.
+    pub check_id: String,
+    /// The home now.
+    pub from: Machine,
+    /// The machine checked; none when the profile knows no such machine.
+    pub to: Option<Machine>,
+    /// All that it found, each in Core's words.
+    pub findings: Vec<Finding>,
+    /// How much is copied while the profile is open.
+    pub ahead_bytes: Option<u64>,
+    /// How much is copied while it is closed.
+    pub pause_bytes: Option<u64>,
+    /// How long the copying ahead takes.
+    pub ahead_seconds: Option<u64>,
+    /// How long the pause takes.
+    pub pause_seconds: Option<u64>,
+}
+
+impl HomeCheck {
+    /// Whether a finding rules the move out, whatever its code.
+    pub fn blocked(&self) -> bool {
+        self.findings.iter().any(|finding| finding.blocking)
+    }
+}
+
+/// One thing a check found.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Finding {
+    /// Core's code. More can be added; only `blocking` decides.
+    pub code: String,
+    /// A sentence for the owner.
+    pub message: String,
+    /// Whether it rules the move out.
+    pub blocking: bool,
+}
+
+/// A copy that a move left on a machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HomeCopy {
+    /// The move that left it.
+    pub move_id: String,
+    /// What it holds.
+    pub kind: CopyKind,
+    /// The space it takes there.
+    pub bytes: u64,
+}
+
+impl HomeCopy {
+    /// The deletion of this very copy from `machine`, the full ID of the
+    /// machine that lists it. None for a kind this version does not know,
+    /// which is never deleted.
+    pub fn deletion(&self, machine: &str) -> Option<CopyDeletion> {
+        (!matches!(self.kind, CopyKind::Other(_))).then(|| CopyDeletion {
+            machine: machine.to_owned(),
+            kind: self.kind.clone(),
+            move_id: self.move_id.clone(),
+        })
+    }
+}
+
+/// What a copy holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyKind {
+    /// Records and files of before the move: the old home's, or what they
+    /// took the place of on the new one.
+    BeforeMove,
+    /// A finished copy, set aside when its move was given up.
+    SetAside,
+    /// A kind this version does not know, as Core names it.
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// The deletion of one copy, which only [`HomeCopy::deletion`] makes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CopyDeletion {
+    machine: String,
+    kind: CopyKind,
+    move_id: String,
+}
+
+/// The copies in a machine's `home_copies`, without those that can't be read.
+pub(super) fn copies<'de, D>(deserializer: D) -> Result<Vec<HomeCopy>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
+    let listed: Vec<&RawValue> = serde_json::from_str(raw.get()).unwrap_or_default();
+    Ok(listed
+        .into_iter()
+        .filter_map(|copy| crate::object(copy.get()))
+        .collect())
+}
+
+/// Why Core refused a start, a cancellation or a deletion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    /// No current check is the one named: the owner looks at a new one.
+    StaleCheck,
+    /// What the owner agreed to has changed: they look at a new check.
+    CheckChanged,
+    /// A move is under way already.
+    MoveActive,
+    /// The move to cancel is not the latest.
+    NotLastMove,
+    /// The home was handed over already.
+    TooLate,
+    /// The machine with the copy is offline. Nothing was deleted.
+    MachineOffline,
+    /// Another move left the copy of this kind that is there now. Nothing was
+    /// deleted.
+    CopyChanged,
+}
+
+impl ActionError {
+    /// Which refusal of a move this is. None for any other failure and for a
+    /// reason this version does not know: [`ActionError::Refused`] holds that
+    /// one with Core's sentence, as it holds these.
+    pub fn home_move_conflict(&self) -> Option<Conflict> {
+        let Self::Refused {
+            status: 409,
+            code: Some(code),
+            reason: Some(reason),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if code != "conflict" {
+            return None;
+        }
+        Some(match reason.as_str() {
+            "stale_check" => Conflict::StaleCheck,
+            "check_changed" => Conflict::CheckChanged,
+            "move_active" => Conflict::MoveActive,
+            "not_last_move" => Conflict::NotLastMove,
+            "too_late" => Conflict::TooLate,
+            "machine_offline" => Conflict::MachineOffline,
+            "copy_changed" => Conflict::CopyChanged,
+            _ => return None,
+        })
+    }
+}
+
+/// The body that carries a move, which must be given even where it is `null`.
+#[derive(Deserialize)]
+struct Status {
+    #[serde(rename = "move", deserialize_with = "required_nullable")]
+    movement: Option<HomeMove>,
+}
+
+/// Why a write brought no result. A reply that does not say what was refused
+/// leaves it unknown, as a lost one does.
+fn unwritten(response: &local::Response) -> ActionError {
+    match classify_refusal(response.status, &response.body, true) {
+        ActionError::Refused { code: None, .. } => ActionError::Unknown,
+        ActionError::Forbidden(message) if message.is_empty() => ActionError::Unknown,
+        error => error,
+    }
+}
+
+impl Connection {
+    /// How the latest move of the home stands. A joined machine asks its home,
+    /// so one that is older than moves is [`HomeMoves::Unsupported`] even where
+    /// [`Self::home_moves_listed`]. Any other failure says nothing of moves.
+    /// Runs on an I/O worker.
+    pub fn home_move(&self) -> Result<HomeMoves, Error> {
+        #[derive(Deserialize)]
+        struct Detail {
+            code: String,
+        }
+        let response = self.response(MOVE, None, RESPONSE_LIMIT)?;
+        if response.status == 404
+            && serde_json::from_slice::<crate::DetailBody<Detail>>(&response.body)
+                .is_ok_and(|refusal| refusal.detail.code == "not_found")
+        {
+            return Ok(HomeMoves::Unsupported);
+        }
+        successful(&response)?;
+        let status: Status = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        Ok(status.movement.map_or(HomeMoves::NoneYet, |movement| {
+            HomeMoves::Latest(Box::new(movement))
+        }))
+    }
+
+    /// Check whether the home can move to `machine`, a full machine ID. It
+    /// changes nothing, and one that rules the move out is a result too. Runs
+    /// on an I/O worker.
+    pub fn check_home_move(&self, machine: &str) -> Result<HomeCheck, ActionError> {
+        let body = json!({ "machine": machine }).to_string().into_bytes();
+        let response = self.profile_post("/api/profile/home/check", body, None, false)?;
+        if response.status != 200 {
+            return Err(classify_refusal(response.status, &response.body, false));
+        }
+        serde_json::from_slice::<HomeCheck>(&response.body)
+            .ok()
+            .filter(|check| check.to.as_ref().is_none_or(|to| to.id == machine))
+            .ok_or(ActionError::Invalid)
+    }
+
+    /// Start the move to `machine` that the owner agreed to when they saw the
+    /// check `check_id`. Runs on an I/O worker.
+    pub fn start_home_move(
+        &self,
+        machine: &str,
+        check_id: &str,
+        request_id: &str,
+    ) -> Result<HomeMove, ActionError> {
+        let body = json!({ "machine": machine, "check_id": check_id });
+        let response = self.home_write(MOVE, body.to_string(), request_id, 202)?;
+        moved(&response, |movement| movement.to.id == machine)
+    }
+
+    /// Cancel the move `move_id`. Gives that move as it stands, also when it had
+    /// failed before. While the home is handed over, Core answers only once that
+    /// is settled. Runs on an I/O worker.
+    pub fn cancel_home_move(
+        &self,
+        move_id: &str,
+        request_id: &str,
+    ) -> Result<HomeMove, ActionError> {
+        let body = json!({ "move_id": move_id });
+        let path = "/api/profile/home/move/cancel";
+        let response = self.home_write(path, body.to_string(), request_id, 200)?;
+        moved(&response, |movement| movement.move_id == move_id)
+    }
+
+    /// Delete one copy that a move left behind. One that is gone already, with
+    /// no other of its kind there, counts as deleted. Runs on an I/O worker.
+    pub fn delete_home_copy(
+        &self,
+        copy: &CopyDeletion,
+        request_id: &str,
+    ) -> Result<(), ActionError> {
+        #[derive(Deserialize)]
+        struct Deleted {
+            machine: String,
+            kind: CopyKind,
+        }
+        let body = serde_json::to_string(copy).map_err(|_| ActionError::Invalid)?;
+        let path = "/api/profile/home/copies/delete";
+        let response = self.home_write(path, body, request_id, 200)?;
+        serde_json::from_slice::<Deleted>(&response.body)
+            .ok()
+            .filter(|deleted| deleted.machine == copy.machine && deleted.kind == copy.kind)
+            .map(|_| ())
+            .ok_or(ActionError::Unknown)
+    }
+
+    /// Send `body` once under `request_id`, for a reply of `status`.
+    fn home_write(
+        &self,
+        path: &str,
+        body: String,
+        request_id: &str,
+        status: u16,
+    ) -> Result<local::Response, ActionError> {
+        if !crate::is_uuid(request_id) {
+            return Err(ActionError::Invalid);
+        }
+        let response = self.profile_post(path, body.into_bytes(), Some(request_id), true)?;
+        if response.status == status {
+            Ok(response)
+        } else {
+            Err(unwritten(&response))
+        }
+    }
+}
+
+/// The move that a write acted on, when it is the one `asked` for.
+fn moved(
+    response: &local::Response,
+    asked: impl FnOnce(&HomeMove) -> bool,
+) -> Result<HomeMove, ActionError> {
+    serde_json::from_slice::<Status>(&response.body)
+        .ok()
+        .and_then(|status| status.movement)
+        .filter(asked)
+        .ok_or(ActionError::Unknown)
+}
+
+#[cfg(test)]
+mod tests;

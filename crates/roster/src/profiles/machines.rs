@@ -11,7 +11,11 @@ use serde_json::value::RawValue;
 use crate::{
     ProfileMachine, RESPONSE_LIMIT,
     joining::{Error as ServiceError, Machine},
-    profiles::{Connection, Error, LIFECYCLE_WAIT, successful},
+    profiles::{
+        Connection, Error, LIFECYCLE_WAIT,
+        home_move::{self, HomeCopy},
+        successful,
+    },
     transport::local,
 };
 
@@ -32,54 +36,64 @@ pub fn can_replace_from(local: &ProfileMachine, home_reachable: bool) -> bool {
 }
 
 /// One machine from `GET /api/profile/machines` paired with its optional
-/// `membership_generation`, joined by full machine ID from the same response.
+/// `membership_generation` and `home_copies`, joined by full machine ID from
+/// the same response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineEntry {
     /// The machine as the profile lists it.
     pub machine: ProfileMachine,
     /// Core's token for this membership; `None` when missing or malformed.
     pub membership_generation: Option<String>,
+    /// What moves of the profile's home left on it. Empty too from a home
+    /// older than moves.
+    pub home_copies: Vec<HomeCopy>,
 }
 
 /// Decode `GET /api/profile/machines` using the existing [`ProfileMachine`]
-/// decoder and join each entry's optional `membership_generation` by full ID.
+/// decoder and join each entry's optional `membership_generation` and
+/// `home_copies` by full ID.
 /// Missing or null `membership_generation` decodes as `None`; a mistyped or
 /// control-containing `membership_generation` fails closed as `None` for that
-/// row so destructive actions cannot run without a verified generation.
+/// row so destructive actions cannot run without a verified generation. A
+/// copy that can't be read is left out alone.
 pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>> {
     let machines = crate::decode_machines(bytes)?;
     let document: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
     let raw_machines: Vec<&RawValue> =
         serde_json::from_str(document.get("machines")?.get()).ok()?;
-    let mut generations: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut extras: BTreeMap<String, (Option<String>, Vec<HomeCopy>)> = BTreeMap::new();
     #[derive(Deserialize, Default)]
     #[serde(default)]
-    struct RawGen {
+    struct RawExtras {
         id: Option<String>,
         #[serde(deserialize_with = "crate::lenient")]
         membership_generation: Option<String>,
+        #[serde(deserialize_with = "home_move::copies")]
+        home_copies: Vec<HomeCopy>,
     }
     for entry in raw_machines {
-        let Some(raw) = crate::object::<RawGen>(entry.get()) else {
+        let Some(raw) = crate::object::<RawExtras>(entry.get()) else {
             continue;
         };
         let Some(id) = raw.id else {
             continue;
         };
-        if generations.contains_key(&id) {
+        if extras.contains_key(&id) {
             continue;
         }
         let generation = raw.membership_generation.filter(|g| crate::is_one_line(g));
-        generations.insert(id, generation);
+        extras.insert(id, (generation, raw.home_copies));
     }
     Some(
         machines
             .into_iter()
             .map(|machine| {
-                let membership_generation = generations.get(&machine.id).cloned().flatten();
+                let (membership_generation, home_copies) =
+                    extras.remove(&machine.id).unwrap_or_default();
                 MachineEntry {
                     machine,
                     membership_generation,
+                    home_copies,
                 }
             })
             .collect(),
@@ -96,7 +110,8 @@ pub struct GenerationRequest {
     pub expected_membership_generation: String,
 }
 
-/// Unified typed failure across Disconnect, Leave, Offline, and Replace.
+/// Unified typed failure across Disconnect, Leave, Offline, Replace, and a move
+/// of the home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionError {
     /// `409` `detail.reason == "membership_changed"`.
@@ -472,7 +487,7 @@ pub struct ReplaceRevoked {
 /// Deserialize a field that MUST be present in the JSON object, while
 /// permitting its value to be `null` (`None`) or `T` (`Some`).
 /// Unlike bare `Option<T>`, an omitted key fails decode instead of reading as `None`.
-fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(super) fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -658,7 +673,8 @@ impl ProfileUpgradePlan {
 
 impl Connection {
     /// Read `GET /api/profile/machines` with each machine's optional
-    /// `membership_generation` joined by full machine ID from the same reply.
+    /// `membership_generation` and `home_copies` joined by full machine ID from
+    /// the same reply.
     pub fn machines_with_membership(&self) -> Result<Vec<MachineEntry>, Error> {
         let response = self.response("/api/profile/machines", None, RESPONSE_LIMIT)?;
         successful(&response)?;
@@ -790,7 +806,7 @@ impl Connection {
         ProfileUpgradePlan::decode(&response.body)
     }
 
-    fn profile_post(
+    pub(super) fn profile_post(
         &self,
         path: &str,
         body: Vec<u8>,
@@ -1030,7 +1046,7 @@ fn valid_affected_agents(reply: &ReplaceReply, agent: &str) -> bool {
     main_starts && only_main_starts
 }
 
-fn classify_refusal(status: u16, body: &[u8], is_write: bool) -> ActionError {
+pub(super) fn classify_refusal(status: u16, body: &[u8], is_write: bool) -> ActionError {
     let (code, reason, message) = serde_json::from_slice::<crate::DetailBody<ErrorDetail>>(body)
         .map(|env| (env.detail.code, env.detail.reason, env.detail.message))
         .unwrap_or_default();

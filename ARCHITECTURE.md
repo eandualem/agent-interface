@@ -6816,8 +6816,8 @@ generation pinning:
 
 - **Membership metadata**: `Connection::machines_with_membership` decodes
   `GET /api/profile/machines` with the existing `ProfileMachine` decoder and
-  joins each machine's optional `membership_generation` by full machine ID from
-  the same response, leaving `ProfileMachine` unchanged. Role gating uses
+  joins each machine's optional `membership_generation` and `home_copies` by full
+  machine ID from the same response, leaving `ProfileMachine` unchanged. Role gating uses
   explicit `home: Option<bool>` (`None` fails closed and shows neither Leave
   nor Disconnect nor Replace).
 - **Disconnect (Home only)**: `POST /api/profile/machines/{id}/remove` on the
@@ -6871,6 +6871,24 @@ generation pinning:
   `state.id` attempts separately from last reported `version`; lost contact
   during home restarts re-verifies with `Connection::verify()` and keeps the
   last reported plan without marking machines failed.
+- **Moving the home** (`profiles::home_move`, not yet used by a view):
+  `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
+  machine lists for itself. `GET /api/profile/home/move` keeps three answers
+  apart: a home that knows no moves (`404` with code `not_found`, as an older
+  home answers through a joined machine), none begun (`{"move":null}`), and the
+  latest move; anything else is a failure. `POST /api/profile/home/check`
+  changes nothing and takes no request ID. Start (`home/move`, `202`), cancel
+  (`home/move/cancel`) and the deletion of a copy (`home/copies/delete`) each go
+  out once under the caller's request ID, which the caller sends again unchanged
+  after an unknown outcome. A lost reply, one that can't be read or is about
+  another move, machine or kind, and any `5xx` but `home_unreachable` are such
+  outcomes. `ActionError::home_move_conflict` tells refusals apart by
+  `detail.reason`; a reason, finding, failure or copy kind this version does not
+  know keeps Core's text, and an unknown phase counts as moving. Only a
+  finding's `blocking` rules a move out, and an estimate or total that Core
+  gives as `null` stays absent. `HomeCopy::deletion` alone makes what the
+  delete call takes, and makes none for an unknown kind; a copy in
+  `home_copies` that can't be read is left out without losing its machine.
 
 ### Approving join requests
 

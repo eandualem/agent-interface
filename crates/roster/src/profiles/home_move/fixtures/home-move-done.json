@@ -1,0 +1,20 @@
+{
+  "move": {
+    "move_id": "019a7e1f4c207b118a203c40d5e6f703",
+    "from": {
+      "id": "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a",
+      "name": "laptop"
+    },
+    "to": {
+      "id": "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a",
+      "name": "desktop"
+    },
+    "phase": "done",
+    "pause_ends_at": null,
+    "bytes_done": 5304000000,
+    "bytes_total": 5304000000,
+    "can_cancel": false,
+    "failure": null,
+    "ended_at": "2026-11-11T12:07:00Z"
+  }
+}
