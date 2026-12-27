@@ -128,7 +128,13 @@ fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, St
         }
         Failure::Unanswered(_) => "Agent Interface Core didn't report whether it started.".into(),
         Failure::Refused(event) => {
-            let reason = event.message.or(event.code).unwrap_or_default();
+            let code = event.code.as_deref();
+            let message = event.message.as_deref();
+            if let Some(line) = update_message(&event.status, code, event.retry.as_deref(), message)
+            {
+                return line;
+            }
+            let reason = message.or(code).unwrap_or_default();
             format!("Agent Interface Core couldn't be started. {reason}")
         }
     })?;

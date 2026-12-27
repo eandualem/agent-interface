@@ -57,8 +57,8 @@ pub enum Core {
     Failed(String),
     /// Set up, but the last request failed.
     Unreachable(&'static str),
-    /// Answering, but older than this app supports or of no version it can
-    /// read; the reason says what to do.
+    /// Answering, but older than this app supports, or of a version or protocol
+    /// it can't read, as the reason says.
     Outdated(String),
     /// Answering.
     Running,
@@ -566,7 +566,8 @@ fn standing(
         Ok(items) => items,
         Err(
             error @ crate::profiles::Error::Profile(
-                agent_interface_roster::profiles::Error::Earlier,
+                agent_interface_roster::profiles::Error::Earlier
+                | agent_interface_roster::profiles::Error::Unsupported,
             ),
         ) => {
             return Core::Outdated(super::super::profile_picker::message(&error).into());
@@ -603,7 +604,8 @@ fn standing(
     let roster = match connected {
         Some(Err(
             error @ (agent_interface_roster::profiles::Error::Outdated(_)
-            | agent_interface_roster::profiles::Error::VersionUnknown),
+            | agent_interface_roster::profiles::Error::VersionUnknown
+            | agent_interface_roster::profiles::Error::Unsupported),
         )) => {
             let error = crate::profiles::Error::Profile(error);
             return Core::Outdated(super::super::profile_picker::message(&error).into());

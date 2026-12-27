@@ -92,6 +92,25 @@ fn a_profile_is_joined_with_keys_only(cx: &mut TestAppContext) {
     assert_eq!(sent[0]["join"]["root"], json!(folder));
 }
 
+/// Core was stopped, so only the list after the join shows its protocol.
+#[gpui::test]
+fn a_joined_profile_of_another_protocol_is_named_and_starts_nothing(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let mut entry = machine.team(Some(false));
+    entry["protocol_version"] = json!(3);
+    machine.joins(false, &[entry]);
+    let (view, bound, cx) = alone(&machine, None, cx);
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert_not_reached(&view, cx);
+    view.read_with(cx, |view, _| match &view.service {
+        Service::Failed(reason) => assert!(reason.contains("protocol version"), "{reason}"),
+        _ => unreachable!(),
+    });
+    assert!(bound.borrow().is_empty());
+    assert_eq!(machine.actions(), ["join_profile"]);
+}
+
 #[gpui::test]
 fn a_join_that_never_began_keeps_the_code_and_folder_for_a_new_request(cx: &mut TestAppContext) {
     let machine = Machine::fresh();

@@ -876,10 +876,11 @@ with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Its line says that the
 service couldn't be started, unless Core reports the update above, lists the
-profile as failed or inactive, or turns out too old for this app. For a
+profile as failed or inactive, or is one this app can't work with. For a
 service that answers without serving the profile (`Service::Unserved`), the line
 is Core's reason, that the profile is locked without Pro, or, where Core gives none, that
-it isn't serving this profile, and for the older Core what to do. Without a `agent-interface` command nothing has failed: "Agent
+it isn't serving this profile. An older Core is told apart with what to do, and
+one of another protocol version is named as such, never taken for no profile or no answer. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s

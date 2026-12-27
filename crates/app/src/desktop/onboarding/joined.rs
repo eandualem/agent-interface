@@ -12,6 +12,7 @@ use crate::{
     desktop::{Browser, components as ui, design::tokens, profile_join, profile_picker::message},
     profiles::{Client, Error},
 };
+use agent_interface_roster::profiles::Error as ProfileError;
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use std::time::Instant;
 
@@ -92,6 +93,10 @@ fn reach(
     let mut started = false;
     loop {
         let reason = match client.list(&|| true) {
+            // Core answers, and neither a start nor waiting changes this.
+            Err(error @ Error::Profile(ProfileError::Earlier | ProfileError::Unsupported)) => {
+                return Err(Service::Failed(message(&error).into()));
+            }
             Err(_) if !started => {
                 start_service(probe, client, kept)?;
                 started = true;
