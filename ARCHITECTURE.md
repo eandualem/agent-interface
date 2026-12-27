@@ -6949,9 +6949,11 @@ generation pinning:
   is read again three seconds after each answer, or when Core says so with
   `home_moving`, while one is under way, a request ID is kept or the page was
   opened in the pause; `home_moved` stops it. A failed read changes nothing
-  shown. An ended move can be read before the service restarts, so the page then
-  asks `Connection::verify` until `Connection::home` is as the move left it, and
-  reads the machines again. **Cancel the move** needs `can_cancel` and a move
+  shown. A read made while no move is known to be under way asks
+  `Connection::verify` too, as another client's move can begin and end between two
+  reads. An ended move can be read before the service restarts, so a page that saw
+  it go on asks until `Connection::home` is as the move left it, and then reads the
+  machines again. **Cancel the move** needs `can_cancel` and a move
   that began on this machine. Its ID is kept as the start's is, and is settled by
   its answer or by a read in which that move ended or another is the latest; Core
   can take minutes to answer, so the reads go on meanwhile. A page opened in the

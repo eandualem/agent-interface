@@ -119,8 +119,9 @@ impl Section {
             return;
         }
         // Which machine is the home is said by the profile itself, anew by each
-        // run of Core. The move alone can be ended before that.
-        let verify = self.home_move.following && self.home_move.under_way().is_none();
+        // run of Core. The move alone can be ended before that, and one that ended
+        // between two reads was never seen here to go on.
+        let verify = self.home_move.under_way().is_none();
         let profile = self.profile.clone();
         let work = move || {
             let verified = match &reach {

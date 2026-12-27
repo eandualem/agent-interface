@@ -179,6 +179,35 @@ fn a_page_opened_in_the_pause_settles_a_start_by_what_it_reads(cx: &mut TestAppC
     assert!(sent(&server, "POST", MOVE).is_empty());
 }
 
+/// Begun by another client and ended before this page read again, so the page
+/// never saw it go on. The profile itself says that the home is elsewhere now.
+#[gpui::test]
+fn a_move_this_page_never_saw_leaves_no_offer_on_the_old_home(cx: &mut TestAppContext) {
+    let label = "unseen";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    assert!(cx.debug_bounds("machine-move-home-1").is_some());
+
+    let mut restarted = server.identity_json();
+    restarted["instance_id"] = json!("instance-after");
+    restarted["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(restarted));
+    let machines = json!({"machines": [
+        {"id": format!("machine-{label}"), "name": "laptop", "home": false, "state": "online"},
+        {"id": DESKTOP, "name": "desktop", "home": true, "state": "online"}
+    ]});
+    server.route("GET", MACHINES, FakeReply::ok(machines));
+    let done = from_here(label, fixture!("home-move-done"));
+    server.route("GET", MOVE, FakeReply::ok(done));
+    section.update(cx, |section, cx| section.reload(cx));
+    drawn(cx);
+    section.read_with(cx, |section, _| {
+        assert_eq!(section.machine_entries()[1].machine.home, Some(true));
+    });
+    assert!(cx.debug_bounds("machine-move-home-0").is_none());
+    assert!(cx.debug_bounds("machine-move-home-1").is_none());
+}
+
 /// Core has one move at a time, so a new one to anywhere tells that the start
 /// without an answer isn't on its way any more.
 #[gpui::test]
