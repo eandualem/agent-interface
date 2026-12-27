@@ -1766,7 +1766,7 @@ impl Pane {
                                 pending.error = Some(if invite.is_some() {
                                     said
                                 } else if is_revise {
-                                    format!("May have been sent ({description}: {})", failure(error))
+                                    format!("May have been sent ({description}: {said})")
                                 } else {
                                     format!("{description}: {said}")
                                 });
