@@ -2651,7 +2651,7 @@ has **Open its Document** instead. A Video shows its picture with its length,
 then its title and what it is about. Choose it to play it in a pane, in the
 version the agent asked about.
 Under the background are the plan item your answer unblocks (choose it to open
-that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
+that agent's plan) and **Sources the agent had**: documents, sheets and Videos open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these
 away, and **More context** brings them back. Your answers stay.
 
