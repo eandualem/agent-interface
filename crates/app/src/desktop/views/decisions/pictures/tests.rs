@@ -4,7 +4,7 @@ use agent_interface_roster::views::decisions::Target;
 use gpui::{Modifiers, px, size};
 use serde_json::{Value, json};
 
-use super::{Held, Source};
+use super::{Held, Source, close};
 use crate::desktop::views::{
     Section, ViewEvent,
     test_core::{BoundViewHarness, FakeCore, FakeReply},
@@ -125,6 +125,109 @@ fn a_picture_comes_in_without_moving_the_answers(cx: &mut gpui::TestAppContext) 
     });
     h.draw();
     assert!(h.read(|pane, _| pane.reports.waiting.pictures.is_empty()));
+    h.finish();
+}
+
+/// A picture whose size Core tells has room of that size from the first draw.
+#[gpui::test]
+fn a_picture_of_a_known_size_has_its_own_room(cx: &mut gpui::TestAppContext) {
+    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
+    let details = decisions["items"][0]["details"].as_array_mut().unwrap();
+    details.truncate(1);
+    let mut tops = Vec::new();
+    for (label, known) in [("dec-size-unknown", false), ("dec-size-known", true)] {
+        if known {
+            decisions["items"][0]["details"][0]["width"] = 200.into();
+            decisions["items"][0]["details"][0]["height"] = 100.into();
+        }
+        let mut held = None;
+        let mut h = open(
+            label,
+            FakeReply::ok(decisions.clone()),
+            |core| held = Some(core.enqueue_held("GET", BYTES, png(200, 100))),
+            cx,
+        );
+        let held = held.unwrap();
+        held.wait_arrived();
+        let before = h.visual.debug_bounds(OPTION).unwrap();
+        held.release();
+        wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
+        assert_eq!(h.visual.debug_bounds(OPTION), Some(before), "{label}");
+        let picture = h.visual.debug_bounds(PICTURE).unwrap().size;
+        assert_eq!(picture, size(px(200.), px(100.)), "{label}");
+        tops.push(f32::from(before.top()));
+        h.finish();
+    }
+    assert_eq!(tops[0] - tops[1], 260.0, "the room of 360 against 100");
+}
+
+/// What shows an option stands on it, with the context hidden too. A press on
+/// it opens it and chooses nothing; one on its words chooses the option.
+#[gpui::test]
+fn what_shows_an_option_stands_on_it_and_a_press_only_opens_it(cx: &mut gpui::TestAppContext) {
+    const ASKED: &str = "019b4b7e200004017a108b203c40d5e6";
+    const FULL: &str =
+        "waiting-option-019b4b7e200004017a108b203c40d5e6-019b4b7e200004127a108b203c40d5e6";
+    const SHORT: &str =
+        "waiting-option-019b4b7e200004017a108b203c40d5e6-019b4b7e200004117a108b203c40d5e6";
+    const FORM: &str =
+        "waiting-image-019b4b7e200004017a108b203c40d5e6-019b4b7e200004127a108b203c40d5e6-0";
+    const USE: &str =
+        "waiting-video-019b4b7e200004017a108b203c40d5e6-019b4b7e200004117a108b203c40d5e6-0";
+    let mut served: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/views/fixtures/decision-option-media.json"
+    ))
+    .unwrap();
+    let mut asked = served["response"].take();
+    let details = asked["details"].clone();
+    // The words about the whole question, the full form's picture and the
+    // short form's Video: both options are in the window.
+    asked["details"] = json!([details[0], details[4], details[3]]);
+    let mut held = None;
+    let mut h = open(
+        "dec-option-media",
+        FakeReply::ok(json!({"items": [asked], "older": null})),
+        |core| {
+            let gone = json!({"detail": {"reason": "missing"}});
+            let still = "/api/videos/019b4a10c2f07d138e5a6b7c8d9e1a01/revisions/42/still";
+            core.route("GET", still, FakeReply::json(404, gone));
+            let form = "/api/documents/42/media/019a7b2d0a107c3e9a412f6b8c0d1e44";
+            held = Some(core.enqueue_held("GET", form, png(1334, 750)));
+        },
+        cx,
+    );
+    let held = held.unwrap();
+    held.wait_arrived();
+    h.visual.simulate_resize(size(px(1000.), px(1800.)));
+    h.update(|pane, _, cx| {
+        let hidden = &mut pane.reports.waiting.context_hidden;
+        hidden.insert(ASKED.into());
+        cx.notify();
+    });
+    h.draw();
+    let before = h.visual.debug_bounds(FULL).unwrap();
+    held.release();
+    wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
+    assert_eq!(h.visual.debug_bounds(FULL), Some(before));
+    let form = h.visual.debug_bounds(FORM).unwrap();
+    assert!(before.contains(&form.center()));
+    let short = h.visual.debug_bounds(SHORT).unwrap();
+    let film = h.visual.debug_bounds(USE).unwrap();
+    assert!(short.contains(&film.center()));
+
+    h.click(FORM);
+    assert!(h.read(|pane, cx| pane.covers_window(cx)));
+    h.update(close);
+    h.draw();
+    h.click(USE);
+    let video = "019b4a10c2f07d138e5a6b7c8d9e1a01".to_owned();
+    assert_eq!(videos_asked_for(&h), [(video, Some(42))]);
+    assert_eq!(h.read(|pane, _| pane.waiting_pick_option(ASKED)), None);
+
+    let words = gpui::point(form.left() + px(10.), before.bottom() - px(20.));
+    h.visual.simulate_click(words, Modifiers::none());
+    let chosen = h.read(|pane, _| pane.waiting_pick_option(ASKED));
+    assert_eq!(chosen.as_deref(), Some("019b4b7e200004127a108b203c40d5e6"));
     h.finish();
 }
 

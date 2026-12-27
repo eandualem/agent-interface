@@ -2641,7 +2641,8 @@ one says so. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
 A note takes text only: the card says so when you paste a picture into it.
 Pictures the agent put in the background show where it put them, with what they
-show under each. Choose one to see it over the whole window; Escape or another
+show under each. Those that belong to one option, and its Videos, stand on that
+option; choosing one there opens it and leaves your answer as it is. Choose one to see it over the whole window; Escape or another
 click closes it, and the keys go back to your note if you were writing one. You
 can answer while a picture is still being read. When one could not be read,
 **Try again** reads it once more; one that is no longer there says so and keeps

@@ -781,7 +781,8 @@ fn option(
             )
             .children(explanation(decision, &choice.option_id).map(|text| {
                 ui::text(div().text_color(c.text_2), &t.text.status).child(row_text(pane, text, cx))
-            })),
+            }))
+            .children(option_media(pane, decision, &choice.option_id, cx)),
     )
     .children(
         choice
@@ -807,7 +808,47 @@ fn option(
     }))
 }
 
-/// The prose blocks of a decision's details.
+/// The pictures and Videos that belong to an option, in the agent's order,
+/// under its words. A press on one opens it and leaves the choice as it is.
+fn option_media(
+    pane: &ViewPane,
+    decision: &Decision,
+    option_id: &str,
+    cx: &Context<ViewPane>,
+) -> Option<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let mut own = decision
+        .details
+        .iter()
+        .filter(|block| matches!(block, Block::Image { .. } | Block::Video { .. }))
+        .filter(|block| {
+            decision
+                .option_of(block)
+                .is_some_and(|o| o.option_id == option_id)
+        })
+        .enumerate()
+        .peekable();
+    own.peek()?;
+    Some(
+        ui::text(
+            div()
+                .max_w(px(t.size.decision_prose))
+                .mt(px(t.space.s8))
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s12))
+                .text_color(c.text_2),
+            &t.text.status,
+        )
+        .children(own.map(|(at, block)| {
+            let key = format!("{}-{option_id}-{at}", decision.decision_id);
+            block_element(pane, &key, block, cx)
+        })),
+    )
+}
+
+/// The prose blocks of a decision's details. A picture or a Video of an
+/// option, which stands here only in History, has the option's label over it.
 pub(super) fn detail_prose<'a>(
     pane: &ViewPane,
     decision: &Decision,
@@ -826,7 +867,27 @@ pub(super) fn detail_prose<'a>(
     );
     for (at, block) in details.into_iter().enumerate() {
         let key = format!("{}-{at}", decision.decision_id);
-        prose = prose.child(block_element(pane, &key, block, cx));
+        let of = match block {
+            Block::Image { .. } | Block::Video { .. } => decision.option_of(block),
+            _ => None,
+        };
+        let element = block_element(pane, &key, block, cx);
+        prose = match of {
+            Some(option) => prose.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s4))
+                    .child(
+                        div()
+                            .text_color(c.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(selectable(pane, &option.label, cx)),
+                    )
+                    .child(element),
+            ),
+            None => prose.child(element),
+        };
     }
     prose
 }
@@ -886,16 +947,15 @@ fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Op
 
 /// What the agent wrote behind its outline, shown until the person hides it:
 /// its background, what the answer unblocks, and the sources it had. What
-/// explains an option stands on that option instead. Nothing when the agent
+/// explains or shows an option stands on that option instead. Nothing when the agent
 /// gave none of them.
 fn context(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> Option<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let id = decision.decision_id.clone();
-    let offered = |of: &str| decision.options.iter().any(|o| o.option_id == of);
     let background: Vec<&Block> = decision
         .details
         .iter()
-        .filter(|block| !matches!(block, Block::Option { option_id, .. } if offered(option_id)))
+        .filter(|block| decision.option_of(block).is_none())
         .collect();
     let traced = !(decision.context.is_empty() && decision.work.is_empty());
     if background.is_empty() && decision.holds_up.is_empty() && !traced {

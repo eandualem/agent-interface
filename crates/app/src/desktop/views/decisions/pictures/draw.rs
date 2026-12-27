@@ -6,11 +6,7 @@ use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px, 
 
 use super::{
     super::{
-        super::{
-            ViewPane,
-            selection::{row_text, text as selectable},
-            videos::length,
-        },
+        super::{ViewPane, selection::row_text, videos::length},
         open_link,
         queue::act,
     },
@@ -21,9 +17,18 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
-/// How wide the room of a picture is for its height, until it is as tall as
-/// it gets.
+/// How wide the room of a picture whose size is not known is for its height,
+/// until it is as tall as it gets.
 const ROOM: f32 = 4.0 / 3.0;
+
+/// How much smaller than its `across` by `down` pixels a picture or a Video is
+/// drawn where the text has its full width; never larger.
+fn fit(across: f32, down: f32) -> f32 {
+    let t = tokens();
+    (t.size.decision_prose / across)
+        .min(t.size.decision_picture / down)
+        .min(1.0)
+}
 
 /// A picture block: its frame with what it shows under it, or, for one known
 /// not to be shown here, the way to its Document. `key` names the block.
@@ -34,18 +39,29 @@ pub(in crate::desktop::views::decisions) fn image(
     cx: &Context<ViewPane>,
 ) -> AnyElement {
     let Block::Image {
-        document_id, text, ..
+        document_id,
+        width,
+        height,
+        text,
+        ..
     } = block
     else {
         return div().into_any_element();
     };
     let t = tokens();
     let column = div().flex().flex_col().gap(px(t.space.s8));
-    let words = div().child(selectable(pane, text, cx));
+    // In an option a press on them chooses it.
+    let words = div().child(row_text(pane, text, cx));
+    let known = match (*width, *height) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => {
+            Some((width as f32, height as f32))
+        }
+        _ => None,
+    };
     let document = to_document(key, document_id, cx);
     match picture(block) {
-        Some((source, bytes)) => column
-            .child(frame(pane, key, source, bytes, text, document, cx))
+        Some(picture) => column
+            .child(frame(pane, key, picture, known, text, document, cx))
             .child(words),
         None => column.child(words).child(div().flex().child(document)),
     }
@@ -68,24 +84,29 @@ fn to_document(key: &str, document_id: &str, cx: &Context<ViewPane>) -> gpui::St
         .text_color(c.info)
         .child(ui::icon("file-text", t.size.icon - 1.0, c.info))
         .child("Open its Document")
-        .on_click(cx.listener(move |pane, _, window, cx| open_link(pane, &link, window, cx)))
+        .on_click(cx.listener(move |pane, _, window, cx| {
+            cx.stop_propagation();
+            open_link(pane, &link, window, cx);
+        }))
 }
 
-/// The room a picture has, as wide as the text and as tall as that width
-/// allows, before it is read as after: the picture
-/// once it is there, its edge around the picture alone, and until then, or
-/// when it can't be shown, a quiet ground across the text.
+/// The room a picture has, before it is read as after: as tall as the picture
+/// is drawn where its size is `known`, else as the width of the text allows.
+/// It holds the picture once it is there, its edge around the picture alone,
+/// and until then, or when it can't be shown, a quiet ground across the text.
+/// Its presses are its own, not the option's it may stand in.
 fn frame(
     pane: &ViewPane,
     key: &str,
-    source: Source,
-    bytes: u64,
+    (source, bytes): (Source, u64),
+    known: Option<(f32, f32)>,
     text: &str,
     document: gpui::Stateful<gpui::Div>,
     cx: &Context<ViewPane>,
 ) -> gpui::Div {
     let t = tokens();
     let id = SharedString::from(format!("waiting-image-{key}"));
+    let shape = known.map_or(ROOM, |(across, down)| across / down);
     let inside = match pane.reports.waiting.pictures.held.get(&source) {
         Some(Held::Shown { image, size, .. }) => div()
             .id(id.clone())
@@ -94,7 +115,7 @@ fn frame(
             // it may be to be no taller.
             .flex_shrink_0()
             .w(size.width)
-            .max_w(relative((size.width / size.height / ROOM).min(1.0)))
+            .max_w(relative((size.width / size.height / shape).min(1.0)))
             .aspect_ratio(size.width / size.height)
             .rounded(px(t.radius.slot))
             .border(px(t.size.hairline))
@@ -117,6 +138,7 @@ fn frame(
             )
             .on_click(
                 cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
                     if !pane.selection.borrow().dragged(event) {
                         open(pane, source.clone(), bytes, window, cx);
                     }
@@ -125,7 +147,7 @@ fn frame(
             .into_any_element(),
         held => without(pane, key, source, held, cx, |ground| {
             ground
-                .child(selectable(pane, "This picture can't be shown here.", cx))
+                .child(row_text(pane, "This picture can't be shown here.", cx))
                 .child(document)
         })
         .into_any_element(),
@@ -134,9 +156,18 @@ fn frame(
         .relative()
         .flex_shrink_0()
         .w_full()
+        // With room for a line that says why, however small the picture.
+        .min_h(px(t.size.decision_option))
         .max_h(px(t.size.decision_picture))
         .overflow_hidden()
-        .child(height_of(ROOM))
+        .child(
+            div()
+                .w_full()
+                .when_some(known, |room, (across, down)| {
+                    room.max_w(px(across * fit(across, down)))
+                })
+                .child(height_of(shape)),
+        )
         .child(
             div()
                 .absolute()
@@ -247,10 +278,6 @@ pub(in crate::desktop::views::decisions) fn video(
             (0, _) | (_, 0) => (1920.0, 1080.0),
             (width, height) => (width as f32, height as f32),
         };
-        // Never larger than the Video itself.
-        let fit = (t.size.decision_prose / across)
-            .min(t.size.decision_picture / down)
-            .min(1.0);
         let source = picture(block).map(|(source, _)| source);
         let held = source
             .as_ref()
@@ -312,7 +339,7 @@ pub(in crate::desktop::views::decisions) fn video(
             .relative()
             .flex_shrink_0()
             .w_full()
-            .max_w(px(across * fit))
+            .max_w(px(across * fit(across, down)))
             .child(height_of(across / down))
             .child(div().absolute().inset_0().child(still))
             .children(play)
@@ -322,6 +349,8 @@ pub(in crate::desktop::views::decisions) fn video(
             .aria_label(format!("Open Video: {title}"))
             .on_click(
                 cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                    // In an option it must not choose it too.
+                    cx.stop_propagation();
                     if !pane.selection.borrow().dragged(event) {
                         open_link(pane, &link, window, cx);
                     }
@@ -345,8 +374,8 @@ pub(in crate::desktop::views::decisions) fn video(
                 .text_color(if missing { c.muted } else { c.text })
                 // On the first line of a title that wraps.
                 .child(ui::icon("film", t.size.icon - 1.0, c.muted).mt(px(t.space.s4)))
-                .child(selectable(pane, &named, cx).min_w_0()),
+                .child(row_text(pane, &named, cx).min_w_0()),
         )
-        .child(div().child(selectable(pane, text, cx)))
+        .child(div().child(row_text(pane, text, cx)))
         .into_any_element()
 }
