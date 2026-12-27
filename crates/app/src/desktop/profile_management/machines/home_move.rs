@@ -292,7 +292,10 @@ impl Section {
             |text: String, color| ui::text(div().text_color(color), &t.text.meta).child(text);
         let title =
             |text: String| ui::text(div().text_color(c.text), &t.text.group_title).child(text);
-        let row = || div().flex().flex_wrap().gap(px(t.space.s8));
+        let row = || {
+            let row = div().flex().flex_wrap().items_center();
+            row.gap(px(t.space.s8))
+        };
         let flow = &self.home_move;
         let note = flow.note.clone().map(|note| line(note, c.attention_text));
 
