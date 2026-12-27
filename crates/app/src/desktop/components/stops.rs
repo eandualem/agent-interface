@@ -27,6 +27,7 @@ pub struct Stops {
     reveal: Reveal,
     /// Tracked by what scrolls the screen.
     pub scroll: ScrollHandle,
+    outer: Option<ScrollHandle>,
     handles: Rc<RefCell<HashMap<ElementId, FocusHandle>>>,
     /// Handles for buttons not drawn before: these are made without an app.
     spare: Rc<RefCell<Vec<FocusHandle>>>,
@@ -47,6 +48,23 @@ impl Stops {
         }
         let _restore = Restore(SCREEN.replace(Some(self.clone())));
         draw(cx)
+    }
+
+    /// A scrolling panel in the same screen. Tab still goes through the
+    /// whole screen, bringing the focused button into both viewports.
+    pub fn nested(&self, inner: &ScrollHandle) -> Self {
+        Self {
+            scroll: inner.clone(),
+            outer: Some(self.scroll.clone()),
+            ..self.clone()
+        }
+    }
+
+    fn layer(&self, focus: &FocusHandle) -> gpui::Canvas<()> {
+        match &self.outer {
+            Some(outer) => self.reveal.within_nested(focus, &self.scroll, outer),
+            None => self.reveal.within(focus, &self.scroll),
+        }
     }
 
     /// Tab and Shift+Tab go to the next stop inside `screen`. False for any
@@ -131,7 +149,7 @@ pub fn stop(mut control: Stateful<Div>, ring: Rgba) -> Stateful<Div> {
         .track_focus(&focus)
         .focus_visible(|el| el.border(px(tokens().size.focus_ring)).border_color(ring))
         .relative()
-        .child(stops.reveal.within(&focus, &stops.scroll))
+        .child(stops.layer(&focus))
 }
 
 /// The ring of a control that isn't filled with the accent, which is the ring's
@@ -144,9 +162,7 @@ pub fn stop_quiet(control: Stateful<Div>) -> Stateful<Div> {
 /// button does.
 pub fn stop_field(frame: Div, focus: &FocusHandle) -> Div {
     match SCREEN.with_borrow(Clone::clone) {
-        Some(stops) => frame
-            .relative()
-            .child(stops.reveal.within(focus, &stops.scroll)),
+        Some(stops) => frame.relative().child(stops.layer(focus)),
         None => frame,
     }
 }

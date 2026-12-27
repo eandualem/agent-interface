@@ -431,6 +431,8 @@ pub(super) struct Pane {
     profile: Option<String>,
     served: Option<Served>,
     pub focus: FocusHandle,
+    /// First run's screen and the scroll area above this panel's toolbar.
+    pub(super) stops: Option<(ui::Stops, gpui::ScrollHandle)>,
 }
 impl EventEmitter<Back> for Pane {}
 impl EventEmitter<Open> for Pane {}
@@ -457,6 +459,7 @@ impl Pane {
             error: None,
             served: None,
             focus: cx.focus_handle(),
+            stops: None,
         };
         let ticket = pane.ticket.begin();
         let worker = ticket.clone();
@@ -504,6 +507,7 @@ impl Pane {
             error: None,
             served: None,
             focus: cx.focus_handle(),
+            stops: None,
         };
         let ticket = pane.ticket.begin();
         pane.history(0, &ticket, cx);
@@ -533,6 +537,7 @@ impl Pane {
             error: None,
             served: None,
             focus: cx.focus_handle(),
+            stops: None,
         };
         pane.run(Command::Submit, Some(prepared), cx);
         pane
@@ -555,6 +560,7 @@ impl Pane {
                 sandbox: None,
             }),
             focus: cx.focus_handle(),
+            stops: None,
         };
         pane.run_served(cx);
         pane
@@ -609,7 +615,16 @@ impl Pane {
             Err(error) => self.error = Some(error),
         }
     }
-    fn back(&mut self, cx: &mut Context<Self>) {
+    /// A row or action disappears when pressed. Keep the keys in the panel
+    /// so Tab starts on the new page and Escape still leads back.
+    fn take_keys(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some((stops, inner)) = &self.stops {
+            window.focus(&self.focus, cx);
+            inner.set_offset(Default::default());
+            stops.focus_moved(window, cx);
+        }
+    }
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         if self.finished {
             return;
         }
@@ -1231,6 +1246,18 @@ impl Render for Pane {
             let snapshot = snapshot.as_deref().cloned();
             return self.progress(leave, snapshot.as_ref(), cx);
         }
+        match &self.stops {
+            Some((stops, inner)) => stops.draw(cx, |cx| {
+                let body = stops.nested(inner).draw(cx, |cx| self.recovery_body(cx));
+                self.recovery(body.track_scroll(inner), cx)
+            }),
+            None => self.recovery(self.recovery_body(cx), cx),
+        }
+    }
+}
+
+impl Pane {
+    fn recovery_body(&self, cx: &mut Context<Self>) -> ui::Scrolls {
         let (t, c) = (tokens(), colors());
         let ticket = self.ticket.0.clone();
         let mut body = div()
@@ -1253,11 +1280,14 @@ impl Render for Pane {
                         Ok(s) => format!("{} · {}", s.agent_name, status(s)),
                         Err(e) => message(*e).into(),
                     };
+                    let row = format!("setup-{key}");
                     let key = key.clone();
                     let ticket = ticket.clone();
                     body = body.child(
                         div()
-                            .id(SharedString::from(format!("setup-{key}")))
+                            .id(SharedString::from(row.clone()))
+                            .debug_selector(move || row)
+                            .when(!self.busy, ui::stop_quiet)
                             .w_full()
                             .min_w_0()
                             .flex_shrink_0()
@@ -1277,9 +1307,10 @@ impl Render for Pane {
                                     .text_ellipsis()
                                     .child(format!("Operation {key}")),
                             )
-                            .on_click(
-                                cx.listener(move |pane, _, _, cx| pane.open(&key, &ticket, cx)),
-                            ),
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.take_keys(window, cx);
+                                pane.open(&key, &ticket, cx)
+                            })),
                     );
                 }
                 if !self.busy {
@@ -1294,7 +1325,8 @@ impl Render for Pane {
                             let ticket = ticket.clone();
                             body = body.child(
                                 ui::button(label, label, ui::Button::Secondary).on_click(
-                                    cx.listener(move |pane, _, _, cx| {
+                                    cx.listener(move |pane, _, window, cx| {
+                                        pane.take_keys(window, cx);
                                         pane.history(offset, &ticket, cx)
                                     }),
                                 ),
@@ -1365,9 +1397,12 @@ impl Render for Pane {
                             "Stop waiting and reload",
                             ui::Button::Secondary,
                         )
-                        .on_click(
-                            cx.listener(move |pane, _, _, cx| pane.stop_observing(&ticket, cx)),
-                        ),
+                        .on_click(cx.listener(
+                            move |pane, _, window, cx| {
+                                pane.take_keys(window, cx);
+                                pane.stop_observing(&ticket, cx)
+                            },
+                        )),
                     );
                 } else {
                     for (command, label) in [
@@ -1390,18 +1425,35 @@ impl Render for Pane {
                                     },
                                 )
                                 .on_click(cx.listener(
-                                    move |pane, _, _, cx| pane.invoke(command, &ticket, cx),
+                                    move |pane, _, window, cx| {
+                                        pane.take_keys(window, cx);
+                                        pane.invoke(command, &ticket, cx)
+                                    },
                                 )),
                             );
                         }
                     }
                     if snapshot.is_some() || self.error.is_some_and(unreadable) {
                         let ticket = ticket.clone();
+                        let warning = "This request may already have run. Forgetting it removes only the saved request. It does not stop or remove an agent.";
                         body = body
-                            .child(ui::group_note("Forgetting removes this saved request from the app. It does not stop or remove an agent."))
                             .child(
-                                ui::button("setup-forget", "Forget this request", ui::Button::Secondary)
-                                    .on_click(cx.listener(move |pane, _, _, cx| pane.forget(&ticket, cx))),
+                                ui::group_note(warning)
+                                    .debug_selector(|| "setup-forget-warning".into()),
+                            )
+                            .child(
+                                ui::button(
+                                    "setup-forget",
+                                    "Forget this request",
+                                    ui::Button::Secondary,
+                                )
+                                .debug_selector(|| "setup-forget".into())
+                                .on_click(cx.listener(
+                                    move |pane, _, window, cx| {
+                                        pane.take_keys(window, cx);
+                                        pane.forget(&ticket, cx)
+                                    },
+                                )),
                             );
                     }
                 }
@@ -1410,7 +1462,13 @@ impl Render for Pane {
         if let Some(error) = self.error {
             body = body.child(ui::group_note(message(error)));
         }
-        div()
+        body
+    }
+
+    fn recovery(&self, body: ui::Scrolls, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (t, c) = (tokens(), colors());
+        let ticket = self.ticket.0.clone();
+        ui::stop_field(div(), &self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -1438,9 +1496,12 @@ impl Render for Pane {
                                 "Saved setup requests",
                                 ui::Button::Secondary,
                             )
-                            .on_click(
-                                cx.listener(move |pane, _, _, cx| pane.history(0, &ticket, cx)),
-                            ),
+                            .on_click(cx.listener(
+                                move |pane, _, window, cx| {
+                                    pane.take_keys(window, cx);
+                                    pane.history(0, &ticket, cx)
+                                },
+                            )),
                         )
                     }),
             )
