@@ -510,6 +510,24 @@ fn a_damaged_start_can_be_forgotten_by_key(cx: &mut TestAppContext) {
     forget_start(true, cx);
 }
 
+/// Reveal moves both scroll offsets in prepaint, after the controls have
+/// been placed. Draw the frame it requests before measuring their positions.
+fn after_scroll(
+    window: WindowHandle<Browser>,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    window
+        .read_with(cx, |browser, cx| {
+            let (view, _) = browser.onboarding.as_ref().unwrap();
+            view.read(cx).stops.scroll.bounds()
+        })
+        .unwrap()
+}
+
 fn forget_start(damaged: bool, cx: &mut TestAppContext) {
     let (machine, library, window, mut cx) = open(true, sandbox::ready(), cx);
     press("enter", &mut cx);
@@ -535,12 +553,14 @@ fn forget_start(damaged: bool, cx: &mut TestAppContext) {
     press("enter", &mut cx);
     // Reload, then Retry and Cancel only when readable, then Forget.
     tabs(if damaged { 2 } else { 4 }, &mut cx);
+    let view = after_scroll(window, &mut cx);
     let warning = cx.debug_bounds("setup-forget-warning").unwrap();
-    assert!(warning.top() >= px(0.), "{warning:?}");
     let forget = cx.debug_bounds("setup-forget").unwrap();
     assert!(
-        forget.top() >= px(0.) && forget.bottom() <= px(420.),
-        "{forget:?}"
+        warning.top() >= view.top()
+            && warning.bottom() <= forget.top()
+            && forget.bottom() <= view.bottom(),
+        "{warning:?} {forget:?} in {view:?}"
     );
     held("escape", &mut cx);
     held("enter", &mut cx);
@@ -595,8 +615,12 @@ fn escape_keeps_the_start_and_forget_removes_only_the_chosen_row(cx: &mut TestAp
     tabs(2, &mut cx);
     press("enter", &mut cx);
     tabs(selected + 1, &mut cx);
+    let view = after_scroll(window, &mut cx);
     let row = cx.debug_bounds(format!("setup-{key}").leak()).unwrap();
-    assert!(row.top() >= px(0.) && row.bottom() <= px(420.), "{row:?}");
+    assert!(
+        row.top() >= view.top() && row.bottom() <= view.bottom(),
+        "{row:?} in {view:?}"
+    );
     press("space", &mut cx);
     tabs(4, &mut cx);
     held("enter", &mut cx);
