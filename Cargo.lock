@@ -164,6 +164,7 @@ dependencies = [
  "webkit2gtk",
  "wry",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
