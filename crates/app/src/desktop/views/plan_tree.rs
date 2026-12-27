@@ -1403,6 +1403,7 @@ fn links(
             Target::Document { .. } => "Document",
             Target::Response { .. } => "Response",
             Target::Sheet { .. } => "Sheet",
+            Target::Video { .. } => "Video",
             Target::PlanNode { .. } => "Plan",
             Target::Decision { .. } => "Decision",
             Target::Issue { .. } => "Issue",
