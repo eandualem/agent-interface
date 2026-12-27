@@ -25,7 +25,8 @@ fn frozen_roster_stays_idle_across_list_and_detail_reads() {
         assert_eq!(agent["background"], json!({"running": 0, "queued": 0}));
         let path = format!("/api/agents/{}", agent["name"].as_str().unwrap());
         let detail = core.respond_reply("GET", &path);
-        assert_eq!(&serde_json::from_slice::<Value>(&detail.body).unwrap(), agent);
+        let record: Value = serde_json::from_slice(&detail.body).unwrap();
+        assert_eq!(&record, agent);
     }
     assert_eq!(list(), first);
 }
