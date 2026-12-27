@@ -457,8 +457,11 @@ impl Flow {
         Some(&self.form.as_ref()?.0)
     }
 
-    /// The guide, including a sign-in in place of its choices.
-    pub fn guide_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+    /// The name card or the guide, including a sign-in in place of its choices.
+    pub fn card_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        if self.screen == Screen::Name {
+            return Some(self.focus.clone());
+        }
         Some(self.guide_form()?.read(cx).guide_focus(cx))
     }
 
@@ -2601,11 +2604,6 @@ exit 2
         cx.run_until_parked();
         flow.update_in(cx, |view, window, cx| {
             assert!(view.root.read(cx).focus.is_focused(window));
-            // First run draws no root field, so Tab never goes there.
-            view.first = true;
-            window.focus(&view.git.email.read(cx).focus.clone(), cx);
-            assert!(view.tab(false, window, cx));
-            assert!(view.name.read(cx).focus.is_focused(window));
         });
     }
 

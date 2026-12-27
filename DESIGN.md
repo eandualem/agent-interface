@@ -921,8 +921,9 @@ the screen before does nothing, a held Space included where a button has the
 keys.
 
 On the name step, Tab reaches Add when Git settings are missing. Add puts
-the keys in the Git name, followed by the email. Return in any field
-presses Continue or Try again. Tab reaches the way out just after that button.
+the keys in the Git name, followed by the email. Return in any field or
+after a click beside the card presses Continue or Try again. Tab reaches
+the way out just after that button.
 
 On the orchestrator's step, Tab reaches the tool cards, including Install,
 the choices under More options when open, the sandbox help and Skip for now.

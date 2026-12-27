@@ -35,9 +35,11 @@ fn add_and_continue_keep_the_git_identity_for_the_first_profile(cx: &mut TestApp
     press("tab", cx);
     cx.simulate_input("git@example.com");
     press("tab", cx); // Continue
+    assert!(!shows("profile-root", cx));
     held("enter", cx);
     assert!(machine.sent().is_empty());
-    press("enter", cx);
+    // Space presses Continue only if Tab really landed on the button.
+    press("space", cx);
     assert_eq!(machine.actions(), ["initialize"]);
     assert!(bound.borrow().is_empty());
     let saved = Settings::current();

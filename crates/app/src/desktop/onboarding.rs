@@ -1601,12 +1601,12 @@ impl Onboarding {
                     MouseButton::Left,
                     cx.listener(|view, _, window, cx| {
                         // A click beside the card gave the stage the keys. Return
-                        // them to the guide, leaving a focused field or button alone.
+                        // them to the card, leaving a focused field or button alone.
                         if view.focus.is_focused(window)
                             && let Some((flow, _)) = &view.flow
-                            && let Some(guide) = flow.read(cx).guide_focus(cx)
+                            && let Some(card) = flow.read(cx).card_focus(cx)
                         {
-                            window.focus(&guide, cx);
+                            window.focus(&card, cx);
                         }
                     }),
                 )

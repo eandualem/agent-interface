@@ -96,7 +96,11 @@ fn start(save: Save, cx: &mut TestAppContext) {
     } else {
         // Only the workspace save fails. Setup can keep its own journal.
         allow(0o400);
-        press("enter", &mut cx);
+        if matches!(save, Save::Retry) {
+            click("profile-flow-continue", &mut cx);
+        } else {
+            press("enter", &mut cx);
+        }
     }
     wait_for_save(window, &mut cx);
     settle(&mut cx);
