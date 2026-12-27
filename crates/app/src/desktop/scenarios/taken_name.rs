@@ -27,7 +27,7 @@ use crate::{
     desktop::{
         Browser,
         agent_status::AgentState,
-        tests::{FakeCore, FakeReply, HeldReply, draws},
+        tests::{FakeCore, FakeReply, HeldReply, click_around, draws},
     },
     view::{
         Settled, TerminalView,
@@ -408,7 +408,8 @@ fn a_pane_offers_no_start_of_an_agent_that_lost_its_name(cx: &mut TestAppContext
     close_browser(window, &mut vcx);
 }
 
-/// The card says whom the roster lists, and Resume starts that one and no third agent.
+/// Resume starts the agent that the card was drawn for, also when the roster gives
+/// the name to a third one by the press.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
@@ -432,7 +433,20 @@ fn a_resume_names_the_agent_that_the_card_is_of(cx: &mut TestAppContext) {
 
     let since = core.request_cursor();
     let resume = vcx.debug_bounds("resume-agent").expect("Resume");
-    vcx.simulate_click(resume.center(), gpui::Modifiers::none());
+    let agents = window.read_with(&vcx, |browser, _| browser.active_agents().cloned());
+    let agents = agents.unwrap().unwrap();
+    agents.stop_updates();
+    let mut third = Snapshot::default();
+    let listed = json!({ "items": [{
+        "name": "worker", "registration_id": THIRD, "runtime": "codex",
+        "state": "offline", "online": false,
+        "machine": { "id": "other-machine", "name": "laptop" }
+    }] });
+    third.update(listed.to_string().as_bytes());
+    click_around(&mut vcx, resume.center(), || {
+        agents.update(third);
+        assert_eq!(agents.registration_id("worker").as_deref(), Some(THIRD));
+    });
     let start = "/api/agents/worker/start";
     let request = super::wait_for_request(&core, &mut vcx, since, "POST", start);
     let sent = json!({ "resume": true, "wait": false, "expected_registration_id": LISTED });

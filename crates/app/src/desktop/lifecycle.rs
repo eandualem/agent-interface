@@ -1759,7 +1759,7 @@ mod tests {
         use super::*;
         use crate::desktop::{
             AgentAction, TabAction,
-            tests::{BrowserHarness, FakeReply},
+            tests::{BrowserHarness, FakeCore, FakeReply},
         };
 
         fn select_all_chord() -> &'static str {

@@ -562,7 +562,6 @@ pub(super) mod tests {
         assert_eq!(harness.read(|pane, _| lines(pane)), expected, "{when}");
     }
 
-    /// Also from Plans, which knows only the agent's name.
     #[gpui::test]
     fn a_start_and_a_restart_name_the_agent_listed(cx: &mut gpui::TestAppContext) {
         let listed = ["agent_start_restart_registration_v1"];
@@ -576,8 +575,10 @@ pub(super) mod tests {
         );
         harness.wait_until(|pane, _| pane.agents.registration_id("worker").is_some());
         let since = harness.core.request_cursor();
-        ask(&mut harness, "worker", START);
-        ask(&mut harness, "coord", RESTART);
+        harness.update(|pane, _, cx| {
+            pane.run_team_action("worker".into(), Some(WORKER.into()), START, cx);
+            pane.run_team_action("coord".into(), Some(COORD.into()), RESTART, cx);
+        });
         let start = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
         let restart = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
         assert_eq!(start.json()["expected_registration_id"], WORKER);

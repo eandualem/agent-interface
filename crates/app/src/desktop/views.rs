@@ -3306,8 +3306,9 @@ impl ViewPane {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        // Plans knows the agent's name alone.
-        let known = registration.or_else(|| self.agents.registration_id(&name));
+        // Its line goes by the agent listed, where the caller names none.
+        let known = registration.clone();
+        let known = known.or_else(|| self.agents.registration_id(&name));
         if matches!(action, TeamAgentAction::Restart { .. })
             && self.team_notices.restarting(&name, known.as_deref())
         {
@@ -3316,8 +3317,13 @@ impl ViewPane {
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notices.ask(&name, known.clone(), action);
-        let work = action.dispatch(cx.background_executor(), connection, name.clone(), known);
+        self.team_notices.ask(&name, known, action);
+        let work = action.dispatch(
+            cx.background_executor(),
+            connection,
+            name.clone(),
+            registration,
+        );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
             let _ = this.update(cx, |pane, cx| {

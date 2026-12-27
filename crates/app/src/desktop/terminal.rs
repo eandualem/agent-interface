@@ -772,8 +772,9 @@ impl LiveTerminal {
     }
 
     /// Ask Core once to resume or start this pane's agent. The saved
-    /// attachment then connects through the automatic retry.
-    fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) {
+    /// attachment then connects through the automatic retry. `shown` is the
+    /// registration of the agent that the card was drawn for, if it knew one.
+    fn launch(&mut self, launch: Launch, shown: Option<String>, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.launching) else {
             return;
         };
@@ -785,7 +786,7 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        self.choose_listed(cx);
+        self.choose(shown, cx);
         let name = agent.clone();
         let expected = self.registration.clone();
         let (resume, runtime) = match &launch {
@@ -2729,7 +2730,12 @@ mod tests {
         let (core, terminal, vcx) = stopped_worker("start-in-cli", cx);
         // Another CLI is sent, and Core saves it on the agent.
         terminal.update(vcx, |terminal, cx| {
-            terminal.pick(Some("codex".into()), Some("Codex".into()), cx)
+            terminal.pick(
+                Some("codex".into()),
+                Some("Codex".into()),
+                terminal.listed_registration(),
+                cx,
+            )
         });
         vcx.run_until_parked();
         let asked = core.wait_for_request(0, "POST", "/api/agents/worker/start");
@@ -2741,7 +2747,12 @@ mod tests {
         // Its own CLI is a plain fresh start.
         let since = core.request_cursor();
         terminal.update(vcx, |terminal, cx| {
-            terminal.pick(None, Some("Claude Code".into()), cx)
+            terminal.pick(
+                None,
+                Some("Claude Code".into()),
+                terminal.listed_registration(),
+                cx,
+            )
         });
         vcx.run_until_parked();
         let asked = core.wait_for_request(since, "POST", "/api/agents/worker/start");
@@ -2763,6 +2774,7 @@ mod tests {
                     cli: Some("Codex".into()),
                     runtime: None,
                 },
+                terminal.listed_registration(),
                 cx,
             );
             // Simulate roster clearing `agent` while the remote start request is in flight.
@@ -2834,7 +2846,7 @@ mod tests {
         );
         terminal.update(vcx, |terminal, cx| {
             terminal.set_stopped_detail(Some(100.0), None, cx);
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
         });
         launch_settles(&terminal, vcx);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2885,7 +2897,7 @@ mod tests {
         core.route("POST", OPEN, failed);
         terminal.update(vcx, |terminal, cx| {
             terminal.set_stopped_detail(Some(100.0), None, cx);
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
         });
         launch_settles(&terminal, vcx);
         let try_until = |vcx: &mut gpui::VisualTestContext, opens: usize| {
@@ -2944,7 +2956,7 @@ mod tests {
         );
         terminal.update(vcx, |terminal, cx| {
             terminal.set_stopped_detail(Some(100.0), None, cx);
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
             // What Core starts ends, and the roster says so before Core answers.
             terminal.set_stopped_detail(Some(200.0), None, cx);
         });
@@ -2972,7 +2984,7 @@ mod tests {
     fn open_again_drops_an_earlier_refusal(cx: &mut gpui::TestAppContext) {
         let (core, terminal, vcx) = stopped_worker("reopen-drops-refusal", cx);
         terminal.update(vcx, |terminal, cx| {
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
             // The roster lists it running while the start is refused.
             terminal.agent = None;
         });
@@ -3004,7 +3016,9 @@ mod tests {
         assert_eq!(height(vcx, "resume-agent"), detach, "Resume");
 
         // Refused, Start new is the main button.
-        terminal.update(vcx, |terminal, cx| terminal.launch(Launch::Resume, cx));
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx)
+        });
         launch_settles(&terminal, vcx);
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("terminal-launch-result").is_some());

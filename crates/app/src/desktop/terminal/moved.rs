@@ -353,11 +353,15 @@ impl LiveTerminal {
         known.is_some_and(|(ran, listed)| listed.id != *ran)
     }
 
-    /// A person opens or starts whichever agent has the pane's name now.
+    /// A person opens whichever agent has the pane's name now.
     pub(super) fn choose_listed(&mut self, cx: &mut Context<Self>) {
+        self.choose(self.listed_registration(), cx);
+    }
+
+    /// The same for the agent registered as `listed`, as it was shown to them.
+    pub(super) fn choose(&mut self, listed: Option<String>, cx: &mut Context<Self>) {
         self.target.wait_no_more(cx);
         let knew = self.registration.is_some() || self.refused.is_some();
-        let listed = self.listed_registration();
         self.registration = listed.filter(|listed| !self.is_refused(listed));
         self.unnamed = match self.registration {
             None if knew || self.unnamed != Unnamed::None => Unnamed::Opened,
@@ -370,7 +374,7 @@ impl LiveTerminal {
     /// The registration listed under the pane's name now, else the one the pane
     /// knows, unless another was listed last. None while nobody is listed: a
     /// person takes what is there.
-    fn listed_registration(&self) -> Option<String> {
+    pub(super) fn listed_registration(&self) -> Option<String> {
         if self.nobody_listed() {
             return None;
         }

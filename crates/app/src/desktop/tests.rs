@@ -1435,6 +1435,35 @@ pub(crate) fn is_filled(selector: &'static str, cx: &mut gpui::VisualTestContext
 
 /// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated
 /// [`Store`] tempdir and optional [`FakeCore`] + [`LiveAgents`].
+/// Press and let go at `at`, with `between` in the middle and nothing drawn since.
+pub(super) fn click_around(
+    vcx: &mut gpui::VisualTestContext,
+    at: gpui::Point<gpui::Pixels>,
+    between: impl FnOnce(),
+) {
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_move(at, None, modifiers);
+    vcx.update(|window, cx| {
+        let down = gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        between();
+        let up = gpui::MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
+    vcx.run_until_parked();
+}
+
 pub(super) struct BrowserHarness {
     pub dir: tempfile::TempDir,
     pub server: Option<FakeCore>,
