@@ -890,6 +890,65 @@ mod tests {
         assert_eq!(said.map(|result| result.message()).as_deref(), Some(WHY));
     }
 
+    /// The count of a start goes on after a wake that came before its second,
+    /// as when the clock was set back, and stands still while nobody sees it.
+    #[gpui::test]
+    fn a_wait_is_counted_on_after_an_early_wake_and_not_in_a_hidden_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, mut vcx, worker) = stopped("slow-start-count", cx);
+        let server = harness.server.as_ref().unwrap();
+        let answer = server.enqueue_held(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::ok(serde_json::json!({
+                "ok": true,
+                "session": "worker",
+                "already_existed": false,
+                "ready": "not_waited",
+            })),
+        );
+        click(&mut vcx, "start-agent");
+        answer.wait_arrived();
+        drawn(&mut vcx, "stopped-card");
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        let turn = |vcx: &VisualTestContext| {
+            terminal.read_with(vcx, |terminal, _| {
+                terminal.card.turn.as_ref().map(|(at, _)| *at as f64)
+            })
+        };
+        let asked = terminal.read_with(&vcx, |terminal, _| terminal.card.asked.unwrap().0);
+        let first = turn(&vcx);
+
+        // Only the timers' clock moves: the wake comes early.
+        vcx.executor().advance_clock(Duration::from_secs(7));
+        vcx.run_until_parked();
+        terminal.update(&mut vcx, |terminal, _| {
+            terminal.card.asked.as_mut().unwrap().0 -= 12.0;
+        });
+        vcx.executor().advance_clock(Duration::from_secs(7));
+        vcx.run_until_parked();
+        let counted = vcx.debug_bounds("terminal-launch-wait").is_some();
+
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        vcx.executor().advance_clock(Duration::from_secs(7));
+        vcx.run_until_parked();
+        let hidden = turn(&vcx);
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        vcx.run_until_parked();
+        let seen = turn(&vcx);
+
+        answer.release();
+        harness.close(&mut vcx);
+        assert_eq!(first, Some(asked + 5.0), "the first count is late");
+        assert!(counted, "the count stood still after an early wake");
+        assert_eq!(hidden, None, "a hidden window counts");
+        assert!(seen.is_some(), "the count stands still once seen again");
+    }
+
     /// Another machine may have other CLIs than the one its last session ran on.
     #[gpui::test]
     fn a_stopped_agent_that_moved_is_offered_the_clis_of_its_new_machine(cx: &mut TestAppContext) {
