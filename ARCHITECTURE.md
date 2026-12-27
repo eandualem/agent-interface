@@ -6883,7 +6883,20 @@ generation pinning:
   an earlier try of the same request: where a lost reply keeps a request ID,
   such a refusal keeps it too. A terminal asks again while the home moves and
   stops once the home has moved without its machine.
-- **Moving the home** (`profiles::home_move`, not yet used by a view):
+- **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
+  Core's sentence nor a name, so `HomeAway` holds those, with the move when Core
+  gives one. `Connection::home_away` and `Profile::home_away` ask
+  `GET /api/profile` for them after a refusal. The roster poll does so for a
+  workspace that is open: `LiveAgents::away` is the one state for a connection,
+  the roster stays as last read however long it takes, and one line stands above
+  the panes. The poll waits for Core's `retry_after`. A profile that can't be
+  opened because its home moves keeps `HomeAway` in the workspace's `Registry`
+  entry; its page says how far the move is, and a timer for each profile looks
+  it up again when Core said so. No other failure is looked up again without the
+  person, `home_moved` included. Core's service restarts at the end of a move, so
+  no answer within 30 seconds of the first one missed counts as part of it, for
+  both; after that it is an outage as any other.
+- **Moving the home** (`profiles::home_move`, whose writes no view uses yet):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers
   apart: a home that knows no moves (`404` with code `not_found`, as an older

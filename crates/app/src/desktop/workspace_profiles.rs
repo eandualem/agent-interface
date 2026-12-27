@@ -7,10 +7,13 @@ mod removed;
 
 pub(super) use removed::{being_removed, profile_removed, removal_began, removal_ended};
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use agent_interface_model::{Layout, Workspace};
-use agent_interface_roster::profiles::Connection;
+use agent_interface_roster::profiles::{self as roster, Connection, home_move::HomeAway};
 
 use super::{Browser, agent_status, onboarding::SetUpFrom, profile_picker};
 use crate::profiles::{
@@ -40,6 +43,73 @@ struct Entry {
     result: Option<Result<Connection, Error>>,
     /// The service's sentence on why it does not serve the profile.
     reason: Option<String>,
+    /// What Core says of the profile's home, when that moves or has moved.
+    away: Option<HomeAway>,
+    /// Since when Core gives no answer after it said that the home moves.
+    unanswered: Option<Instant>,
+    /// Whether to look the profile up again, with `result` shown meanwhile.
+    again: bool,
+}
+
+/// How long a lookup may fail after Core said that the home moves: its service
+/// restarts at the end of that. Then the failure stands, as any other does.
+const RESTART: Duration = Duration::from_secs(30);
+/// Between lookups meanwhile.
+const RESTARTING: Duration = Duration::from_secs(2);
+
+impl Entry {
+    fn new(profile_id: String, result: Option<Result<Connection, Error>>) -> Self {
+        Self {
+            profile_id,
+            selection: Selection::default(),
+            result,
+            reason: None,
+            away: None,
+            unanswered: None,
+            again: false,
+        }
+    }
+
+    /// When Core said to ask again, while the profile's home moves.
+    fn moving(&self) -> Option<Duration> {
+        match self.result {
+            Some(Err(Error::Profile(roster::Error::HomeMoving { retry_after }))) => {
+                Some(Duration::from_secs(retry_after))
+            }
+            _ => None,
+        }
+    }
+
+    fn settle(
+        &mut self,
+        result: Result<Connection, Error>,
+        reason: Option<String>,
+        away: Option<HomeAway>,
+        now: Instant,
+    ) {
+        self.again = false;
+        if self.moving().is_some() && result.as_ref().is_err_and(restarting) {
+            let since = *self.unanswered.get_or_insert(now);
+            if now.duration_since(since) < RESTART {
+                return;
+            }
+        }
+        self.unanswered = None;
+        self.result = Some(result);
+        self.reason = reason;
+        self.away = away;
+    }
+}
+
+/// Whether a lookup can fail so only because Core's service stops or starts.
+fn restarting(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::NotRunning
+            | Error::CommandFailed
+            | Error::TimedOut
+            | Error::Profile(roster::Error::Unavailable | roster::Error::BindingMismatch)
+    )
 }
 
 pub(super) enum Route<'a> {
@@ -119,12 +189,10 @@ impl Registry {
                 .map(|(id, entry)| {
                     (
                         id.clone(),
-                        Entry {
-                            profile_id: entry.profile_id.clone(),
-                            selection: Selection::default(),
-                            result: entry.result.clone().filter(|result| result.is_ok()),
-                            reason: None,
-                        },
+                        Entry::new(
+                            entry.profile_id.clone(),
+                            entry.result.clone().filter(|result| result.is_ok()),
+                        ),
                     )
                 })
                 .collect(),
@@ -149,12 +217,7 @@ impl Registry {
             if let std::collections::hash_map::Entry::Vacant(slot) =
                 self.entries.entry(space.id.clone())
             {
-                slot.insert(Entry {
-                    profile_id: profile_id.clone(),
-                    selection: Selection::default(),
-                    result: None,
-                    reason: None,
-                });
+                slot.insert(Entry::new(profile_id.clone(), None));
                 changed = true;
             }
         }
@@ -186,7 +249,7 @@ impl Registry {
             let Some(entry) = self.entries.get_mut(&space.id) else {
                 continue;
             };
-            if entry.result.is_some()
+            if (entry.result.is_some() && !entry.again)
                 || entry.selection.pending().is_some()
                 || connecting.contains(&entry.profile_id)
             {
@@ -218,6 +281,7 @@ impl Registry {
             return false;
         };
         let reason = finished.completion.reason().map(str::to_owned);
+        let away = finished.completion.away().cloned();
         let Some(result) = entry.selection.accept(finished.completion) else {
             return false;
         };
@@ -231,18 +295,15 @@ impl Registry {
         let result = result.map(|selected| self.shared(selected.connection().clone()));
         // Workspaces that waited for this attempt take its outcome, so a
         // failure waits for an explicit retry there too.
-        for entry in self.entries.values_mut() {
+        let now = Instant::now();
+        for (id, entry) in &mut self.entries {
             if entry.profile_id == profile_id
-                && entry.result.is_none()
-                && entry.selection.pending().is_none()
+                && (*id == finished.workspace
+                    || (entry.result.is_none() || entry.moving().is_some())
+                        && entry.selection.pending().is_none())
             {
-                entry.result = Some(result.clone());
-                entry.reason.clone_from(&reason);
+                entry.settle(result.clone(), reason.clone(), away.clone(), now);
             }
-        }
-        if let Some(entry) = self.entries.get_mut(&finished.workspace) {
-            entry.result = Some(result);
-            entry.reason = reason;
         }
         self.revision = self.revision.wrapping_add(1);
         true
@@ -281,12 +342,10 @@ impl Registry {
         let connection = self.shared(connection);
         self.entries.insert(
             space.id.clone(),
-            Entry {
-                profile_id: connection.identity().profile_id.clone(),
-                selection: Selection::default(),
-                result: Some(Ok(connection)),
-                reason: None,
-            },
+            Entry::new(
+                connection.identity().profile_id.clone(),
+                Some(Ok(connection)),
+            ),
         );
         self.revision = self.revision.wrapping_add(1);
         true
@@ -324,6 +383,29 @@ impl Registry {
             .filter(|entry| space.profile_id.as_ref() == Some(&entry.profile_id))?;
         entry.result.as_ref()?.as_ref().err()?;
         entry.reason.as_deref()
+    }
+
+    /// What Core says of the home of a saved profile that can't be opened because
+    /// that moves or has moved.
+    pub fn away(&self, space: &Workspace) -> Option<&HomeAway> {
+        self.failure(space)?;
+        self.entries.get(&space.id)?.away.as_ref()
+    }
+
+    /// The profile to look up again for `workspace`, and in how long, while its
+    /// home moves. Every other failure waits for the person.
+    pub fn ask_again_in(&self, workspace: &str) -> Option<(String, Duration)> {
+        let entry = self.entries.get(workspace)?;
+        let wait = entry.moving()?;
+        let wait = entry.unanswered.map_or(wait, |_| RESTARTING);
+        Some((entry.profile_id.clone(), wait))
+    }
+
+    /// Look `profile_id` up again where its home moves; what is shown stays.
+    pub fn ask_again(&mut self, profile_id: &str) {
+        for entry in self.entries.values_mut() {
+            entry.again |= entry.profile_id == profile_id && entry.moving().is_some();
+        }
     }
 
     /// The saved connection's failure; `None` while it is still being attempted.
@@ -730,7 +812,9 @@ impl Browser {
                     if let Some(layout) = &browser.layout {
                         browser.workspace_profiles.reconcile(layout.model(), None);
                     }
+                    let workspace = finished.workspace.clone();
                     browser.workspace_profiles.accept(finished);
+                    browser.follow_home(&workspace, cx);
                     cx.notify();
                 });
             })

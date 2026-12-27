@@ -963,6 +963,14 @@ unavailable**, **Start** is there and Enter starts it. The workspace stays
 open and reconnects when the service returns. If starting fails, the notice
 says why and offers **Try again**. During an update, wait for it to finish.
 
+While a profile's home moves to another machine, the profile is closed for a time.
+A line above the panes says where it moves, how much is copied and when the copying
+ends at the latest; the profile is back some time after that. The panes stay as they
+were, and nothing you change meanwhile is taken. A workspace opened during the move
+says the same in place of its panes. You need not do anything: both go on by
+themselves once the profile is back. If the home moved where this computer can't
+follow by itself, the same place names the machine that is the home now.
+
 When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.

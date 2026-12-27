@@ -12,6 +12,7 @@ use agent_interface_roster::{
     Snapshot,
     profiles::{
         Connection, ConnectionKey, Identity,
+        home_move::HomeAway,
         runs::{Run, Runs},
     },
 };
@@ -220,6 +221,8 @@ struct Current {
     /// Whether the newest failure was a read that could not be made, not a
     /// refusal.
     not_answering: bool,
+    /// What Core says of the profile's home while it moves or has moved.
+    away: Option<Rc<HomeAway>>,
     /// What the roster last said about not answering, with the age it gave.
     said: Option<String>,
     /// What Core says of the tmux on this computer, while its server and its
@@ -262,6 +265,7 @@ impl Default for Current {
             swarm_labels: HashMap::new(),
             swarm_labels_window: None,
             not_answering: false,
+            away: None,
             said: None,
             tmux_mismatch: None,
             core_run: String::new(),
@@ -956,6 +960,12 @@ impl LiveAgents {
         current.not_answering && current.reported_unavailable()
     }
 
+    /// What Core says of the profile's home while it moves or has moved. The
+    /// roster last read stays meanwhile: the window says it once for all.
+    pub fn away(&self) -> Option<Rc<HomeAway>> {
+        self.0.current.borrow().away.clone()
+    }
+
     /// When the roster shown was read, if it has been.
     pub fn observed_at(&self) -> Option<std::time::Instant> {
         self.0
@@ -1606,8 +1616,21 @@ impl LiveAgents {
         let tmux = self.set_tmux_mismatch(update.tmux_mismatch.take());
         self.0.current.borrow_mut().not_answering =
             update.error == Some(agent_interface_roster::profiles::Error::Unavailable);
+        let away = {
+            let mut current = self.0.current.borrow_mut();
+            let changed = current.away.as_deref() != update.away.as_ref();
+            if changed {
+                current.away = update.away.take().map(Rc::new);
+            }
+            changed
+        };
         let roster = match update.error {
             None => self.update(update.snapshot),
+            Some(error) if error.home_refusal().is_some() => {
+                // One never read stays so, rather than being empty.
+                update.snapshot.error = None;
+                update.snapshot.observed_at.is_some() && self.replace(update.snapshot)
+            }
             Some(error) => {
                 update.snapshot.unavailable();
                 // Only a read that could not be made is retried quietly. A
@@ -1624,12 +1647,12 @@ impl LiveAgents {
         let reworded =
             std::mem::replace(&mut self.0.current.borrow_mut().said, said.clone()) != said;
         // What Core can do now may differ, and every view goes by it.
-        if runs || reworded || restarted {
+        if runs || reworded || restarted || away {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
             current.revision = current.revision.wrapping_add(1);
         }
-        runs || roster || reworded || restarted || tmux
+        runs || roster || reworded || restarted || tmux || away
     }
 
     /// What the agents row says while Core is not answering.
@@ -1750,6 +1773,7 @@ mod tests {
             identity: identity.clone(),
             snapshot,
             error: None,
+            away: None,
             runs: Runs::default(),
             tmux_mismatch: None,
             core_run: String::new(),
@@ -1845,6 +1869,45 @@ mod tests {
                 .get(&origin, &new_connection.connection_key())
                 .is_some()
         );
+    }
+
+    /// The window says it once for the whole profile, however long it takes.
+    #[test]
+    fn a_home_that_is_away_leaves_the_roster_as_last_read() {
+        use agent_interface_roster::profiles::Error;
+        let mut sources = Sources::default();
+        let identity = origin("a", "1");
+        let agents = acquire(&mut sources, identity.clone());
+        let refused = |state, long_ago| {
+            let mut update = observation(&identity, state);
+            if long_ago {
+                update.snapshot.observed_at = update
+                    .snapshot
+                    .observed_at
+                    .and_then(|at| at.checked_sub(TOLERANCE * 2));
+            }
+            update.snapshot.unavailable();
+            update.error = Some(Error::HomeMoved);
+            update.away = Some(HomeAway::Moved {
+                home: Some("studio".into()),
+            });
+            update
+        };
+        agents.update_bound(observation(&identity, "busy"));
+        assert!(agents.update_bound(refused("busy", true)));
+        assert_eq!(agents.get("worker").state, AgentState::Working);
+        assert!(agents.away().is_some() && !agents.not_answering());
+        // Said again, nothing changes and nothing is drawn.
+        assert!(!agents.update_bound(refused("busy", true)));
+        agents.update_bound(observation(&identity, "idle"));
+        assert!(agents.away().is_none());
+        // One that was never read is not shown as empty.
+        let unread = acquire(&mut sources, origin("b", "1"));
+        let mut update = refused("busy", false);
+        update.identity = origin("b", "1");
+        update.snapshot = Snapshot::default();
+        assert!(unread.update_bound(update));
+        assert!(!unread.observed());
     }
 
     #[test]

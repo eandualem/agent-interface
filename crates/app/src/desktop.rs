@@ -36,6 +36,7 @@ mod giving_up;
 mod handover_requests;
 mod held;
 mod held_browsers;
+mod home_away;
 mod icons;
 mod join_requests;
 mod jump;
@@ -514,6 +515,8 @@ struct Browser {
     /// The New workspace popover's foot, not its head, is at `menu_at`.
     menu_upward: bool,
     workspace_profiles: workspace_profiles::Registry,
+    /// By profile, when to ask again while its home moves.
+    home_timers: HashMap<String, Task<()>>,
     workspace_rosters: HashMap<
         String,
         (

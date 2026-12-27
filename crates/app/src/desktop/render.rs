@@ -1668,6 +1668,7 @@ impl Render for Browser {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .children(self.home_line())
                             .child(content)
                             .child(status)
                             .children(quick),

@@ -61,7 +61,7 @@ mod bound_snapshot;
 mod clock;
 pub(super) mod code;
 mod connections;
-pub(super) use connections::clock as local_clock;
+pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
 #[cfg(all(test, target_os = "linux"))]
 mod dispatch_tests;

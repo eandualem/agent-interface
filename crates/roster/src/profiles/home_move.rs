@@ -7,17 +7,22 @@
 //! caller made and keeps. After [`ActionError::Unknown`] the same call with the
 //! same ID brings the first result and does nothing twice.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 
 use super::{
-    Connection, Error,
+    Connection, Error, Profile, binding_refusal_for,
     machines::{ActionError, classify_refusal, required_nullable},
     successful,
 };
 use crate::{Machine, RESPONSE_LIMIT, transport::local};
 
 const MOVE: &str = "/api/profile/home/move";
+
+/// How long Core may take to say more of a refusal that it gave already.
+const ASK: Duration = Duration::from_secs(2);
 
 /// What the profile's home says of moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +102,82 @@ pub struct MoveFailure {
     pub home: Machine,
     /// Whether the profile runs again.
     pub running: bool,
+}
+
+/// What Core says beside [`Error::HomeMoving`] and [`Error::HomeMoved`], which
+/// keep neither its sentence nor a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeAway {
+    /// The home is moving, or this machine still follows it.
+    Moving {
+        /// Core's sentence; empty when it could not be read.
+        message: String,
+        /// The move, which Core gives in the pause only.
+        movement: Option<Box<HomeMove>>,
+    },
+    /// The home moved, and this machine can't follow it by itself.
+    Moved {
+        /// The name of the machine that is the home now.
+        home: Option<String>,
+    },
+}
+
+impl HomeAway {
+    fn read(status: u16, body: &[u8]) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Detail {
+            #[serde(default, deserialize_with = "crate::lenient_string")]
+            message: String,
+            #[serde(default, rename = "move", deserialize_with = "crate::lenient")]
+            movement: Option<Box<HomeMove>>,
+            #[serde(default, deserialize_with = "crate::lenient")]
+            home_name: Option<String>,
+        }
+        let error = binding_refusal_for(status, body)?;
+        let crate::DetailBody { detail } =
+            serde_json::from_slice::<crate::DetailBody<Detail>>(body).ok()?;
+        Some(match Self::unread(error)? {
+            Self::Moving { .. } => Self::Moving {
+                message: detail.message,
+                movement: detail.movement,
+            },
+            Self::Moved { .. } => Self::Moved {
+                home: detail.home_name,
+            },
+        })
+    }
+
+    /// What `error` alone says of it; none for any other error.
+    fn unread(error: Error) -> Option<Self> {
+        match error {
+            Error::HomeMoving { .. } => Some(Self::Moving {
+                message: String::new(),
+                movement: None,
+            }),
+            Error::HomeMoved => Some(Self::Moved { home: None }),
+            _ => None,
+        }
+    }
+
+    /// Ask at `socket` again, after `error`, for what it left out.
+    fn ask(socket: &std::path::Path, profile_id: &str, error: Error) -> Option<Self> {
+        let unread = Self::unread(error)?;
+        let read = socket.to_str().and_then(|socket| {
+            let path = "/api/profile";
+            local::profile_response(socket, path, profile_id, None, RESPONSE_LIMIT, ASK).ok()
+        });
+        read.and_then(|response| Self::read(response.status, &response.body))
+            .or(Some(unread))
+    }
+}
+
+impl Profile {
+    /// What Core says of the home that made [`Self::connect`] fail with `error`;
+    /// none for any other error. Runs on an I/O worker.
+    pub fn home_away(&self, error: Error) -> Option<HomeAway> {
+        let socket = &self.binding.as_ref()?.socket;
+        HomeAway::ask(socket, &self.item.profile_id, error)
+    }
 }
 
 /// What a check of a move found. Each estimate is none where the check could
@@ -266,6 +347,18 @@ fn unwritten(response: &local::Response) -> ActionError {
 }
 
 impl Connection {
+    /// Whether this machine is the profile's home. Core says so anew on each of
+    /// its runs, as [`Self::document_streams_listed`] is kept.
+    pub fn home(&self) -> bool {
+        self.answers.said().home
+    }
+
+    /// What Core says of the home that made a request fail with `error`; none
+    /// for any other error. Runs on an I/O worker.
+    pub fn home_away(&self, error: Error) -> Option<HomeAway> {
+        HomeAway::ask(&self.socket, &self.identity.profile_id, error)
+    }
+
     /// How the latest move of the home stands. A joined machine asks its home,
     /// so one that is older than moves is [`HomeMoves::Unsupported`] even where
     /// [`Self::home_moves_listed`]. Any other failure says nothing of moves.

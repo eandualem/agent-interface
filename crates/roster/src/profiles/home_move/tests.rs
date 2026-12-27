@@ -294,3 +294,54 @@ fn an_older_core_lists_no_moves_and_its_machines_hold_no_copies() {
     let machines = include_str!("../machines/fixtures/machines.json");
     assert!(left(&serde_json::from_str(machines).unwrap()).is_empty());
 }
+
+#[test]
+fn what_core_says_of_a_home_that_is_away_is_read_and_never_guessed() {
+    let (connection, server) = served(vec![
+        (503, fixture!("error-home-moving-pause")),
+        (503, fixture!("error-home-moving")),
+        (409, fixture!("error-home-moved")),
+        // Back since: the refusal alone is what is left to say.
+        (200, json!({})),
+    ]);
+    let moving = Error::HomeMoving { retry_after: 10 };
+    let Some(HomeAway::Moving {
+        message,
+        movement: Some(movement),
+    }) = connection.home_away(moving)
+    else {
+        panic!("the pause gives its move");
+    };
+    assert_eq!(
+        message,
+        "The profile is paused while its home moves to desktop."
+    );
+    assert_eq!(
+        (movement.phase, movement.to.name.as_str()),
+        (Phase::CopyingRest, "desktop")
+    );
+    assert_eq!(
+        connection.home_away(moving),
+        Some(HomeAway::Moving {
+            message: "the profile's home is moving to another machine: try again in 30 s".into(),
+            movement: None
+        })
+    );
+    assert_eq!(
+        connection.home_away(Error::HomeMoved),
+        Some(HomeAway::Moved {
+            home: Some("studio".into())
+        })
+    );
+    assert_eq!(
+        connection.home_away(moving),
+        Some(HomeAway::Moving {
+            message: String::new(),
+            movement: None
+        })
+    );
+    // Any other failure is no question of the home, and asks nothing.
+    assert_eq!(connection.home_away(Error::Unavailable), None);
+    // The first is the connection's own.
+    assert_eq!(server.join().unwrap().len(), 1 + 4);
+}

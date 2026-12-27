@@ -4,7 +4,7 @@
 use super::{Client, Error, validate_id};
 use agent_interface_roster::{
     pro::Feature,
-    profiles::{Connection, Item, State},
+    profiles::{Connection, Item, State, home_move::HomeAway},
 };
 use std::sync::{
     Arc,
@@ -99,6 +99,7 @@ impl Attempt {
     pub fn run(self) -> Completion {
         let live = || self.live.load(Ordering::Acquire);
         let mut reason = None;
+        let mut away = None;
         let result = self
             .client
             .show(&self.profile_id, &live)
@@ -111,7 +112,10 @@ impl Attempt {
                 if !live() {
                     return Err(Error::Cancelled);
                 }
-                let connection = profile.connect().map_err(Error::Profile)?;
+                let connection = profile.connect().map_err(|error| {
+                    away = profile.home_away(error);
+                    Error::Profile(error)
+                })?;
                 if !live() {
                     return Err(Error::Cancelled);
                 }
@@ -125,6 +129,7 @@ impl Attempt {
             live: self.live,
             result,
             reason,
+            away,
         }
     }
 }
@@ -136,9 +141,16 @@ pub struct Completion {
     live: Arc<AtomicBool>,
     result: Result<Selected, Error>,
     reason: Option<String>,
+    away: Option<HomeAway>,
 }
 
 impl Completion {
+    /// What Core said of the profile's home, when the attempt failed because it
+    /// moves or has moved.
+    pub fn away(&self) -> Option<&HomeAway> {
+        self.away.as_ref()
+    }
+
     /// The service's sentence on why it does not serve the profile, when the
     /// attempt read one.
     pub fn reason(&self) -> Option<&str> {
