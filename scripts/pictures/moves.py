@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Shoot a profile's home moving to another of its machines. On its page in Settings:
+the offer, the check, one that rules the move out, a start without an answer, the move
+while the profile is open and while it is closed, its cancellation, and both ends. In a
+workspace: the line above the panes in a narrow window, an app opened in the pause, and
+one where the home moved without this computer.
+
+Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
+         python3 moves.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+HOME, XDG and tmux are private to this run; Core is a stand-in that says what Core's own
+examples say, and nothing moves. The script stops at the first step that doesn't come.
+"""
+import http.server, json, sys, tempfile, threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+# First of all here, as first.py, which adds.py takes too, empties OUT of pictures when imported.
+from first import H, NOTHING, OUT, ROOT, THEME, W
+from adds import beside, need
+from linux_smoke import DEFAULT_MACHINE, DEFAULT_PROFILE, prepare_profile_env, send_json, start_unix_server, write_library
+from window import open_window, window_manager
+
+EXAMPLES = ROOT / "crates/roster/src/profiles/home_move/fixtures"
+NARROW = (760, 640)
+LONG = "design-studio-workstation-second-floor"
+MOVE = "/api/profile/home/move"
+
+
+def example(name, to="desktop", **change):
+    """Core's example `name`, of a move that began on this computer just now."""
+    body = json.loads((EXAMPLES / f"{name}.json").read_text())
+    moving = body.get("move") or body.get("detail", {}).get("move")
+    if moving:
+        moving["from"]["id"] = DEFAULT_MACHINE
+        moving["to"]["name"] = to
+        soon = datetime.now(timezone.utc) + timedelta(minutes=6)
+        for key in ("pause_ends_at", "ended_at"):
+            if moving[key]:
+                moving[key] = soon.strftime("%Y-%m-%dT%H:%M:00Z")
+        moving.update(change)
+    return body
+
+
+def with_core(draw, *, workspace, away=None):
+    """`draw(ui, core)` over the app beside a Core that says what `core` holds: `replies` by
+    path, `away`, the refusal of all but the move, and `held`, which lets a cancellation wait."""
+    with tempfile.TemporaryDirectory(prefix="ai-moves-") as d:
+        root = Path(d)
+        env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+        served.update(home=True, capabilities=["home_moves_v1"], display_name="Work")
+        served["machine"]["name"] = "laptop"
+        other = json.loads((EXAMPLES / "home-check-request.json").read_text())["machine"]
+        machines = [dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online", version="0.5.6"),
+                    dict(id=other, name="desktop", home=False, state="online", version="0.5.6")]
+        core = dict(away=away, held=threading.Event(), replies={
+            "/health": (200, dict(healthy=True, version="0.5.6")),
+            "/api/profile": (200, served),
+            "/api/profile/machines": (200, dict(machines=machines)),
+            MOVE: (200, dict(move=None)),
+        })
+
+        class Provider(http.server.BaseHTTPRequestHandler):
+            def answer(self, path):
+                if core["away"] and not path.startswith(MOVE):
+                    return send_json(self, *core["away"])
+                send_json(self, *core["replies"].get(path, (200, NOTHING)))
+
+            def do_GET(self):
+                path = self.path.partition("?")[0]
+                if path == "/api/stream" and not core["away"]:
+                    return send_json(self, 404, {})
+                self.answer(path)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path.endswith("/cancel"):
+                    core["held"].wait(300)
+                self.answer("POST " + self.path if self.path == MOVE else self.path)
+
+            def log_message(self, *_):
+                pass
+
+        server = start_unix_server(socket_path, Provider)
+        library = write_library(root, dict(version=2, focus=False, selected="000000000001", workspaces=[
+            dict(id="000000000001", name="Sample space", selected="", tabs=[],
+                 **(dict(profile_id=DEFAULT_PROFILE) if workspace else {}))]))
+        try:
+            with open_window(ROOT, env, library, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
+                draw(ui, core)
+        finally:
+            core["held"].set()
+            server.shutdown()
+            server.server_close()
+
+
+def into_view(ui, word):
+    """Scroll down until `word` shows."""
+    for _ in range(12):
+        if ui.find(word):
+            return
+        ui.scroll(W // 2, H // 2, times=3)
+    sys.exit(f"stopped: {word} did not come")
+
+
+def on_its_page(ui, core):
+    says = core["replies"]
+
+    def shot(name, word):
+        need(ui.wait(word, tries=20), word)
+        ui.shot(name)
+
+    ui.key("ctrl+comma", settle=3)
+    need(ui.click("Profiles", tries=30), "Profiles")
+    need(ui.click("Work", tries=20), "the profile's page")
+    into_view(ui, "here")
+    ui.scroll(W // 2, H // 2, times=3)
+    shot("1-offered", "here")
+    says["/api/profile/home/check"] = (200, example("home-check-blocked"))
+    need(ui.click("here", settle=3), "Move home here")
+    shot("2-ruled-out", "Cancel")
+    need(ui.click("Cancel"), "Cancel")
+    says["/api/profile/home/check"] = (200, example("home-check"))
+    need(ui.click("here", settle=3), "Move home here")
+    shot("3-checked", "restarts")
+    says["POST " + MOVE] = (500, dict(detail=dict(code="internal", message="")))
+    beside(ui, "Cancel")
+    shot("4-start-not-known", "Ask")
+    says[MOVE] = (200, example("home-move"))
+    shot("5-open", "open")
+    core["away"] = (503, example("error-home-moving-pause"))
+    says[MOVE] = (200, example("home-move-pause"))
+    shot("6-closed", "closed")
+    need(ui.click("Cancel"), "Cancel the move")
+    shot("7-cancelling", "Cancelling")
+    core["away"] = None
+    says[MOVE] = says[MOVE + "/cancel"] = (200, example("home-move-failed"))
+    core["held"].set()
+    shot("8-failed", "Dismiss")
+    says[MOVE] = (200, example("home-move-done", move_id="019a7e1f4c207b118a203c40d5e6f704"))
+    need(ui.click("Refresh", settle=4), "Refresh")
+    shot("9-done", "moved")
+
+
+def above_the_panes(ui, core):
+    need(ui.wait("Sample", tries=60), "the workspace")
+    core["away"] = (503, example("error-home-moving-pause", LONG))
+    ui.resize(*NARROW)
+    need(ui.wait("moving", tries=60), "the line above the panes")
+    ui.shot("10-line-narrow")
+
+
+def opened_in_the_pause(ui, core):
+    need(ui.wait("moving", tries=60), "the page of the pause")
+    ui.shot("11-opened-in-the-pause")
+
+
+def moved_without_it(ui, core):
+    need(ui.wait("follow", tries=60), "the page that names the new home")
+    ui.shot("12-home-elsewhere")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="ai-moves-wm-") as d:
+        env, *_ = prepare_profile_env(Path(d))
+        with window_manager(env, OUT):
+            with_core(on_its_page, workspace=False)
+            with_core(above_the_panes, workspace=True)
+            with_core(opened_in_the_pause, workspace=True, away=(503, example("error-home-moving-pause")))
+            with_core(moved_without_it, workspace=True, away=(409, example("error-home-moved")))
+            print("done")
