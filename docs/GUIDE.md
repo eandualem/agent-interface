@@ -50,7 +50,8 @@ If Agent Interface Core says it’s being updated or restarted, wait a moment
 and choose **Try again**. If you’re joining a profile, leave the page open.
 It keeps trying with the code and folder you entered.
 
-Choose a name for your new profile. If this computer already has a profile,
+Choose a name for your new profile. Enter still submits the name after
+you click beside the card. If this computer already has a profile,
 setup uses it and skips the name step. Setup waits for the library to open
 before saving your workspace. If the save fails, your profile is already
 set up. Check that you can write to the library and choose **Try again**.
@@ -126,8 +127,9 @@ while Git is missing. An agent without a sandbox runs as you: it can reach every
 file and sign-in you can, and only its tool's own permission settings limit it.
 The switch is off until you turn it on, and it counts for that one start.
 
-The first profile uses this computer’s Git name and email. Choose **Add** to
-fill in missing values. Existing values stay unchanged. When creating a
+The first profile uses this computer’s Git name and email. To fill in missing
+values, Tab to **Add** and press Enter. Type the name, then use Tab to reach
+the email and **Continue**. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the question, the Profile or the
 Orchestrator step to open the workspace without starting an agent, where a new

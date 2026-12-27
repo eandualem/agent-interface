@@ -280,7 +280,7 @@ impl Onboarding {
     }
 
     /// Whether the screen shown is one of those the keyboard goes through:
-    /// the question, the join's page, opening a profile, its guide, or a refusal.
+    /// the question, joining, naming or opening a profile, its guide, or a refusal.
     pub(super) fn goes_by_keys(&self, next: Option<Stage>, cx: &gpui::App) -> bool {
         self.stage != Stage::Scene
             && self.leaving.is_none()

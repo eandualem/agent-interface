@@ -907,7 +907,7 @@ name or opening step keeps the keyboard. If saving fails,
 “Your workspace couldn’t be saved” has Try again as the main button and
 Skip for now below it. The orchestrator step waits for the save.
 
-The question, the Join page in first run, the orchestrator's choices and
+The question, the name and Join pages in first run, the orchestrator's choices and
 every page there for what is missing or didn't work, such as Install Git, work by keyboard alone
 (`components::Stops`). Tab and Shift+Tab reach every button and field in the
 order they stand, Interface size last, and stay on the screen; what they land
@@ -919,6 +919,11 @@ a button that has the keys it does what a click does, also then. Esc is Back
 where there is one, and never gives a running join up. A key still held from
 the screen before does nothing, a held Space included where a button has the
 keys.
+
+On the name step, Tab reaches Add when Git settings are missing. Add puts
+the keys in the Git name, followed by the email. Return in any field or
+after a click beside the card presses Continue or Try again. Tab reaches
+the way out just after that button.
 
 On the orchestrator's step, Tab reaches the tool cards, including Install,
 the choices under More options when open, the sandbox help and Skip for now.

@@ -63,6 +63,9 @@ fn start(save: Save, cx: &mut TestAppContext) {
     press("enter", &mut cx);
     assert!(shows("profile-flow-continue", &mut cx));
     if matches!(save, Save::Writable) {
+        // Continue has the keys when the busy button replaces it.
+        let add = shows("git-add", &mut cx);
+        tabs(1 + usize::from(add), &mut cx);
         // Draw between Continue and the answer to the ordinary workspace save.
         // Name should stay busy, without a stop on a different screen.
         sandbox::press_unanswered("enter", &mut cx);
@@ -93,7 +96,11 @@ fn start(save: Save, cx: &mut TestAppContext) {
     } else {
         // Only the workspace save fails. Setup can keep its own journal.
         allow(0o400);
-        press("enter", &mut cx);
+        if matches!(save, Save::Retry) {
+            click("profile-flow-continue", &mut cx);
+        } else {
+            press("enter", &mut cx);
+        }
     }
     wait_for_save(window, &mut cx);
     settle(&mut cx);
