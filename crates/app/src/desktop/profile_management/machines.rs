@@ -35,6 +35,7 @@ mod copy;
 mod disconnect;
 #[cfg(test)]
 mod flow_tests;
+mod home_move;
 mod leave;
 mod offline;
 mod replace;
@@ -103,6 +104,8 @@ pub(super) struct Section {
     settings: Option<settings::Open>,
     /// Home-only Disconnect flow for member machines.
     disconnect: disconnect::DisconnectFlow,
+    /// Moving the home to another machine, from the home's own page.
+    home_move: home_move::HomeMoveFlow,
     /// Member-only Leave flow on local `service.sock`.
     leave: leave::LeaveFlow,
     /// Member Continue offline status on local `service.sock`.
@@ -176,6 +179,7 @@ impl Section {
                     section.connection = Some(connection);
                     section.apply_machines_list(machines);
                     section.read_upgrade(cx);
+                    section.read_home_move(cx);
                     section.take_undelivered_replace(cx);
                 }
                 Err(error) => {
@@ -209,6 +213,7 @@ impl Section {
             pro: None,
             settings: None,
             disconnect: disconnect::DisconnectFlow::default(),
+            home_move: home_move::HomeMoveFlow::default(),
             leave: leave::LeaveFlow::default(),
             offline: offline::OfflineFlow::default(),
             replace: replace::ReplaceFlow::default(),
@@ -238,6 +243,8 @@ impl Section {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<home_move::UnansweredMoves>(Self::home_starts_changed)
+            .detach();
         section.read_offline(cx);
         section.restore_pending_leave(cx);
         section
@@ -309,6 +316,7 @@ impl Section {
                 self.read_roots(cx);
             }
             self.read_upgrade(cx);
+            self.read_home_move(cx);
             cx.notify();
             let work = cx
                 .background_executor()
@@ -341,6 +349,7 @@ impl Section {
                         section.connection = Some(connection);
                         section.finish_list(machines, cx);
                         section.read_upgrade(cx);
+                        section.read_home_move(cx);
                     }
                     Err(error) => {
                         section.reload_again = false;
@@ -811,6 +820,7 @@ impl Render for Section {
             List::Loading => {
                 return body
                     .child(ui::group_note("Reading machines…"))
+                    .children(self.home_move_card(cx))
                     .children(self.leave_card(cx))
                     .children(self.offline_card(cx));
             }
@@ -827,6 +837,7 @@ impl Render for Section {
             let pending_replace = self.replace_card(window, cx);
             return body
                 .children(self.upgrade_fallback_card())
+                .children(self.home_move_card(cx))
                 .children(self.leave_card(cx))
                 .children(self.offline_card(cx))
                 .children(pending_replace)
@@ -909,6 +920,7 @@ impl Render for Section {
                         let (upgrade_id, upgrade_name, upgrade_version) =
                             (id.clone(), name.clone(), machine.version.clone());
                         let disconnect_id = id.clone();
+                        let new_home = self.offers_home_move(&id, cx).then(|| id.clone());
                         div()
                             .flex()
                             .flex_wrap()
@@ -936,6 +948,16 @@ impl Render for Section {
                                             cx.notify();
                                         },
                                     )),
+                                )
+                            })
+                            .when_some(new_home, |actions, id| {
+                                let selector = format!("machine-move-home-{index}");
+                                actions.child(
+                                    ui::text_action(selector.clone(), "Move home here")
+                                        .debug_selector(move || selector)
+                                        .on_click(cx.listener(move |section, _, _, cx| {
+                                            section.begin_home_check(id.clone(), cx)
+                                        })),
                                 )
                             })
                             .when(role_action == Some(membership::Action::Leave), |actions| {
@@ -979,6 +1001,7 @@ impl Render for Section {
         body = body
             .children(self.upgrade_guide_card(cx))
             .children(self.disconnect_card(cx))
+            .children(self.home_move_card(cx))
             .children(self.leave_card(cx))
             .children(self.offline_card(cx))
             .children(replace_card)

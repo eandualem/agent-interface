@@ -67,7 +67,7 @@ fn line(away: &HomeAway) -> String {
 
 /// How far the copying is and when it ends at the latest, which is not when the
 /// profile is back: that no one can say.
-fn progress(movement: &HomeMove) -> String {
+pub(super) fn progress(movement: &HomeMove) -> String {
     if movement.phase == Phase::HandingOver {
         return format!("{} is taking over.", movement.to.name);
     }

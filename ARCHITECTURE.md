@@ -6812,7 +6812,7 @@ shown, and the actions stay available when the list can't be read.
 ### Machine membership, offline mode, replacement and upgrade progress
 
 The roster crate's `profiles::machines` module and
-`crates/app/src/desktop/profile_management/machines/{copy,disconnect,leave,offline,replace,upgrade}.rs`
+`crates/app/src/desktop/profile_management/machines/{copy,disconnect,home_move,leave,offline,replace,upgrade}.rs`
 extend **Machines** and **Saved requests** with strict fail-closed decoding and
 generation pinning:
 
@@ -6915,7 +6915,7 @@ generation pinning:
   Connections inbox asks `GET /api/profile` whether the home is away.
   What a view failed to read just before is hidden where it is drawn while
   `LiveAgents::away` holds, and stays unread, never shown as empty.
-- **Moving the home** (`profiles::home_move`, whose writes no view uses yet):
+- **Moving the home** (`profiles::home_move`):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers
   apart: a home that knows no moves (`404` with code `not_found`, as an older
@@ -6933,6 +6933,17 @@ generation pinning:
   gives as `null` stays absent. `HomeCopy::deletion` alone makes what the
   delete call takes, and makes none for an unknown kind; a copy in
   `home_copies` that can't be read is left out without losing its machine.
+- **The move on its page** (`machines/home_move.rs`): **Move home here** is on a
+  member's row only where this machine is the home, the state of the last move
+  was read and none is under way or being started. It runs the check, whose
+  findings stay in the page's own state. **Move home** sends the check's ID.
+  `UnansweredMoves` keeps the start by profile while the app runs (IDs only, with
+  the move known before it), so a page opened again repeats it unchanged. It is
+  settled by its answer, by a `409` of its own, or by a read that shows another
+  move to that machine than the one known before. A repeat refused for any other
+  reason, a moving home included, says nothing of the first try and settles
+  nothing. `stale_check` and `check_changed` lead to a new check, never to a new
+  start.
 
 ### Approving join requests
 

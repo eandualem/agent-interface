@@ -1478,6 +1478,14 @@ on disk always stay where they are:
   whether remote stop was confirmed (offline machines cannot be confirmed
   stopped). If membership changes meanwhile, the list refreshes so you can
   confirm again.
+- **Move home here** (shown on home for each member row, once Agent Interface
+  Core can move a home): first checks whether the profile's home can move to that
+  machine, and shows everything the check found, how much is copied and about how
+  long that takes. Nothing starts until you choose **Move home**. The profile
+  stays open while most of it is copied, then closes for the rest, and Agent
+  Interface Core restarts on every machine. If what the check found changes
+  before the move starts, nothing starts and a new check is shown. If the answer
+  is lost, **Ask again** repeats the same request and never starts a second move.
 - **Continue offline** (shown on a member machine only while disconnected from
   home and allowed by Core): lets you keep working locally without leaving the
   profile, and returns to connected automatically when home is reachable again.
