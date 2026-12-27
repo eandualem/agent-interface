@@ -1,7 +1,9 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
-use super::super::tests::{MOVE, drawn, fixture, page, press, request_id, sent, two_machines};
+use super::super::tests::{
+    DESKTOP, MOVE, drawn, fixture, page, press, request_id, sent, two_machines,
+};
 use super::*;
 use crate::desktop::{
     profile_management::tests::{fake_show_cli, serving_profile_json},
@@ -113,7 +115,20 @@ fn a_page_opened_in_the_pause_cancels_the_move_and_connects_afterwards(cx: &mut 
     server.route("POST", CANCEL, FakeReply::ok(cancelled.clone()));
     server.route("GET", MOVE, FakeReply::ok(cancelled));
     server.unroute("GET", PROFILE);
+    // Core restarts, and doesn't serve the profile again at once.
+    let serving = serving_profile_json(&server, label);
+    let mut stopped = serving.clone();
+    stopped["state"] = json!("failed");
+    stopped["reason"] = json!("The service is starting.");
+    let shown = dir.path().join("show.json");
+    std::fs::write(&shown, stopped.to_string()).unwrap();
     press("home-move-cancel-again", cx);
+    section.read_with(cx, |section, _| {
+        assert!(section.connection.is_none());
+        assert!(section.home_move.ended().is_some());
+    });
+    std::fs::write(&shown, serving.to_string()).unwrap();
+    after(3, cx);
 
     let asked = sent(&server, "POST", CANCEL);
     assert_eq!(asked.len(), 2);
@@ -127,6 +142,72 @@ fn a_page_opened_in_the_pause_cancels_the_move_and_connects_afterwards(cx: &mut 
         assert!(!section.home_move.following);
         assert!(section.pending_cancel(cx).is_none());
     });
+}
+
+/// Only a read can tell what became of the start: nothing more is sent.
+#[gpui::test]
+fn a_page_opened_in_the_pause_settles_a_start_by_what_it_reads(cx: &mut TestAppContext) {
+    let label = "pause-start";
+    let server = two_machines(label, &["home_moves_v1"]);
+    in_the_pause(&server);
+    let start = Sent {
+        in_flight: false,
+        unsure: true,
+        ..Sent::first(super::super::Start {
+            machine: DESKTOP.into(),
+            check_id: "019a7e1f4c207b118a203c40d5e6f702".into(),
+            before: None,
+        })
+    };
+    cx.update(|cx| keep(cx, |kept| &mut kept.starts, server.profile_id(), &start));
+    let unread = FakeReply::json(503, fixture!("error-home-moving"));
+    server.route("GET", MOVE, unread);
+    let (section, cx) = page(&server, cx);
+    section.read_with(cx, |section, cx| {
+        assert!(section.pending_start(cx).is_some())
+    });
+    assert!(cx.debug_bounds("home-move-start-again").is_none());
+    assert!(cx.debug_bounds("home-start-dismiss").is_some());
+
+    let pause = from_here(label, fixture!("home-move-pause"));
+    server.route("GET", MOVE, FakeReply::ok(pause));
+    after(30, cx);
+    assert!(under_way(&section, cx));
+    section.read_with(cx, |section, cx| {
+        assert!(section.pending_start(cx).is_none())
+    });
+    assert!(sent(&server, "POST", MOVE).is_empty());
+}
+
+/// Core has one move at a time, so a new one to anywhere tells that the start
+/// without an answer isn't on its way any more.
+#[gpui::test]
+fn a_move_to_a_third_machine_takes_the_place_of_a_start_not_known(cx: &mut TestAppContext) {
+    let label = "third";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.enqueue("POST", MOVE, lost);
+    let (section, cx) = page(&server, cx);
+    press("machine-move-home-1", cx);
+    press("home-move-start", cx);
+    // Let go by the person alone: nothing is sent, and a start is offered again.
+    assert!(cx.debug_bounds("machine-move-home-1").is_none());
+    press("home-start-dismiss", cx);
+    assert_eq!(sent(&server, "POST", MOVE).len(), 1);
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.enqueue("POST", MOVE, lost);
+    press("machine-move-home-1", cx);
+    press("home-move-start", cx);
+    section.read_with(cx, |section, cx| {
+        assert!(section.pending_start(cx).is_some())
+    });
+
+    let mut other = from_here(label, fixture!("home-move"));
+    other["move"]["to"] = json!({"id": "machine-third", "name": "studio"});
+    server.route("GET", MOVE, FakeReply::ok(other));
+    after(3, cx);
+    assert!(under_way(&section, cx));
+    assert!(cx.debug_bounds("home-move-cancel").is_some());
 }
 
 #[gpui::test]

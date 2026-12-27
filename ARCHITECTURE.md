@@ -6940,9 +6940,10 @@ generation pinning:
   `UnansweredMoves` keeps the start by profile while the app runs (IDs only, with
   the move known before it), so a page opened again repeats it unchanged. It is
   settled by its answer, by a `409` of its own, or by a read that shows another
-  move to that machine than the one known before. A repeat refused for any other
-  reason, a moving home included, says nothing of the first try and settles
-  nothing. `stale_check` and `check_changed` lead to a new check, never to a new
+  move than the one known before, wherever it goes: Core has one at a time. A
+  repeat refused for any other reason, a moving home included, says nothing of the
+  first try and settles nothing. Only the person's **Dismiss** drops it unsettled,
+  which sends nothing and reads the move once more. `stale_check` and `check_changed` lead to a new check, never to a new
   start.
   `machines/home_move/follow.rs` has the rest, on every machine's page. The move
   is read again three seconds after each answer, or when Core says so with

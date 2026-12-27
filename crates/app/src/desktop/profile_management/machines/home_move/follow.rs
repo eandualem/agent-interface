@@ -387,7 +387,7 @@ impl Section {
             Some(_) => self.reach().is_some().then(|| {
                 button(
                     "home-move-cancel-again",
-                    "Ask again",
+                    "Cancel the move again",
                     ui::Button::Secondary,
                     Self::repeat_cancel,
                     cx,

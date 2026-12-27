@@ -61,11 +61,11 @@ struct Start {
 }
 
 impl Start {
-    /// Whether `read` shows the move that this start began, however it stands.
+    /// Whether `read` shows another move than the one known before: this start's
+    /// own, or one that took its place, as Core has one at a time.
     fn settled_by(&self, read: &HomeMoves) -> bool {
         matches!(read, HomeMoves::Latest(latest)
-            if latest.to.id == self.machine
-                && self.before.as_ref() != Some(&latest.move_id))
+            if self.before.as_ref() != Some(&latest.move_id))
     }
 }
 
@@ -225,6 +225,18 @@ impl Section {
         }
     }
 
+    /// Forget the start without an answer: the person doesn't want it sent again.
+    /// The read that follows shows the move if it did begin.
+    fn dismiss_start(&mut self, cx: &mut Context<Self>) {
+        if let Some(start) = self.pending_start(cx)
+            && !start.in_flight
+        {
+            self.home_move.note = None;
+            let profile = &self.profile_id;
+            forget(cx, |kept| &mut kept.starts, profile, &start.request_id);
+        }
+    }
+
     fn send_start(&mut self, start: Sent<Start>, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
@@ -316,15 +328,30 @@ impl Section {
                     )))
                     .children(note)
                     // Without a connection only reading can tell.
-                    .children(self.connection.is_some().then(|| {
-                        row().child(button(
-                            "home-move-ask-again",
-                            "Ask again",
-                            ui::Button::Secondary,
-                            Self::repeat_start,
-                            cx,
-                        ))
-                    })),
+                    .when(self.connection.is_some(), |card| {
+                        let text = "If it hasn\u{2019}t begun, sending the start again begins it. \
+                                    It never begins twice.";
+                        card.child(line(text.into(), c.muted))
+                    })
+                    .child(
+                        row()
+                            .children(self.connection.is_some().then(|| {
+                                button(
+                                    "home-move-start-again",
+                                    "Send the start again",
+                                    ui::Button::Secondary,
+                                    Self::repeat_start,
+                                    cx,
+                                )
+                            }))
+                            .child(button(
+                                "home-start-dismiss",
+                                "Dismiss",
+                                ui::Button::Quiet,
+                                Self::dismiss_start,
+                                cx,
+                            )),
+                    ),
             );
         }
         if let Some(movement) = flow.under_way() {

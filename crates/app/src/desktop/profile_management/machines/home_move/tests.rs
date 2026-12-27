@@ -138,7 +138,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
     let (section, vcx) = page(&server, cx);
     press("machine-move-home-1", vcx);
     press("home-move-start", vcx);
-    assert!(vcx.debug_bounds("home-move-ask-again").is_some());
+    assert!(vcx.debug_bounds("home-move-start-again").is_some());
     assert!(vcx.debug_bounds("machine-move-home-1").is_none());
     vcx.update(|window, _| window.remove_window());
     drop(section);
@@ -149,7 +149,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
         MOVE,
         FakeReply::json(503, fixture!("error-home-moving")),
     );
-    press("home-move-ask-again", cx);
+    press("home-move-start-again", cx);
     let started = sent(&server, "POST", MOVE);
     assert_eq!(started.len(), 2);
     assert_eq!(started[0].json(), started[1].json());
@@ -158,7 +158,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
         let note = section.home_move.note.as_deref();
         assert!(note.is_some_and(|note| note.contains("isn\u{2019}t known yet")));
     });
-    assert!(cx.debug_bounds("home-move-ask-again").is_some());
+    assert!(cx.debug_bounds("home-move-start-again").is_some());
 
     server.route("GET", MOVE, FakeReply::ok(fixture!("home-move")));
     section.update(cx, |section, cx| section.reload(cx));
@@ -167,7 +167,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
         assert!(section.pending_start(cx).is_none());
         assert!(section.home_move.under_way().is_some());
     });
-    assert!(cx.debug_bounds("home-move-ask-again").is_none());
+    assert!(cx.debug_bounds("home-move-start-again").is_none());
     assert_eq!(sent(&server, "POST", MOVE).len(), 2);
 }
 

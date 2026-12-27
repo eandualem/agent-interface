@@ -1485,7 +1485,9 @@ on disk always stay where they are:
   stays open while most of it is copied, then closes for the rest, and Agent
   Interface Core restarts on every machine. If what the check found changes
   before the move starts, nothing starts and a new check is shown. If the answer
-  is lost, **Ask again** repeats the same request and never starts a second move.
+  is lost, **Send the start again** repeats the same request: it begins the move if
+  it hasn't begun, and never a second one. **Dismiss** sends nothing and lets you
+  start over; if the move did begin, the page shows it.
   While the home moves, **Machines** says on every machine how far it is and
   whether the profile is open. **Cancel the move** is there on the machine it
   began on for as long as Core can still cancel it, also while the profile is
