@@ -7595,3 +7595,44 @@ fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
     assert_eq!(said(true), Some(WITH_THE_PERSON));
     assert_eq!(said(false), Some(NOTHING_TO_WATCH));
 }
+
+/// Opened for the first time while the profile's home is away, an agent's runs are
+/// not known, which is not the same as none.
+#[gpui::test]
+fn runs_never_read_are_not_said_to_be_none_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-runs-home-moves", r#"{"items":[]}"#);
+    h.settle();
+    let said = |h: &mut AccessHarness| {
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let history = pane.commands.as_ref();
+            history.is_some_and(|(history, _)| !history.read(cx).reading)
+        });
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                pane.commands.as_ref().unwrap().0.read(cx).state()
+            })
+            .unwrap()
+    };
+    let read = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let history = pane.commands.as_ref().unwrap().0.clone();
+                history.update(cx, |history, cx| history.read(false, cx));
+            })
+            .unwrap();
+    };
+    h.core.set_away(true);
+    h.open_fold(agents::Fold::Commands);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.sync_commands(cx))
+        .unwrap();
+    assert_eq!(said(&mut h), Some("Reading runs…"));
+
+    h.core.set_away(false);
+    read(&mut h);
+    assert_eq!(said(&mut h), Some("No recent runs."));
+    // Read once, that there were none is as last read.
+    h.core.set_away(true);
+    read(&mut h);
+    assert_eq!(said(&mut h), Some("No recent runs."));
+}

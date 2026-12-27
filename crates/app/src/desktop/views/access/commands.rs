@@ -25,7 +25,7 @@ pub(super) struct History {
     runs: Vec<Option<Run>>,
     next: Option<String>,
     pages: usize,
-    reading: bool,
+    pub(super) reading: bool,
     dirty: bool,
     failed: Option<agent_interface_roster::profiles::Error>,
     stopping: Option<String>,
@@ -73,7 +73,7 @@ impl History {
 
     // Paging appends just one page. Invalidation refreshes all visible pages
     // so a run that moved off the first page can still finish or be stopped.
-    fn read(&mut self, older: bool, cx: &mut Context<Self>) {
+    pub(super) fn read(&mut self, older: bool, cx: &mut Context<Self>) {
         if self.reading || self.stopping.is_some() {
             self.dirty |= !older;
             return;
@@ -134,6 +134,19 @@ impl History {
         })
         .detach();
         cx.notify();
+    }
+
+    /// What to say above the runs, if anything.
+    pub(super) fn state(&self) -> Option<&'static str> {
+        // While the profile's home is away its line says so, and this reads again.
+        // Until a first read succeeds, no page is held and none is known.
+        if self.failed.is_some_and(|error| !error.home_is_away()) {
+            Some("Couldn't refresh runs. Trying again.")
+        } else if self.reading || self.pages == 0 {
+            Some("Reading runs…")
+        } else {
+            self.runs.is_empty().then_some("No recent runs.")
+        }
     }
 
     fn running(&self, id: &str) -> bool {
@@ -225,14 +238,7 @@ impl Pane {
         if !history.belongs_to(agent) {
             return section;
         }
-        // While the profile's home is away its line says so, and this reads again.
-        if history.failed.is_some_and(|error| !error.home_is_away()) {
-            section = section.child(line("Couldn't refresh runs. Trying again.".into()));
-        } else if history.reading {
-            section = section.child(line("Reading runs…".into()));
-        } else if history.runs.is_empty() {
-            section = section.child(line("No recent runs.".into()));
-        }
+        section = section.children(history.state().map(|said| line(said.into())));
         section = section.children(history.runs.iter().map(|item| match item {
             Some(run) => run_row(entity, history, run),
             None => line("This version can’t show this run.".into()),
