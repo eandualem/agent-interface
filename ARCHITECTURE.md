@@ -1950,7 +1950,9 @@ flight its worker owns that ID until it answers. A new watch after a gap
 discards the old retry ID. Bound panes continue their own retries. A cold
 workspace retries on finding a listener, including one already seen in
 another window. Its watch stays through that lookup so the same listener
-cannot trigger another retry if the lookup still fails.
+cannot trigger another retry if the lookup still fails. Another listener at the
+socket (`Machine::bound`) is a return of its own, even if no check saw the
+service stop between the two.
 
 No global selected source supplies
 status to readers. Authored records and historical events never update this model.
