@@ -1350,7 +1350,14 @@ mod tests {
             label: &str,
             configure: impl FnOnce(&FakeCore),
         ) -> Self {
-            let core = FakeCore::start(label);
+            Self::open_on(cx, FakeCore::start(label), configure)
+        }
+
+        fn open_on(
+            cx: &mut gpui::TestAppContext,
+            core: FakeCore,
+            configure: impl FnOnce(&FakeCore),
+        ) -> Self {
             core.route(
                 "GET",
                 "/api/agent-plans",
@@ -1908,7 +1915,46 @@ mod tests {
         h.finish();
     }
 
-    /// Its button knows only the agent's name, and another agent can have that.
+    /// Its name can be another agent's by the press.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn resume_names_the_agent_whose_plan_it_is(cx: &mut gpui::TestAppContext) {
+        const AUTHOR: &str = "019a7b201f007a528b136c4d2e9f0001";
+        const OTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
+        let listed_as = |id| json!({ "items": [listed("agent-00", id, "offline")] });
+        let listing = ["agent_start_restart_registration_v1"];
+        let core = FakeCore::start_listing("plans-names", &listing);
+        let mut h = PlansHarness::open_on(cx, core, |core| {
+            let plans = FakeReply::ok(fleet_plans_json(1));
+            core.route("GET", "/api/agent-plans", plans);
+            core.route("GET", "/api/agents", FakeReply::ok(listed_as(AUTHOR)));
+        });
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.agents.registration_id("agent-00").is_some()
+        });
+        h.agents.stop_updates();
+        draw_window(&mut h.visual);
+
+        let resume = h.visual.debug_bounds("plans-row-action");
+        let at = resume.expect("Resume").center();
+        let mut other = Snapshot::default();
+        other.update(listed_as(OTHER).to_string().as_bytes());
+        let cursor = h.core.request_cursor();
+        let agents = h.agents.clone();
+        crate::desktop::tests::click_around(&mut h.visual, at, || {
+            agents.update(other);
+            assert_eq!(agents.registration_id("agent-00").as_deref(), Some(OTHER));
+        });
+        let path = "/api/agents/agent-00/start";
+        let sent = h.core.wait_for_request(cursor, "POST", path).json();
+        assert_eq!(sent["expected_registration_id"], AUTHOR);
+        h.finish();
+    }
+
+    /// Another agent can have the name by the time it is answered.
     #[gpui::test]
     fn what_a_resume_left_goes_with_the_agent_that_had_the_name(cx: &mut gpui::TestAppContext) {
         const REFUSED: &str = "builder has no saved conversation.";

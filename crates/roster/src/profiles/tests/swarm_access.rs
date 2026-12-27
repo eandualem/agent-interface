@@ -37,7 +37,7 @@ pub(super) fn connect(
     (dir, profile.connect().unwrap(), server)
 }
 
-fn body(request: &str) -> Value {
+pub(super) fn body(request: &str) -> Value {
     read(request.split_once("\r\n\r\n").unwrap().1)
 }
 

@@ -159,7 +159,7 @@ impl BoundViewHarness {
     }
 
     /// [`Self::open_configured`] on a fake Core already started.
-    fn open_on(
+    pub fn open_on(
         core: FakeCore,
         view: View,
         setup: impl FnOnce(&FakeCore),

@@ -428,6 +428,10 @@ impl Browser {
             );
             let menu_name = name.to_owned();
             let options_name = name.to_owned();
+            let shown = target
+                .as_ref()
+                .and_then(|target| target.registration.clone());
+            let (menu_shown, click_shown) = (shown.clone(), shown.clone());
             let click_name = name.to_owned();
             let (note_over, note_to) = (name.to_owned(), name.to_owned());
             let note_through = browser.quick_connection();
@@ -503,7 +507,13 @@ impl Browser {
             .on_click(cx.listener(
                 move |browser, event: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    browser.open_agent_menu(&options_name, event.position(), window, cx);
+                    browser.open_agent_menu(
+                        &options_name,
+                        shown.clone(),
+                        event.position(),
+                        window,
+                        cx,
+                    );
                 },
             ));
             // An element of its own under the row's content: the row takes
@@ -551,7 +561,13 @@ impl Browser {
                     gpui::MouseButton::Right,
                     cx.listener(move |browser, event: &gpui::MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        browser.open_agent_menu(&menu_name, event.position, window, cx);
+                        browser.open_agent_menu(
+                            &menu_name,
+                            menu_shown.clone(),
+                            event.position,
+                            window,
+                            cx,
+                        );
                     }),
                 )
                 .child(pointer)
@@ -609,7 +625,13 @@ impl Browser {
                 .on_click(
                     cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
                         if state == AgentState::Offline {
-                            browser.open_agent_menu(&click_name, event.position(), window, cx);
+                            browser.open_agent_menu(
+                                &click_name,
+                                click_shown.clone(),
+                                event.position(),
+                                window,
+                                cx,
+                            );
                         } else if let Some(target) = &target {
                             browser.go_to_agent_target(target, window, cx);
                         }

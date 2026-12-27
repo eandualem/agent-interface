@@ -562,6 +562,32 @@ pub(super) mod tests {
         assert_eq!(harness.read(|pane, _| lines(pane)), expected, "{when}");
     }
 
+    #[gpui::test]
+    fn a_start_and_a_restart_name_the_agent_listed(cx: &mut gpui::TestAppContext) {
+        let listed = ["agent_start_restart_registration_v1"];
+        let list = json!({ "items": agents(), "agents": agents() });
+        let mut harness = BoundViewHarness::open_on(
+            FakeCore::start_listing("team-names", &listed),
+            View::of(ViewKind::Team),
+            |core| core.route("GET", "/api/agents", FakeReply::ok(list)),
+            |pane, _, cx| pane.make_quick(cx),
+            cx,
+        );
+        harness.wait_until(|pane, _| pane.agents.registration_id("worker").is_some());
+        let since = harness.core.request_cursor();
+        harness.update(|pane, _, cx| {
+            pane.run_team_action("worker".into(), Some(WORKER.into()), START, cx);
+            pane.run_team_action("coord".into(), Some(COORD.into()), RESTART, cx);
+        });
+        let start = harness.drive_until_request(since, "POST", "/api/agents/worker/start");
+        let restart = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
+        assert_eq!(start.json()["expected_registration_id"], WORKER);
+        assert_eq!(restart.json()["expected_registration_id"], COORD);
+        answered(&mut harness, "worker");
+        answered(&mut harness, "coord");
+        harness.finish();
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn each_agent_has_a_line_of_its_own(cx: &mut gpui::TestAppContext) {

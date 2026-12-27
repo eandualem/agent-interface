@@ -10,8 +10,8 @@ use agent_interface_roster::views::{Member, Team};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
 use super::{
-    Grouping, TeamAgentAction, TeamMenu, ViewEvent, ViewPane, accounts::runtime_label, home, line,
-    since,
+    Data, Grouping, TeamAgentAction, TeamMenu, ViewEvent, ViewPane, accounts::runtime_label, home,
+    line, since,
 };
 use crate::desktop::{
     agent_groups::{self, MachinePresence},
@@ -375,6 +375,22 @@ fn about(pane: &ViewPane, member: &Member) -> String {
     .join("\n")
 }
 
+impl ViewPane {
+    /// After a read of the team, close the open menu of an agent that is no longer
+    /// in it. Another one can have its name.
+    pub(super) fn follow_team_menu(&mut self) {
+        if let Some(Data::Team(team)) = &self.data
+            && let Some(TeamMenu { agent, .. }) = &self.team_menu
+            && !team
+                .members
+                .iter()
+                .any(|member| (&member.name, &member.registration_id) == (&agent.0, &agent.1))
+        {
+            self.team_menu = None;
+        }
+    }
+}
+
 /// One agent on a card: its state, name and CLI, Resume when it is stopped,
 /// and a menu of what else can be done with it.
 fn agent_row(
@@ -394,6 +410,8 @@ fn agent_row(
     let can_act = pane.connection.is_some();
     // An agent can appear in several groups; each row needs its own identity.
     let id = SharedString::from(format!("team-{group}-{name}"));
+    // A press begun on one agent's button is none on the next one's of its name.
+    let own = format!("{id}/{}", registration.as_deref().unwrap_or_default());
     let act = |action: TeamAgentAction| {
         let (name, registration) = (name.clone(), registration.clone());
         cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
@@ -403,13 +421,16 @@ fn agent_row(
         })
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
-        let id = format!("{id}-resume");
-        ui::button_if(!busy, id.clone(), "Resume", ui::Button::Quiet)
+        let (id, key) = (format!("{id}-resume"), format!("{own}-resume"));
+        ui::button_if(!busy, key, "Resume", ui::Button::Quiet)
             .debug_selector(move || id)
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();
-    let menu = pane.team_menu.as_ref().filter(|menu| menu.row == id);
+    let menu = pane
+        .team_menu
+        .as_ref()
+        .filter(|menu| menu.row == id && (&menu.agent.0, &menu.agent.1) == (&name, &registration));
     let menu_open = menu.is_some();
     let stopping = menu
         .and_then(|menu| menu.stopping.as_ref())
@@ -428,21 +449,24 @@ fn agent_row(
         })
     };
     let more = (can_act || has_card).then(|| {
-        let key = id.clone();
+        let (row, agent) = (id.clone(), (name.clone(), registration.clone()));
         let selector = format!("{id}-more");
-        let button = ui::icon_button(selector.clone(), "ellipsis")
+        let button = ui::icon_button(format!("{own}-more"), "ellipsis")
             .debug_selector(move || selector)
             .occlude()
             .when(menu_open, |el| el.bg(c.selected));
         let button = ui::menu_tip(button, "Open its card, start, restart, stop", menu_open)
             .on_click(cx.listener(move |pane, _, _, cx| {
                 cx.stop_propagation();
-                let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, key.clone());
-                let open = pane.team_menu.as_ref().is_some_and(|menu| menu.row == key);
+                let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, row.clone());
+                let open = pane.team_menu.as_ref().is_some_and(|menu| menu.row == row);
                 pane.team_menu = (!open && !dismissed).then(|| TeamMenu {
-                    row: key.clone(),
+                    row: row.clone(),
+                    agent: agent.clone(),
                     stopping: None,
                 });
+                // A read since the row was drawn can have given its name away.
+                pane.follow_team_menu();
                 cx.notify();
             }));
         div()
@@ -634,7 +658,6 @@ fn row_event(name: &str, registration: Option<&str>, card: bool) -> Option<ViewE
 mod tests {
     use super::*;
     use crate::desktop::views::{
-        Data,
         team_notices::tests::lines,
         test_core::{BoundViewHarness, FakeReply},
     };
@@ -825,6 +848,73 @@ mod tests {
         harness.draw();
         assert_eq!(harness.posts(since), 1);
         assert_eq!(harness.read(|pane, _| lines(pane)), ["Stopped coord."]);
+        harness.finish();
+    }
+
+    /// Another agent has the name `coord` from the next read on, which is in after this.
+    #[cfg(debug_assertions)]
+    fn give_the_name_away(harness: &mut BoundViewHarness) {
+        const OTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
+        let list = agents_payload().to_string().replace(REG_ID, OTHER);
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        harness
+            .core
+            .route("GET", "/api/agents", FakeReply::ok(list));
+        harness.update(|pane, _, cx| pane.refetch(false, cx));
+        harness.wait_until(|pane, _| {
+            let Some(Data::Team(team)) = &pane.data else {
+                return false;
+            };
+            let mut members = team.members.iter();
+            members.any(|member| member.registration_id.as_deref() == Some(OTHER))
+        });
+        harness.draw();
+    }
+
+    /// A press begun on one agent's button opens nothing on the next one's.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_held_press_opens_no_menu_of_the_next_agent(cx: &mut gpui::TestAppContext) {
+        const MORE: &str = "team--coord-more";
+        let mut harness = open_team("team-menu-held", |_| {}, cx);
+        let at = harness.visual.debug_bounds(MORE).unwrap().center();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        harness.visual.simulate_mouse_move(at, None, none);
+        harness.visual.simulate_mouse_down(at, left, none);
+        give_the_name_away(&mut harness);
+        let next = harness.visual.debug_bounds(MORE).unwrap();
+        assert!(next.contains(&at), "{next:?} is not where the press began");
+        harness.visual.simulate_mouse_up(at, left, none);
+        harness.draw();
+        assert!(harness.read(|pane, cx| !pane.menu_open(cx)));
+        harness.finish();
+    }
+
+    /// Its open menu is that of the agent it was opened for, and goes with it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_menu_goes_when_another_agent_has_the_name(cx: &mut gpui::TestAppContext) {
+        const RESTART: &str = "team--coord-restart";
+        let mut harness = open_team("team-menu-taken", |_| {}, cx);
+        harness.click("team--coord-more");
+        assert!(harness.visual.debug_bounds(RESTART).is_some());
+
+        give_the_name_away(&mut harness);
+        assert!(harness.read(|pane, cx| !pane.menu_open(cx)));
+        harness.draw();
+        assert!(harness.visual.debug_bounds(RESTART).is_none());
+
+        // Nor does the next one's row show a menu opened for the one before.
+        harness.update(|pane, _, cx| {
+            pane.team_menu = Some(TeamMenu {
+                row: "team--coord".into(),
+                agent: ("coord".into(), Some(REG_ID.into())),
+                stopping: None,
+            });
+            cx.notify();
+        });
+        harness.draw();
+        assert!(harness.visual.debug_bounds(RESTART).is_none());
         harness.finish();
     }
 

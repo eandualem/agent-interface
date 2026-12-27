@@ -795,17 +795,19 @@ fn action(
         return None;
     }
     let under_way = tree.pane.team_actions_in_flight.contains(&name);
+    // The name can be another agent's by the press.
+    let author = plan.author_id.clone();
     Some(
         ui::button_frame(
             !under_way,
-            format!("plans-resume-{}", plan.author_id),
+            format!("plans-resume-{author}"),
             ui::Button::Quiet,
         )
         .child(if under_way { "Resuming…" } else { "Resume" })
         .on_click(cx.listener(move |pane, _, _, cx| {
             cx.stop_propagation();
             let action = TeamAgentAction::Start { resume: true };
-            pane.run_team_action(name.clone(), None, action, cx);
+            pane.run_team_action(name.clone(), Some(author.clone()), action, cx);
         })),
     )
 }

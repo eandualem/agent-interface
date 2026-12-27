@@ -26,8 +26,8 @@ use super::{
 use crate::{
     desktop::{
         Browser,
-        agent_status::AgentState,
-        tests::{FakeCore, FakeReply, HeldReply, draws},
+        agent_status::{AgentState, LiveAgents},
+        tests::{FakeCore, FakeReply, HeldReply, click_around, draws},
     },
     view::{
         Settled, TerminalView,
@@ -38,7 +38,7 @@ use crate::{
 pub(super) const CHECKS: &[&str] = &["terminal_registration_v1"];
 pub(super) const CHECKS_NOTHING: &[&str] = &[];
 pub(super) const ANOTHER: &str = "another-registration";
-const THIRD: &str = "third-registration";
+const THIRD: &str = "019a7b201f007a528b136c4d2e9f0a99";
 pub(super) const NO_LONGER: &str = "This pane's agent is no longer registered as worker.";
 
 /// The registration that each open of a terminal expected, if any.
@@ -405,6 +405,120 @@ fn a_pane_offers_no_start_of_an_agent_that_lost_its_name(cx: &mut TestAppContext
     });
     assert!(drawn("stopped-card", window, &mut vcx, &pane).0);
     assert!(drawn("terminal-launch-result", window, &mut vcx, &pane).0);
+    close_browser(window, &mut vcx);
+}
+
+/// The registration of the stopped agent whose card [`shown_stopped`] draws.
+const SHOWN: &str = "019a7b201f007a528b136c4d2e9f0a17";
+
+/// The roster once it lists the agent registered as `now`, stopped, as the worker.
+fn stopped_as(now: &str) -> Snapshot {
+    let mut snapshot = Snapshot::default();
+    let listed = json!({ "items": [{
+        "name": "worker", "registration_id": now, "runtime": "codex",
+        "state": "offline", "online": false,
+        "machine": { "id": "other-machine", "name": "laptop" }
+    }] });
+    snapshot.update(listed.to_string().as_bytes());
+    snapshot
+}
+
+/// The card of a stopped agent, no more rosters read by themselves, and where its
+/// Resume is.
+fn shown_stopped(
+    core: &FakeCore,
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    WindowHandle<Browser>,
+    VisualTestContext,
+    LiveAgents,
+    gpui::Point<gpui::Pixels>,
+) {
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(core, cx);
+    end_session(window, &mut vcx, &pane, || {
+        core.stop_remote_terminal("worker")
+    });
+    let stopped = worker_listed(core, "other-machine", "offline", Some(SHOWN));
+    core.route("GET", "/api/agents", stopped);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let agents = browser.active_agents().unwrap();
+        agents.registration_id("worker").as_deref() == Some(SHOWN)
+            && browser.terminals[&pane].read(cx).shows_stopped_agent()
+    });
+    let agents = window.read_with(&vcx, |browser, _| browser.active_agents().cloned());
+    let agents = agents.unwrap().unwrap();
+    agents.stop_updates();
+    assert!(drawn("stopped-card", window, &mut vcx, &pane).0);
+    let resume = vcx.debug_bounds("resume-agent").expect("Resume").center();
+    (dir, window, vcx, agents, resume)
+}
+
+const START: &str = "/api/agents/worker/start";
+
+/// Resume starts the agent that the card was drawn for, also when the roster gives
+/// the name to a third one by the press. A press that began on the one's button and
+/// ends on the other's starts neither.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_resume_names_the_agent_that_the_card_is_of(cx: &mut TestAppContext) {
+    let core = FakeCore::start_listing("resume-names", &["agent_start_restart_registration_v1"]);
+    let (_dir, window, mut vcx, agents, resume) = shown_stopped(&core, cx);
+    let since = core.request_cursor();
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_down(resume, left, none);
+    agents.update(stopped_as(THIRD));
+    vcx.refresh().unwrap();
+    let next = vcx.debug_bounds("resume-agent").expect("the third one's");
+    assert!(
+        next.contains(&resume),
+        "{next:?} is not where the press began"
+    );
+    vcx.simulate_mouse_up(resume, left, none);
+    vcx.run_until_parked();
+    assert!(
+        core.requests()[since..]
+            .iter()
+            .all(|asked| asked.path != START)
+    );
+
+    agents.update(stopped_as(SHOWN));
+    vcx.refresh().unwrap();
+    click_around(&mut vcx, resume, || {
+        agents.update(stopped_as(THIRD));
+    });
+    let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
+    let sent = json!({ "resume": true, "wait": false, "expected_registration_id": SHOWN });
+    assert_eq!(request.json(), sent);
+    close_browser(window, &mut vcx);
+}
+
+/// A Core that can't check a start starts whoever has the name, so the pane opens that
+/// one's terminal.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_opens_whom_an_older_core_started(cx: &mut TestAppContext) {
+    let core = FakeCore::start_listing("resume-older", CHECKS);
+    let started = json!({
+        "ok": true, "session": "worker", "already_existed": false, "ready": "not_waited"
+    });
+    core.route("POST", START, FakeReply::ok(started));
+    let (_dir, window, mut vcx, agents, resume) = shown_stopped(&core, cx);
+    let since = core.request_cursor();
+    click_around(&mut vcx, resume, || {
+        agents.update(stopped_as(THIRD));
+    });
+    let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
+    assert_eq!(request.json(), json!({ "resume": true, "wait": false }));
+    wait_until(&mut vcx, window, |_, _| {
+        expected(&core).last().unwrap().as_deref() == Some(THIRD)
+    });
     close_browser(window, &mut vcx);
 }
 

@@ -293,7 +293,7 @@ fn connection_agent_controls_reject_invalid_name_and_registration_without_reques
 
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.start_agent("../bad", false, false),
+        connection.start_agent("../bad", None, false, false),
         crate::lifecycle::Outcome::Refused(_)
     ));
     assert!(matches!(
@@ -324,11 +324,11 @@ fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
 
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.start_agent("coder", true, false),
+        connection.start_agent("coder", None, true, false),
         crate::lifecycle::Outcome::Accepted(_)
     ));
     assert!(matches!(
-        connection.start_agent("coder", false, true),
+        connection.start_agent("coder", None, false, true),
         crate::lifecycle::Outcome::Refused(msg) if msg.contains("profile binding was refused")
     ));
 
@@ -351,7 +351,7 @@ fn connection_start_agent_in_posts_a_fresh_start_in_that_runtime() {
 
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.start_agent_in("coder", "codex"),
+        connection.start_agent_in("coder", None, "codex"),
         crate::lifecycle::Outcome::Accepted(_)
     ));
 
@@ -394,11 +394,11 @@ fn connection_restart_agent_posts_resume_and_start_flags() {
 
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.restart_agent("coder", false),
+        connection.restart_agent("coder", None, false),
         crate::lifecycle::ActionOutcome::Restarting { .. }
     ));
     assert!(matches!(
-        connection.restart_agent("coder", true),
+        connection.restart_agent("coder", None, true),
         crate::lifecycle::ActionOutcome::Restarting { .. }
     ));
 
@@ -410,6 +410,64 @@ fn connection_restart_agent_posts_resume_and_start_flags() {
     assert!(requests[2].starts_with("post /api/agents/coder/restart "));
     assert!(requests[2].contains("\"resume\":true"));
     assert!(requests[2].contains("\"start\":true"));
+}
+
+/// What a start, a start in another CLI and a restart of the agent registered as
+/// `REG` send to a Core that lists `capability`, and what they come to when it
+/// refuses each.
+fn starts_of_one_agent(capability: &str) -> (Vec<Value>, Vec<String>) {
+    const REG: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    let refused = json!({"detail": {
+        "code": "registration_changed", "message": "coder is another agent now."
+    }});
+    let (_dir, connection, server) = swarm_access::connect(capability, vec![(409, refused); 3]);
+    let said = vec![
+        connection
+            .start_agent("coder", Some(REG), true, false)
+            .message(),
+        connection
+            .start_agent_in("coder", Some(REG), "codex")
+            .message(),
+        connection
+            .restart_agent("coder", Some(REG), false)
+            .message(),
+    ];
+    let requests = server.join().unwrap();
+    let bodies = requests[1..]
+        .iter()
+        .map(|request| swarm_access::body(request));
+    (bodies.collect(), said)
+}
+
+#[test]
+fn a_start_and_a_restart_name_the_agent_they_are_meant_for() {
+    let (sent, said) = starts_of_one_agent("agent_start_restart_registration_v1");
+    let expected = "019a7b201f007a528b136c4d2e9f0a17";
+    assert_eq!(
+        sent,
+        [
+            json!({"resume": true, "wait": false, "expected_registration_id": expected}),
+            json!({
+                "resume": false, "wait": false, "runtime": "codex",
+                "expected_registration_id": expected
+            }),
+            json!({"resume": false, "start": true, "expected_registration_id": expected}),
+        ]
+    );
+    assert_eq!(said, ["coder is another agent now."; 3]);
+}
+
+#[test]
+fn a_core_that_checks_no_registration_is_sent_none() {
+    let (sent, _) = starts_of_one_agent("terminal_registration_v1");
+    assert_eq!(
+        sent,
+        [
+            json!({"resume": true, "wait": false}),
+            json!({"resume": false, "wait": false, "runtime": "codex"}),
+            json!({"resume": false, "start": true}),
+        ]
+    );
 }
 
 #[test]

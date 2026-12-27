@@ -276,9 +276,14 @@ impl TeamAgentAction {
 
         let run = move || {
             let outcome = match self {
-                Self::Start { resume } => connection.start_agent(&name, resume, true).into(),
+                Self::Start { resume } => {
+                    let expected = registration.as_deref();
+                    connection.start_agent(&name, expected, resume, true).into()
+                }
                 Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
-                Self::Restart { resume } => connection.restart_agent(&name, resume).into(),
+                Self::Restart { resume } => connection
+                    .restart_agent(&name, registration.as_deref(), resume)
+                    .into(),
             };
             (outcome, Instant::now())
         };
@@ -297,6 +302,8 @@ impl TeamAgentAction {
 /// A Team row's open menu.
 struct TeamMenu {
     row: SharedString,
+    /// The agent whose row it is, by name and registration.
+    agent: (String, Option<String>),
     /// The agent, by name and registration, whose Stop waits to be confirmed.
     stopping: Option<(String, Option<String>)>,
 }
@@ -1748,6 +1755,7 @@ impl ViewPane {
                                 )
                             });
                         if changed {
+                            pane.follow_team_menu();
                             pane.data_rev = pane.data_rev.wrapping_add(1);
                         }
                         if queue_read {
@@ -3301,7 +3309,7 @@ impl ViewPane {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        // Plans knows the agent's name alone.
+        // Its line goes by the agent listed, where the caller names none.
         let known = registration.clone();
         let known = known.or_else(|| self.agents.registration_id(&name));
         if matches!(action, TeamAgentAction::Restart { .. })

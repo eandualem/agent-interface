@@ -603,28 +603,71 @@ impl Connection {
         successful(&self.write("DELETE", &path, None, None)?)
     }
 
+    /// Whether the connected Core lists that a start and a restart can name the
+    /// registration they are meant for. Set and kept as
+    /// [`Self::document_streams_listed`] is.
+    pub fn start_registration_listed(&self) -> bool {
+        self.answers.said().start_registration_listed
+    }
+
+    /// Put the registration that a start or restart is meant for into its `body`.
+    /// A Core that can't check it is not told, and goes by the name. False for one
+    /// that is no registration.
+    fn name_registration(&self, body: &mut serde_json::Value, expected: Option<&str>) -> bool {
+        let Some(expected) = expected.filter(|_| self.start_registration_listed()) else {
+            return true;
+        };
+        body["expected_registration_id"] = expected.into();
+        runtime_context::valid_registration(expected)
+    }
+
     /// Start this stopped agent, continuing its saved conversation or opening a new
-    /// one. The provider's start route takes the name only, so a replacement under
-    /// the same name would start instead. Set `wait` to hear about an early CLI
+    /// one. When `expected_registration_id` is given, a service that can check it
+    /// starts no other agent of that name. Set `wait` to hear about an early CLI
     /// exit in the launch reply. Runs on an I/O worker.
-    pub fn start_agent(&self, name: &str, resume: bool, wait: bool) -> crate::lifecycle::Outcome {
-        self.start(name, serde_json::json!({ "resume": resume, "wait": wait }))
+    pub fn start_agent(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        resume: bool,
+        wait: bool,
+    ) -> crate::lifecycle::Outcome {
+        self.start(
+            name,
+            expected_registration_id,
+            serde_json::json!({ "resume": resume, "wait": wait }),
+        )
     }
 
     /// Start this stopped agent in a new conversation in another CLI,
     /// `runtime`, as the agent's machine lists it. Core saves the CLI on the
-    /// agent, so later starts and resumes use it too. Runs on an I/O worker.
-    pub fn start_agent_in(&self, name: &str, runtime: &str) -> crate::lifecycle::Outcome {
+    /// agent, so later starts and resumes use it too. The registration is as in
+    /// [`Self::start_agent`]. Runs on an I/O worker.
+    pub fn start_agent_in(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        runtime: &str,
+    ) -> crate::lifecycle::Outcome {
         self.start(
             name,
+            expected_registration_id,
             serde_json::json!({ "resume": false, "wait": false, "runtime": runtime }),
         )
     }
 
-    fn start(&self, name: &str, body: serde_json::Value) -> crate::lifecycle::Outcome {
+    fn start(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        mut body: serde_json::Value,
+    ) -> crate::lifecycle::Outcome {
         use crate::lifecycle::{Outcome, start_response};
         if !crate::valid_agent(name) {
             return Outcome::Refused("This session is not a registered agent.".into());
+        }
+        if !self.name_registration(&mut body, expected_registration_id) {
+            return Outcome::Refused("This agent's registration could not be verified.".into());
         }
         let resume = body["resume"] == true;
         let Ok(body) = serde_json::to_vec(&body) else {
@@ -688,13 +731,24 @@ impl Connection {
     }
 
     /// Ask the profile service to stop this registered agent and start its
-    /// replacement, whether local or on another machine. Runs on an I/O worker.
-    pub fn restart_agent(&self, name: &str, resume: bool) -> crate::lifecycle::ActionOutcome {
+    /// replacement, whether local or on another machine. The registration is as in
+    /// [`Self::start_agent`]. Runs on an I/O worker.
+    pub fn restart_agent(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        resume: bool,
+    ) -> crate::lifecycle::ActionOutcome {
         use crate::lifecycle::{ActionOutcome, restart_response};
         if !crate::valid_agent(name) {
             return ActionOutcome::Refused("This session is not a registered agent.".into());
         }
-        let body = serde_json::json!({ "resume": resume, "start": true });
+        let mut body = serde_json::json!({ "resume": resume, "start": true });
+        if !self.name_registration(&mut body, expected_registration_id) {
+            return ActionOutcome::Refused(
+                "This agent's registration could not be verified.".into(),
+            );
+        }
         let Ok(body) = serde_json::to_vec(&body) else {
             return ActionOutcome::Unknown;
         };

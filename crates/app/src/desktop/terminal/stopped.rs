@@ -76,6 +76,8 @@ pub(super) struct Card {
 /// can start it in.
 struct Menu {
     focus: FocusHandle,
+    /// The registration of the agent that it was opened for, if known.
+    shown: Option<String>,
 }
 
 impl Card {
@@ -252,14 +254,14 @@ impl LiveTerminal {
         self.card.menu.is_some()
     }
 
-    fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_menu(&mut self, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if ui::just_dismissed(&mut self.card.dismissed, ()) {
             return;
         }
         if self.card.menu.take().is_none() {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            self.card.menu = Some(Menu { focus });
+            self.card.menu = Some(Menu { focus, shown });
         }
         cx.notify();
     }
@@ -292,15 +294,16 @@ impl LiveTerminal {
     }
 
     /// Start a new conversation in `cli`: the agent's own when `runtime`
-    /// is none.
+    /// is none. `shown` is as in [`Self::launch`].
     pub(super) fn pick(
         &mut self,
         runtime: Option<String>,
         cli: Option<String>,
+        shown: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.card.menu = None;
-        self.launch(Launch::Fresh { cli, runtime }, cx);
+        self.launch(Launch::Fresh { cli, runtime }, shown, cx);
     }
 
     /// The card over a stopped agent's last output, when the pane shows one.
@@ -433,17 +436,22 @@ impl LiveTerminal {
         let reopen = unopened || (refused && agent.is_none() && self.target.remote_bound());
         let (own, others) = self.card.clis();
         let choose = !others.is_empty();
+        // The name can be another agent's by the press.
+        let shown = self.listed_registration();
+        let key = shown.clone().unwrap_or_default();
         let button = |id: &'static str, say: String, main: bool| {
+            // A press begun on one agent's button is none on the next one's.
+            let key = format!("{id}/{key}");
             // The main button is the accent's, which has no hover, at the
             // quiet buttons' size; a quiet one's hover is set once, by it.
             let frame = if main {
-                ui::button_frame(true, id, ui::Button::Primary)
+                ui::button_frame(true, key, ui::Button::Primary)
                     .h(px(t.size.button - t.space.s4))
                     .px(px(t.space.s10))
                     .gap(px(t.space.s6))
                     .text_size(t.text.body.size())
             } else {
-                ui::button_frame(true, id, ui::Button::Quiet)
+                ui::button_frame(true, key, ui::Button::Quiet)
             };
             frame
                 .debug_selector(move || id.into())
@@ -453,6 +461,7 @@ impl LiveTerminal {
         };
         let focused = self.card.focused;
         let menu = self.start_menu(window, cx);
+        let resumed = shown.clone();
         // In a narrow pane they wrap, inside the card.
         div()
             .flex()
@@ -468,9 +477,9 @@ impl LiveTerminal {
                         focused && !refused,
                     )
                     .child("Resume")
-                    .on_click(
-                        cx.listener(|terminal, _, _, cx| terminal.launch(Launch::Resume, cx)),
-                    ),
+                    .on_click(cx.listener(move |terminal, _, _, cx| {
+                        terminal.launch(Launch::Resume, resumed.clone(), cx)
+                    })),
                 )
                 .child(
                     div().relative().children(menu).child(
@@ -496,9 +505,9 @@ impl LiveTerminal {
                         .on_click(cx.listener(
                             move |terminal, _, window, cx| {
                                 if choose {
-                                    terminal.toggle_menu(window, cx)
+                                    terminal.toggle_menu(shown.clone(), window, cx)
                                 } else {
-                                    terminal.pick(None, own.clone(), cx)
+                                    terminal.pick(None, own.clone(), shown.clone(), cx)
                                 }
                             },
                         )),
@@ -539,6 +548,7 @@ impl LiveTerminal {
                    label: String,
                    cli: Option<String>| {
             let ticked = runtime.is_none() && cli.is_some();
+            let shown = menu.shown.clone();
             div()
                 .id(id.clone())
                 .debug_selector(move || id.to_string())
@@ -569,7 +579,7 @@ impl LiveTerminal {
                 )
                 .when(ticked, |el| el.child(ui::tick(t.size.icon)))
                 .on_click(cx.listener(move |terminal, _, _, cx| {
-                    terminal.pick(runtime.clone(), cli.clone(), cx)
+                    terminal.pick(runtime.clone(), cli.clone(), shown.clone(), cx)
                 }))
         };
         // With its CLI unknown, a plain new conversation is still offered.

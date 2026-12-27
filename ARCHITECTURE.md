@@ -266,8 +266,8 @@ back, whatever state that gives the agent: Core checks the open and says the res
 roster read before the refusal still lists that agent, so the pane remembers the
 registration refused (`LiveTerminal::refused`) until a roster lists someone else or
 nobody, or a read begun after the refusal lists the agent. Until then no card offers
-to start a stopped agent, as the roster that lists it is the older one and a start
-goes by the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
+to start a stopped agent, as the roster that lists it is the older one and an older
+service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
 itself, whatever Core refused. If it loses a session that a person opened so before
 a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
 person opens the next one. `blocks_an_open` is the one answer that the retry, the
@@ -7453,6 +7453,16 @@ A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
 pane offers Resume and Start new. Both send `POST /api/agents/{name}/start`
 with `wait: false` and `resume: true` for Resume or `resume: false` for Start new.
+Every start and restart of an agent that the roster lists, from a pane, the agent
+menu, Team, Plans or an agent's card, names the registration shown there
+(`expected_registration_id`), if the service listed
+`agent_start_restart_registration_v1`, as only a profile's home does. Core then
+refuses it for another agent of the name with 409 `registration_changed`, and its
+sentence is shown. It is the registration as the button was drawn or its menu
+opened, whatever the roster says by the press; a button is another element for
+another registration, so a press that began on one never ends on the next. An older
+service, and a joined machine's own socket, go by the name, and the pane then opens
+whomever the roster lists.
 Failed roster reads lose status, not access: the last roster stays shown as current until
 it is 30 seconds old, then status is unavailable, with a status note. tmux keeps the
 sessions and panes stay attached throughout, while the read retries.
