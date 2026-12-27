@@ -88,22 +88,40 @@ fn a_join_not_through_yet_is_not_said_to_be_asking_its_home(cx: &mut gpui::TestA
     });
 }
 
-/// Cancel then Back, or Back twice: Core doesn't answer the cancellation, the
-/// page says how to leave, and leaving goes on giving the join up.
-#[gpui::test]
-fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::TestAppContext) {
-    let cancelled = json!({
+fn cancelled() -> serde_json::Value {
+    json!({
         "schema_version": 4, "request_id": "__REQ_ID__", "seq": 3, "type": "result",
         "action": "cancel_join_profile", "status": "completed", "code": "join_cancelled",
         "message": "cancelled", "completed_steps": ["cancel"], "retry": "new_request",
         "data": {"cancelled_request_id": "__REQ_ID__", "can_start_new_request": true},
-    });
+    })
+}
+
+#[gpui::test]
+fn quitting_while_waiting_for_approval_cancels_the_same_join(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [approval_required_reply(), (0, cancelled())];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, vcx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+    join_by_code(&pane, vcx);
+    assert!(pane.read_with(vcx, |view, _| matches!(view.stage, Stage::Waiting(_))));
+    cx.quit();
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["action"], "cancel_join_profile");
+    assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
+}
+
+/// Cancel then Back, or Back twice: Core doesn't answer the cancellation, the
+/// page says how to leave, and leaving goes on giving the join up.
+#[gpui::test]
+fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::TestAppContext) {
     for first in [Pane::cancel, Pane::back] {
         let dir = tempfile::tempdir().unwrap();
         let replies = [
             approval_required_reply(),
             not_yet("cancel_join_profile"),
-            (0, cancelled.clone()),
+            (0, cancelled()),
         ];
         let (client, capture) = fake_setup_cli(dir.path(), &replies);
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));

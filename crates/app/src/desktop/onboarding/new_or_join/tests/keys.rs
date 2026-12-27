@@ -92,6 +92,91 @@ fn a_profile_is_joined_with_keys_only(cx: &mut TestAppContext) {
     assert_eq!(sent[0]["join"]["root"], json!(folder));
 }
 
+#[gpui::test]
+fn a_join_that_never_began_keeps_the_code_and_folder_for_a_new_request(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let answer = ("action_required", "service_unavailable", "new_request");
+    machine.answers("join_profile", 3, answer, &json!({}));
+    let (_view, bound, cx) = alone(&machine, None, cx);
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert!(!shows("join-folder", cx));
+    machine.joins(true, &[machine.team(Some(false))]);
+    // Start again returns to the fields. Only a fresh press sends the join.
+    press("enter", cx);
+    assert!(shows("join-folder", cx));
+    held("enter", cx);
+    assert_eq!(machine.actions(), ["join_profile"]);
+    press("enter", cx);
+    assert_eq!(machine.actions(), ["join_profile"; 2]);
+    let sent = machine.sent();
+    assert!(sent[0]["join"] == sent[1]["join"]);
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+}
+
+#[gpui::test]
+fn an_ended_join_explains_why_and_waits_for_another_code(cx: &mut TestAppContext) {
+    for (reason, words) in [
+        ("code_used", "used already"),
+        ("code_expired", "join code lapsed"),
+        ("home_unreachable", "Check that the home is online"),
+        ("join_expired", "lapsed before it was approved"),
+    ] {
+        let machine = Machine::fresh();
+        let (code, data) = if reason == "join_expired" {
+            (
+                reason,
+                json!({"profile_id":"profile-team","profile_name":"team"}),
+            )
+        } else {
+            ("join_failed", json!({"reason":reason}))
+        };
+        machine.answers("join_profile", 1, ("failed", code, "new_request"), &data);
+        let (view, bound, cx) = alone(&machine, None, cx);
+        fill_by_keys(&machine.dir.path().join("work"), cx);
+        press("enter", cx);
+        let line = view.update(cx, |view, cx| view.way_parts(cx).unwrap().1);
+        assert!(line.contains(words), "{line}");
+        press("enter", cx);
+        assert!(shows("join-folder", cx));
+        press("enter", cx);
+        assert_eq!(machine.actions(), ["join_profile"], "{reason}");
+        assert!(bound.borrow().is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_join_that_finished_before_cancel_waits_for_open(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (_view, bound, cx) = alone(&machine, None, cx);
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert!(shows("join-retry", cx));
+
+    let profile = machine.team(Some(false));
+    let data = json!({
+        "core_dir": machine.dir.path(), "service_state": "running", "health": "healthy",
+        "profile": profile,
+    });
+    machine.answers(
+        "cancel_join_profile",
+        0,
+        ("completed", "joined", "none"),
+        &data,
+    );
+    machine.lists_after("cancel_join_profile", &[profile]);
+    tabs(2, cx);
+    press("enter", cx);
+    assert_eq!(machine.actions(), ["join_profile", "cancel_join_profile"]);
+    let sent = machine.sent();
+    assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
+    held("enter", cx);
+    assert!(shows("join-go-on", cx) && bound.borrow().is_empty());
+    press("enter", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+}
+
 /// Held on from the screen before, Space would press the button that has the keys
 /// now as it is let go. In a field it goes on writing.
 #[gpui::test]
