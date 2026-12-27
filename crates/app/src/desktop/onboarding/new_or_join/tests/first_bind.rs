@@ -63,6 +63,9 @@ fn start(save: Save, cx: &mut TestAppContext) {
     press("enter", &mut cx);
     assert!(shows("profile-flow-continue", &mut cx));
     if matches!(save, Save::Writable) {
+        // Continue has the keys when the busy button replaces it.
+        let add = shows("git-add", &mut cx);
+        tabs(1 + usize::from(add), &mut cx);
         // Draw between Continue and the answer to the ordinary workspace save.
         // Name should stay busy, without a stop on a different screen.
         sandbox::press_unanswered("enter", &mut cx);

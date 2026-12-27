@@ -45,6 +45,24 @@ fn add_and_continue_keep_the_git_identity_for_the_first_profile(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_click_beside_the_name_still_leaves_enter_with_it(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[]);
+    upgrade::updating(&machine, "initialize");
+    let (_library, window, mut cx) = first_run_on(&machine, cx);
+    press("enter", &mut cx);
+    cx.simulate_input("Work");
+    settle(&mut cx);
+    let button = cx.debug_bounds("profile-flow-continue").unwrap();
+    cx.simulate_click(gpui::point(px(8.), button.center().y), Modifiers::default());
+    settle(&mut cx);
+    press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["initialize"]);
+    assert_eq!(machine.sent()[0]["profile_name"], "Work");
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
 fn a_blank_name_waits_and_an_edited_retry_gets_a_new_request(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.lists(&[]);
