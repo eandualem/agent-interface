@@ -16,7 +16,7 @@ from pathlib import Path
 
 # First of all here, as first.py, which adds.py takes too, empties OUT of pictures when imported.
 from first import H, NOTHING, OUT, ROOT, THEME, W
-from adds import beside, need
+from adds import need
 from linux_smoke import DEFAULT_MACHINE, DEFAULT_PROFILE, prepare_profile_env, send_json, start_unix_server, write_library
 from window import open_window, window_manager
 
@@ -67,7 +67,9 @@ def with_core(draw, *, workspace, away=None):
 
             def do_GET(self):
                 path = self.path.partition("?")[0]
-                if path == "/api/stream" and not core["away"]:
+                # As a Core without these answers: no Connections, and no upgrade under way.
+                without = path.startswith("/api/conversations") or path in ("/api/stream", "/api/profile/upgrade")
+                if without and not core["away"]:
                     return send_json(self, 404, {})
                 self.answer(path)
 
@@ -80,7 +82,18 @@ def with_core(draw, *, workspace, away=None):
             def log_message(self, *_):
                 pass
 
+        class Service(Provider):
+            """This computer's own service, which answers in the pause too."""
+
+            def do_GET(self):
+                offline = self.path == f"/api/profiles/{DEFAULT_PROFILE}/offline"
+                send_json(self, 200 if offline else 404, dict(
+                    profile_id=DEFAULT_PROFILE, machine_id=DEFAULT_MACHINE, home=True, state="connected",
+                    allowed=False, agents=[]))
+
         server = start_unix_server(socket_path, Provider)
+        (root / "data/agent-interface-core").mkdir(parents=True)
+        service = start_unix_server(root / "data/agent-interface-core/service.sock", Service)
         library = write_library(root, dict(version=2, focus=False, selected="000000000001", workspaces=[
             dict(id="000000000001", name="Sample space", selected="", tabs=[],
                  **(dict(profile_id=DEFAULT_PROFILE) if workspace else {}))]))
@@ -89,8 +102,9 @@ def with_core(draw, *, workspace, away=None):
                 draw(ui, core)
         finally:
             core["held"].set()
-            server.shutdown()
-            server.server_close()
+            for one in (server, service):
+                one.shutdown()
+                one.server_close()
 
 
 def into_view(ui, word):
@@ -100,6 +114,12 @@ def into_view(ui, word):
             return
         ui.scroll(W // 2, H // 2, times=3)
     sys.exit(f"stopped: {word} did not come")
+
+
+def below(ui, word):
+    """Press the first button under the last line of the card, which has `word`: what
+    stands on a button can't be read in every theme."""
+    ui.click_at(W // 2 - 155, ui.middle(need(ui.wait(word), word))[1] + 35, settle=4)
 
 
 def on_its_page(ui, core):
@@ -117,25 +137,26 @@ def on_its_page(ui, core):
     shot("1-offered", "here")
     says["/api/profile/home/check"] = (200, example("home-check-blocked"))
     need(ui.click("here", settle=3), "Move home here")
-    shot("2-ruled-out", "Cancel")
-    need(ui.click("Cancel"), "Cancel")
+    shot("2-ruled-out", "longer")
     says["/api/profile/home/check"] = (200, example("home-check"))
     need(ui.click("here", settle=3), "Move home here")
     shot("3-checked", "restarts")
     says["POST " + MOVE] = (500, dict(detail=dict(code="internal", message="")))
-    beside(ui, "Cancel")
-    shot("4-start-not-known", "Ask")
+    below(ui, "restarts")
+    shot("4-start-not-known", "twice")
     says[MOVE] = (200, example("home-move"))
     shot("5-open", "open")
     core["away"] = (503, example("error-home-moving-pause"))
     says[MOVE] = (200, example("home-move-pause"))
     shot("6-closed", "closed")
-    need(ui.click("Cancel"), "Cancel the move")
-    shot("7-cancelling", "Cancelling")
+    below(ui, "closed")
+    # Only the button changes.
+    ui.wait("Cancelling")
+    ui.shot("7-cancelling")
     core["away"] = None
     says[MOVE] = says[MOVE + "/cancel"] = (200, example("home-move-failed"))
     core["held"].set()
-    shot("8-failed", "Dismiss")
+    shot("8-failed", "lost")
     says[MOVE] = (200, example("home-move-done", move_id="019a7e1f4c207b118a203c40d5e6f704"))
     need(ui.click("Refresh", settle=4), "Refresh")
     shot("9-done", "moved")
