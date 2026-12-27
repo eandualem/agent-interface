@@ -245,7 +245,9 @@ extending an existing component to drawing a similar one in a view.
   **Detach**, which drop to a second line when the card is narrow. Only the
   focused pane fills a button with the accent: Resume, or Start new once a
   launch was refused. While it starts the card says only **Resuming** or
-  **Starting in** the CLI; a refusal says **Could not resume** in
+  **Starting in** the CLI, from five seconds on with the time it has taken, and
+  after ten without Core's answer that none has come yet, on a line of its own
+  in `text_2`; a refusal says **Could not resume** in
   `attention_text` with Core's reason whole on its own line (with **Open
   again** in place of Resume and Start new once the roster lists a remote
   agent running). A remote agent Core started whose pane cannot open says

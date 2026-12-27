@@ -16,6 +16,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How much of the last output shows behind the card.
 pub(super) const BEHIND: f32 = 0.7;
 
+/// The seconds after which a launch shows how long it has taken, and those
+/// after which it says that no answer has come.
+const COUNTS: u64 = 5;
+const WAITS: u64 = 10;
+
 /// What a stopped agent's pane asked Agent Interface Core for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Launch {
@@ -58,7 +63,7 @@ pub(super) struct Card {
     /// When it was asked for, in epoch seconds, and since when the roster
     /// listed the agent stopped then.
     asked: Option<(f64, Option<f64>)>,
-    /// When the age next reads otherwise, and the redraw then.
+    /// When the age or the wait next reads otherwise, and the redraw then.
     turn: Option<(u64, Task<()>)>,
     /// The CLIs the agent's machine can start it in, `(runtime, name)`,
     /// once read; read once while the card offers its buttons.
@@ -237,16 +242,32 @@ impl LiveTerminal {
             3_600..86_400 => 3_600,
             _ => 86_400,
         };
-        let turn = (since + ((age as u64 / unit + 1) * unit) as f64).ceil() as u64;
+        self.redraw_at(since + ((age as u64 / unit + 1) * unit) as f64, cx);
+        format!("Stopped {} ago", views::ago(age))
+    }
+
+    /// The whole seconds since the launch was asked for, drawn again with each
+    /// one from [`COUNTS`] on.
+    fn waited(&mut self, cx: &mut Context<Self>) -> u64 {
+        let Some((asked, _)) = self.card.asked else {
+            return 0;
+        };
+        let age = (epoch_now() - asked).max(0.0) as u64;
+        self.redraw_at(asked + (age + 1).max(COUNTS) as f64, cx);
+        age
+    }
+
+    /// Draw the card again at `at`, in epoch seconds, and at no other time.
+    fn redraw_at(&mut self, at: f64, cx: &mut Context<Self>) {
+        let turn = at.ceil() as u64;
         if self.card.turn.as_ref().map(|(at, _)| *at) != Some(turn) {
-            let wait = Duration::from_secs_f64((turn as f64 - now).max(0.0) + 0.02);
+            let wait = Duration::from_secs_f64((turn as f64 - epoch_now()).max(0.0) + 0.02);
             let redraw = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             });
             self.card.turn = Some((turn, redraw));
         }
-        format!("Stopped {} ago", views::ago(age))
     }
 
     /// Whether the Start new menu is open, with the keys.
@@ -316,7 +337,7 @@ impl LiveTerminal {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let over = ended.and_then(|ended| self.over(ended, agent));
-        if !matches!(over, Some(Over::Stopped(_))) {
+        if !matches!(over, Some(Over::Stopped(_) | Over::Starting(_))) {
             self.card.turn = None;
         }
         if matches!(over, None | Some(Over::Starting(_))) {
@@ -327,8 +348,9 @@ impl LiveTerminal {
             self.card.reading = None;
         }
         let over = over?;
-        // While it starts, the card only says so.
+        // While it starts, the card only says so, and for how long.
         let starting = matches!(over, Over::Starting(_));
+        let waited = if starting { self.waited(cx) } else { 0 };
         if !starting
             && self.card.clis.is_none()
             && self.card.reading.is_none()
@@ -349,6 +371,12 @@ impl LiveTerminal {
             Over::Refused { .. } => ("Could not start".into(), c.attention_text),
             Over::Unopened(_) => ("Could not open".into(), c.attention_text),
         };
+        let label = match (waited / 60, waited % 60) {
+            _ if waited < COUNTS => label,
+            (0, seconds) => format!("{label} · {seconds}s"),
+            (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
+        };
+        let unanswered = self.launching && waited >= WAITS;
         let reason = match over {
             Over::Stopped(reason) => reason,
             Over::Refused { reason, .. } | Over::Unopened(reason) => Some(reason),
@@ -391,6 +419,16 @@ impl LiveTerminal {
                 .text_color(color)
                 .child(label),
         )
+        .children(unanswered.then(|| {
+            div()
+                .debug_selector(|| "terminal-launch-wait".into())
+                .w_full()
+                .mt(px(-t.space.s4))
+                .mb(px(t.space.s2))
+                .line_height(gpui::relative(1.5))
+                .text_color(c.text_2)
+                .child("No answer from the agent's machine yet. This can take a few minutes.")
+        }))
         // Whole, wrapping, as the service wrote it, on a line of its own.
         .children(reason.map(|reason| {
             div()
