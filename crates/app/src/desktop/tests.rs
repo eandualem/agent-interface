@@ -190,6 +190,7 @@ impl FakeReply {
     }
 
     fn write(&self, stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<()> {
+        use agent_interface_test_support::unix_http;
         let body = self.bytes.as_deref().unwrap_or(self.body.as_bytes());
         unix_http::write_bytes(stream, self.status, self.digest().as_deref(), body)
     }
