@@ -574,6 +574,9 @@ pub fn submit(
         // Perhaps sent before the connection failed, or sent and answered
         // with more than can be read.
         Err(Error::Unavailable | Error::Invalid) => return Err(SubmitError::Unknown),
+        Err(error) if let Some(said) = error.home_refusal() => {
+            return Err(SubmitError::Refused(said.into()));
+        }
         Err(_) => {
             return Err(SubmitError::Refused(
                 "Agent Interface Core could not be reached safely, so nothing was sent.".into(),
@@ -896,5 +899,27 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn answers_that_meet_a_moving_home_say_so() {
+        let moving = include_str!("../profiles/home_move/fixtures/error-home-moving.json");
+        let moved = include_str!("../profiles/home_move/fixtures/error-home-moved.json");
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let replies = vec![(503, moving.to_owned()), (409, moved.to_owned())];
+        let server = crate::views::tests::serve_requests(listener, replies);
+        let answer = [AnswerDraft {
+            decision_id: "d-1".into(),
+            revision: 1,
+            option_id: Some("opt-1".into()),
+            note: None,
+        }];
+        for error in [Error::HomeMoving { retry_after: 30 }, Error::HomeMoved] {
+            assert_eq!(
+                submit(&conn, &answer, "req-1"),
+                Err(SubmitError::Refused(error.home_refusal().unwrap().into()))
+            );
+        }
+        server.join().unwrap();
     }
 }
