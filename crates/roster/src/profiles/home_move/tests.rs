@@ -74,10 +74,14 @@ fn a_move_reads_in_each_of_its_states_and_in_a_phase_not_known() {
     later["move"]["phase"] = json!("warming_up");
     let mut failed = fixture!("home-move-failed");
     failed["move"]["failure"]["code"] = json!("power_cut");
+    // The phase says that it ended, whether or not Core knows when.
+    let mut done = fixture!("home-move-done");
+    done["move"]["ended_at"] = Json::Null;
+    failed["move"]["ended_at"] = Json::Null;
     let (connection, _server) = served(vec![
         (200, fixture!("home-move")),
         (200, fixture!("home-move-pause")),
-        (200, fixture!("home-move-done")),
+        (200, done),
         (200, failed),
         (200, later),
     ]);
@@ -135,6 +139,20 @@ fn a_check_goes_by_what_blocks_and_leaves_out_what_it_could_not_estimate() {
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("POST /api/profile/home/check HTTP/1.1\r\n"));
     assert_eq!(sent(&requests[1]), (fixture!("home-check-request"), None));
+}
+
+#[test]
+fn secrets_that_stay_behind_do_not_block_and_their_path_is_in_no_diagnostic() {
+    let mut check = fixture!("home-check");
+    let message = "Secrets stay in /srv/example/secrets on laptop.";
+    check["findings"] = json!([{"code": "secrets_remain", "message": message, "blocking": false}]);
+    let (connection, _server) = served(vec![(200, check)]);
+    let check = connection.check_home_move(DESKTOP).unwrap();
+    assert!(!check.blocked());
+    assert_eq!(check.findings[0].message, message);
+    let diagnostic = format!("{check:?}");
+    assert!(diagnostic.contains("secrets_remain"), "{diagnostic}");
+    assert!(!diagnostic.contains("/srv"), "{diagnostic}");
 }
 
 #[test]

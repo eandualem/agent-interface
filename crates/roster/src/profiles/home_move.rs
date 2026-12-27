@@ -210,14 +210,24 @@ impl HomeCheck {
 }
 
 /// One thing a check found.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct Finding {
     /// Core's code. More can be added; only `blocking` decides.
     pub code: String,
-    /// A sentence for the owner.
+    /// A sentence for the owner, which can name a path on their machine.
     pub message: String,
     /// Whether it rules the move out.
     pub blocking: bool,
+}
+
+/// The message is for the owner's eyes alone, so no log or diagnostic holds it.
+impl std::fmt::Debug for Finding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Finding")
+            .field("code", &self.code)
+            .field("blocking", &self.blocking)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A copy that a move left on a machine.
