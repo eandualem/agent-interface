@@ -394,6 +394,11 @@ fn agent_row(
     let can_act = pane.connection.is_some();
     // An agent can appear in several groups; each row needs its own identity.
     let id = SharedString::from(format!("team-{group}-{name}"));
+    // What is pressed or opened on one agent's row ends when another has its name.
+    let key = SharedString::from(format!(
+        "{id}/{}",
+        registration.as_deref().unwrap_or_default()
+    ));
     let act = |action: TeamAgentAction| {
         let (name, registration) = (name.clone(), registration.clone());
         cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
@@ -404,12 +409,12 @@ fn agent_row(
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
         let id = format!("{id}-resume");
-        ui::button_if(!busy, id.clone(), "Resume", ui::Button::Quiet)
+        ui::button_if(!busy, format!("{key}-resume"), "Resume", ui::Button::Quiet)
             .debug_selector(move || id)
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();
-    let menu = pane.team_menu.as_ref().filter(|menu| menu.row == id);
+    let menu = pane.team_menu.as_ref().filter(|menu| menu.row == key);
     let menu_open = menu.is_some();
     let stopping = menu
         .and_then(|menu| menu.stopping.as_ref())
@@ -428,7 +433,7 @@ fn agent_row(
         })
     };
     let more = (can_act || has_card).then(|| {
-        let key = id.clone();
+        let row = key.clone();
         let selector = format!("{id}-more");
         let button = ui::icon_button(selector.clone(), "ellipsis")
             .debug_selector(move || selector)
@@ -437,10 +442,10 @@ fn agent_row(
         let button = ui::menu_tip(button, "Open its card, start, restart, stop", menu_open)
             .on_click(cx.listener(move |pane, _, _, cx| {
                 cx.stop_propagation();
-                let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, key.clone());
-                let open = pane.team_menu.as_ref().is_some_and(|menu| menu.row == key);
+                let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, row.clone());
+                let open = pane.team_menu.as_ref().is_some_and(|menu| menu.row == row);
                 pane.team_menu = (!open && !dismissed).then(|| TeamMenu {
-                    row: key.clone(),
+                    row: row.clone(),
                     stopping: None,
                 });
                 cx.notify();
@@ -450,7 +455,7 @@ fn agent_row(
             .flex_shrink_0()
             .child(button)
             .when(menu_open, |el| {
-                let key = id.clone();
+                let key = key.clone();
                 let mut menu = ui::menu()
                     .id(SharedString::from(format!("{id}-menu")))
                     .occlude()
@@ -825,6 +830,34 @@ mod tests {
         harness.draw();
         assert_eq!(harness.posts(since), 1);
         assert_eq!(harness.read(|pane, _| lines(pane)), ["Stopped coord."]);
+        harness.finish();
+    }
+
+    /// Its open menu is that of the agent it was opened for, and goes with it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_menu_goes_when_another_agent_has_the_name(cx: &mut gpui::TestAppContext) {
+        const OTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
+        const RESTART: &str = "team--coord-restart";
+        let mut harness = open_team("team-menu-taken", |_| {}, cx);
+        harness.click("team--coord-more");
+        assert!(harness.visual.debug_bounds(RESTART).is_some());
+
+        let list = agents_payload().to_string().replace(REG_ID, OTHER);
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        harness
+            .core
+            .route("GET", "/api/agents", FakeReply::ok(list));
+        harness.update(|pane, _, cx| pane.read(cx));
+        harness.wait_until(|pane, _| {
+            let Some(Data::Team(team)) = &pane.data else {
+                return false;
+            };
+            let mut members = team.members.iter();
+            members.any(|member| member.registration_id.as_deref() == Some(OTHER))
+        });
+        harness.draw();
+        assert!(harness.visual.debug_bounds(RESTART).is_none());
         harness.finish();
     }
 

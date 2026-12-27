@@ -205,9 +205,12 @@ impl Browser {
         cx.notify();
     }
 
+    /// Open the menu of the agent `name`, registered as `shown` where that was known
+    /// when its row was drawn.
     pub(super) fn open_agent_menu(
         &mut self,
         name: &str,
+        shown: Option<String>,
         at: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -242,7 +245,7 @@ impl Browser {
         let in_flight = self
             .agent_actions_in_flight
             .contains(&(connection.connection_key(), name.to_owned()));
-        let registration_id = agents.registration_id(name);
+        let registration_id = shown.or_else(|| agents.registration_id(name));
         let connection = connection.clone();
         self.close_menus();
         self.menu_at = Some(at);

@@ -7458,8 +7458,11 @@ menu, Team, Plans or an agent's card, names the registration shown there
 (`expected_registration_id`), if the service listed
 `agent_start_restart_registration_v1`, as only a profile's home does. Core then
 refuses it for another agent of the name with 409 `registration_changed`, and its
-sentence is shown. An older service, and a joined machine's own socket, go by the
-name.
+sentence is shown. It is the registration as the button was drawn or its menu
+opened, whatever the roster says by the press; a button is another element for
+another registration, so a press that began on one never ends on the next. An older
+service, and a joined machine's own socket, go by the name, and the pane then opens
+whomever the roster lists.
 Failed roster reads lose status, not access: the last roster stays shown as current until
 it is 30 seconds old, then status is unavailable, with a status note. tmux keeps the
 sessions and panes stay attached throughout, while the read retries.

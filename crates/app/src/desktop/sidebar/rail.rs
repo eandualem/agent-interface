@@ -249,7 +249,9 @@ impl Browser {
                     .on_click(
                         cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
                             if unlisted {
-                                browser.open_agent_menu(&name, event.position(), window, cx);
+                                let shown = target.as_ref();
+                                let shown = shown.and_then(|target| target.registration.clone());
+                                browser.open_agent_menu(&name, shown, event.position(), window, cx);
                             } else if let Some(target) = &target {
                                 browser.go_to_agent_target(target, window, cx);
                             }

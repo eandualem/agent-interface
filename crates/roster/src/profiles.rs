@@ -606,7 +606,7 @@ impl Connection {
     /// Whether the connected Core lists that a start and a restart can name the
     /// registration they are meant for. Set and kept as
     /// [`Self::document_streams_listed`] is.
-    fn start_registration_listed(&self) -> bool {
+    pub fn start_registration_listed(&self) -> bool {
         self.answers.said().start_registration_listed
     }
 

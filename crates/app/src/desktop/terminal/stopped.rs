@@ -436,17 +436,22 @@ impl LiveTerminal {
         let reopen = unopened || (refused && agent.is_none() && self.target.remote_bound());
         let (own, others) = self.card.clis();
         let choose = !others.is_empty();
+        // The name can be another agent's by the press.
+        let shown = self.listed_registration();
+        let key = shown.clone().unwrap_or_default();
         let button = |id: &'static str, say: String, main: bool| {
+            // A press begun on one agent's button is none on the next one's.
+            let key = format!("{id}/{key}");
             // The main button is the accent's, which has no hover, at the
             // quiet buttons' size; a quiet one's hover is set once, by it.
             let frame = if main {
-                ui::button_frame(true, id, ui::Button::Primary)
+                ui::button_frame(true, key, ui::Button::Primary)
                     .h(px(t.size.button - t.space.s4))
                     .px(px(t.space.s10))
                     .gap(px(t.space.s6))
                     .text_size(t.text.body.size())
             } else {
-                ui::button_frame(true, id, ui::Button::Quiet)
+                ui::button_frame(true, key, ui::Button::Quiet)
             };
             frame
                 .debug_selector(move || id.into())
@@ -456,8 +461,6 @@ impl LiveTerminal {
         };
         let focused = self.card.focused;
         let menu = self.start_menu(window, cx);
-        // The name can be another agent's by the press.
-        let shown = self.listed_registration();
         let resumed = shown.clone();
         // In a narrow pane they wrap, inside the card.
         div()

@@ -1924,7 +1924,6 @@ mod tests {
     fn resume_names_the_agent_whose_plan_it_is(cx: &mut gpui::TestAppContext) {
         const AUTHOR: &str = "019a7b201f007a528b136c4d2e9f0001";
         const OTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
-        const RESUME: &str = "plans-resume-019a7b201f007a528b136c4d2e9f0001";
         let listed_as = |id| json!({ "items": [listed("agent-00", id, "offline")] });
         let listing = ["agent_start_restart_registration_v1"];
         let core = FakeCore::start_listing("plans-names", &listing);
@@ -1939,7 +1938,8 @@ mod tests {
         h.agents.stop_updates();
         draw_window(&mut h.visual);
 
-        let at = h.visual.debug_bounds(RESUME).expect("Resume").center();
+        let resume = h.visual.debug_bounds("plans-row-action");
+        let at = resume.expect("Resume").center();
         let mut other = Snapshot::default();
         other.update(listed_as(OTHER).to_string().as_bytes());
         let cursor = h.core.request_cursor();

@@ -773,7 +773,8 @@ impl LiveTerminal {
 
     /// Ask Core once to resume or start this pane's agent. The saved
     /// attachment then connects through the automatic retry. `shown` is the
-    /// registration of the agent that the card was drawn for, if it knew one.
+    /// registration of the agent that the card was drawn for, if it knew one. An
+    /// older Core starts whoever has the name, so the pane goes on with that one.
     fn launch(&mut self, launch: Launch, shown: Option<String>, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.launching) else {
             return;
@@ -786,9 +787,14 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        self.choose(shown, cx);
+        let expected = if connection.start_registration_listed() {
+            shown
+        } else {
+            self.listed_registration()
+        };
+        // Also one that Core refused before: it says again whether it still does.
+        self.choose(expected.clone(), cx);
         let name = agent.clone();
-        let expected = self.registration.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
             Launch::Fresh { runtime, .. } => (false, runtime.clone()),
@@ -2669,9 +2675,19 @@ mod tests {
         Entity<LiveTerminal>,
         &'a mut gpui::VisualTestContext,
     ) {
-        use crate::desktop::tests::{FakeCore, FakeReply};
+        stopped_worker_on(crate::desktop::tests::FakeCore::start(label), cx)
+    }
+
+    fn stopped_worker_on(
+        core: crate::desktop::tests::FakeCore,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        crate::desktop::tests::FakeCore,
+        Entity<LiveTerminal>,
+        &mut gpui::VisualTestContext,
+    ) {
+        use crate::desktop::tests::FakeReply;
         crate::desktop::tests::allow_external_wakes(cx);
-        let core = FakeCore::start(label);
         core.route(
             "POST",
             "/api/agents/worker/start",
@@ -2760,6 +2776,27 @@ mod tests {
             asked.json(),
             serde_json::json!({ "resume": false, "wait": false })
         );
+    }
+
+    /// An open that Core refused may end between the press and its release. The start
+    /// then still names the agent, and never goes by the name alone.
+    #[gpui::test]
+    fn a_start_still_names_an_agent_whose_open_was_refused(cx: &mut gpui::TestAppContext) {
+        const OWN: &str = "019a7b201f007a528b136c4d2e9f0a17";
+        let core = crate::desktop::tests::FakeCore::start_listing(
+            "start-after-refusal",
+            &["agent_start_restart_registration_v1"],
+        );
+        let (core, terminal, vcx) = stopped_worker_on(core, cx);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.registration = Some(OWN.into());
+            terminal.lose_the_name(Some(OWN.into()), cx);
+            terminal.agent = Some("worker".into());
+            terminal.launch(Launch::Resume, Some(OWN.into()), cx);
+        });
+        let asked = core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        assert_eq!(asked.json()["expected_registration_id"], OWN);
+        launch_settles(&terminal, vcx);
     }
 
     #[gpui::test]

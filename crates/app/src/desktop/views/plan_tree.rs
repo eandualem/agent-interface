@@ -797,16 +797,18 @@ fn action(
     let under_way = tree.pane.team_actions_in_flight.contains(&name);
     // The name can be another agent's by the press.
     let author = plan.author_id.clone();
-    let id = format!("plans-resume-{author}");
     Some(
-        ui::button_frame(!under_way, id.clone(), ui::Button::Quiet)
-            .debug_selector(move || id)
-            .child(if under_way { "Resuming…" } else { "Resume" })
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                cx.stop_propagation();
-                let action = TeamAgentAction::Start { resume: true };
-                pane.run_team_action(name.clone(), Some(author.clone()), action, cx);
-            })),
+        ui::button_frame(
+            !under_way,
+            format!("plans-resume-{author}"),
+            ui::Button::Quiet,
+        )
+        .child(if under_way { "Resuming…" } else { "Resume" })
+        .on_click(cx.listener(move |pane, _, _, cx| {
+            cx.stop_propagation();
+            let action = TeamAgentAction::Start { resume: true };
+            pane.run_team_action(name.clone(), Some(author.clone()), action, cx);
+        })),
     )
 }
 

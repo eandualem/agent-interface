@@ -1804,7 +1804,7 @@ mod tests {
             let ticket = harness
                 .window
                 .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
                     browser.agent_menu.as_ref().unwrap().ticket.clone()
                 })
                 .unwrap();
@@ -1844,7 +1844,7 @@ mod tests {
             let reg = "019a7b201f007a528b136c4d2e9f0a17";
             let listed = ["agent_start_restart_registration_v1"];
             let core = FakeCore::start_listing("lc-names", &listed);
-            let snapshot = coder_snapshot("offline", Some(reg));
+            let snapshot = coder_snapshot("offline", None);
             let (harness, mut vcx) = BrowserHarness::start_on(Some(core), true, snapshot, cx);
             let server = harness.server.as_ref().unwrap();
             for (action, path, sent) in [
@@ -1870,7 +1870,9 @@ mod tests {
                 harness
                     .window
                     .update(&mut vcx, |browser, window, cx| {
-                        browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                        let at = point(px(80.0), px(120.0));
+                        // As its row was drawn; the roster lists it no more.
+                        browser.open_agent_menu("coder", Some(reg.into()), at, window, cx);
                         let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
                         browser.agent_action(&ticket, action, window, cx);
                     })
@@ -1890,7 +1892,7 @@ mod tests {
             harness
                 .window
                 .update(vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
                     let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
                     let restart = AgentAction::Restart { resume: false };
                     browser.agent_action(&ticket, restart, window, cx);
@@ -2128,7 +2130,7 @@ mod tests {
             harness
                 .window
                 .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
                 })
                 .unwrap();
             vcx.refresh().unwrap();
@@ -2212,7 +2214,13 @@ mod tests {
                 harness
                     .window
                     .update(&mut vcx, |browser, window, cx| {
-                        browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                        browser.open_agent_menu(
+                            "coder",
+                            None,
+                            point(px(80.0), px(120.0)),
+                            window,
+                            cx,
+                        );
                     })
                     .unwrap();
                 vcx.refresh().unwrap();
@@ -2265,7 +2273,7 @@ mod tests {
             harness
                 .window
                 .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
                 })
                 .unwrap();
             vcx.refresh().unwrap();
@@ -2296,7 +2304,7 @@ mod tests {
                 harness
                     .window
                     .update(vcx, |browser, window, cx| {
-                        browser.open_agent_menu(name, point(px(80.0), px(120.0)), window, cx);
+                        browser.open_agent_menu(name, None, point(px(80.0), px(120.0)), window, cx);
                     })
                     .unwrap();
                 vcx.refresh().unwrap();
@@ -2336,7 +2344,7 @@ mod tests {
             harness
                 .window
                 .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
                     let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
                     browser.agent_action(&ticket, AgentAction::Stop, window, cx);
                     // Before Core's answer is applied, another workspace is chosen.
