@@ -392,13 +392,19 @@ impl Registry {
         self.entries.get(&space.id)?.away.as_ref()
     }
 
-    /// The profile to look up again for `workspace`, and in how long, while its
-    /// home moves. Every other failure waits for the person.
+    /// The profile of `workspace` and in how long to look it up again, while its
+    /// home moves. That goes by every workspace on the profile: the lookup that
+    /// ended may have failed for its own while another still waits for the home.
+    /// Every other failure waits for the person.
     pub fn ask_again_in(&self, workspace: &str) -> Option<(String, Duration)> {
-        let entry = self.entries.get(workspace)?;
-        let wait = entry.moving()?;
-        let wait = entry.unanswered.map_or(wait, |_| RESTARTING);
-        Some((entry.profile_id.clone(), wait))
+        let profile_id = &self.entries.get(workspace)?.profile_id;
+        let waits = self
+            .entries
+            .values()
+            .filter(|entry| entry.profile_id == *profile_id)
+            .filter_map(|entry| Some((entry.moving()?, entry.unanswered)))
+            .map(|(wait, unanswered)| unanswered.map_or(wait, |_| RESTARTING));
+        Some((profile_id.clone(), waits.min()?))
     }
 
     /// Look `profile_id` up again where its home moves; what is shown stays.
@@ -2169,6 +2175,44 @@ mod tests {
                 .profile_id
                 .as_deref(),
             Some("profile-b")
+        );
+    }
+
+    /// One workspace says that the home moves while another on the same profile is
+    /// looked up for the first time. That one fails as Core restarts, and takes the
+    /// failure; the first must still be looked up again.
+    #[test]
+    fn a_moving_home_is_asked_for_again_after_another_workspace_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let script = "#!/bin/sh\nexit 1\n";
+        let bin = crate::desktop::tests::write_test_script(root.path(), "provider", script);
+        let client = Client::new(bin, "/usr/bin:/bin".into()).unwrap();
+        let mut layout = Layout::initial("/work".into());
+        layout.workspaces[0].profile_id = Some("profile-a".into());
+        layout.add_workspace("Moving".into());
+        layout.workspaces[1].profile_id = Some("profile-a".into());
+        let [opened, moving] = [0, 1].map(|at| layout.workspaces[at].id.clone());
+
+        let mut registry = Registry::default();
+        let work = registry.reconcile(&layout, Some(&client)).remove(0);
+        assert_eq!(work.workspace, opened);
+        let refused = Error::Profile(roster::Error::HomeMoving { retry_after: 10 });
+        let entry = registry.entries.get_mut(&moving).unwrap();
+        entry.settle(Err(refused), None, None, Instant::now());
+        // Its time comes while the other is under way, which it waits for.
+        registry.ask_again("profile-a");
+        assert!(registry.reconcile(&layout, Some(&client)).is_empty());
+
+        assert!(registry.accept(work.run()));
+        assert!(
+            registry
+                .failure(&layout.workspaces[0])
+                .is_some_and(restarting)
+        );
+        assert!(registry.entries[&moving].moving().is_some());
+        assert_eq!(
+            registry.ask_again_in(&opened),
+            Some(("profile-a".into(), RESTARTING))
         );
     }
 
