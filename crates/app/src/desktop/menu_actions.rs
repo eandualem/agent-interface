@@ -1,6 +1,9 @@
 //! Tab, agent, workspace, and icon menu state and action handlers.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{Context, Window};
 
@@ -8,7 +11,7 @@ use super::{
     AgentAction, AgentMenu, Browser, TabAction, TabMenu,
     agent_status::LiveAgents,
     navigation_origin, profile_reads,
-    views::{NOT_SENT, apart},
+    views::{NOT_SENT, apart, slow_start},
     workspace_profiles,
 };
 use crate::library::Library;
@@ -358,11 +361,26 @@ impl Browser {
             AgentAction::Restart { .. } => None,
             AgentAction::OpenTerminal => unreachable!(),
         };
+        let slow = if let AgentAction::Start { resume } = action {
+            let pending = self.save_notice.clone();
+            let still = slow_start::still_starting(&name, resume);
+            Some(slow_start::when_slow(cx, move |browser: &mut Self, cx| {
+                // Something else may be said by now.
+                if browser.save_notice == pending {
+                    browser.save_notice = Some(still);
+                    cx.notify();
+                }
+            }))
+        } else {
+            None
+        };
         let work = apart("agent-lifecycle", move || {
             let outcome = match action {
                 AgentAction::Start { resume } => {
+                    let since = Instant::now();
                     let outcome =
                         connection.start_agent(&name, registration.as_deref(), resume, false);
+                    slow_start::record("menu", since, &outcome);
                     return (outcome.roster_message(), None);
                 }
                 AgentAction::Stop => connection.stop_agent(&name, registration.as_deref()),
@@ -384,6 +402,7 @@ impl Browser {
                     .unwrap_or_else(|_| (ActionOutcome::Unknown.message(), None)),
                 None => (NOT_SENT.into(), None),
             };
+            drop(slow);
             let _ = this.update(cx, |browser, cx| {
                 browser.agent_actions_in_flight.remove(&key);
                 if let Some(restart) = restart {

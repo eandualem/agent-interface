@@ -99,6 +99,7 @@ mod selection;
 mod share_menu;
 mod sheets;
 mod skills;
+pub(super) mod slow_start;
 pub(super) mod source;
 mod team;
 mod team_notices;
@@ -252,6 +253,14 @@ pub(super) enum TeamAgentAction {
 }
 
 impl TeamAgentAction {
+    /// For a start, whether it resumes the agent's conversation.
+    fn resumes(self) -> Option<bool> {
+        match self {
+            Self::Start { resume } => Some(resume),
+            Self::Stop | Self::Restart { .. } => None,
+        }
+    }
+
     /// What is shown while this action runs for `name`.
     fn pending(self, name: &str) -> String {
         match self {
@@ -263,9 +272,10 @@ impl TeamAgentAction {
     }
 
     /// Record when Core answered, before the view picks up the reply. Core can
-    /// take minutes over each of these.
+    /// take minutes over each of these. `asked` is where, for the log.
     fn dispatch(
         self,
+        asked: &'static str,
         executor: &gpui::BackgroundExecutor,
         connection: Connection,
         name: String,
@@ -278,7 +288,10 @@ impl TeamAgentAction {
             let outcome = match self {
                 Self::Start { resume } => {
                     let expected = registration.as_deref();
-                    connection.start_agent(&name, expected, resume, true).into()
+                    let since = Instant::now();
+                    let outcome = connection.start_agent(&name, expected, resume, true);
+                    slow_start::record(asked, since, &outcome);
+                    outcome.into()
                 }
                 Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
                 Self::Restart { resume } => connection
@@ -3321,7 +3334,17 @@ impl ViewPane {
             return;
         }
         self.team_notices.ask(&name, known, action);
+        let slow = action.resumes().map(|resume| {
+            let name = name.clone();
+            slow_start::when_slow(cx, move |pane: &mut Self, cx| {
+                pane.team_notices.slow(&name, resume);
+                if pane.visible.get() {
+                    cx.notify();
+                }
+            })
+        });
         let work = action.dispatch(
+            "list",
             cx.background_executor(),
             connection,
             name.clone(),
@@ -3329,6 +3352,7 @@ impl ViewPane {
         );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
+            drop(slow);
             let _ = this.update(cx, |pane, cx| {
                 pane.team_actions_in_flight.remove(&name);
                 pane.team_notices.answer(&name, action, outcome, at);

@@ -537,7 +537,9 @@ toggle (the same library setting as **Agents** in the status row's editor) and a
 legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
-**Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
+**Off** disables optional diagnostic records. **Warnings** is the quiet default; it
+also records when an agent's start fails, where you asked for it and how long it
+took, but not the reason shown. **Debug** records startup, terminal lifecycle,
 layout and settings saves, and provider availability. **Trace** adds timings and
 outcomes for individual connection and refresh operations. The selection applies
 immediately and is saved for later launches, including opening the app normally
@@ -671,7 +673,9 @@ choices for that agent so you can see how the first request ends.
 If you close it while waiting, the request continues and the line stays closed
 even if Core refuses it.
 In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
-goes away once the agent runs, however it was started. If the CLI exits before
+goes away once the agent runs, however it was started. When that takes longer, the
+message says that the agent is still starting; so does the status row after a
+start from the agent menu. If the CLI exits before
 the agent comes online, the message shows the reason Core reports.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
