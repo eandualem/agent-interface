@@ -413,11 +413,15 @@ exit 2
                 time.sleep(slow["resume"])
                 ui.poll(lambda: ui.find("Resumed", **lower), 20)
                 ui.shot("17-resumed")
-            # A fresh start in another CLI, from the menu.
+            # A fresh start in another CLI, from the menu, on a slow line: the
+            # card counts, then says that no answer came yet.
+            slow["resume"] = 16.0
             tmux("kill-session", "-t", "agent-interface-catalog", check=False)
             time.sleep(4)
             if ui.click("Start", **lower) and ui.click("Claude", **lower, settle=0.6):
                 ui.shot("18-starting", rest=False)
+                ui.poll(lambda: ui.find("answer", **lower), 14)
+                ui.shot("18-no-answer", rest=False)
                 time.sleep(slow["resume"] + 3)
                 ui.shot("18-started")
             # Board 01: the Release tab, then the panel with the stopped tab's mark.

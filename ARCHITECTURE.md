@@ -3468,6 +3468,12 @@ build-time advisory exception are described below.
   GTK3 binding graph can be replaced.
 - **`gpui-pre-linux` 0.3.9:** existing Apache-2.0 platform implementation,
   now selected explicitly for the X11 host needed by embedded WebKitGTK.
+- **`zbus` 5.19.0:** speaks D-Bus for GPUI on Linux. MIT. The
+  [local copy](native/zbus/PATCH.md) ignores header fields and flags that it does
+  not know, over which the release ends the connection (RUSTSEC-2026-0724, fixed
+  upstream in 6.9.0 alone). The copy goes when GPUI's Linux backend and
+  `accesskit_unix` use that version. The app uses it directly only in the test of
+  this change.
 - **`hyper` 1.12.0, `hyper-util` 0.1.21, `http-body-util` 0.1.5 and `tokio` 1.53.3:**
   MIT HTTP/runtime dependencies, pinned exactly, for HTTP over a connected
   Unix socket after the peer identity check.

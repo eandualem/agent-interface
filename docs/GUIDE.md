@@ -537,7 +537,9 @@ toggle (the same library setting as **Agents** in the status row's editor) and a
 legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
-**Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
+**Off** disables optional diagnostic records. **Warnings** is the quiet default; it
+also records when an agent's start fails, where you asked for it and how long it
+took, but not the reason shown. **Debug** records startup, terminal lifecycle,
 layout and settings saves, and provider availability. **Trace** adds timings and
 outcomes for individual connection and refresh operations. The selection applies
 immediately and is saved for later launches, including opening the app normally
@@ -671,7 +673,9 @@ choices for that agent so you can see how the first request ends.
 If you close it while waiting, the request continues and the line stays closed
 even if Core refuses it.
 In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
-goes away once the agent runs, however it was started. If the CLI exits before
+goes away once the agent runs, however it was started. When that takes longer, the
+message says that the agent is still starting; so does the status row after a
+start from the agent menu. If the CLI exits before
 the agent comes online, the message shows the reason Core reports.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
@@ -1214,7 +1218,9 @@ agent's own CLI; when its machine can start it in others too, it opens a menu of
 them, its own first, and choosing another starts the new conversation in that
 CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
 **Resuming** or **Starting in** the CLI until the agent's session appears and
-the pane connects. When Agent Interface Core refuses, the card says so with its
+the pane connects. When that takes longer, as on a bad connection, the card counts
+the seconds and says while the agent's machine has not answered. When Agent
+Interface Core refuses, the card says so with its
 reason, and **Start new** becomes the main button. When an agent on another
 machine starts but its pane cannot open, the card says why and offers **Open
 again**; an agent that stops again before it is listed running gets its

@@ -245,7 +245,9 @@ extending an existing component to drawing a similar one in a view.
   **Detach**, which drop to a second line when the card is narrow. Only the
   focused pane fills a button with the accent: Resume, or Start new once a
   launch was refused. While it starts the card says only **Resuming** or
-  **Starting in** the CLI; a refusal says **Could not resume** in
+  **Starting in** the CLI, from five seconds on with the time it has taken, and
+  after ten without Core's answer that none has come yet, on a line of its own
+  in `text_2`; a refusal says **Could not resume** in
   `attention_text` with Core's reason whole on its own line (with **Open
   again** in place of Resume and Start new once the roster lists a remote
   agent running). A remote agent Core started whose pane cannot open says
@@ -639,7 +641,9 @@ Views follow five rules:
   In Team and Plans, each agent's action and its answer share one line above
   the rows. The line stays with its profile. Its **×** dismisses both the
   pending message and any answer still to come. Here and on the agent's
-  card, **Starting** and **Resuming** name the agent. The line goes away
+  card, **Starting** and **Resuming** name the agent, and after ten seconds
+  without an answer the line says that the start goes on, as does the status
+  row's for a start from the agent menu. The line goes away
   once the agent runs or shows Core's reason if the CLI exits first.
 
 Agent states always pair a shape with a colour, so they read without colour.
