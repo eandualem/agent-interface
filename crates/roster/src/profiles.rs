@@ -396,23 +396,25 @@ impl Profile {
         // Read before the answers it stands for: after a restart between the
         // two they are asked for once too often, never too seldom.
         let started = supported(&binding.socket)?;
-        let mut connection = Connection {
-            identity: Identity {
-                profile_id: self.item.profile_id.clone(),
-                installation_id: binding.installation_id.clone(),
-                lifecycle_id: binding.lifecycle_id.clone(),
-            },
+        let mut connection = self.unverified()?;
+        let said = connection.handshake(Some(&binding.instance))?;
+        connection.answers.note(started);
+        connection.machine_name = said.name.map(Arc::from);
+        Ok(connection)
+    }
+
+    /// The connection that [`Self::connect`] verifies. No one may have it before.
+    fn unverified(&self) -> Result<Connection, Error> {
+        let binding = self.binding.as_ref().ok_or(Error::NotReady)?;
+        Ok(Connection {
+            identity: self.expected_identity()?,
             socket: binding.socket.clone(),
             tmux: binding.tmux.clone(),
             connection_key: ConnectionKey(Arc::new(())),
             profile_name: Arc::from(self.item.display_name.as_str()),
             machine_name: None,
             answers: Arc::default(),
-        };
-        let said = connection.handshake(Some(&binding.instance))?;
-        connection.answers.note(started);
-        connection.machine_name = said.name.map(Arc::from);
-        Ok(connection)
+        })
     }
 }
 

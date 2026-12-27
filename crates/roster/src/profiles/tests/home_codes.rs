@@ -206,3 +206,41 @@ fn a_dropped_file_is_tried_again_only_while_the_home_moves() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn in_the_pause_a_profile_answers_for_its_move_alone() {
+    let fixture = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let pause = include_str!("../home_move/fixtures/home-move-pause.json");
+    let cancelled = include_str!("../home_move/fixtures/home-move-cancelled.json");
+    let (status, moving, error) = codes()[1];
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, _) = profile_at(directory.path(), &socket);
+    let server = serve(
+        listener,
+        vec![
+            (status, fixture(moving)),
+            (200, fixture(pause)),
+            (200, fixture(cancelled)),
+        ],
+    );
+    assert_eq!(profile.connect().err(), Some(error));
+    let paused = profile.paused(error).expect("the move can be asked for");
+    let Ok(home_move::HomeMoves::Latest(movement)) = paused.home_move() else {
+        panic!("the pause answers how the move stands");
+    };
+    let ended = paused.cancel_home_move(&movement.move_id, ID).unwrap();
+    assert!(!ended.under_way());
+
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("get /api/profile/home/move "));
+    let cancel = &requests[2];
+    assert!(cancel.starts_with("post /api/profile/home/move/cancel "));
+    assert!(cancel.contains(&format!("x-agent-interface-request-id: {ID}\r\n")));
+    let body = cancel.split("\r\n\r\n").nth(1).unwrap();
+    assert_eq!(fixture(body), json!({ "move_id": movement.move_id }));
+
+    // Any other failure leaves nothing to ask without knowing who answers.
+    for other in [Error::HomeMoved, Error::Unavailable, Error::BindingMismatch] {
+        assert!(profile.paused(other).is_none(), "{other:?}");
+    }
+}

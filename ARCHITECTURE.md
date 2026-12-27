@@ -6890,7 +6890,10 @@ generation pinning:
 - **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
   Core's sentence nor a name, so `HomeAway` holds those, with the move when Core
   gives one. `Connection::home_away` and `Profile::home_away` ask
-  `GET /api/profile` for them after a refusal. The roster poll does so for a
+  `GET /api/profile` for them after a refusal. `Profile::paused` gives, after
+  `home_moving` alone, what still answers without that check of who it is: how
+  the move stands, and its cancellation. It is no `Connection` and never becomes
+  one. The roster poll does so for a
   workspace that is open: `LiveAgents::away` is the one state for a connection,
   the roster stays as last read however long it takes, and one line stands above
   the panes. The poll waits for Core's `retry_after`. A profile that can't be

@@ -92,7 +92,7 @@ pub enum Phase {
 }
 
 /// What became of a failed move.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct MoveFailure {
     /// Core's code, such as `cancelled`. More can be added.
     pub code: String,
@@ -102,6 +102,17 @@ pub struct MoveFailure {
     pub home: Machine,
     /// Whether the profile runs again.
     pub running: bool,
+}
+
+/// As [`Finding`]'s: the message is for the owner's eyes alone.
+impl std::fmt::Debug for MoveFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MoveFailure")
+            .field("code", &self.code)
+            .field("home", &self.home)
+            .field("running", &self.running)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What Core says beside [`Error::HomeMoving`] and [`Error::HomeMoved`], which
@@ -177,6 +188,39 @@ impl Profile {
     pub fn home_away(&self, error: Error) -> Option<HomeAway> {
         let socket = &self.binding.as_ref()?.socket;
         HomeAway::ask(socket, &self.item.profile_id, error)
+    }
+
+    /// What can still be asked while the home moves, which made
+    /// [`Self::connect`] fail with `error`; none for any other error.
+    pub fn paused(&self, error: Error) -> Option<Paused> {
+        let moving = matches!(error, Error::HomeMoving { .. });
+        moving.then(|| self.unverified().ok().map(Paused)).flatten()
+    }
+}
+
+/// A profile whose home moves, for a page opened in the pause: it answers how
+/// the move stands and takes its cancellation, and refuses the check of who it
+/// is with everything else. So this was never verified, and never becomes a
+/// [`Connection`]. That is enough for this one write: it names the very move
+/// that was read from the same socket of this user, for the profile named.
+/// Offer it only where that move began on the machine the profile's entry
+/// names. Once the pause is over, connect anew.
+#[derive(Clone)]
+pub struct Paused(Connection);
+
+impl Paused {
+    /// As [`Connection::home_move`].
+    pub fn home_move(&self) -> Result<HomeMoves, Error> {
+        self.0.home_move()
+    }
+
+    /// As [`Connection::cancel_home_move`].
+    pub fn cancel_home_move(
+        &self,
+        move_id: &str,
+        request_id: &str,
+    ) -> Result<HomeMove, ActionError> {
+        self.0.cancel_home_move(move_id, request_id)
     }
 }
 
