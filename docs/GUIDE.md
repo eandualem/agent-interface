@@ -133,9 +133,10 @@ the email and **Continue**. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the question, the Profile or the
 Orchestrator step to open the workspace without starting an agent, where a new
-pane asks what to open. Once the
-workspace has a profile, you can start one later: close its tabs and choose
-**Start your orchestrator**. An empty workspace offers it while its profile has no
+pane asks what to open. Once the workspace has a profile, you can start an
+agent later. Close its tabs and choose **Start your orchestrator**. With the
+keyboard, press Up from the terminal and then Enter to reopen the guide.
+An empty workspace offers it while its profile has no
 agent, on the computer that is the profile’s Home. So does the profile's page in
 **Settings → Profiles**, beside **Add agent**.
 

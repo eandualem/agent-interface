@@ -1119,7 +1119,10 @@ for now. An explicit library directory skips first run.
 A workspace without tabs offers the guide alone, by a button in its finder
 (`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
 the newest roster read succeeded, is still fresh and lists nobody, and this
-computer is the profile's Home. The profile's page in Settings offers it too, by
+computer is the profile's Home. On the finder's first screen the fixed button
+comes last in the arrow cycle, without a number. Enter checks the live choices
+again, so a button that disappeared cannot open the guide or another row.
+The profile's page in Settings offers it too, by
 the roster that page reads while it is open, and leaves Settings for it
 (`StartOrchestrator`). `Browser::open_orchestrator` goes to the profile's
 workspace, the one shown before any other, connects it again if that failed,

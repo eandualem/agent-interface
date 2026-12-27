@@ -105,6 +105,70 @@ fn a_guide_without_a_tool_is_skipped_with_keys_only(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn after_skip_and_closing_the_tab_the_keyboard_opens_the_guide_again(cx: &mut TestAppContext) {
+    let home = |machine: &Machine, _: &mut Value| {
+        let local = json!({"id":"5f2c9e0d1b7a4e38","home":true,"name":"Home","state":"online"});
+        machine.team.route(
+            "GET",
+            "/api/status/services",
+            FakeReply::ok(json!({"machines":[local]})),
+        );
+    };
+    let (machine, library, window, mut cx) = open_with(false, sandbox::ready(), home, cx);
+    let original = reload_layout(library.path()).workspaces[0].id.clone();
+    // Back over the two size buttons to Skip for now.
+    for _ in 0..3 {
+        press("shift-tab", &mut cx);
+    }
+    press("space", &mut cx);
+    first_run_ends(window, &mut cx);
+    wait_for_save(window, &mut cx);
+    assert_eq!(reload_layout(library.path()).workspaces[0].tabs.len(), 1);
+    press(
+        if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-shift-w"
+        },
+        &mut cx,
+    );
+    wait_for_save(window, &mut cx);
+    wait_until(&mut cx, window, |browser, _| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.none_registered())
+    });
+    settle(&mut cx);
+    assert!(shows("start-orchestrator", &mut cx));
+    press("up", &mut cx);
+    held("enter", &mut cx);
+    assert!(
+        window
+            .read_with(&cx, |browser, _| browser.profile_flow.is_none())
+            .unwrap()
+    );
+    assert!(shows("start-orchestrator", &mut cx));
+    press("enter", &mut cx);
+    wait_until(&mut cx, window, |browser, _| browser.profile_flow.is_some());
+    settle(&mut cx);
+    assert!(shows("recheck-tools", &mut cx));
+    window
+        .update(&mut cx, |browser, window, cx| {
+            let (guide, _) = browser.profile_flow.as_ref().unwrap();
+            assert!(guide.read(cx).has_keys(window, cx));
+        })
+        .unwrap();
+    let saved = reload_layout(library.path());
+    let [only] = saved.workspaces.as_slice() else {
+        panic!("another workspace was made")
+    };
+    assert_eq!(only.id, original);
+    assert_eq!(only.profile_id.as_deref(), Some(WORK));
+    assert!(only.tabs.is_empty() && machine.sent().is_empty());
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
 fn the_guide_needs_a_separate_press_to_start_without_a_sandbox(cx: &mut TestAppContext) {
     let (machine, _library, window, mut cx) = open(true, sandbox::lacks(), cx);
     assert!(shows("without-sandbox", &mut cx));
