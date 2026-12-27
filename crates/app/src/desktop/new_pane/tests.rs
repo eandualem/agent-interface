@@ -939,6 +939,54 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn the_orchestrator_keeps_terminal_first_and_loses_its_selection_when_unavailable(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, mut vcx) = Harness::start("np-first", Snapshot::default(), cx);
+        let mut machine = harness.server.identity_json()["machine"].clone();
+        machine["home"] = true.into();
+        machine["state"] = "online".into();
+        let mut empty = Snapshot::default();
+        empty.update(br#"{"items":[]}"#);
+        let machines = serde_json::json!({"machines":[machine]});
+        empty.update_machines(Some(machines.to_string().as_bytes()));
+        harness.agents.update(empty);
+        harness
+            .window
+            .update(&mut vcx, |pane, _, cx| {
+                pane.set_purpose(Purpose::FirstTab("Work".into()), cx);
+            })
+            .unwrap();
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("start-orchestrator").is_some());
+        harness.events.borrow_mut().clear();
+        for keys in ["enter", "up down enter", "1"] {
+            vcx.simulate_keystrokes(keys);
+            vcx.run_until_parked();
+            assert!(
+                matches!(
+                    harness.events.take().as_slice(),
+                    [NewPaneEvent::OpenTerminal]
+                ),
+                "{keys}"
+            );
+        }
+        vcx.simulate_keystrokes("up");
+        vcx.run_until_parked();
+        // A new read no longer confirms the profile is empty. Neither
+        // the vanished action nor an unrelated row can take this Enter.
+        harness.agents.update(Snapshot::default());
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("start-orchestrator").is_none());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(harness.events.borrow().is_empty());
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
     fn number_key_activates_row_from_last_presented_list(cx: &mut TestAppContext) {
         let mut initial = Snapshot::default();
         initial.states.insert("lead".into(), "waiting".into());
