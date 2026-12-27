@@ -295,6 +295,9 @@ fn refusal(error: AddError) -> String {
         AddError::Refused(reason) => reason,
         AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
         AddError::Connection(Error::Refused(_)) => "The profile refused this addition.".to_owned(),
-        AddError::Connection(_) => "The workspace profile connection is unavailable.".to_owned(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable.")
+            .to_owned(),
     }
 }

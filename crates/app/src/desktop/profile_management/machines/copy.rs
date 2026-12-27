@@ -66,9 +66,10 @@ pub(in crate::desktop::profile_management) fn action_error(
         ActionError::Binding(ProfileError::BindingRequired | ProfileError::BindingMismatch) => {
             super::super::secrets::CHANGED.into()
         }
-        ActionError::Binding(_) => {
-            format!("The profile connection changed before {action} could run.")
-        }
+        ActionError::Binding(error) => error.home_refusal().map_or_else(
+            || format!("The profile connection changed before {action} could run."),
+            str::to_owned,
+        ),
         ActionError::Invalid => {
             format!("Agent Interface Core returned an unreadable reply for {action}.")
         }

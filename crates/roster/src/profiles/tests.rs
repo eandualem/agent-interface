@@ -276,6 +276,7 @@ mod access;
 mod browser_handover;
 mod browsers;
 mod commands;
+mod home_codes;
 mod peer_shares;
 mod peers;
 mod preview_browser;

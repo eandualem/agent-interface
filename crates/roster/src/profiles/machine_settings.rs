@@ -245,7 +245,15 @@ pub enum Failure {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::Connection(error)
+        match (error.home_code(), error.home_refusal()) {
+            (Some(code), Some(message)) => Self::Refused(Refusal {
+                code: code.into(),
+                message: message.into(),
+                path: None,
+                reason: None,
+            }),
+            _ => Self::Connection(error),
+        }
     }
 }
 

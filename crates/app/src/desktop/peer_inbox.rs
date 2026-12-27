@@ -28,6 +28,9 @@ pub(super) fn failure(error: Error) -> String {
         Error::BindingRequired | Error::BindingMismatch | Error::RegistrationChanged => {
             "This workspace no longer matches its profile. Open the workspace again.".into()
         }
+        Error::HomeMoving { .. } | Error::HomeMoved => {
+            error.home_refusal().unwrap_or(NOT_ANSWERING).into()
+        }
         Error::NotReady => "The profile isn\u{2019}t ready yet.".into(),
         Error::Invalid => "The request or its reply wasn\u{2019}t valid.".into(),
         Error::Refused(status) => {

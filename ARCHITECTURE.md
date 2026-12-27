@@ -6871,6 +6871,16 @@ generation pinning:
   `state.id` attempts separately from last reported `version`; lost contact
   during home restarts re-verifies with `Connection::verify()` and keeps the
   last reported plan without marking machines failed.
+- **A home that moves or has moved**: any route can answer `503 home_moving`
+  (with `retry_after`) or `409 home_moved`, and `binding_refusal_for` alone
+  decodes both, as `Error::HomeMoving` and `Error::HomeMoved`, for every
+  request on a profile connection and for Leave and Continue offline on
+  `service.sock`. Both say that nothing was taken, as a refused binding does
+  (`Error::nothing_was_taken`), so a write that meets one is refused and never
+  unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
+  an earlier try of the same request: where a lost reply keeps a request ID,
+  such a refusal keeps it too. A terminal asks again while the home moves and
+  stops once the home has moved without its machine.
 - **Moving the home** (`profiles::home_move`, not yet used by a view):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers

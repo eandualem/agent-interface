@@ -368,7 +368,9 @@ impl Client {
                 TransferError::Invalid => Error::Unreadable,
                 TransferError::Callback(error) => error,
                 TransferError::Http { head, body } => {
-                    if crate::profiles::binding_refusal_for(head.status, &body).is_some() {
+                    if crate::profiles::binding_refusal_for(head.status, &body)
+                        .is_some_and(|error| error.home_refusal().is_none())
+                    {
                         Error::BindingRefused
                     } else if head.status == 404 {
                         Error::Missing

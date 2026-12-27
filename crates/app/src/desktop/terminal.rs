@@ -202,7 +202,9 @@ fn shell_refusal(error: agent_interface_roster::profiles::Error) -> String {
         Error::Refused(422) => "This folder is not available to the profile.",
         Error::Refused(503) => "The profile could not start this shell.",
         Error::Refused(_) => "The profile refused this shell.",
-        _ => "The workspace profile connection is unavailable.",
+        _ => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable."),
     }
     .to_owned()
 }

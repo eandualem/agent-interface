@@ -371,7 +371,10 @@ fn outcome(changed: Result<Change, AddError>) -> String {
         Err(AddError::Connection(Error::BindingRequired | Error::BindingMismatch)) => {
             CHANGED.into()
         }
-        Err(AddError::Connection(_)) => "Couldn't reach the profile's service.".into(),
+        Err(AddError::Connection(error)) => error
+            .home_refusal()
+            .unwrap_or("Couldn't reach the profile's service.")
+            .into(),
     }
 }
 

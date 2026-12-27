@@ -1363,9 +1363,10 @@ impl Browser {
                         let why = match error {
                             AddError::Refused(reason) => reason,
                             AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
-                            AddError::Connection(_) => {
-                                "Agent Interface Core did not answer.".to_owned()
-                            }
+                            AddError::Connection(error) => error
+                                .home_refusal()
+                                .unwrap_or("Agent Interface Core did not answer.")
+                                .to_owned(),
                         };
                         browser.presence_notice = Some(PresenceNotice {
                             workspace,

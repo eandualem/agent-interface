@@ -5,7 +5,7 @@ use super::ui;
 use crate::{
     desktop::{
         design::{colors, tokens},
-        join_requests::lost,
+        join_requests::{home_refusal, lost},
         name::NameField,
         pro,
         views::local_clock as clock,
@@ -596,9 +596,9 @@ impl Section {
             return;
         };
         let slot = (connection.identity().profile_id.clone(), way);
-        let key = cx
-            .default_global::<Unanswered>()
-            .0
+        let ids = &mut cx.default_global::<Unanswered>().0;
+        let repeated = ids.contains_key(&slot);
+        let key = ids
             .entry(slot.clone())
             .or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
             .clone();
@@ -622,7 +622,9 @@ impl Section {
             // A refusal settles the share whether or not the page is still
             // open; an answer only once the page draws it, so a page that is
             // closed or hidden meanwhile repeats it and shows it then.
-            if result.as_ref().is_err_and(|e| !lost(e)) {
+            // A home that moves took nothing now, but may have before.
+            let unsure = |e: &AddError| lost(e) || (repeated && home_refusal(e).is_some());
+            if result.as_ref().is_err_and(|e| !unsure(e)) {
                 cx.update(|cx| settle(cx, &slot, &key));
             }
             let _ = this.update(cx, |section, cx| {
@@ -709,7 +711,10 @@ fn failure(error: AddError) -> String {
         AddError::Connection(Error::BindingRequired | Error::BindingMismatch) => {
             super::secrets::CHANGED.into()
         }
-        AddError::Connection(_) => "The reply wasn\u{2019}t valid.".into(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("The reply wasn\u{2019}t valid.")
+            .into(),
     }
 }
 

@@ -143,7 +143,8 @@ pub enum ActionError {
         /// Text to show.
         message: String,
     },
-    /// Profile binding changed or was refused.
+    /// Profile binding changed or was refused, or the home moves or has moved.
+    /// Nothing was taken.
     Binding(Error),
     /// Input or read response failed strict validation.
     Invalid,
@@ -815,9 +816,7 @@ impl Connection {
     ) -> Result<local::Response, ActionError> {
         match self.write_within("POST", path, Some(body), request_id, LIFECYCLE_WAIT) {
             Ok(response) => Ok(response),
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => {
-                Err(ActionError::Binding(error))
-            }
+            Err(error) if error.nothing_was_taken() => Err(ActionError::Binding(error)),
             Err(_) => Err(if is_write {
                 ActionError::Unknown
             } else {
@@ -1047,6 +1046,11 @@ fn valid_affected_agents(reply: &ReplaceReply, agent: &str) -> bool {
 }
 
 pub(super) fn classify_refusal(status: u16, body: &[u8], is_write: bool) -> ActionError {
+    // The service's own socket is asked past the profile connection, which
+    // says this for every other route.
+    if let Some(error) = super::binding_refusal_for(status, body) {
+        return ActionError::Binding(error);
+    }
     let (code, reason, message) = serde_json::from_slice::<crate::DetailBody<ErrorDetail>>(body)
         .map(|env| (env.detail.code, env.detail.reason, env.detail.message))
         .unwrap_or_default();

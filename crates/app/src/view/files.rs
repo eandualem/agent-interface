@@ -117,7 +117,11 @@ fn refusal(error: AddError) -> String {
         AddError::Connection(Error::Invalid) => {
             "Agent Interface Core returned an invalid file path or size.".into()
         }
-        _ => "Agent Interface Core could not confirm the transfer.".into(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("Agent Interface Core could not confirm the transfer.")
+            .into(),
+        AddError::NeedsPro(_) => "Agent Interface Core could not confirm the transfer.".into(),
     }
 }
 

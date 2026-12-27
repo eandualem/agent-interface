@@ -1214,7 +1214,10 @@ fn unsent(failure: Failure) -> String {
         Failure::Connection(Error::Invalid) => {
             "Agent Interface Core's reply couldn't be read.".into()
         }
-        Failure::Connection(_) => "Couldn't reach the profile's service.".into(),
+        Failure::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("Couldn't reach the profile's service.")
+            .into(),
     }
 }
 

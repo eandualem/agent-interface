@@ -1752,7 +1752,7 @@ impl Pane {
                         if matches!(
                             error,
                             Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
-                        ) || (is_revise && was_uncertain)
+                        ) || (was_uncertain && (is_revise || error.home_refusal().is_some()))
                         {
                             let after_read = pane.live.inbox.read(cx).read_started;
                             if let Some(pending) = &mut pane.live.retry {
@@ -2568,6 +2568,25 @@ mod tests {
                 })
             });
             assert!(shown, "the lost request is not offered");
+
+            // A home that moves takes nothing of the retry, and says nothing of
+            // the request that was lost.
+            harness.core.route(
+                "POST",
+                "/api/peer-connections/requests",
+                FakeReply::refused(503, "home_moving", "The home is moving."),
+            );
+            let since = harness.core.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.connect_again(target_id, window, cx);
+                    p.send_live(cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
 
             harness.core.route(
                 "POST",

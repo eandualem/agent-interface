@@ -11,7 +11,10 @@ use agent_interface_roster::{
 use agent_interface_test_support::unix_http;
 use serde_json::{Value as Json, json};
 
-use super::{Section, copy, replace::destination_generation_matches, upgrade::UpgradeProgress};
+use super::{
+    Section, Unanswered, Way, copy, replace::destination_generation_matches,
+    upgrade::UpgradeProgress,
+};
 use crate::desktop::tests::{FakeCore, FakeReply};
 
 const HOME_ID: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
@@ -1560,4 +1563,37 @@ fn a_refresh_asked_for_during_a_read_is_not_lost(cx: &mut gpui::TestAppContext) 
         assert_eq!(s.machine_entries().len(), 1);
         assert!(!s.reading);
     });
+}
+
+/// A share whose reply was lost keeps its request ID through a home that moves,
+/// which took nothing of the repeat; a first share ends there.
+#[gpui::test]
+fn a_moving_home_settles_only_a_share_never_sent_before(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("share-moving");
+    let moving = FakeReply::json(
+        503,
+        json!({"detail": {"code": "home_moving", "message": "moving", "retry_after": 30}}),
+    );
+    let codes = "/api/profile/join-codes";
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    let share = |reply: &FakeReply, cx: &mut gpui::VisualTestContext| {
+        server.route("POST", codes, reply.clone());
+        section.update(cx, |s, cx| s.send(Way::Code, cx));
+        let start = std::time::Instant::now();
+        while section.read_with(cx, |s, _| s.busy) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            let held = &cx.default_global::<Unanswered>().0;
+            held.values().next().cloned()
+        })
+    };
+    cx.executor().allow_parking();
+    cx.run_until_parked();
+    assert_eq!(share(&moving, cx), None);
+    let lost = share(&FakeReply::raw(500, ""), cx);
+    assert!(lost.is_some());
+    assert_eq!(share(&moving, cx), lost);
 }

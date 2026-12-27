@@ -165,7 +165,9 @@ fn removal_refusal(error: ProfileError) -> &'static str {
         ProfileError::Refused(409) => "This agent is still running. Try again in a moment.",
         ProfileError::Refused(401 | 403) => "This profile refused to remove the agent.",
         ProfileError::Refused(_) => "The profile could not remove this agent.",
-        _ => "The workspace profile connection is unavailable.",
+        _ => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable."),
     }
 }
 

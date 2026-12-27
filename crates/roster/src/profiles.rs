@@ -87,6 +87,15 @@ pub enum Error {
     BindingMismatch,
     /// The agent's durable registration is no longer the expected one.
     RegistrationChanged,
+    /// The profile's home is moving to another machine, or this machine still
+    /// follows it there. Nothing was taken.
+    HomeMoving {
+        /// The whole seconds, at least one, after which to try again.
+        retry_after: u64,
+    },
+    /// The profile's home moved, and this machine can't follow it by itself.
+    /// Nothing was taken, and trying again here does not help.
+    HomeMoved,
     /// Another HTTP refusal, retaining only its status.
     Refused(u16),
     /// The service is older than [`MINIMUM_CORE`]; it holds the version it reported.
@@ -97,6 +106,40 @@ pub enum Error {
     /// profiles. Its `agent-interface upgrade` doesn't reach protocol 2: it is
     /// replaced instead.
     Earlier,
+}
+
+impl Error {
+    /// Whether this answer to a write says that Core took nothing of it. Of an
+    /// earlier try of the same request it says nothing: that one stays unknown.
+    pub fn nothing_was_taken(self) -> bool {
+        matches!(self, Self::BindingRequired | Self::BindingMismatch)
+            || self.home_refusal().is_some()
+    }
+
+    /// What to say of a refusal because the profile's home moves or has moved;
+    /// none for any other error.
+    pub fn home_refusal(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some(
+                "The profile\u{2019}s home is moving to another machine, so this didn\u{2019}t go \
+                 through. Try again once it has moved.",
+            ),
+            Self::HomeMoved => Some(
+                "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
+                 follow it by itself. This didn\u{2019}t go through.",
+            ),
+            _ => None,
+        }
+    }
+
+    /// Core's code for a [`Self::home_refusal`].
+    pub(crate) fn home_code(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some("home_moving"),
+            Self::HomeMoved => Some("home_moved"),
+            _ => None,
+        }
+    }
 }
 
 /// The lowest Agent Interface Core version this app works with, compared with the
@@ -371,6 +414,9 @@ pub struct Connection {
 /// `POST /api/agents/{name}/start` timeout and leaving headroom above Core's
 /// stop/restart waits.
 pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
+
+/// Why a refused binding let nothing of an agent's start, stop or restart through.
+const RECONNECT: &str = "The original profile binding was refused. Reconnect to that profile.";
 
 /// How long the roster's swarms and machines may each hold back the agents
 /// read with them, well under the 30 seconds after which a window calls an
@@ -689,10 +735,8 @@ impl Connection {
             LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
-                return Outcome::Refused(
-                    "The original profile binding was refused. Reconnect to that profile.".into(),
-                );
+            Err(error) if error.nothing_was_taken() => {
+                return Outcome::Refused(error.home_refusal().unwrap_or(RECONNECT).into());
             }
             Err(_) => Err(()),
         };
@@ -729,10 +773,8 @@ impl Connection {
             LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
-                return ActionOutcome::Refused(
-                    "The original profile binding was refused. Reconnect to that profile.".into(),
-                );
+            Err(error) if error.nothing_was_taken() => {
+                return ActionOutcome::Refused(error.home_refusal().unwrap_or(RECONNECT).into());
             }
             Err(_) => Err(()),
         };
@@ -768,10 +810,8 @@ impl Connection {
             LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
-                return ActionOutcome::Refused(
-                    "The original profile binding was refused. Reconnect to that profile.".into(),
-                );
+            Err(error) if error.nothing_was_taken() => {
+                return ActionOutcome::Refused(error.home_refusal().unwrap_or(RECONNECT).into());
             }
             Err(_) => Err(()),
         };
@@ -1292,21 +1332,29 @@ pub(super) fn response_detail(response: &local::Response) -> Option<&str> {
         .map(|body| body.detail.get())
 }
 
+/// The refusals that any route can answer with, whatever it is asked for: of
+/// the binding, and because the profile's home moves or has moved.
 pub(crate) fn binding_refusal_for(status: u16, body: &[u8]) -> Option<Error> {
-    if status == 409 {
-        #[derive(Deserialize)]
-        struct Detail {
-            code: String,
-        }
-        if let Ok(refusal) = serde_json::from_slice::<crate::DetailBody<Detail>>(body) {
-            match refusal.detail.code.as_str() {
-                "binding_required" => return Some(Error::BindingRequired),
-                "binding_mismatch" => return Some(Error::BindingMismatch),
-                _ => {}
-            }
-        }
+    #[derive(Deserialize)]
+    struct Detail {
+        code: String,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        retry_after: Option<u64>,
     }
-    None
+    if !matches!(status, 409 | 503) {
+        return None;
+    }
+    let crate::DetailBody { detail } =
+        serde_json::from_slice::<crate::DetailBody<Detail>>(body).ok()?;
+    match (status, detail.code.as_str()) {
+        (409, "binding_required") => Some(Error::BindingRequired),
+        (409, "binding_mismatch") => Some(Error::BindingMismatch),
+        (503, "home_moving") => Some(Error::HomeMoving {
+            retry_after: detail.retry_after.unwrap_or_default().max(1),
+        }),
+        (409, "home_moved") => Some(Error::HomeMoved),
+        _ => None,
+    }
 }
 
 fn binding_refusal(response: &local::Response) -> Option<Error> {

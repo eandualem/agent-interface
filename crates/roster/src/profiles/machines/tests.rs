@@ -684,3 +684,26 @@ fn strict_decoders_fail_closed_on_missing_security_fields() {
         .remove("remote_stop_confirmed");
     assert!(serde_json::from_value::<MachineRemoved>(bad_removed).is_err());
 }
+
+#[test]
+fn leave_and_continue_offline_say_that_a_moving_home_took_nothing() {
+    let moving = parse_json(include_str!("../home_move/fixtures/error-home-moving.json"));
+    let moved = parse_json(include_str!("../home_move/fixtures/error-home-moved.json"));
+    let (_dir, machine, server) = serve_service(vec![
+        (503, moving.clone()),
+        (409, moved.clone()),
+        (503, moving),
+        (409, moved),
+    ]);
+    let moving = ActionError::Binding(Error::HomeMoving { retry_after: 30 });
+    let moved = ActionError::Binding(Error::HomeMoved);
+    for refused in [&moving, &moved] {
+        let left = machine.leave_profile(PROFILE_ID, GEN_1, OP_ACK);
+        assert_eq!(left.as_ref(), Err(refused));
+    }
+    for refused in [&moving, &moved] {
+        let went_on = machine.continue_offline(PROFILE_ID, GEN_1, OP_ACK);
+        assert_eq!(went_on.as_ref(), Err(refused));
+    }
+    server.join().unwrap();
+}
