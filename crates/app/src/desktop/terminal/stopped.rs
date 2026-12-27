@@ -810,6 +810,48 @@ mod tests {
         assert_eq!(asked, None);
     }
 
+    /// A start whose machine is slow to answer says so while it waits, and why
+    /// it failed when Core answers that it did.
+    #[gpui::test]
+    fn a_start_without_an_answer_says_that_it_waits(cx: &mut TestAppContext) {
+        const WHY: &str = "The agent's machine did not prepare the launch.";
+        let (harness, mut vcx, worker) = stopped("slow-start", cx);
+        let server = harness.server.as_ref().unwrap();
+        let answer = server.enqueue_held(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::ok(serde_json::json!({
+                "ok": false,
+                "session": "worker",
+                "already_existed": false,
+                "ready": "not_waited",
+                "reason": WHY,
+            })),
+        );
+        click(&mut vcx, "start-agent");
+        answer.wait_arrived();
+        drawn(&mut vcx, "stopped-card");
+        assert!(vcx.debug_bounds("terminal-launch-wait").is_none());
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        terminal.update(&mut vcx, |terminal, cx| {
+            terminal.card.asked.as_mut().expect("asked").0 -= 12.0;
+            cx.notify();
+        });
+        drawn(&mut vcx, "terminal-launch-wait");
+        assert!(vcx.debug_bounds("start-agent").is_none());
+
+        answer.release();
+        drawn(&mut vcx, "terminal-launch-result");
+        drawn(&mut vcx, "start-agent");
+        assert!(vcx.debug_bounds("terminal-launch-wait").is_none());
+        let said = terminal.read_with(&vcx, |terminal, _| terminal.launch_result.clone());
+        harness.close(&mut vcx);
+        assert_eq!(said.map(|result| result.message()).as_deref(), Some(WHY));
+    }
+
     /// Another machine may have other CLIs than the one its last session ran on.
     #[gpui::test]
     fn a_stopped_agent_that_moved_is_offered_the_clis_of_its_new_machine(cx: &mut TestAppContext) {
