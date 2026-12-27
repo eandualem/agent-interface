@@ -1210,11 +1210,10 @@ impl Flow {
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
             (false, Some(Stalled::NeedsPro) | None) => "Continue".to_owned(),
         };
-        let frame = |field: &Entity<NameField>| {
-            let focus = &field.read(cx).focus;
+        fn frame(focus: &FocusHandle, window: &Window) -> gpui::Div {
             ui::stop_field(ui::setup_field(focus.is_focused(window)), focus)
-        };
-        let name_field = frame(&self.name)
+        }
+        let name_field = frame(&self.name.read(cx).focus, window)
             .child(ui::profile_mark(
                 if typed.is_empty() { "?" } else { &typed },
                 t.size.profile_mark,
@@ -1271,7 +1270,7 @@ impl Flow {
         let git = if self.git.open && sent.is_none() {
             let field = |entity: &Entity<NameField>, hint: &'static str| {
                 let empty = entity.read(cx).value().is_empty();
-                frame(entity).child(
+                frame(&entity.read(cx).focus, window).child(
                     div()
                         .relative()
                         .flex_1()

@@ -1,6 +1,6 @@
 //! The first profile's name, Git identity and way out by keyboard.
 use super::{
-    keys::{held, press, tabs},
+    keys::{held, press},
     *,
 };
 
@@ -17,12 +17,16 @@ fn add_and_continue_keep_the_git_identity_for_the_first_profile(cx: &mut TestApp
         &json!({"profile":{"profile_id":WORK}}),
     );
     let (view, bound, cx) = alone(&machine, None, cx);
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    settle(cx);
     press("enter", cx);
     let flow = view.read_with(cx, |view, _| view.flow.as_ref().unwrap().0.clone());
     flow.update(cx, |flow, cx| flow.without_git_identity(cx));
     settle(cx);
     assert!(shows("git-add", cx));
     press("tab", cx);
+    let add = cx.debug_bounds("git-add").unwrap();
+    assert!(add.top() >= px(0.) && add.bottom() <= px(420.), "{add:?}");
     held("enter", cx);
     assert!(shows("git-add", cx) && machine.sent().is_empty());
     press("enter", cx);
@@ -84,18 +88,12 @@ fn a_blank_name_waits_and_an_edited_retry_gets_a_new_request(cx: &mut TestAppCon
     assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
 }
 
-fn exit_by_key(cx: &mut VisualTestContext) {
-    // From the name, past Add (when offered) and Continue or Try again.
-    tabs(2 + usize::from(shows("git-add", cx)), cx);
-    press("enter", cx);
-}
-
 #[gpui::test]
 fn skip_by_key_leaves_the_workspace_without_a_terminal(cx: &mut TestAppContext) {
-    leave_name(false, exit_by_key, cx);
+    leave_name(false, |cx| press("enter", cx), cx);
 }
 
 #[gpui::test]
 fn after_failure_continue_by_key_opens_a_terminal(cx: &mut TestAppContext) {
-    leave_name(true, exit_by_key, cx);
+    leave_name(true, |cx| press("enter", cx), cx);
 }

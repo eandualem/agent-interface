@@ -542,8 +542,14 @@ fn leave_name(failed: bool, exit: impl FnOnce(&mut VisualTestContext), cx: &mut 
         wait_until(cx, window, |_, _| !machine.sent().is_empty());
         settle(cx);
     }
+    // Past Add (when offered) and Continue or Try again to the way out.
+    keys::tabs(2 + usize::from(shows("git-add", cx)), cx);
+    keys::held("enter", cx);
+    let expected = vec!["initialize"; usize::from(failed)];
+    assert_eq!(machine.actions(), expected);
+    assert!(shows("terminals-only", cx));
     exit(cx);
-    assert_eq!(machine.actions(), vec!["initialize"; usize::from(failed)]);
+    assert_eq!(machine.actions(), expected);
     first_run_ends(window, cx);
     assert_eq!(first_pane_runs_a_terminal(window, cx), failed);
     close_browser(window, cx);
