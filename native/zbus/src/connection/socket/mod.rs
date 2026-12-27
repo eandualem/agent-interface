@@ -190,13 +190,9 @@ pub trait ReadHalf: std::fmt::Debug + Send + Sync + 'static {
 
         #[cfg(unix)]
         if !already_received_fds.is_empty() {
-            use crate::message::header::PRIMARY_HEADER_SIZE;
-
-            let ctxt = Context::new_dbus(endian, PRIMARY_HEADER_SIZE);
-            let encoded_fields =
-                serialized::Data::new(&bytes[PRIMARY_HEADER_SIZE..header_len], ctxt);
-            let fields: crate::message::Fields<'_> = encoded_fields.deserialize()?.0;
-            let num_required_fds = match fields.unix_fds {
+            let header = serialized::Data::new(&bytes[..header_len], Context::new_dbus(endian, 0));
+            let known_fields = crate::message::KnownFields::find(&header, header_len)?;
+            let num_required_fds = match known_fields.read()?.unix_fds {
                 Some(num_fds) => num_fds as usize,
                 _ => 0,
             };

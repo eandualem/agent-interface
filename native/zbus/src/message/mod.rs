@@ -17,6 +17,7 @@ pub(crate) use fields::Fields;
 use fields::QuickFields;
 
 mod known_fields;
+pub(crate) use known_fields::KnownFields;
 
 mod body;
 pub use body::Body;
@@ -141,13 +142,8 @@ impl Message {
 
         let (primary_header, fields_len) = PrimaryHeader::read_from_data(&bytes)?;
         let header_len = MIN_MESSAGE_SIZE + fields_len as usize;
-        let known_fields = known_fields::known_fields(&bytes, header_len)?;
-        let mut fields = Fields::new();
-        for field in &known_fields {
-            let ((code, value), _) = field.deserialize()?;
-            fields.set::<zvariant::Error>(code, value)?;
-        }
-        let header = Header::new(primary_header.clone(), fields);
+        let known_fields = KnownFields::find(&bytes, header_len)?;
+        let header = Header::new(primary_header.clone(), known_fields.read()?);
 
         let body_offset = header_len + padding_for_8_bytes(header_len);
         let quick_fields = QuickFields::new(&bytes, &header).into();

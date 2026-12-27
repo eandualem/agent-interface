@@ -7,41 +7,58 @@ use zvariant::{
     serialized::{Data, Format},
 };
 
-use super::{FieldCode, header::MIN_MESSAGE_SIZE};
+use super::{FieldCode, Fields, header::MIN_MESSAGE_SIZE};
 use crate::{Error, Result, utils::padding_for_n_bytes};
 
 /// How many containers a value can be in, at most.
 const MAX_DEPTH: u8 = 64;
 
-/// The bytes of each header field of `message` that zbus knows. The fields end at `end`.
-///
-/// The specification asks for all others to be ignored. Their values are only gone past, by their
-/// types and lengths: reading one fails if it names a file descriptor that didn't come along.
-pub(super) fn known_fields(
-    message: &Data<'static, 'static>,
-    end: usize,
-) -> Result<Vec<Data<'static, 'static>>> {
-    let mut input = Input {
-        bytes: message.bytes().get(..end).ok_or(Error::InvalidField)?,
-        endian: message.context().endian(),
-        pos: MIN_MESSAGE_SIZE,
-    };
-    let mut known = Vec::new();
-    while input.pos < end {
-        input.skip_padding(8)?;
-        let start = input.pos;
-        let code = input.byte()?;
-        // The variant is in the array of the fields, and in the structure of its field.
-        input.skip_variant(2)?;
-        if code == 0 {
-            return Err(Error::InvalidField);
+/// How many header fields zbus knows. Their codes start at 1.
+const KNOWN: usize = FieldCode::UnixFDs as usize;
+
+/// The bytes of each header field that zbus knows.
+pub(crate) struct KnownFields<'bytes, 'fds>([Option<Data<'bytes, 'fds>>; KNOWN]);
+
+impl<'bytes, 'fds> KnownFields<'bytes, 'fds> {
+    /// Find them in `message`, whose header fields end at `end`.
+    ///
+    /// The specification asks for all others to be ignored. Their values are only gone past, by
+    /// their types and lengths: reading one fails if it names a file descriptor that didn't come
+    /// along. A known field that comes twice is an error, as it is to the buses.
+    pub(crate) fn find(message: &Data<'bytes, 'fds>, end: usize) -> Result<Self> {
+        let mut input = Input {
+            bytes: message.bytes().get(..end).ok_or(Error::InvalidField)?,
+            endian: message.context().endian(),
+            pos: MIN_MESSAGE_SIZE,
+        };
+        let mut known = [const { None }; KNOWN];
+        while input.pos < end {
+            input.skip_padding(8)?;
+            let start = input.pos;
+            let code = usize::from(input.byte()?);
+            // The variant is in the array of the fields, and in the structure of its field.
+            input.skip_variant(2)?;
+            let index = code.checked_sub(1).ok_or(Error::InvalidField)?;
+            if let Some(field) = known.get_mut(index)
+                && field.replace(message.slice(start..input.pos)).is_some()
+            {
+                return Err(Error::InvalidField);
+            }
         }
-        if code <= FieldCode::UnixFDs as u8 {
-            known.push(message.slice(start..input.pos));
-        }
+
+        Ok(Self(known))
     }
 
-    Ok(known)
+    /// Read their values.
+    pub(crate) fn read(&self) -> Result<Fields<'_>> {
+        let mut fields = Fields::new();
+        for field in self.0.iter().flatten() {
+            let ((code, value), _) = field.deserialize()?;
+            fields.set::<zvariant::Error>(code, value)?;
+        }
+
+        Ok(fields)
+    }
 }
 
 /// The header of a message, read up to `pos`.
@@ -86,8 +103,13 @@ impl<'m> Input<'m> {
         let len = self.byte()?;
         let signature =
             Signature::from_bytes(self.take(len.into())?).map_err(|_| Error::InvalidField)?;
-        // D-Bus has no maybe type, which zvariant can be built with.
-        if len == 0 || signature.contains_maybe() || self.byte()? != 0 {
+        // Several types in a row are parsed as a structure of them, which is longer by its
+        // parentheses. D-Bus has no maybe type, which zvariant can be built with.
+        if len == 0
+            || signature.string_len() != usize::from(len)
+            || signature.contains_maybe()
+            || self.byte()? != 0
+        {
             return Err(Error::InvalidField);
         }
 

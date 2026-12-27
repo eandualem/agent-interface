@@ -20,13 +20,17 @@ specification asks.
   received message and leaves out those it does not know. As in 6.9.0, their
   values are passed over by type and length and never read: reading one fails if
   it names a file that did not come with the message.
-- `Message::from_raw_parts` reads only the fields that are left, one by one, with
-  the code that read them all before, now `Fields::set`.
+- Both places that read the fields of a received message use it:
+  `Message::from_raw_parts`, and `ReadHalf::receive_message` where files came
+  before the message they belong to. The fields that are left are read with the
+  code that read them all before, now `Fields::set`.
 - `PrimaryHeader` drops unknown flags, which the advisory names too for versions
   before 6.0.
 
-A field of code 0, a type that does not exist, a value longer than the header or
-one in more than 64 containers still ends the connection.
+A field of code 0, a known field that comes twice, a value of no type, of several
+or of one that does not exist, and a value longer than the header still end the
+connection. So does a value in more than 64 containers, but for those inside an
+array: an array is passed over as a whole.
 
 The tests are in `crates/app/tests/dbus_unknown_header.rs`, as the workspace does
 not run those of this directory.
