@@ -430,7 +430,10 @@ fn agent_row(
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();
-    let menu = pane.team_menu.as_ref().filter(|menu| menu.row == id);
+    let menu = pane
+        .team_menu
+        .as_ref()
+        .filter(|menu| menu.row == id && (&menu.agent.0, &menu.agent.1) == (&name, &registration));
     let menu_open = menu.is_some();
     let stopping = menu
         .and_then(|menu| menu.stopping.as_ref())
@@ -465,6 +468,8 @@ fn agent_row(
                     agent: agent.clone(),
                     stopping: None,
                 });
+                // A read since the row was drawn can have given its name away.
+                pane.follow_team_menu();
                 cx.notify();
             }));
         div()
@@ -873,6 +878,18 @@ mod tests {
             members.any(|member| member.registration_id.as_deref() == Some(OTHER))
         });
         assert!(harness.read(|pane, cx| !pane.menu_open(cx)));
+        harness.draw();
+        assert!(harness.visual.debug_bounds(RESTART).is_none());
+
+        // Nor does the next one's row show a menu opened for the one before.
+        harness.update(|pane, _, cx| {
+            pane.team_menu = Some(TeamMenu {
+                row: "team--coord".into(),
+                agent: ("coord".into(), Some(REG_ID.into())),
+                stopping: None,
+            });
+            cx.notify();
+        });
         harness.draw();
         assert!(harness.visual.debug_bounds(RESTART).is_none());
         harness.finish();
