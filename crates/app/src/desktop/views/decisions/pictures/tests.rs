@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use agent_interface_roster::views::decisions::Target;
 use gpui::{Modifiers, px, size};
 use serde_json::{Value, json};
 
@@ -12,6 +13,7 @@ use crate::desktop::views::{
 const DECISIONS: &str =
     include_str!("../../../../../../roster/src/views/fixtures/decisions-pictures.json");
 const DECISION: &str = "019b0d4e000004077a108b203c40d5e6";
+const VIDEO: &str = "019b4a10c2f07d138e5a6b7c8d9e2b01";
 const BYTES: &str = "/api/documents/412/media/019b4a10c2f07d138e5a6b7c8d9e2c01";
 const PICTURE: &str = "waiting-image-019b0d4e000004077a108b203c40d5e6-0";
 const AGAIN: &str = "waiting-image-again-019b0d4e000004077a108b203c40d5e6-0";
@@ -212,10 +214,28 @@ fn a_still_has_the_shape_of_its_video(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
-/// A Video linked as context stands at the question, context or not, and
-/// answers no press while the app can't open it.
+/// The Videos the pane asked to open beside it, each with its version.
+fn videos_asked_for(h: &BoundViewHarness) -> Vec<(String, Option<u64>)> {
+    let events = h.events.borrow();
+    let links = events.iter().filter_map(|event| match event {
+        ViewEvent::OpenLinkBeside(link) => Some(&link.target),
+        _ => None,
+    });
+    links
+        .filter_map(|target| match target {
+            Target::Video {
+                video_id,
+                revision_id,
+            } => Some((video_id.clone(), *revision_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Video linked as context stands at the question, context or not, and a
+/// press opens it.
 #[gpui::test]
-fn a_linked_video_stands_at_the_question(cx: &mut gpui::TestAppContext) {
+fn a_linked_video_opens_from_the_question(cx: &mut gpui::TestAppContext) {
     const LINK: &str = "waiting-document-019b0d4e000004077a108b203c40d5e6-0";
     let mut h = open("dec-video-link", FakeReply::raw(200, DECISIONS), |_| (), cx);
     h.update(|pane, _, cx| {
@@ -225,12 +245,22 @@ fn a_linked_video_stands_at_the_question(cx: &mut gpui::TestAppContext) {
     });
     h.draw();
     h.click(LINK);
-    assert!(
-        !h.events
-            .borrow()
-            .iter()
-            .any(|event| matches!(event, ViewEvent::OpenLinkBeside(_)))
-    );
+    assert_eq!(videos_asked_for(&h), [(VIDEO.to_owned(), None)]);
+    h.finish();
+}
+
+/// A press on a Video among the details opens the version the decision was
+/// written with, whatever became of its still.
+#[gpui::test]
+fn a_video_opens_as_the_version_the_decision_shows(cx: &mut gpui::TestAppContext) {
+    const SCREEN: &str = "waiting-video-019b0d4e000004077a108b203c40d5e6-0";
+    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
+    let details = decisions["items"][0]["details"].as_array_mut().unwrap();
+    // Alone, it is in the window.
+    *details = vec![details[3].clone()];
+    let mut h = open("dec-video-opens", FakeReply::ok(decisions), |_| (), cx);
+    h.click(SCREEN);
+    assert_eq!(videos_asked_for(&h), [(VIDEO.to_owned(), Some(57))]);
     h.finish();
 }
 
