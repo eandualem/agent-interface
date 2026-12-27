@@ -64,7 +64,7 @@ pub(super) struct Card {
     /// listed the agent stopped then.
     asked: Option<(f64, Option<f64>)>,
     /// When the age or the wait next reads otherwise, and the redraw then.
-    turn: Option<(u64, Task<()>)>,
+    turn: Option<(f64, Task<()>)>,
     /// The CLIs the agent's machine can start it in, `(runtime, name)`,
     /// once read; read once while the card offers its buttons.
     clis: Option<Vec<(String, String)>>,
@@ -257,17 +257,22 @@ impl LiveTerminal {
         age
     }
 
-    /// Draw the card again at `at`, in epoch seconds, and at no other time.
+    /// Draw the card again just after `at`, in epoch seconds, and at no other
+    /// time; one nobody sees then is drawn once it shows.
     fn redraw_at(&mut self, at: f64, cx: &mut Context<Self>) {
-        let turn = at.ceil() as u64;
-        if self.card.turn.as_ref().map(|(at, _)| *at) != Some(turn) {
-            let wait = Duration::from_secs_f64((turn as f64 - epoch_now()).max(0.0) + 0.02);
-            let redraw = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            });
-            self.card.turn = Some((turn, redraw));
+        if self.card.turn.as_ref().is_some_and(|(turn, _)| *turn == at) {
+            return;
         }
+        let wait = Duration::from_secs_f64((at - epoch_now()).max(0.0) + 0.02);
+        let redraw = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                // Over, also when it came early: the draw sets the next one.
+                this.card.turn = None;
+                this.redraw(cx);
+            });
+        });
+        self.card.turn = Some((at, redraw));
     }
 
     /// Whether the Start new menu is open, with the keys.
@@ -917,7 +922,7 @@ mod tests {
             .unwrap();
         let turn = |vcx: &VisualTestContext| {
             terminal.read_with(vcx, |terminal, _| {
-                terminal.card.turn.as_ref().map(|(at, _)| *at as f64)
+                terminal.card.turn.as_ref().map(|(at, _)| *at)
             })
         };
         let asked = terminal.read_with(&vcx, |terminal, _| terminal.card.asked.unwrap().0);
