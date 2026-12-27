@@ -37,6 +37,8 @@ def example(name, to="desktop", **change):
         for key in ("pause_ends_at", "ended_at"):
             if moving[key]:
                 moving[key] = soon.strftime("%Y-%m-%dT%H:%M:00Z")
+        if moving["failure"]:
+            moving["failure"]["home"]["id"] = DEFAULT_MACHINE
         moving.update(change)
     return body
 
@@ -168,6 +170,10 @@ def on_its_page(ui, core):
     core["held"].set()
     shot("8-failed", "lost")
     says[MOVE] = (200, example("home-move-done", move_id="019a7e1f4c207b118a203c40d5e6f704"))
+    # The other one is the home now, as this Core says once it has restarted.
+    says["/api/profile"][1].update(home=False, instance_id="after-the-move")
+    for machine in says["/api/profile/machines"][1]["machines"]:
+        machine["home"] = not machine["home"]
     need(ui.click("Refresh", settle=4), "Refresh")
     shot("9-done", "moved")
 
