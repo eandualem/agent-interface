@@ -6944,6 +6944,19 @@ generation pinning:
   reason, a moving home included, says nothing of the first try and settles
   nothing. `stale_check` and `check_changed` lead to a new check, never to a new
   start.
+  `machines/home_move/follow.rs` has the rest, on every machine's page. The move
+  is read again three seconds after each answer, or when Core says so with
+  `home_moving`, while one is under way, a request ID is kept or the page was
+  opened in the pause; `home_moved` stops it. A failed read changes nothing
+  shown. An ended move can be read before the service restarts, so the page then
+  asks `Connection::verify` until `Connection::home` is as the move left it, and
+  reads the machines again. **Cancel the move** needs `can_cancel` and a move
+  that began on this machine. Its ID is kept as the start's is, and is settled by
+  its answer or by a read in which that move ended or another is the latest; Core
+  can take minutes to answer, so the reads go on meanwhile. A page opened in the
+  pause has no connection: it reads and cancels through `Paused`, and connects
+  anew once the move has left the pause. How a move ended is shown for seven
+  days, or until it is dismissed in this run of the app.
 
 ### Approving join requests
 

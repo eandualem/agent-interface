@@ -1,0 +1,265 @@
+use gpui::{Entity, TestAppContext, VisualTestContext, px};
+use serde_json::{Value, json};
+
+use super::super::tests::{MOVE, drawn, fixture, page, press, request_id, sent, two_machines};
+use super::*;
+use crate::desktop::{
+    profile_management::tests::{fake_show_cli, serving_profile_json},
+    tests::{FakeCore, FakeReply},
+};
+
+const CANCEL: &str = "/api/profile/home/move/cancel";
+const PROFILE: &str = "/api/profile";
+const MACHINES: &str = "/api/profile/machines";
+
+/// `reply` for a move that began on this computer.
+fn from_here(label: &str, mut reply: Value) -> Value {
+    let here = json!(format!("machine-{label}"));
+    reply["move"]["from"]["id"] = here.clone();
+    if !reply["move"]["failure"].is_null() {
+        reply["move"]["failure"]["home"]["id"] = here;
+    }
+    reply
+}
+
+fn in_the_pause(server: &FakeCore) {
+    let refused = FakeReply::json(503, fixture!("error-home-moving-pause"));
+    server.route("GET", PROFILE, refused);
+}
+
+fn after(seconds: u64, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    drawn(cx);
+}
+
+fn under_way(section: &Entity<Section>, cx: &mut VisualTestContext) -> bool {
+    section.read_with(cx, |section, _| section.home_move.under_way().is_some())
+}
+
+#[gpui::test]
+fn a_move_is_followed_until_the_page_knows_its_new_home(cx: &mut TestAppContext) {
+    let label = "follow";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let going = from_here(label, fixture!("home-move"));
+    server.route("GET", MOVE, FakeReply::ok(going));
+    let (section, vcx) = page(&server, cx);
+    let reads = || sent(&server, "GET", MOVE).len();
+    assert_eq!(reads(), 1);
+
+    // Closed for the pause: what is shown stays, and Core says when to ask.
+    let moving = FakeReply::json(503, fixture!("error-home-moving"));
+    server.enqueue("GET", MOVE, moving);
+    after(3, vcx);
+    assert_eq!(reads(), 2);
+    assert!(under_way(&section, vcx));
+    after(27, vcx);
+    assert_eq!(reads(), 2, "not before Core said");
+
+    // The move is done before this machine's Core has restarted.
+    let mut done = from_here(label, fixture!("home-move-done"));
+    done["move"]["ended_at"] = json!(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    server.route("GET", MOVE, FakeReply::ok(done));
+    after(3, vcx);
+    let lists = sent(&server, "GET", MACHINES).len();
+    section.read_with(vcx, |section, cx| {
+        assert!(section.home_move.following);
+        assert!(!section.offers_home_move(&section.machine_entries()[1].machine.id, cx));
+    });
+
+    let mut restarted = server.identity_json();
+    restarted["instance_id"] = json!("instance-after");
+    restarted["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(restarted));
+    after(3, vcx);
+    section.read_with(vcx, |section, _| {
+        assert!(!section.connection.as_ref().unwrap().home());
+    });
+    assert_eq!(sent(&server, "GET", MACHINES).len(), lists + 1);
+    let settled = reads();
+    after(60, vcx);
+    assert_eq!(reads(), settled, "nothing is still to come");
+
+    // Seen once is seen on every page of this run.
+    press("home-move-dismiss", vcx);
+    assert!(vcx.debug_bounds("home-move-dismiss").is_none());
+    let (_, vcx) = page(&server, cx);
+    assert!(vcx.debug_bounds("home-move-dismiss").is_none());
+}
+
+/// The page has no connection: it cancels through what still answers, and has a
+/// true connection once the profile is back.
+#[gpui::test]
+fn a_page_opened_in_the_pause_cancels_the_move_and_connects_afterwards(cx: &mut TestAppContext) {
+    let label = "pause-cancel";
+    let server = two_machines(label, &["home_moves_v1"]);
+    in_the_pause(&server);
+    let pause = from_here(label, fixture!("home-move-pause"));
+    server.route("GET", MOVE, FakeReply::ok(pause));
+    let dir = tempfile::tempdir().unwrap();
+    let client = fake_show_cli(dir.path(), &serving_profile_json(&server, label));
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_client(server.profile(), Some(client), cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(2000.)));
+    drawn(cx);
+    assert!(under_way(&section, cx));
+
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.enqueue("POST", CANCEL, lost);
+    press("home-move-cancel", cx);
+    assert!(cx.debug_bounds("home-move-cancel").is_none());
+    section.read_with(cx, |section, _| assert!(section.connection.is_none()));
+
+    let cancelled = from_here(label, fixture!("home-move-cancelled"));
+    server.route("POST", CANCEL, FakeReply::ok(cancelled.clone()));
+    server.route("GET", MOVE, FakeReply::ok(cancelled));
+    server.unroute("GET", PROFILE);
+    press("home-move-cancel-again", cx);
+
+    let asked = sent(&server, "POST", CANCEL);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].json(), fixture!("home-move-cancel"));
+    assert_eq!(asked[1].json(), asked[0].json());
+    assert_eq!(request_id(&asked[1]), request_id(&asked[0]));
+    section.read_with(cx, |section, cx| {
+        assert!(section.connection.as_ref().unwrap().home());
+        assert_eq!(section.machine_entries().len(), 2);
+        assert!(section.home_move.paused.is_none());
+        assert!(!section.home_move.following);
+        assert!(section.pending_cancel(cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn another_machine_follows_the_move_and_neither_starts_nor_cancels_one(cx: &mut TestAppContext) {
+    let server = two_machines("elsewhere", &["home_moves_v1"]);
+    let mut joined = server.identity_json();
+    joined["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(joined));
+    let (section, vcx) = page(&server, cx);
+    section.read_with(vcx, |section, _| {
+        assert_eq!(section.machine_entries().len(), 2)
+    });
+    assert!(vcx.debug_bounds("machine-move-home-1").is_none());
+
+    in_the_pause(&server);
+    server.route("GET", MOVE, FakeReply::ok(fixture!("home-move-pause")));
+    let (section, vcx) = page(&server, cx);
+    section.read_with(vcx, |section, _| {
+        assert!(section.connection.is_none());
+        assert!(section.home_move.under_way().unwrap().can_cancel);
+    });
+    assert!(vcx.debug_bounds("home-move-cancel").is_none());
+}
+
+/// Core can take minutes to answer a cancellation, and can answer that it came
+/// too late.
+#[gpui::test]
+fn the_move_is_read_while_it_is_being_cancelled(cx: &mut TestAppContext) {
+    let label = "cancelling";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let going = from_here(label, fixture!("home-move"));
+    server.route("GET", MOVE, FakeReply::ok(going.clone()));
+    let (section, cx) = page(&server, cx);
+    let reads = || sent(&server, "GET", MOVE).len();
+
+    let late = fixture!("error-home-move-too-late");
+    server.enqueue("POST", CANCEL, FakeReply::json(409, late.clone()));
+    let before = reads();
+    press("home-move-cancel", cx);
+    assert!(reads() > before, "read again at once");
+    section.read_with(cx, |section, cx| {
+        assert_eq!(
+            section.home_move.note.as_deref(),
+            late["detail"]["message"].as_str()
+        );
+        assert!(section.pending_cancel(cx).is_none());
+    });
+
+    let move_id = going["move"]["move_id"].as_str().unwrap().to_owned();
+    let cancel = Sent::first(Cancel { move_id });
+    cx.update(|_, cx| keep(cx, |kept| &mut kept.cancels, server.profile_id(), &cancel));
+    drawn(cx);
+    assert!(cx.debug_bounds("home-move-cancelling").is_some());
+    let before = reads();
+    after(3, cx);
+    assert_eq!(reads(), before + 1);
+
+    let done = from_here(label, fixture!("home-move-done"));
+    server.route("GET", MOVE, FakeReply::ok(done));
+    after(3, cx);
+    section.read_with(cx, |section, cx| {
+        assert!(section.pending_cancel(cx).is_none());
+        assert!(section.home_move.ended().is_some());
+    });
+}
+
+/// `reply`'s move with `change`.
+fn a_move(mut reply: Value, change: Value) -> HomeMove {
+    for (name, value) in change.as_object().unwrap() {
+        reply["move"][name] = value.clone();
+    }
+    serde_json::from_value(reply["move"].take()).unwrap()
+}
+
+#[test]
+fn a_move_says_how_far_it_is_and_how_it_ended() {
+    let going = |change| standing(&a_move(fixture!("home-move"), change));
+    for (change, said) in [
+        (
+            json!({}),
+            "1.2 GB copied so far. The profile stays open meanwhile.",
+        ),
+        (
+            json!({"phase": "checking", "bytes_done": 0}),
+            "The profile stays open meanwhile.",
+        ),
+        (
+            json!({"phase": "pausing", "bytes_done": 0}),
+            "The profile is closed meanwhile.",
+        ),
+        (
+            json!({"phase": "handing_over", "bytes_total": 5_304_000_000_u64}),
+            "desktop is taking over. The profile is closed meanwhile.",
+        ),
+    ] {
+        assert_eq!(going(change).as_deref(), Some(said));
+    }
+    assert_eq!(going(json!({"phase": "sealing", "bytes_done": 0})), None);
+
+    let ended = |reply, change| ending(&a_move(reply, change));
+    let no_time = json!({"ended_at": null});
+    assert_eq!(
+        ended(fixture!("home-move-done"), no_time.clone()),
+        (
+            "This profile\u{2019}s home moved to desktop.".into(),
+            vec![]
+        )
+    );
+    let failed = fixture!("home-move-failed");
+    let (title, more) = ended(failed.clone(), no_time);
+    assert_eq!(
+        title,
+        "This profile\u{2019}s home didn\u{2019}t move to desktop."
+    );
+    assert_eq!(
+        more,
+        [
+            "The connection to desktop was lost during the pause.",
+            "The home is laptop."
+        ]
+    );
+    let mut failure = failed["move"]["failure"].clone();
+    failure["running"] = json!(false);
+    let (_, more) = ended(failed.clone(), json!({"failure": failure}));
+    assert!(more[1].contains("isn\u{2019}t running again yet"));
+    assert_eq!(more.len(), 3);
+
+    let end = epoch_seconds("2026-11-11T12:07:00Z").unwrap();
+    let day = 24. * 60. * 60.;
+    let shown = |change, days: f64| recent(&a_move(failed.clone(), change), end + days * day);
+    assert!(shown(json!({}), 6.9));
+    assert!(!shown(json!({}), 7.1));
+    for unread in [json!(null), json!("soon")] {
+        assert!(shown(json!({"ended_at": unread}), 90.));
+    }
+}

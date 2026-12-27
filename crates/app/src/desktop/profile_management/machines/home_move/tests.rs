@@ -7,21 +7,23 @@ use crate::desktop::tests::{FakeCore, FakeReply, RecordedRequest};
 macro_rules! fixture {
     ($name:literal) => {
         serde_json::from_str::<Value>(include_str!(concat!(
-            "../../../../../../roster/src/profiles/home_move/fixtures/",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/home_move/fixtures/",
             $name,
             ".json"
         )))
         .unwrap()
     };
 }
+pub(super) use fixture;
 
-const MOVE: &str = "/api/profile/home/move";
+pub(super) const MOVE: &str = "/api/profile/home/move";
 const CHECK: &str = "/api/profile/home/check";
 /// The machine that the fixtures move to.
 const DESKTOP: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
 
 /// A profile on this computer, its home, and on `desktop`.
-fn two_machines(label: &str, capabilities: &[&str]) -> FakeCore {
+pub(super) fn two_machines(label: &str, capabilities: &[&str]) -> FakeCore {
     let server = FakeCore::start_listing(label, capabilities);
     server.route(
         "GET",
@@ -36,7 +38,7 @@ fn two_machines(label: &str, capabilities: &[&str]) -> FakeCore {
     server
 }
 
-fn page<'a>(
+pub(super) fn page<'a>(
     server: &FakeCore,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Section>, &'a mut VisualTestContext) {
@@ -47,13 +49,13 @@ fn page<'a>(
     (section, cx)
 }
 
-fn drawn(cx: &mut VisualTestContext) {
+pub(super) fn drawn(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.refresh().unwrap();
     cx.run_until_parked();
 }
 
-fn press(id: &'static str, cx: &mut VisualTestContext) {
+pub(super) fn press(id: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("{id} is drawn"));
@@ -61,13 +63,13 @@ fn press(id: &'static str, cx: &mut VisualTestContext) {
     drawn(cx);
 }
 
-fn sent(server: &FakeCore, method: &str, path: &str) -> Vec<RecordedRequest> {
+pub(super) fn sent(server: &FakeCore, method: &str, path: &str) -> Vec<RecordedRequest> {
     let mut sent = server.requests();
     sent.retain(|request| request.method == method && request.path == path);
     sent
 }
 
-fn request_id(request: &RecordedRequest) -> &str {
+pub(super) fn request_id(request: &RecordedRequest) -> &str {
     request.header("x-agent-interface-request-id").unwrap()
 }
 

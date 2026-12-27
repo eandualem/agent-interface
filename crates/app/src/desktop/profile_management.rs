@@ -79,8 +79,9 @@ fn connect_anew(
             crate::profiles::Error::Profile(error) => error,
             _ => ProfileError::Unavailable,
         })?;
+    // One that isn't served now has no identity to compare: it is not ready.
     if let Some(expected) = expected
-        && fresh.expected_identity().ok().as_ref() != Some(expected)
+        && fresh.expected_identity()? != *expected
     {
         return Err(ProfileError::BindingMismatch);
     }
@@ -116,7 +117,7 @@ fn machine_names(entries: &[MachineEntry]) -> BTreeMap<String, String> {
 }
 
 /// Why the profile couldn't be connected to: its socket serves another
-/// profile now, which starting it won't change, or it isn't running.
+/// profile now, which starting it won't change, its home moves, or it isn't running.
 fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
     match error {
         ProfileError::BindingRequired
@@ -126,7 +127,7 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
             crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
                 .to_string()
         }
-        _ => unreachable.into(),
+        error => error.home_unread().unwrap_or(unreachable).into(),
     }
 }
 

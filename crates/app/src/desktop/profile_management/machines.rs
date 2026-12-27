@@ -70,6 +70,8 @@ struct Unanswered(HashMap<(String, Way), String>);
 impl gpui::Global for Unanswered {}
 
 pub(super) struct Section {
+    /// The entry that the page was opened with.
+    profile: Profile,
     profile_id: String,
     profile_name: String,
     client: Option<Client>,
@@ -172,7 +174,7 @@ impl Section {
         let profile_name = profile.item().display_name.clone();
         let expected_identity = profile.expected_identity().ok();
         super::connect_and_load(
-            profile,
+            profile.clone(),
             |connection| connection.machines_with_membership(),
             |section, read, cx| match read {
                 Ok((connection, machines)) => {
@@ -182,16 +184,12 @@ impl Section {
                     section.read_home_move(cx);
                     section.take_undelivered_replace(cx);
                 }
-                Err(error) => {
-                    section.list = List::Unavailable(super::unconnected(
-                        error,
-                        "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
-                    ));
-                }
+                Err(error) => section.unconnected(error, cx),
             },
             cx,
         );
         let mut section = Self {
+            profile,
             profile_id,
             profile_name,
             client,
@@ -243,7 +241,7 @@ impl Section {
             cx.notify();
         })
         .detach();
-        cx.observe_global::<home_move::UnansweredMoves>(Self::home_starts_changed)
+        cx.observe_global::<home_move::UnansweredMoves>(Self::unanswered_moves_changed)
             .detach();
         section.read_offline(cx);
         section.restore_pending_leave(cx);
@@ -259,7 +257,11 @@ impl Section {
             self.leave
                 .clear_departed_if_rejoined(&local.machine.id, generation);
         }
-        self.list = listed(machines);
+        // While the home moves the list stays as last read.
+        let away = machines.as_ref().is_err_and(|error| error.home_is_away());
+        if !(away && matches!(self.list, List::Shown(_))) {
+            self.list = listed(machines);
+        }
     }
 
     /// Read machines again after upgrade polling recovers from a Home restart.
@@ -353,10 +355,7 @@ impl Section {
                     }
                     Err(error) => {
                         section.reload_again = false;
-                        section.list = List::Unavailable(super::unconnected(
-                            error,
-                            "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
-                        ));
+                        section.unconnected(error, cx);
                     }
                 }
                 cx.notify();
@@ -688,6 +687,7 @@ fn listed(machines: Result<Vec<MachineEntry>, Error>) -> List {
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             List::Unavailable(super::secrets::CHANGED.into())
         }
+        Err(error) if let Some(unread) = error.home_unread() => List::Unavailable(unread.into()),
         Err(_) => List::Unavailable("Couldn\u{2019}t read the profile\u{2019}s machines.".into()),
     }
 }
@@ -825,7 +825,9 @@ impl Render for Section {
                     .children(self.offline_card(cx));
             }
             List::Unavailable(why) => {
-                body = body.child(ui::group_note(why.clone()));
+                if !self.home_move.has_moved() {
+                    body = body.child(ui::group_note(why.clone()));
+                }
                 &[][..]
             }
             List::Shown(entries) => entries.as_slice(),

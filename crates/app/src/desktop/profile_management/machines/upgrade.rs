@@ -167,6 +167,8 @@ impl Section {
                         section.upgrade.unavailable = Some(super::super::secrets::CHANGED.into());
                         section.upgrade._poll_task = None;
                     }
+                    // The move of the home is told by itself.
+                    Err(error) if error.home_is_away() => {}
                     Err(_) => {
                         section.upgrade.connection_lost = false;
                         section.upgrade.unavailable =

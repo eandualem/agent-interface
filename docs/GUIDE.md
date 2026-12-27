@@ -1486,6 +1486,11 @@ on disk always stay where they are:
   Interface Core restarts on every machine. If what the check found changes
   before the move starts, nothing starts and a new check is shown. If the answer
   is lost, **Ask again** repeats the same request and never starts a second move.
+  While the home moves, **Machines** says on every machine how far it is and
+  whether the profile is open. **Cancel the move** is there on the machine it
+  began on for as long as Core can still cancel it, also while the profile is
+  closed. How the move ended, and why if it failed, stays there for seven days or
+  until you choose **Dismiss**.
 - **Continue offline** (shown on a member machine only while disconnected from
   home and allowed by Core): lets you keep working locally without leaving the
   profile, and returns to connected automatically when home is reachable again.
