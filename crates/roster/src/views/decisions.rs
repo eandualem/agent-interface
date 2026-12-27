@@ -148,8 +148,18 @@ pub enum Block {
         media_type: String,
         /// Its length in bytes.
         bytes: u64,
+        /// Its width as shown, in pixels; none, like `height`, where Core
+        /// can't tell or does not say.
+        #[serde(default)]
+        width: Option<u32>,
+        /// Its height as shown, in pixels.
+        #[serde(default)]
+        height: Option<u32>,
         /// What it shows.
         text: String,
+        /// The option it belongs to; none for the whole question.
+        #[serde(default)]
+        option_id: Option<String>,
     },
     /// One version of a Video.
     Video {
@@ -173,6 +183,9 @@ pub enum Block {
         still: Option<crate::videos::Still>,
         /// What it shows.
         text: String,
+        /// The option it belongs to; none for the whole question.
+        #[serde(default)]
+        option_id: Option<String>,
     },
     /// A kind this version cannot show; the rest are kept.
     #[serde(other)]
@@ -414,6 +427,18 @@ impl Decision {
     pub fn chosen(&self) -> Option<&Choice> {
         let id = self.answer.as_ref()?.option_id.as_deref()?;
         self.options.iter().find(|choice| choice.option_id == id)
+    }
+
+    /// The one of its options that `block` explains or shows, if any.
+    pub fn option_of(&self, block: &Block) -> Option<&Choice> {
+        let id = match block {
+            Block::Option { option_id, .. } => option_id,
+            Block::Image { option_id, .. } | Block::Video { option_id, .. } => {
+                option_id.as_ref()?
+            }
+            _ => return None,
+        };
+        self.options.iter().find(|choice| choice.option_id == *id)
     }
 
     /// When it left the queue: its answer, withdrawal or replacement.
@@ -715,6 +740,33 @@ mod tests {
             &queue.items[0].context[0].target,
             Target::Video { video_id, revision_id: None } if video_id == "019b4a10c2f07d138e5a6b7c8d9e2b01"
         ));
+    }
+
+    #[test]
+    fn a_picture_and_a_video_read_with_their_option() {
+        let mut served: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/decision-option-media.json")).unwrap();
+        let mut decision: Decision = serde_json::from_value(served["response"].take()).unwrap();
+        let labels = |decision: &Decision| -> Vec<Option<String>> {
+            let options = decision.details.iter().map(|b| decision.option_of(b));
+            options.map(|o| o.map(|o| o.label.clone())).collect()
+        };
+        let (short, full) = (Some("The short form".into()), Some("The full form".into()));
+        assert_eq!(
+            labels(&decision),
+            [None, None, short.clone(), short, full.clone()]
+        );
+        assert!(matches!(
+            &decision.details[2],
+            Block::Image {
+                width: Some(750),
+                height: Some(1334),
+                ..
+            }
+        ));
+        // One that names no option of the decision is about the question.
+        decision.options.remove(0);
+        assert_eq!(labels(&decision), [None, None, None, None, full]);
     }
 
     #[test]

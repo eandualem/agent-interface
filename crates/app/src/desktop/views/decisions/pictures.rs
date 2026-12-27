@@ -232,17 +232,23 @@ fn wanted(pane: &ViewPane) -> Vec<(Source, u64)> {
     } else {
         let open = page.items.iter().filter(|d| d.state == DecisionState::Open);
         open.enumerate()
-            .filter(|(at, d)| {
-                waiting.unfolded(&d.decision_id, *at)
-                    && !waiting.context_hidden.contains(&d.decision_id)
-            })
+            .filter(|(at, d)| waiting.unfolded(&d.decision_id, *at))
             .map(|(_, d)| d)
             .collect()
     };
     let mut wants: Vec<(Source, u64)> = Vec::new();
-    for want in shown.iter().flat_map(|d| &d.details).filter_map(picture) {
-        if !wants.iter().any(|(source, _)| *source == want.0) {
-            wants.push(want);
+    for decision in shown {
+        // What shows an option stands on it, with the context hidden too.
+        let hidden = !waiting.history && waiting.context_hidden.contains(&decision.decision_id);
+        for block in &decision.details {
+            if hidden && decision.option_of(block).is_none() {
+                continue;
+            }
+            if let Some(want) = picture(block)
+                && !wants.iter().any(|(source, _)| *source == want.0)
+            {
+                wants.push(want);
+            }
         }
     }
     wants
