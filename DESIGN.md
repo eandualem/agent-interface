@@ -544,6 +544,9 @@ is chosen (`desktop/draft.rs`): its pane, like a saved empty pane, has the
 **New pane** with no folder, and the panel's tab list
 ends with a dashed **New tab** row noting `choosing`, with no other tab
 selected. A workspace without tabs says "Choose what to open first in <name>" over the prompt.
+When **Start your orchestrator** appears above the prompt, Up from the
+terminal selects it with an outline and an Enter hint. Down returns to the
+terminal, which keeps the first number and the initial selection.
 Without a profile the listing is the terminal and the tmux sessions; with a
 verified profile connection it is the terminal, documents and sheets, the
 agents that need the person or work (in the tree's order) and three of the

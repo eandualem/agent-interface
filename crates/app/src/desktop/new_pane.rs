@@ -786,6 +786,11 @@ impl NewPane {
             rows.push(Row::Heading("AGENTS", String::new()));
             rows.extend(agents);
         }
+        // Last in the cycle so Up from the terminal reaches the button
+        // above the prompt, and Enter alone still opens the terminal.
+        if self.purpose.first_tab().is_some() && self.agents.none_registered() {
+            rows.push(Row::StartOrchestrator);
+        }
         rows
     }
 
@@ -854,7 +859,7 @@ impl NewPane {
     /// Whether number keys reach the row: top-level rows, the terminal first.
     fn numbered(row: &Row) -> bool {
         Self::selectable(row)
-            && !matches!(row, Row::Everything)
+            && !matches!(row, Row::Everything | Row::StartOrchestrator)
             && !matches!(row, Row::Tree(row, ..) if row.depth() > 0)
     }
 
@@ -999,7 +1004,7 @@ impl NewPane {
         };
         self.selected = Some(row_key(&choices[next]));
         self.disarmed = false;
-        self.reveal = true;
+        self.reveal = !matches!(choices[next], Row::StartOrchestrator);
         cx.notify();
     }
 
@@ -1117,6 +1122,7 @@ impl NewPane {
     fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
+            Row::StartOrchestrator => cx.emit(NewPaneEvent::StartOrchestrator),
             Row::Tree(row, true, whose) => match *row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     // Counted as gone to only once the workspace takes the

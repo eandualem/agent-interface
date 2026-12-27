@@ -404,10 +404,14 @@ pub(super) struct Whose {
     pub(super) registration: Option<String>,
 }
 
+pub(super) const START_ORCHESTRATOR: &str = "orchestrator:start";
+
 pub(super) enum Row {
     Heading(&'static str, String),
     /// A terminal in this pane.
     Terminal,
+    /// The unnumbered button above the prompt in a workspace without tabs.
+    StartOrchestrator,
     /// Inside a group: search everything for the text instead.
     Everything,
     /// A line of the agents tree; whether it can be chosen, as a review
@@ -792,7 +796,8 @@ pub(super) fn reconcile_selection_keyed(
     own: impl Fn(usize, &Row) -> bool,
     settled: impl Fn(&Row) -> bool,
 ) {
-    if pending.keep && selected.is_some() {
+    // Outstanding list reads cannot restore the guide button.
+    if pending.keep && selected.is_some() && selected.as_deref() != Some(START_ORCHESTRATOR) {
         return;
     }
     let mut choices = rows
@@ -958,6 +963,7 @@ pub(super) fn row_key(row: &Row) -> String {
         // tmux names hold no colon, so no session takes any of these.
         Row::Heading(label, _) => format!("heading:{label}"),
         Row::Terminal => "terminal:open".to_owned(),
+        Row::StartOrchestrator => START_ORCHESTRATOR.to_owned(),
         Row::Everything => "search:everything".to_owned(),
         Row::Tree(row, _, whose) => tree_key(row, whose),
         Row::Connection(None) => "connections:all".to_owned(),

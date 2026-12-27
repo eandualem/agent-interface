@@ -142,8 +142,15 @@ fn after_skip_and_closing_the_tab_the_keyboard_opens_the_guide_again(cx: &mut Te
     assert!(shows("start-orchestrator", &mut cx));
     press("up", &mut cx);
     held("enter", &mut cx);
+    assert!(
+        window
+            .read_with(&cx, |browser, _| browser.profile_flow.is_none())
+            .unwrap()
+    );
     assert!(shows("start-orchestrator", &mut cx));
     press("enter", &mut cx);
+    wait_until(&mut cx, window, |browser, _| browser.profile_flow.is_some());
+    settle(&mut cx);
     assert!(shows("recheck-tools", &mut cx));
     window
         .update(&mut cx, |browser, window, cx| {
