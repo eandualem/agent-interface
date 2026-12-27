@@ -356,7 +356,12 @@ impl Requests {
             },
         };
         if self.waiting.iter().any(|r| r.id == id) {
-            self.notes.insert(id, failure(error));
+            let repeated = match &error {
+                AddError::Connection(error) if before => error.home_repeated(),
+                _ => None,
+            };
+            let said = repeated.map_or_else(|| failure(error), str::to_owned);
+            self.notes.insert(id, said);
         } else if lost {
             // No button is left to press: try again by itself shortly, with
             // every other such answer.

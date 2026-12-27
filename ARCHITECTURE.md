@@ -6902,9 +6902,10 @@ generation pinning:
   always. `views::source::Source` does so for every feed, and a Document, which
   is asked for once, is asked for again until the home is back. A refused write
   always says so where it was made (`Error::home_refusal`), and so does what a
-  person asks to see and nothing reads again (`Error::home_unread`). A stream's
-  refusal holds its status alone, so the Connections inbox asks `GET /api/profile`
-  whether the home is away.
+  person asks to see and nothing reads again (`Error::home_unread`). A repeat
+  after a lost reply says that the earlier try isn't known
+  (`Error::home_repeated`). A stream's refusal holds its status alone, so the
+  Connections inbox asks `GET /api/profile` whether the home is away.
 - **Moving the home** (`profiles::home_move`, whose writes no view uses yet):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers

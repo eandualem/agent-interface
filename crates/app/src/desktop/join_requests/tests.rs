@@ -31,10 +31,10 @@ fn a_moving_home_ends_an_answer_only_when_no_try_before_it_was_lost(cx: &mut gpu
             );
             let moving = Error::HomeMoving { retry_after: 30 };
             requests.sent("r1".into(), Err(moving.into()), cx);
-            assert_eq!(
-                requests.notes.get("r1").map(String::as_str),
-                moving.home_refusal()
-            );
+            // Of a try before this one it says that it isn't known.
+            let said = &requests.notes["r1"];
+            assert_eq!(said.contains("isn\u{2019}t known"), lost, "{said}");
+            assert_eq!(Some(said.as_str()) == moving.home_refusal(), !lost);
             requests.answering.remove("r1").map(|a| (a.key, a.sending))
         })
     };

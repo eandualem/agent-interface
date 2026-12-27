@@ -131,6 +131,22 @@ impl Error {
         }
     }
 
+    /// As [`Self::home_refusal`], of a repeat after a try whose reply was lost.
+    /// Nothing was taken of the repeat; of the try before it that isn't known.
+    pub fn home_repeated(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some(
+                "The profile\u{2019}s home is moving to another machine. It isn\u{2019}t known \
+                 yet whether the earlier try went through. Try again once it has moved.",
+            ),
+            Self::HomeMoved => Some(
+                "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
+                 follow it by itself. It isn\u{2019}t known whether the earlier try went through.",
+            ),
+            _ => None,
+        }
+    }
+
     /// As [`Self::home_refusal`], of something the person asked to see, which
     /// is not read again by itself.
     pub fn home_unread(self) -> Option<&'static str> {

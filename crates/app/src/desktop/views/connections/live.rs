@@ -1759,12 +1759,16 @@ impl Pane {
                             if let Some(pending) = &mut pane.live.retry {
                                 pending.was_uncertain = true;
                                 pending.after_read = after_read;
+                                // Here the home's refusal is always of a repeat.
+                                let said = error
+                                    .home_repeated()
+                                    .map_or_else(|| failure(error), str::to_owned);
                                 pending.error = Some(if invite.is_some() {
-                                    failure(error)
+                                    said
                                 } else if is_revise {
                                     format!("May have been sent ({description}: {})", failure(error))
                                 } else {
-                                    format!("{description}: {}", failure(error))
+                                    format!("{description}: {said}")
                                 });
                             }
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));

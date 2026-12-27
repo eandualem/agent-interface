@@ -219,7 +219,14 @@ fn add_document(connection: &Connection, path: &Path) -> Result<String, String> 
         }
         recent.push(publication);
     }
-    result.map_err(refusal).map(|_| format!("Added {title}."))
+    result
+        .map_err(|error| match error {
+            AddError::Connection(error) if retried => error
+                .home_repeated()
+                .map_or_else(|| refusal(error.into()), str::to_owned),
+            error => refusal(error),
+        })
+        .map(|_| format!("Added {title}."))
 }
 
 /// Whether the next addition of the same content reuses this request ID. A
@@ -301,3 +308,6 @@ fn refusal(error: AddError) -> String {
             .to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;
