@@ -259,11 +259,14 @@ fn a_video_opens_as_the_version_the_decision_shows(cx: &mut gpui::TestAppContext
     // Alone, it is in the window.
     *details = vec![details[3].clone()];
     let still = format!("/api/videos/{VIDEO}/revisions/57/still");
+    let picture = png(320, 180);
+    // A still is read only as the version the decision names.
+    details[0]["still"]["sha256"] = picture.digest().into();
     let gone = json!({"detail": {"reason": "missing"}});
     let shown = |held: &Held| matches!(held, Held::Shown { .. });
     let missing = |held: &Held| matches!(held, Held::Gone);
     let cases: [(&str, FakeReply, fn(&Held) -> bool); 2] = [
-        ("dec-video-still", png(320, 180), shown),
+        ("dec-video-still", picture, shown),
         ("dec-video-no-still", FakeReply::json(404, gone), missing),
     ];
     for (label, reply, is) in cases {

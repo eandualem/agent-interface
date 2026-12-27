@@ -182,8 +182,16 @@ impl FakeReply {
         }
     }
 
-    fn sent(&self) -> &[u8] {
-        self.bytes.as_deref().unwrap_or(self.body.as_bytes())
+    /// The digest of the bytes it sends, which it names as their version.
+    pub fn digest(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = self.bytes.as_deref()?;
+        Some(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    fn write(&self, stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<()> {
+        let body = self.bytes.as_deref().unwrap_or(self.body.as_bytes());
+        unix_http::write_bytes(stream, self.status, self.digest().as_deref(), body)
     }
 
     pub fn refused(status: u16, code: &str, message: &str) -> Self {
@@ -997,7 +1005,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     match action {
         Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
-            let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
+            let _ = reply.write(&mut stream);
             drop(stream);
         }
         Action::Held {
@@ -1014,7 +1022,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     while !*released {
                         released = condvar.wait(released).expect("wait on held reply gate");
                     }
-                    let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
+                    let _ = reply.write(&mut stream);
                     drop(stream);
                 })
             {
