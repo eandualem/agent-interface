@@ -312,14 +312,13 @@ impl Onboarding {
             cx.stop_propagation();
             return;
         }
-        // Tab can take the keys past the sign-in card to Interface size.
+        // Tab can take the keys past the card to Interface size.
         let key = &event.keystroke;
         if self.stage == Stage::Profile
             && !key.modifiers.modified()
             && matches!(key.key.as_str(), "escape" | "up" | "down")
             && let Some((flow, _)) = &self.flow
-            && let Some(sign_in) = flow.read(cx).guide_sign_in(cx)
-            && sign_in.update(cx, |first, cx| first.screen_key(key, window, cx))
+            && flow.update(cx, |flow, cx| flow.guide_key(key, window, cx))
         {
             cx.stop_propagation();
         }

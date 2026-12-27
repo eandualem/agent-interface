@@ -937,6 +937,10 @@ Up and Down still pick a tool. Return in the name presses the main button,
 in My own it starts a line, and on a switch it changes only that switch.
 After a click beside the card, the arrows and Return still work in the
 guide. Install keeps the keys on its card through Installing and Try again.
+In Earlier setups, Tab reaches each saved start, its actions once opened,
+and the toolbar. Above Forget this request, a note warns that the request may
+already have run. Escape returns to the name without acting on the selection.
+
 During sign-in, Tab reaches the links and buttons in reading order. Up
 and Down choose a plan even on Cancel. Return presses the focused button.
 Select All and Copy still work on the sign-in text after Tab reaches a button.

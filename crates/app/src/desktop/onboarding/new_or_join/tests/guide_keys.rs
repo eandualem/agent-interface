@@ -104,16 +104,17 @@ fn a_guide_without_a_tool_is_skipped_with_keys_only(cx: &mut TestAppContext) {
     close_browser(window, &mut cx);
 }
 
+fn home(machine: &Machine, _: &mut Value) {
+    let local = json!({"id":"5f2c9e0d1b7a4e38","home":true,"name":"Home","state":"online"});
+    machine.team.route(
+        "GET",
+        "/api/status/services",
+        FakeReply::ok(json!({"machines":[local]})),
+    );
+}
+
 #[gpui::test]
 fn after_skip_and_closing_the_tab_the_keyboard_opens_the_guide_again(cx: &mut TestAppContext) {
-    let home = |machine: &Machine, _: &mut Value| {
-        let local = json!({"id":"5f2c9e0d1b7a4e38","home":true,"name":"Home","state":"online"});
-        machine.team.route(
-            "GET",
-            "/api/status/services",
-            FakeReply::ok(json!({"machines":[local]})),
-        );
-    };
     let (machine, library, window, mut cx) = open_with(false, sandbox::ready(), home, cx);
     let original = reload_layout(library.path()).workspaces[0].id.clone();
     // Back over the two size buttons to Skip for now.
@@ -391,6 +392,242 @@ fn the_guide_can_check_a_manual_service_restart_by_key(cx: &mut TestAppContext) 
     assert!(machine.sent().is_empty());
     // A separate press starts the agent.
     press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["first_agent"]);
+    close_browser(window, &mut cx);
+}
+
+fn ready_agent(machine: &Machine, name: &str) {
+    machine.answers(
+        "first_agent",
+        0,
+        ("completed", "agent_ready", "none"),
+        &json!({"agent_name":name, "ready":"ready",
+            "launch_id":"019a8f3f2c4d7e5f9a0b1c2d3e4f5a6b", "evidence":"starting"}),
+    );
+}
+
+fn rename_agent(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(select_all_chord());
+    cx.simulate_input("example");
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_name_conflict_allows_a_new_name_and_opens_its_agent(cx: &mut TestAppContext) {
+    let (machine, library, window, mut cx) = open(true, sandbox::ready(), cx);
+    let refused = ("failed", "agent_conflict", "new_request");
+    machine.answers("first_agent", 1, refused, &json!({}));
+    press("enter", &mut cx);
+    assert!(shows("setup-choice-problem", &mut cx));
+    rename_agent(&mut cx);
+    ready_agent(&machine, "example");
+    held("enter", &mut cx);
+    assert_eq!(machine.actions(), ["first_agent"]);
+    press("enter", &mut cx);
+    let sent = machine.sent();
+    assert_eq!(machine.actions(), ["first_agent"; 2]);
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    assert_eq!(sent[1]["agent"]["name"], "example");
+    first_run_ends(window, &mut cx);
+    wait_for_save(window, &mut cx);
+    let layout = reload_layout(library.path());
+    assert_eq!(
+        layout.pane().unwrap().attachment.as_ref().unwrap().session,
+        "example"
+    );
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn skipping_a_name_conflict_keeps_the_workspace_with_its_existing_agent(cx: &mut TestAppContext) {
+    let (machine, library, window, mut cx) = open_with(true, sandbox::ready(), home, cx);
+    let original = reload_layout(library.path()).workspaces[0].id.clone();
+    let refused = ("failed", "agent_conflict", "new_request");
+    machine.answers("first_agent", 1, refused, &json!({}));
+    machine.team.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({
+            "items":[{"name":"orchestrator", "state":"offline"}]
+        })),
+    );
+    press("enter", &mut cx);
+    assert!(shows("setup-choice-problem", &mut cx));
+    for _ in 0..3 {
+        press("shift-tab", &mut cx);
+    }
+    press("space", &mut cx);
+    first_run_ends(window, &mut cx);
+    wait_for_save(window, &mut cx);
+    press(
+        if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-shift-w"
+        },
+        &mut cx,
+    );
+    wait_for_save(window, &mut cx);
+    wait_until(&mut cx, window, |browser, _| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.registered("orchestrator") == Some(true))
+    });
+    settle(&mut cx);
+    assert!(!shows("start-orchestrator", &mut cx));
+    let layout = reload_layout(library.path());
+    let [only] = layout.workspaces.as_slice() else {
+        panic!("another workspace was made")
+    };
+    assert_eq!(only.id, original);
+    assert_eq!(only.profile_id.as_deref(), Some(WORK));
+    assert!(only.tabs.is_empty());
+    assert_eq!(machine.actions(), ["first_agent"]);
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn editing_after_an_unanswered_start_retries_the_original_request(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(true, sandbox::ready(), cx);
+    press("enter", &mut cx);
+    assert!(shows("setup-choice-problem", &mut cx));
+    rename_agent(&mut cx);
+    press("enter", &mut cx);
+    let sent = machine.sent();
+    assert_eq!(machine.actions(), ["first_agent"; 2]);
+    assert_eq!(sent[0]["agent"]["name"], "orchestrator");
+    assert!(sent[0] == sent[1]);
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn an_unanswered_start_can_be_forgotten_by_key(cx: &mut TestAppContext) {
+    forget_start(false, cx);
+}
+
+#[gpui::test]
+fn a_damaged_start_can_be_forgotten_by_key(cx: &mut TestAppContext) {
+    forget_start(true, cx);
+}
+
+/// Reveal moves both scroll offsets in prepaint, after the controls have
+/// been placed. Draw the frame it requests before measuring their positions.
+fn after_scroll(
+    window: WindowHandle<Browser>,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    window
+        .read_with(cx, |browser, cx| {
+            let (view, _) = browser.onboarding.as_ref().unwrap();
+            view.read(cx).stops.scroll.bounds()
+        })
+        .unwrap()
+}
+
+fn forget_start(damaged: bool, cx: &mut TestAppContext) {
+    let (machine, library, window, mut cx) = open(true, sandbox::ready(), cx);
+    press("enter", &mut cx);
+    assert!(shows("setup-choice-problem", &mut cx));
+    let sent = machine.sent();
+    let id = sent[0]["request_id"].as_str().unwrap();
+    let key = crate::profiles::setup_controller::Controller::key(id);
+    let record = library.path().join("profile-setup").join(key);
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    settle(&mut cx);
+    assert!(record.is_file());
+    if damaged {
+        std::fs::write(&record, b"truncated").unwrap();
+    }
+
+    // Past the tool to Earlier setups, then its one saved request.
+    tabs(2, &mut cx);
+    held("enter", &mut cx);
+    assert!(shows("setup-choice-submit", &mut cx));
+    press("enter", &mut cx);
+    assert!(!shows("setup-choice-submit", &mut cx));
+    press("tab", &mut cx);
+    press("enter", &mut cx);
+    // Reload, then Retry and Cancel only when readable, then Forget.
+    tabs(if damaged { 2 } else { 4 }, &mut cx);
+    let view = after_scroll(window, &mut cx);
+    let warning = cx.debug_bounds("setup-forget-warning").unwrap();
+    let forget = cx.debug_bounds("setup-forget").unwrap();
+    assert!(
+        warning.top() >= view.top()
+            && warning.bottom() <= forget.top()
+            && forget.bottom() <= view.bottom(),
+        "{warning:?} {forget:?} in {view:?}"
+    );
+    held("escape", &mut cx);
+    held("enter", &mut cx);
+    held("space", &mut cx);
+    assert!(record.is_file());
+    press("enter", &mut cx);
+    assert!(!record.exists(), "Forget left the saved request in place");
+    assert_eq!(machine.actions(), ["first_agent"]);
+    press("escape", &mut cx);
+    assert!(shows("setup-choice-submit", &mut cx));
+    ready_agent(&machine, "orchestrator");
+    press("enter", &mut cx);
+    assert_eq!(machine.actions(), ["first_agent"; 2]);
+    assert_ne!(machine.sent()[1]["request_id"], id);
+    first_run_ends(window, &mut cx);
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
+fn escape_keeps_the_start_and_forget_removes_only_the_chosen_row(cx: &mut TestAppContext) {
+    let (machine, library, window, mut cx) = open(true, sandbox::ready(), cx);
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    settle(&mut cx);
+    press("enter", &mut cx);
+    let sent = machine.sent();
+    let id = sent[0]["request_id"].as_str().unwrap();
+    let key = crate::profiles::setup_controller::Controller::key(id);
+    let directory = library.path().join("profile-setup").canonicalize().unwrap();
+    let journal = crate::profiles::journal::Journal::open(&directory).unwrap();
+    let original = std::fs::read(directory.join(&key)).unwrap();
+    tabs(2, &mut cx);
+    press("enter", &mut cx);
+    press("tab", &mut cx);
+    press("enter", &mut cx);
+    tabs(4, &mut cx);
+    assert!(shows("setup-forget", &mut cx));
+    press("escape", &mut cx);
+    assert!(shows("setup-choice-submit", &mut cx));
+    assert_eq!(std::fs::read(directory.join(&key)).unwrap(), original);
+    assert_eq!(machine.actions(), ["first_agent"]);
+
+    // Unreadable starts are listed too. Put enough before the chosen one
+    // to scroll the panel, and another after it.
+    for n in 1..=7 {
+        journal
+            .save(&format!("{n:032x}"), None, b"truncated")
+            .unwrap();
+    }
+    journal.save(&"f".repeat(32), None, b"truncated").unwrap();
+    let mut ids = journal.ids().unwrap();
+    let selected = ids.iter().position(|id| id == &key).unwrap();
+    tabs(2, &mut cx);
+    press("enter", &mut cx);
+    tabs(selected + 1, &mut cx);
+    let view = after_scroll(window, &mut cx);
+    let row = cx.debug_bounds(format!("setup-{key}").leak()).unwrap();
+    assert!(
+        row.top() >= view.top() && row.bottom() <= view.bottom(),
+        "{row:?} in {view:?}"
+    );
+    press("space", &mut cx);
+    tabs(4, &mut cx);
+    held("enter", &mut cx);
+    assert_eq!(journal.ids().unwrap(), ids);
+    press("space", &mut cx);
+    ids.remove(selected);
+    assert_eq!(journal.ids().unwrap(), ids);
     assert_eq!(machine.actions(), ["first_agent"]);
     close_browser(window, &mut cx);
 }

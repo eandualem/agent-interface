@@ -127,6 +127,13 @@ while Git is missing. An agent without a sandbox runs as you: it can reach every
 file and sign-in you can, and only its tool's own permission settings limit it.
 The switch is off until you turn it on, and it counts for that one start.
 
+If a start went unanswered, **Try again** sends the original request, even
+if you edited the name. To check it, Tab to **Earlier setups** and press
+Enter. Tab to a saved request and press Enter to see its options. Escape
+returns to the guide without changing the request. **Forget this request**
+removes only that saved record. The request may already have run. Forgetting
+it won't stop or remove an agent.
+
 The first profile uses this computer’s Git name and email. To fill in missing
 values, Tab to **Add** and press Enter. Type the name, then use Tab to reach
 the email and **Continue**. Existing values stay unchanged. When creating a

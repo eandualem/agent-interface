@@ -1025,6 +1025,10 @@ Neither touches a workspace that has tabs, or one of an upgrade. A start
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
+In first run, the recovery panel shares the guide's keyboard stops. Its rows
+and actions use `Reveal::within_nested` to scroll both the list and the stage.
+The toolbar scrolls with the stage alone. When a row or action disappears,
+the panel takes focus so the next Tab starts on the new page.
 
 What the computer lacks for the sandbox is Core's to say: `agent-interface
 sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run

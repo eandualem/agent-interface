@@ -8,9 +8,7 @@ use crate::{
         design::{colors, tokens},
         name::NameField,
         onboarding::{self, scene},
-        pro,
-        views::FirstSignIn,
-        window_controls,
+        pro, window_controls,
     },
     profiles::{
         Client,
@@ -447,6 +445,7 @@ impl Flow {
         self.screen == Screen::Name
             || self.opening_profile()
             || self.pending_guide.is_some()
+            || self.setup.is_some()
             || self.guide_form().is_some()
     }
 
@@ -462,11 +461,35 @@ impl Flow {
         if self.screen == Screen::Name {
             return Some(self.focus.clone());
         }
+        if let Some((setup, _)) = &self.setup {
+            return Some(setup.read(cx).focus.clone());
+        }
         Some(self.guide_form()?.read(cx).guide_focus(cx))
     }
 
-    pub fn guide_sign_in(&self, cx: &gpui::App) -> Option<Entity<FirstSignIn>> {
-        self.guide_form()?.read(cx).sign_in().cloned()
+    /// Escape and the sign-in arrows also work after Tab has left the
+    /// guide for Interface size.
+    pub fn guide_key(
+        &self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if let Some((setup, _)) = &self.setup {
+            if key.key != "escape" {
+                return false;
+            }
+            setup.update(cx, |pane, cx| pane.back(cx));
+            return true;
+        }
+        let Some(sign_in) = self
+            .guide_form()
+            .and_then(|form| form.read(cx).sign_in())
+            .cloned()
+        else {
+            return false;
+        };
+        sign_in.update(cx, |first, cx| first.screen_key(key, window, cx))
     }
 
     /// Let the field take composing keys and repeated newlines before
@@ -1082,6 +1105,12 @@ impl Flow {
         cx: &mut Context<Self>,
     ) {
         window.focus(&setup.read(cx).focus.clone(), cx);
+        if let Some(stops) = &self.stops {
+            stops.focus_moved(window, cx);
+            setup.update(cx, |pane, _| {
+                pane.stops = Some((stops.clone(), Default::default()))
+            });
+        }
         cx.subscribe(&setup, |_, _, open: &Open, cx| {
             cx.emit(Event::Open(open.clone()))
         })
@@ -1093,6 +1122,9 @@ impl Flow {
                 Some((form, _)) => {
                     form.update(cx, |form, cx| form.returned(cx));
                     window.focus(&form.read(cx).name_focus(cx), cx);
+                    if let Some(stops) = &flow.stops {
+                        stops.focus_moved(window, cx);
+                    }
                 }
                 None => flow.guide(cx),
             }
