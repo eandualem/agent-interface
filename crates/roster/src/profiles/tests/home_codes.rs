@@ -88,7 +88,7 @@ fn a_chat_message_and_its_image_are_not_sent() {
         said(client(connection).redeliver(1, ID))
     });
     refused("image", |connection| {
-        match client(connection).upload("image/png", b"\x89PNG".to_vec(), ID) {
+        match client(connection).upload("image/png", b"PNG".to_vec(), ID) {
             Upload::Refused(message) => Some(message),
             _ => None,
         }
