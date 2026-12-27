@@ -29,6 +29,8 @@ use crate::document;
 use crate::payload::Rng;
 
 mod frozen;
+#[cfg(test)]
+mod tests;
 
 /// The profile's identities.
 #[derive(Clone, Debug)]

@@ -133,6 +133,7 @@ usage: agent-interface-bench stress run --root DIR [options]
   --document-json-blocks N (0)  --document-json-bytes N (65536)
   --history-limit N   private tmux server scrollback lines (100000)
   --show-agents       start the seeded library with the agents panel shown
+  --freeze            keep agents idle and send only heartbeats after the stream hello
   --agents N (0)      --swarms N (0)  --runs N (0)  synthetic roster workload
   --conversation-messages N (0)  --conversation-images N (0)  conversation workload
   --sheets N (0)      Sheets served, a 10,000 x 256 workbook with two revisions
