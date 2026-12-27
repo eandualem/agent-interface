@@ -250,7 +250,7 @@ fn a_linked_video_opens_from_the_question(cx: &mut gpui::TestAppContext) {
 }
 
 /// A press on a Video among the details opens the version the decision was
-/// written with, whatever became of its still.
+/// written with, on its still as on the words where that one is gone.
 #[gpui::test]
 fn a_video_opens_as_the_version_the_decision_shows(cx: &mut gpui::TestAppContext) {
     const SCREEN: &str = "waiting-video-019b0d4e000004077a108b203c40d5e6-0";
@@ -258,10 +258,27 @@ fn a_video_opens_as_the_version_the_decision_shows(cx: &mut gpui::TestAppContext
     let details = decisions["items"][0]["details"].as_array_mut().unwrap();
     // Alone, it is in the window.
     *details = vec![details[3].clone()];
-    let mut h = open("dec-video-opens", FakeReply::ok(decisions), |_| (), cx);
-    h.click(SCREEN);
-    assert_eq!(videos_asked_for(&h), [(VIDEO.to_owned(), Some(57))]);
-    h.finish();
+    let still = format!("/api/videos/{VIDEO}/revisions/57/still");
+    let gone = json!({"detail": {"reason": "missing"}});
+    let shown = |held: &Held| matches!(held, Held::Shown { .. });
+    let missing = |held: &Held| matches!(held, Held::Gone);
+    let cases: [(&str, FakeReply, fn(&Held) -> bool); 2] = [
+        ("dec-video-still", png(320, 180), shown),
+        ("dec-video-no-still", FakeReply::json(404, gone), missing),
+    ];
+    for (label, reply, is) in cases {
+        let setup = |core: &FakeCore| core.route("GET", &still, reply);
+        let mut h = open(label, FakeReply::ok(decisions.clone()), setup, cx);
+        h.wait_until(|pane, _| pane.reports.waiting.pictures.held.values().any(is));
+        h.draw();
+        h.click(SCREEN);
+        assert_eq!(
+            videos_asked_for(&h),
+            [(VIDEO.to_owned(), Some(57))],
+            "{label}"
+        );
+        h.finish();
+    }
 }
 
 /// In a narrow window a standing picture is smaller, never squashed or cut,

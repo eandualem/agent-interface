@@ -2382,12 +2382,17 @@ fn a_video_from_a_quick_view_opens_in_a_pane_on_videos(cx: &mut TestAppContext) 
     use agent_interface_model::Feed;
 
     use crate::desktop::{quick::Quick, views::ViewEvent};
+    const VIDEO: &str = "019b4a10c2f07d138e5a6b7c8d9e2b01";
+    let version = format!("/api/videos/{VIDEO}/revisions?limit=1&before_id=58");
     let core = FakeCore::start("quick-video");
     route_default_core(&core);
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
     let link: agent_interface_roster::views::decisions::Link = serde_json::from_value(json!({
         "kind": "video",
-        "video_id": "boats",
+        "video_id": VIDEO,
         "revision_id": 57,
         "title": "Boats"
     }))
@@ -2404,7 +2409,7 @@ fn a_video_from_a_quick_view_opens_in_a_pane_on_videos(cx: &mut TestAppContext) 
             && core
                 .requests()
                 .iter()
-                .any(|request| request.path == "/api/videos/boats/revisions?limit=1&before_id=58")
+                .any(|request| request.path == version)
     });
     let feed = window
         .read_with(&vcx, |browser, _| {
