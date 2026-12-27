@@ -6636,9 +6636,11 @@ keeps trying; the note under it has the reason. From Cancel until its answer the
 line says that it cancels, whatever the join's own request still brings.
 Where no login service can run, as in WSL without systemd, Core answers a join
 with `service_unavailable` and `new_request`: nothing began, so the join ends
-with Core's own sentence, which says how to start its service, and **Start
-again** sends a new request. That holds also where Cancel or Back was pressed
-before the answer came: there is nothing to cancel.
+with Core's own sentence, which says how to start its service. For this
+`action_required` result, **Start again** restores the unused code from the
+page's memory alongside the folder. Only **Join** sends a new request, with a
+fresh ID. If Cancel or Back was pressed before the answer came, there is
+nothing to cancel and the code is not restored.
 A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
 before it begins a join too. The page then says that it is too old and neither
 follows the join nor asks again by itself. Try again reads the login shell's PATH

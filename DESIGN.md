@@ -896,7 +896,10 @@ keycap at the bottom left, where the scene has Skip, until Continue is pressed.
 Join shows the page of Settings › Profiles in the same shape: the stage has its
 title and line, the card its fields under the label Join code, with Join as the
 main button under them and Back in the footer, whose steps are Terms and
-Profile alone, as a joined profile has its orchestrator. A joined profile that can't be opened yet has the
+Profile alone, as a joined profile has its orchestrator. When Core's service
+couldn't start and the join never began, Start again shows the folder and
+selects the unused code so a new paste replaces it.
+A joined profile that can't be opened yet has the
 reason as the line, Try again as the button and Continue with terminals as a
 text action.
 

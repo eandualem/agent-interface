@@ -44,12 +44,21 @@ fn cores_way_on_is_said_and_starting_again_joins_anew(cx: &mut gpui::TestAppCont
     pane.read_with(cx, |view, _| assert_ended(view));
 
     pane.update(cx, |view, cx| view.start_over(cx));
-    join_by_code(&pane, cx);
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |view, cx| {
+        assert!(view.code.as_ref().unwrap().0.read(cx).value() == "e".repeat(1_480));
+    });
+    // The restored code is selected, so pasting another replaces it.
+    let replacement = "f".repeat(400);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(replacement.clone()));
+    cx.simulate_keystrokes("secondary-v enter");
+    cx.run_until_parked();
     pane.read_with(cx, |view, _| assert_eq!(view.joined(), Some("Team")));
     let sent = read_captured(&capture);
     assert_eq!(sent.len(), 2);
     assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
-    assert_eq!(sent[0]["join"], sent[1]["join"]);
+    assert!(sent[1]["join"]["code"].as_str() == Some(replacement.as_str()));
 }
 
 /// Cancel or Back is pressed before Core has answered. The join never began,
@@ -77,6 +86,14 @@ fn a_join_given_up_on_its_way_ends_without_a_cancellation(cx: &mut gpui::TestApp
         );
         pane.read_with(cx, |view, _| assert_ended(view));
         assert_eq!(left.get(), back);
+        if !back {
+            pane.update(cx, |view, cx| view.start_over(cx));
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            pane.read_with(cx, |view, cx| {
+                assert!(view.code.as_ref().unwrap().0.read(cx).value().is_empty());
+            });
+        }
         assert_eq!(read_captured(&capture).len(), 1);
     }
 }
