@@ -78,7 +78,10 @@ def built(folder):
 
     libevent = unpacked("libevent", folder)
     run(libevent, "./configure", f"--prefix={prefix}", "--disable-shared", "--disable-openssl",
-        "--disable-samples", "--disable-libevent-regress")
+        "--disable-samples", "--disable-libevent-regress",
+        # configure only asks whether it links, which it does with the SDK of macOS 27, and no
+        # earlier macOS has it. libevent then uses pipe and fcntl.
+        "ac_cv_func_pipe2=no")
     run(libevent, "make", jobs)
     run(libevent, "make", "install")
 
