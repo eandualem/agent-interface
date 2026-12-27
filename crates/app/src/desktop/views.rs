@@ -2255,7 +2255,6 @@ impl ViewPane {
 
     /// Show Videos with the version `revision_id` of `video_id` open, or
     /// without one its latest.
-    #[cfg_attr(not(test), expect(dead_code, reason = "a link to a video will use it"))]
     fn show_video(
         &mut self,
         video_id: &str,
