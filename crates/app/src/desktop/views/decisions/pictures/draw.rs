@@ -6,8 +6,8 @@ use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px, 
 
 use super::{
     super::{
-        super::{ViewPane, selection::text as selectable},
-        open_link, opens,
+        super::{ViewPane, selection::text as selectable, videos::length},
+        open_link,
         queue::act,
     },
     Held, open, picture,
@@ -211,8 +211,8 @@ fn without(
     }
 }
 
-/// A Video block: its still with its length, and a play mark where the app
-/// can open it, then its title and what it shows. The still's room has the
+/// A Video block: its still with its length and a play mark, which a press
+/// opens in a pane, then its title and what it shows. The still's room has the
 /// Video's own shape from the first draw. One no longer found is its title
 /// and words alone.
 pub(in crate::desktop::views::decisions) fn video(
@@ -269,9 +269,8 @@ pub(in crate::desktop::views::decisions) fn video(
             title: title.clone(),
             state: *state,
         };
-        let opens = opens(&link.target);
-        // Only where a press plays something.
-        let play = (opens && matches!(held, Some(Held::Shown { .. }))).then(|| {
+        // On the still alone: without one the ground has its own icon.
+        let play = matches!(held, Some(Held::Shown { .. })).then(|| {
             div()
                 .absolute()
                 .inset_0()
@@ -313,18 +312,16 @@ pub(in crate::desktop::views::decisions) fn video(
             .child(div().absolute().inset_0().child(still))
             .children(play)
             .child(long)
-            .when(opens, |el| {
-                el.cursor_pointer()
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label(format!("Open Video: {title}"))
-                    .on_click(
-                        cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
-                            if !pane.selection.borrow().dragged(event) {
-                                open_link(pane, &link, window, cx);
-                            }
-                        }),
-                    )
-            })
+            .cursor_pointer()
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(format!("Open Video: {title}"))
+            .on_click(
+                cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                    if !pane.selection.borrow().dragged(event) {
+                        open_link(pane, &link, window, cx);
+                    }
+                }),
+            )
     });
     let named = if missing {
         format!("{title} (no longer found)")
@@ -347,15 +344,4 @@ pub(in crate::desktop::views::decisions) fn video(
         )
         .child(div().child(selectable(pane, text, cx)))
         .into_any_element()
-}
-
-/// A length as a clock shows it: `0:09`, `12:30`, `1:02:03`.
-fn length(milliseconds: u64) -> String {
-    let seconds = milliseconds / 1000;
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }

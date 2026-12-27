@@ -1025,8 +1025,8 @@ pub(super) fn setup_agent_layout(
     added.then_some((base, proposed))
 }
 
-/// The workspace view a pane opening on `opening` saves: on the documents
-/// or the sheets, as the section or the link names, so it reopens there.
+/// The workspace view a pane opening on `opening` saves: on the documents,
+/// the sheets or the videos, as the section or the link names, so it reopens there.
 fn workspace_view(opening: &views::Opening) -> View {
     use agent_interface_roster::views::decisions::Target;
     let mut view = View::of(agent_interface_model::ViewKind::Reports);
@@ -1034,6 +1034,7 @@ fn workspace_view(opening: &views::Opening) -> View {
         views::Opening::Section(section) => *section,
         views::Opening::Link(link) => match link.target {
             Target::Sheet { .. } => views::Section::Sheets,
+            Target::Video { .. } => views::Section::Videos,
             _ => views::Section::Documents,
         },
     });
