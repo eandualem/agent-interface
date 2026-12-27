@@ -6,7 +6,11 @@ use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px, 
 
 use super::{
     super::{
-        super::{ViewPane, selection::text as selectable, videos::length},
+        super::{
+            ViewPane,
+            selection::{row_text, text as selectable},
+            videos::length,
+        },
         open_link,
         queue::act,
     },
@@ -189,11 +193,12 @@ fn without(
 ) -> gpui::Div {
     match held {
         None => ground(),
-        Some(Held::Gone) => ground().child(selectable(pane, "The picture is no longer there.", cx)),
+        // A press on these words is one on the Video they stand for.
+        Some(Held::Gone) => ground().child(row_text(pane, "The picture is no longer there.", cx)),
         Some(Held::Failed) => {
             let again = SharedString::from(format!("waiting-image-again-{key}"));
             ground()
-                .child(selectable(pane, "The picture could not be read.", cx))
+                .child(row_text(pane, "The picture could not be read.", cx))
                 .child(
                     act(again.clone())
                         .debug_selector(move || again.to_string())
