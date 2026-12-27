@@ -974,9 +974,17 @@ mod gpui_tests {
         }
         vcx.simulate_keystrokes("up");
         vcx.run_until_parked();
-        // A new read no longer confirms the profile is empty. Neither
-        // the vanished action nor an unrelated row can take this Enter.
-        harness.agents.update(Snapshot::default());
+        // A stopped agent still counts. Neither the vanished action
+        // nor an unrelated row can take this Enter.
+        let mut stopped =
+            roster(&serde_json::json!({"items":[{"name":"worker","state":"offline"}]}));
+        stopped.update_machines(Some(machines.to_string().as_bytes()));
+        harness.agents.update(stopped);
+        assert!(!harness.agents.none_registered());
+        harness
+            .window
+            .update(&mut vcx, |_, _, cx| cx.notify())
+            .unwrap();
         vcx.refresh().unwrap();
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("start-orchestrator").is_none());
