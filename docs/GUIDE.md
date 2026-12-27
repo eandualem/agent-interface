@@ -1214,7 +1214,9 @@ agent's own CLI; when its machine can start it in others too, it opens a menu of
 them, its own first, and choosing another starts the new conversation in that
 CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
 **Resuming** or **Starting in** the CLI until the agent's session appears and
-the pane connects. When Agent Interface Core refuses, the card says so with its
+the pane connects. When that takes longer, as on a bad connection, the card counts
+the seconds and says while the agent's machine has not answered. When Agent
+Interface Core refuses, the card says so with its
 reason, and **Start new** becomes the main button. When an agent on another
 machine starts but its pane cannot open, the card says why and offers **Open
 again**; an agent that stops again before it is listed running gets its
