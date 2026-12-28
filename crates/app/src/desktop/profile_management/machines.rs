@@ -922,8 +922,7 @@ impl Render for Section {
                                 )
                                 .min_w_0()
                                 .child(line)
-                            }))
-                            .children(self.copy_lines(index, entry, cx)),
+                            })),
                     )
                     .child({
                         let (id, name) = (
@@ -1002,7 +1001,8 @@ impl Render for Section {
                                     )
                                 },
                             )
-                    }),
+                    })
+                    .children(self.copy_lines(index, entry, cx)),
             );
         }
         if !entries.is_empty() {

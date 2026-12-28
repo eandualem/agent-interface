@@ -91,13 +91,14 @@ impl Section {
         .detach();
     }
 
-    /// What moves left on the machine in row `index`, as far as Core says.
+    /// What moves left on the machine in row `index`, as far as Core says. It
+    /// stands below the row's actions, which leave too little room beside them.
     pub(in super::super) fn copy_lines(
         &self,
         index: usize,
         entry: &MachineEntry,
         cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    ) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let line = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
         let machine = &entry.machine.id;
@@ -146,7 +147,8 @@ impl Section {
                 );
             }
         }
-        lines
+        let below = div().w_full().flex().flex_col().gap(px(t.space.s2));
+        (!lines.is_empty()).then(|| below.children(lines))
     }
 
     /// The question before a copy is deleted, and what became of the deletion.
