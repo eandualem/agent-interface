@@ -6525,23 +6525,21 @@ fn idle_roster_accounts_notify_on_changes_and_visible_refresh_completion(
         h.wait_until(|_, cx| !accounts.read(cx).shown().reading);
         assert_eq!(changes.replace(0), usize::from(changed));
     }
-    // Core reused its recent reading. Draw while the follow-up GET is
-    // in flight, so the toolbar shows “Refreshing…” until it completes.
-    h.core.route(
-        "POST",
-        "/api/runtime-accounts/refresh?machine=machine-idle-accounts",
-        FakeReply::ok(serde_json::json!({"revision": snapshot["revision"]})),
-    );
-    let pending = h.core.enqueue_held("GET", path, FakeReply::ok(snapshot));
-    h.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.refresh(cx)));
-    h.wait_until(|_, cx| {
-        let shown = accounts.read(cx).shown();
-        !shown.asking && shown.reading
+    // Build the Usage toolbar during the read, as when Refresh has
+    // asked the providers and Core reuses the same snapshot.
+    h.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.read(pane.machine(), cx);
+            assert!(pane.shown().reading && !pane.shown().asking);
+            let actions = pane.header_actions(cx);
+            assert_eq!(
+                actions.len(),
+                1 + usize::from(pane.can_sign_in()),
+                "Refresh must be offered"
+            );
+        });
     });
-    pending.wait_arrived();
-    h.draw();
     changes.set(0);
-    pending.release();
     h.wait_until(|_, cx| !accounts.read(cx).shown().reading);
     assert_eq!(changes.get(), 1, "clear Refreshing on an unchanged reply");
     h.finish();
