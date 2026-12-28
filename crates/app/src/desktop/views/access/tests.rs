@@ -272,8 +272,9 @@ impl AccessHarness {
     }
 
     /// Hold the roster worker at its first request while counting requests
-    /// made by the pane. The fake server still answers other requests.
-    fn hold_roster(&self) -> HeldReply {
+    /// made by the pane. The fake server still answers other requests. The pane
+    /// has taken in the list from the read before it.
+    fn hold_roster(&mut self) -> HeldReply {
         let held = self
             .core
             .enqueue_held("GET", "/api/agents", FakeReply::ok(&self.agents_json));
@@ -281,6 +282,8 @@ impl AccessHarness {
             .read_with(&self.visual, |pane, _| pane.agents.read_now())
             .unwrap();
         held.wait_arrived();
+        // Left waiting, that list would arrive in the middle of the test's next step.
+        self.visual.run_until_parked();
         held
     }
 
@@ -1209,7 +1212,6 @@ fn a_grant_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::T
     });
     // A list read that lands before the reply would undo the swap below.
     let held = h.hold_roster();
-    h.visual.run_until_parked();
     // From now on the list names the new registration.
     let mut again = h.agents_json.clone();
     registered(&mut again, "reg-worker-2");
@@ -1712,7 +1714,6 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
     h.open_fold(agents::Fold::GitHub);
     // A list read that lands before the reply would undo the swap below.
     let held = h.hold_roster();
-    h.visual.run_until_parked();
     h.core.enqueue(
         "DELETE",
         "/api/agents/worker/github-identity",
