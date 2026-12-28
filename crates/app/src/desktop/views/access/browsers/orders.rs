@@ -219,7 +219,7 @@ impl Pane {
     ) {
         // Every change settled, made or not, outdates reads started before
         // it.
-        self.writes += 1;
+        self.wrote();
         let pressed = self.browsing.pressed.remove(&settled.number);
         match &settled.result {
             Ok(detail) => {
@@ -231,7 +231,7 @@ impl Pane {
             Err(failure) => self.refused(settled, failure, pressed, cx),
         }
         self.see(cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         if self.visible.get() {
             cx.notify();
         }

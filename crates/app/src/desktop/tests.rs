@@ -275,7 +275,7 @@ impl Drop for HeldReply {
 }
 
 enum QueuedReply {
-    Immediate(FakeReply),
+    Immediate(FakeReply, Vec<(&'static str, FakeReply)>),
     Held {
         reply: FakeReply,
         arrived: std::sync::mpsc::Sender<()>,
@@ -685,12 +685,24 @@ impl FakeCore {
     /// One-shot reply consumed in FIFO order before any standing route for the
     /// same `(method, path)` key.
     pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
+        self.enqueue_with_gets(method, path, reply, Vec::new());
+    }
+
+    /// Replace these standing GET replies when the request arrives, so a
+    /// concurrent reader cannot see a change before the client sends it.
+    pub fn enqueue_with_gets(
+        &self,
+        method: &str,
+        path: &str,
+        reply: FakeReply,
+        gets: Vec<(&'static str, FakeReply)>,
+    ) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state
             .queues
             .entry(RouteKey::new(method, path))
             .or_default()
-            .push_back(QueuedReply::Immediate(reply));
+            .push_back(QueuedReply::Immediate(reply, gets));
     }
 
     /// One-shot reply held on its own server thread until [`HeldReply::release`]
@@ -958,7 +970,14 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
             let action = match queued {
-                QueuedReply::Immediate(reply) => Action::Reply(reply),
+                QueuedReply::Immediate(reply, gets) => {
+                    for (path, get) in gets {
+                        let key = RouteKey::new("GET", path);
+                        state.route_fns.remove(&key);
+                        state.routes.insert(key, get);
+                    }
+                    Action::Reply(reply)
+                }
                 QueuedReply::Held {
                     reply,
                     arrived,

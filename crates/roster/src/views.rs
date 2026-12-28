@@ -331,7 +331,7 @@ pub struct Member {
 }
 
 impl Team {
-    fn members(agents: &[u8]) -> Result<Vec<Member>, &'static str> {
+    pub(crate) fn members(agents: &[u8]) -> Result<Vec<Member>, &'static str> {
         Ok(items::<Member>(&document(agents)?)?
             .into_iter()
             .filter(|member| valid_agent(&member.name) && member.configured != Some(false))
@@ -345,9 +345,12 @@ impl Team {
     /// The agents that stand on their own, not those a swarm brought: they
     /// come and go with its work.
     fn standing(agents: &[u8]) -> Result<Self, &'static str> {
-        let mut members = Self::members(agents)?;
+        Self::members(agents).map(Self::standing_members)
+    }
+
+    pub(crate) fn standing_members(mut members: Vec<Member>) -> Self {
         members.retain(|member| !crate::is_swarm_agent(member.role.as_deref(), &member.tags));
-        Ok(Self { members })
+        Self { members }
     }
 }
 

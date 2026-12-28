@@ -1524,8 +1524,7 @@ impl Connection {
     pub fn access_overview(&self) -> Result<Overview, Error> {
         let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        let agents = decode_agents(&response.body).ok_or(Error::Invalid)?;
-        Ok(Overview { agents })
+        overview(&response.body)
     }
 
     /// Read the agent `name`'s whole access record. Runs on an I/O worker.
@@ -1979,6 +1978,11 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         Ok(refusal) if !refusal.message.trim().is_empty() => Err(Failure::Refused(refusal)),
         _ => Err(successful(response).unwrap_err().into()),
     }
+}
+
+pub(super) fn overview(body: &[u8]) -> Result<Overview, Error> {
+    let agents = decode_agents(body).ok_or(Error::Invalid)?;
+    Ok(Overview { agents })
 }
 
 /// Configured agents from an agents reply. An item that cannot be read or

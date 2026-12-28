@@ -735,7 +735,8 @@ names a new account after its CLI, and you can rename it at any time),
 **Renew login** or **Sign in again**, and **Remove**, which asks once more
 under the account's line before anything is deleted. **Refresh**, the arrows
 in the header, asks Core to check this machine's accounts with their
-providers. Core may reuse recent readings.
+providers. The arrows return to normal when the check finishes, even
+when Core reuses recent readings.
 Agent Interface Core doesn't take over a login a CLI already had on a
 machine. Where a CLI's agents have no account Core keeps yet, the CLI's
 accounts say **Sign in to … once** on that machine and whether its agents
@@ -914,8 +915,11 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team
-and the answer and document lists are read again three seconds after
+workspace window can be seen. Team and Access use this same list. A change in an agent's
+role, lead or access prompts a fresh read when Core announces it.
+If Core refuses the original profile binding, Team keeps the last rows
+and asks you to reconnect to that profile.
+The answer and document lists are read again three seconds after
 each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
 10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three
@@ -924,8 +928,13 @@ seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed. Reviews are read when shown and when Agent Interface
 Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
-find them as you type. Access is read every three seconds while shown,
-except while an agent's own record is still being read.
+find them as you type. Access reads an agent's own record when you choose
+it. If the list keeps refreshing while that record loads, settings such as
+**Development Access** can still appear alongside the latest grant warnings.
+Access checks browsers, open site requests and pending access changes every
+three seconds while shown, except while an agent's own record is still being
+read. Hiding Access pauses its browser updates. Showing it again reconnects
+and refreshes the list.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document checks for a newer
 revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open
@@ -2624,6 +2633,8 @@ a text over 2 MB, all code stays in one colour.
 
 **Responses** holds the answers agents gave to your questions: a list on the
 left, the answer you chose open beside it, each scrolling on its own.
+**All agents** lets you filter by the authors on the page and the agents
+in the profile. You can read answers while the list of agents loads.
 **Unread** lists the answers you have not read, pinned ones first, and keeps
 those you open until you leave; **All** lists every answer not archived,
 newest first; **Archived** lists the ones you archived. A corrected answer is

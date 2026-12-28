@@ -836,7 +836,8 @@ impl Sheets {
                 if current(s) && (s.shelf_failed || s.error.is_none()) {
                     s.shelf_failed = true;
                     match shelf_error(&error) {
-                        Some(said) => s.fail(said, cx),
+                        Some(said) if s.error.as_deref() != Some(said) => s.fail(said, cx),
+                        Some(_) => {}
                         None if s.error.take().is_some() => cx.notify(),
                         None => {}
                     }
@@ -880,8 +881,10 @@ impl Sheets {
                 let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
                 if let Some(records) = records {
                     s.shelf_whole_at = Some(std::time::Instant::now());
-                    s.catalog = records;
-                    changed = true;
+                    if s.catalog != records {
+                        s.catalog = records;
+                        changed = true;
+                    }
                 }
                 if let Some(sheet) = s.linked.take() {
                     s.open_linked(sheet, cx);
@@ -2213,6 +2216,38 @@ mod tests {
             });
             harness.draw();
             harness
+        }
+
+        #[gpui::test]
+        fn idle_roster_sheets_notify_only_when_the_whole_shelf_changes(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::desktop::views::test_core::notifications;
+            const LIST: &str = "/api/sheets?limit=50";
+            let mut list = sheets_api_fixture()["list"].clone();
+            let mut h = open_sheets_shelf(
+                "idle-sheets",
+                |core| core.route("GET", LIST, FakeReply::ok(&list)),
+                cx,
+            );
+            let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+            let changes = h.update(|_, _, cx| notifications(&sheets, cx));
+            for changed in [false, true] {
+                if changed {
+                    list["items"][0]["title"] = json!("Updated title");
+                    h.core.route("GET", LIST, FakeReply::ok(&list));
+                }
+                h.update(|_, _, cx| {
+                    sheets.update(cx, |s, cx| {
+                        s.shelf_whole_at = None;
+                        s.poll(cx);
+                        assert!(s.polling);
+                    })
+                });
+                h.wait_until(|_, cx| !sheets.read(cx).polling);
+                assert_eq!(changes.replace(0), usize::from(changed));
+            }
+            h.finish();
         }
 
         fn open_first_workbook(harness: &mut BoundViewHarness) {

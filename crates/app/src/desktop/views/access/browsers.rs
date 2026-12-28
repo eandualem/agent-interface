@@ -378,7 +378,7 @@ impl Pane {
             self.menu = None;
             self.notice = None;
         }
-        self.read(cx);
+        self.poll_browsers(cx);
         cx.notify();
     }
 
@@ -475,7 +475,7 @@ impl Pane {
         self.menu = None;
         self.notice = None;
         self.leave_field(window, cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         cx.notify();
     }
 

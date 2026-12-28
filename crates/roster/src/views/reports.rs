@@ -127,10 +127,8 @@ pub struct ReportPage {
     pub items: Vec<ReportItem>,
     /// Continue this same feed without changing its filters.
     pub next: Option<ReportQuery>,
-    /// Configured agents and this page's authors, for choosing a feed filter.
+    /// This page's authors, available even before the roster arrives.
     pub agents: Vec<String>,
-    /// The CLI each configured agent runs in, by agent name.
-    pub runtimes: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -199,14 +197,6 @@ pub(super) fn read(
         // Waiting on You reads the Decisions routes: it has no feed to read.
         ReportQuery::Waiting => return Err(UNREADABLE),
     };
-    // An unavailable roster must not prevent reading answers. Authors on the
-    // current page still provide choices, including retained historical names.
-    if let Ok(agents) = super::library::agents(api) {
-        for agent in agents {
-            page.agents.push(agent.name.clone());
-            page.runtimes.insert(agent.name, agent.runtime);
-        }
-    }
     page.agents.sort_unstable();
     page.agents.dedup();
     Ok(page)
@@ -413,7 +403,6 @@ fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
         items: vec![response_item(record)],
         next: None,
         agents: Vec::new(),
-        runtimes: BTreeMap::new(),
     })
 }
 
@@ -446,7 +435,6 @@ fn decode(body: &[u8]) -> Result<ReportPage, &'static str> {
         items,
         next,
         agents,
-        runtimes: BTreeMap::new(),
     })
 }
 

@@ -36,11 +36,7 @@ fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHar
 }
 
 fn change(h: &mut AccessHarness, reply: &Value, enabled: bool) {
-    h.core.enqueue("PUT", PUT, FakeReply::ok(reply));
-    h.core.route("GET", RECORD, FakeReply::ok(reply));
-    list_as(&mut h.agents_json["items"][0], reply);
-    h.core
-        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.put_record(PUT, reply, FakeReply::ok(reply));
     let cursor = h.core.request_cursor();
     h.click(SWITCH);
     h.settle();
@@ -152,6 +148,93 @@ fn unavailable_explains_why_and_allows_only_turning_off(cx: &mut gpui::TestAppCo
     change(&mut h, &offline, false);
     assert_eq!(h.lines("Saved off. Agent stopped."), 1);
     h.finish();
+}
+
+#[gpui::test]
+fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui::TestAppContext) {
+    repeated_lists(cx, false);
+    repeated_lists(cx, true);
+}
+
+fn repeated_lists(cx: &mut gpui::TestAppContext, protect_grants: bool) {
+    let core = FakeCore::start_listing("development-overtaken", &["development_access_v1"]);
+    let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.settle();
+    let on = own_record(fixture!("agent-access-development-on.json"));
+    h.worker_access["development_access"] = on["development_access"].clone();
+    h.core.route("GET", RECORD, FakeReply::ok(&h.worker_access));
+
+    // Deliver up to three replies. Keep a fourth, if requested, parked so
+    // the test cannot pass just because we stopped sending newer lists.
+    let (releases, gates): (Vec<_>, _) =
+        (0..4).map(|_| futures::channel::oneshot::channel()).unzip();
+    let cursor = h.core.request_cursor();
+    let revision = h
+        .window
+        .update(&mut h.visual, |pane, _, _| {
+            let shown = pane.agent_access("worker").unwrap();
+            assert!(shown.complete() && shown.development_access.is_none());
+            pane.record_gates = gates;
+            shown.revision
+        })
+        .unwrap();
+    let mut releases = releases.into_iter();
+    h.click(ROW);
+    h.visual.run_until_parked();
+    for (index, release) in releases.by_ref().take(3).enumerate() {
+        if !h
+            .window
+            .read_with(&h.visual, |pane, _| pane.records_reading.contains("worker"))
+            .unwrap()
+        {
+            break;
+        }
+        assert_eq!(h.reads_of_worker(cursor), index + 1);
+        // The verification still reports both grants active. Its detail-only
+        // settings must land without reviving either grant.
+        if protect_grants && index == 1 {
+            let grants = &mut h.agents_json["items"][0]["execution_access"]["grants"];
+            grants[0]["status"] = json!("unknown");
+            grants[1]["status"] = json!("revocation_pending");
+            h.core
+                .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+        }
+        let after = crate::roster::next_read_seq();
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.read_now())
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.listing_seq > after
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let shown = pane.agent_access("worker").unwrap();
+                assert!(pane.model.as_ref().unwrap().overview_fresh && shown.complete());
+                assert_eq!(shown.revision, revision);
+            })
+            .unwrap();
+        release.send(()).unwrap();
+        h.visual.run_until_parked();
+    }
+    draw_window(&mut h.visual);
+    let shown = h.lines("Saved on. On in the running session.");
+    let reads = h.reads_of_worker(cursor);
+    if protect_grants {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let grants = pane.agent_access("worker").unwrap().execution_access.grants;
+                assert_eq!(grants[0].status, GrantStatus::Unknown);
+                assert_eq!(grants[1].status, GrantStatus::RevocationPending);
+            })
+            .unwrap();
+    }
+    h.finish();
+    assert_eq!(
+        (reads, shown),
+        (2, 1),
+        "(detail GETs, lines showing Development Access on)"
+    );
 }
 
 #[gpui::test]
