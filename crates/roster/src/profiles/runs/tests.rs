@@ -295,6 +295,87 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert!(requests[8].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
 }
 
+/// The roster stays as last read while the profile's home is away, and the runs with
+/// it, also at the first read after it that comes before their own list. A run that
+/// ends just then isn't lost.
+#[test]
+fn runs_stay_and_none_is_lost_while_the_home_is_away() {
+    let moving = || (503, json!({"detail": {"code": "home_moving"}}));
+    let mut active = fixture("run");
+    active["state"] = json!("running");
+    let mut ended = fixture("run");
+    ended["state"] = json!("finished");
+    ended["finished_at"] = json!("2026-11-10T10:20:00Z");
+    let empty = json!({"items": []});
+    let (connection, server) = served(vec![
+        (200, json!({"items": [active]})),
+        moving(),
+        // Gone from the list, and refused when it is read by its ID.
+        (200, empty.clone()),
+        moving(),
+        (200, empty),
+        (200, ended),
+    ]);
+    let mut book = Book::default();
+    let at = Instant::now();
+    let _ = book.list_for_at(&connection, Some(at), true, at);
+    assert!(
+        book.list_for_at(&connection, None, true, at + STALE)
+            .missed()
+    );
+    assert!(!book.runs().stale, "the runs' own read was refused");
+    let away = Some(Error::HomeMoving { retry_after: 10 });
+    book.age_at(away, at + 3 * STALE);
+    // Core can say to ask again only after as long as the runs are shown.
+    book.age_at(None, at + 4 * STALE);
+    assert!(!book.runs().stale, "the first good read of the roster");
+    book.age_at(Some(Error::Unavailable), at + 5 * STALE);
+    assert!(book.runs().stale, "an outage counts as before");
+
+    // The lookups have time enough, however slow the machine is.
+    let later = Instant::now() + Duration::from_secs(60);
+    let gone = book.list_for_at(&connection, None, true, later);
+    book.settle(&connection, gone, &|| true);
+    assert!(book.runs().finished().is_empty());
+    assert_eq!(book.finished_ids(), vec![REVIEW], "kept for the next start");
+    let gone = book.list_for_at(&connection, None, true, later);
+    book.settle(&connection, gone, &|| true);
+    assert_eq!(ids(book.runs().finished()), vec![REVIEW]);
+    assert_eq!(book.finished_ids(), vec![REVIEW]);
+    server.join().unwrap();
+}
+
+/// However many runs ended in this session, the one that couldn't be read is the first
+/// the next start reads back: nothing else holds it.
+#[test]
+fn a_run_still_to_read_back_is_not_cut_off_behind_the_others() {
+    let mut active = fixture("run");
+    active["state"] = json!("running");
+    let (connection, server) = served(vec![
+        (200, json!({"items": [active]})),
+        (200, json!({"items": []})),
+        (503, json!({"detail": {"code": "home_moving"}})),
+    ]);
+    let mut book = Book::default();
+    let later = Instant::now() + Duration::from_secs(60);
+    let _ = book.list_for_at(&connection, None, true, later);
+    let run = book.runs().active()[0].clone();
+    let ended = (0..FINISHED).map(|at| Run {
+        run_id: format!("{at:032x}"),
+        state: "finished".into(),
+        session: None,
+        ..run.clone()
+    });
+    book.keep_ended(ended.collect());
+    let gone = book.list_for_at(&connection, None, true, later);
+    book.settle(&connection, gone, &|| true);
+    let kept = book.finished_ids();
+    assert_eq!(kept.first().map(String::as_str), Some(REVIEW));
+    assert_eq!(kept.len(), FINISHED);
+    assert_eq!(kept.iter().collect::<HashSet<_>>().len(), FINISHED);
+    server.join().unwrap();
+}
+
 const AGENT: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b";
 
 #[test]

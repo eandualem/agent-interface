@@ -206,7 +206,7 @@ impl BoundRosterSource {
                         }
                         // The pass's first publication already says whether the
                         // runs are too old to show, whatever the roster read did.
-                        book.expire();
+                        book.expire(shown.update.error);
                         if *book.runs() != shown.update.runs {
                             shown.update.runs = book.runs().clone();
                         }

@@ -1895,11 +1895,13 @@ a save that finds the lock busy waits for the next roster read. At its next star
 reads each of them again by its ID, within the lookups and seconds the list
 read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and
 tries one that couldn't be read again after the next roster read, keeping
-its place in the file. A run that starts
+its place in the file. One that has just left the list and couldn't be read is
+kept and tried so too, first in the file while it is still to be read. A run that starts
 and ends between two reads is not recorded. Once the list has not been
 read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
-read followed, so the runs stop showing when the roster does. The next good read
+read followed, so the runs stop showing when the roster does. While the profile's
+home is away the roster stays, so that time doesn't count. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
 runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
 and the agent card read. Between the roster and the runs, a good pass asks
