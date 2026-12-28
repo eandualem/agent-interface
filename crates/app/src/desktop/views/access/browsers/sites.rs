@@ -595,7 +595,7 @@ impl Pane {
                 agent_chip(id, agent, true).cursor_default()
             });
         }
-        let candidates: Vec<String> = model
+        let candidates: Vec<(String, Option<String>)> = model
             .listed()
             .filter(|agent| {
                 // Core grants a site only to an agent placed on its machine.
@@ -606,7 +606,7 @@ impl Pane {
                     && !chosen.contains(&agent.name)
                     && !fixed.contains(&agent.name.as_str())
             })
-            .map(|agent| agent.name.clone())
+            .map(|agent| (agent.name.clone(), agent.registration_id.clone()))
             .collect();
         let menu = match &pick {
             Pick::Site { host, .. } => Menu::SiteAgent({
@@ -634,18 +634,26 @@ impl Pane {
             |cx| {
                 candidates
                     .into_iter()
-                    .map(|name| {
+                    .map(|(name, registration)| {
                         let pick = pick.clone();
+                        // A press begun on another agent of this name isn't
+                        // for this row.
+                        let id = registration.as_deref().unwrap_or(&name);
+                        let selector = format!("{key}-add-{name}");
                         ui::menu_item(
-                            SharedString::from(format!("{key}-add-{name}")),
+                            SharedString::from(format!("{key}-add-{id}")),
                             None,
                             name.clone(),
                             None,
                         )
+                        .debug_selector(|| selector)
                         .font_family(t.font.mono.clone())
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.menu = None;
-                            pane.pick(&pick, &name, true, cx);
+                            if pane.still_listed(&name, &registration) {
+                                pane.pick(&pick, &name, true, cx);
+                            }
+                            cx.notify();
                         }))
                     })
                     .collect()

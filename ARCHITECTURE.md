@@ -1742,7 +1742,13 @@ With `browser_release_expected_holder_v1` in the profile's capabilities it
 carries that hold's start as Core gave it (`expected_holder_since`), so Core
 answers `409 conflict` and ends nothing once another hold stands: the view says
 why, and the read that follows shows that hold with a button of its own. A
-service without the capability ends whatever hold it finds. Each machine's default
+service without the capability ends whatever hold it finds. **Save browser** and
+**Done** name the agents chosen. With `browser_grants_registration_v1` they also
+carry the registration each was chosen as (`expected_registration_ids`), so Core
+answers `409 registration_changed` and gives nothing once another agent has one
+of the names: the view says who was replaced, takes them out of the choice and
+reads the agents again. A service without the capability gives to whoever has
+the name when the request arrives. Each machine's default
 signed-in browser (`is_default`), and a named browser once it has a
 `sites_revision`, is given site by site, never whole: its card lists its
 sites with the agents of each, sent per host with the `sites_revision` the

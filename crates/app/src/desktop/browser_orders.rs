@@ -7,7 +7,7 @@
 use super::views::access_refusal;
 use agent_interface_roster::profiles::{
     Connection, Error,
-    access::Failure,
+    access::{Failure, Refusal},
     browsers::{Browser, Complete, Create, Detail, Policies, Save, SignIn, SignInTo, Site},
 };
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global};
@@ -440,6 +440,20 @@ pub(super) fn not_known(failure: &Failure) -> bool {
     }
 }
 
+/// Whether Core refused an order because agents chosen in it were replaced by
+/// others under their names. It changed nothing.
+pub(super) fn replaced(refused: &Refusal) -> bool {
+    refused.code == "registration_changed"
+}
+
+fn were_replaced(agents: &[String]) -> String {
+    match agents {
+        [] => "A chosen agent was replaced.".to_owned(),
+        [agent] => format!("{agent} was replaced."),
+        agents => format!("{} were replaced.", agents.join(", ")),
+    }
+}
+
 /// Why `change` was not made.
 fn words(change: &BrowserChange, failure: &Failure) -> String {
     match (change, failure) {
@@ -452,6 +466,13 @@ fn words(change: &BrowserChange, failure: &Failure) -> String {
                 ""
             }
         ),
+        (BrowserChange::Save(..), Failure::Refused(refused)) if replaced(refused) => {
+            format!("{} Choose again and save.", were_replaced(&refused.agents))
+        }
+        (BrowserChange::Complete(..), Failure::Refused(refused)) if replaced(refused) => {
+            let who = were_replaced(&refused.agents);
+            format!("{who} Choose again and press Done.")
+        }
         (_, failure) if not_known(failure) => NOT_KNOWN.to_owned(),
         (_, failure) => access_refusal(failure.clone()),
     }
