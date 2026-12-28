@@ -190,6 +190,18 @@ impl Section {
         .detach();
     }
 
+    /// Core said that the home moves, whatever it was asked for. That alone is
+    /// followed, as the read right after it can still fail. A page without a
+    /// connection follows already.
+    pub(in crate::desktop::profile_management) fn home_moves(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection.as_ref();
+        if connection.is_some_and(Connection::home_moves_listed) {
+            self.home_move.follow();
+            self.read_home_move(cx);
+            cx.notify();
+        }
+    }
+
     fn home_move_read(&mut self, read: Read, cx: &mut Context<Self>) {
         let wait = match read.moves {
             Ok(moves) => {
@@ -224,6 +236,10 @@ impl Section {
                 POLL.max(Duration::from_secs(retry_after))
             }
             Err(ProfileError::HomeMoved) => return self.home_is_elsewhere(read.away, cx),
+            // Core restarts, or serves the profile no more, which only its entry says.
+            Err(ProfileError::Unavailable) if self.connection.is_none() => {
+                return self.reload(cx);
+            }
             Err(_) => POLL,
         };
         self.poll_home_move(wait, cx);
@@ -410,12 +426,14 @@ impl Section {
         movement.can_cancel && self.local_machine_id() == Some(movement.from.id.as_str())
     }
 
-    fn cancel_home_move(&mut self, cx: &mut Context<Self>) {
+    /// Cancel the move `move_id`, which the person was shown, unless another took
+    /// its place since.
+    fn cancel_home_move(&mut self, move_id: String, cx: &mut Context<Self>) {
         if self.pending_cancel(cx).is_none()
             && let Some(movement) = self.home_move.under_way()
+            && movement.move_id == move_id
             && self.may_cancel(movement)
         {
-            let move_id = movement.move_id.clone();
             self.send_cancel(Sent::first(Cancel { move_id }), cx);
         }
     }
@@ -494,11 +512,12 @@ impl Section {
                 )
             }),
             None => self.may_cancel(movement).then(|| {
+                let move_id = movement.move_id.clone();
                 button(
                     "home-move-cancel",
                     "Cancel the move",
                     ui::Button::Secondary,
-                    Self::cancel_home_move,
+                    move |section, cx| section.cancel_home_move(move_id.clone(), cx),
                     cx,
                 )
             }),

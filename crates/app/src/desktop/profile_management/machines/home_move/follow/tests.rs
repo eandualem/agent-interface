@@ -2,11 +2,12 @@ use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
 use super::super::tests::{
-    DESKTOP, MOVE, drawn, fixture, page, press, request_id, sent, two_machines,
+    CHECK, DESKTOP, MOVE, drawn, fixture, page, press, request_id, sent, two_machines,
 };
 use super::*;
 use crate::desktop::{
     profile_management::{
+        Management,
         machines::flow_tests::{GEN_1, serve_local_service},
         tests::{fake_show_cli, serving_profile_json},
     },
@@ -16,6 +17,9 @@ use crate::desktop::{
 const CANCEL: &str = "/api/profile/home/move/cancel";
 const PROFILE: &str = "/api/profile";
 const MACHINES: &str = "/api/profile/machines";
+/// What the profile's agents are read from, and the machines beside them.
+const AGENTS: &str = "/api/agents";
+const SERVICES: &str = "/api/status/services";
 
 /// `reply` for a move that began on this computer.
 fn from_here(label: &str, mut reply: Value) -> Value {
@@ -587,10 +591,21 @@ fn after_the_pause_a_core_that_restarted_meanwhile_is_asked_again(cx: &mut TestA
 }
 
 /// After the pause Core can list the profile as failed for a while, and the page goes
-/// on asking. One locked for want of Pro is asked for no more.
+/// on asking. One locked for want of Pro is asked for no more. Core can keep the
+/// socket of either, or have none.
 #[gpui::test]
 fn a_profile_locked_after_the_pause_is_not_waited_for(cx: &mut TestAppContext) {
-    let label = "pause-locked";
+    for (label, gone) in [("pause-locked", false), ("pause-locked-gone", true)] {
+        locked_after_the_pause(label, gone, cx);
+    }
+}
+
+/// The socket of `server`, away while Core has none for the profile.
+fn away_socket(server: &FakeCore) -> std::path::PathBuf {
+    server.socket_path().with_file_name("away.sock")
+}
+
+fn locked_after_the_pause(label: &str, gone: bool, cx: &mut TestAppContext) {
     let server = two_machines(label, &["home_moves_v1"]);
     in_the_pause(&server);
     let pause = from_here(label, fixture!("home-move-pause"));
@@ -603,6 +618,9 @@ fn a_profile_locked_after_the_pause_is_not_waited_for(cx: &mut TestAppContext) {
     drawn(cx);
     let cancelled = from_here(label, fixture!("home-move-cancelled"));
     server.route("GET", MOVE, FakeReply::ok(cancelled));
+    if gone {
+        std::fs::rename(server.socket_path(), away_socket(&server)).unwrap();
+    }
     let shown = dir.path().join("show.json");
     for (state, waits) in [("failed", true), ("inactive", false)] {
         entry["state"] = json!(state);
@@ -613,10 +631,248 @@ fn a_profile_locked_after_the_pause_is_not_waited_for(cx: &mut TestAppContext) {
         std::fs::write(&shown, entry.to_string()).unwrap();
         after(10, cx);
         section.read_with(cx, |section, _| {
-            assert_eq!(section.home_move.paused.is_some(), waits, "{state}");
-            assert_eq!(section.home_move.poll.is_some(), waits, "{state}");
+            assert_eq!(section.home_move.paused.is_some(), waits, "{label} {state}");
+            assert_eq!(section.home_move.poll.is_some(), waits, "{label} {state}");
         });
     }
+    cx.update(|window, _| window.remove_window());
+}
+
+/// Core restarts at the end of the pause and has no socket meanwhile. However long
+/// that takes, it counts as none of the tries after another run answered.
+#[gpui::test]
+fn after_the_pause_a_core_without_a_socket_is_waited_for(cx: &mut TestAppContext) {
+    let label = "pause-restart";
+    let server = two_machines(label, &["home_moves_v1"]);
+    in_the_pause(&server);
+    let pause = from_here(label, fixture!("home-move-pause"));
+    server.route("GET", MOVE, FakeReply::ok(pause));
+    let dir = tempfile::tempdir().unwrap();
+    let client = fake_show_cli(dir.path(), &serving_profile_json(&server, label));
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_client(server.profile(), Some(client), cx));
+    drawn(cx);
+
+    std::fs::rename(server.socket_path(), away_socket(&server)).unwrap();
+    for _ in 0..RESTARTS + 2 {
+        after(3, cx);
+        section.read_with(cx, |section, _| {
+            assert!(section.connection.is_none() && section.home_move.paused.is_some());
+            assert_eq!(section.home_move.restarts, 0);
+        });
+    }
+    let cancelled = from_here(label, fixture!("home-move-cancelled"));
+    server.route("GET", MOVE, FakeReply::ok(cancelled));
+    server.unroute("GET", PROFILE);
+    std::fs::rename(away_socket(&server), server.socket_path()).unwrap();
+    after(3, cx);
+    section.read_with(cx, |section, _| assert!(section.connection.is_some()));
+}
+
+/// What Core lists on a third machine of a profile whose home goes from the
+/// machine that the fixtures move from to `desktop`.
+fn seen_from_a_third(label: &str, moved: bool) -> FakeReply {
+    let old = fixture!("home-move")["move"]["from"]["id"].clone();
+    FakeReply::ok(json!({"machines": [
+        {"id": format!("machine-{label}"), "name": "tower", "home": false, "state": "online"},
+        {"id": old, "name": "laptop", "home": !moved, "state": "online"},
+        {"id": DESKTOP, "name": "desktop", "home": moved, "state": "online"}
+    ]}))
+}
+
+/// Wait for what the profile's agents bring: they are read on a thread of their own,
+/// in real time.
+fn until(
+    what: &str,
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let limit = std::time::Instant::now() + Duration::from_secs(10);
+    cx.run_until_parked();
+    while !done(cx) {
+        assert!(std::time::Instant::now() < limit, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+}
+
+/// The page of the third machine at rest: its agents are read all along and name the
+/// same home, and it asked for a move once, as it opened.
+fn at_rest<'a>(
+    label: &str,
+    server: &FakeCore,
+    dir: &tempfile::TempDir,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Management>,
+    Entity<Section>,
+    &'a mut VisualTestContext,
+) {
+    crate::desktop::tests::allow_external_wakes(cx);
+    let mut member = server.identity_json();
+    member["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(member));
+    server.route("GET", MACHINES, seen_from_a_third(label, false));
+    server.route("GET", SERVICES, seen_from_a_third(label, false));
+    server.route("GET", AGENTS, no_agents());
+    let root = dir.path().canonicalize().unwrap();
+    let client = fake_show_cli(&root, &serving_profile_json(server, label));
+    let profile = server.profile_id().to_owned();
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| Management::new(Some(client), Some(root), Some(profile), cx));
+    drawn(cx);
+    let section = pane.read_with(cx, |pane, _| pane.machines.clone().unwrap());
+    after(60, cx);
+    until("the agents are read", cx, |_| {
+        sent(server, "GET", SERVICES).len() > 3
+    });
+    pane.read_with(cx, |pane, _| {
+        let (agents, _) = pane.agents.as_ref().unwrap();
+        assert!(agents.machines().1);
+    });
+    assert_eq!(sent(server, "GET", MOVE).len(), 1);
+    (pane, section, cx)
+}
+
+fn no_agents() -> FakeReply {
+    FakeReply::ok(json!({"items": [], "total": 0}))
+}
+
+/// Another client moves the home between two other machines, and the profile's agents
+/// say in the pause that the home is away.
+#[gpui::test]
+fn a_page_at_rest_learns_of_a_move_begun_elsewhere(cx: &mut TestAppContext) {
+    let label = "at-rest";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let dir = tempfile::tempdir().unwrap();
+    let (_pane, section, cx) = at_rest(label, &server, &dir, cx);
+
+    server.route("GET", MOVE, FakeReply::ok(fixture!("home-move-pause")));
+    for path in [PROFILE, MACHINES, AGENTS] {
+        let refused = FakeReply::json(503, fixture!("error-home-moving-pause"));
+        server.route("GET", path, refused);
+    }
+    until("the page learns of the move", cx, |cx| {
+        under_way(&section, cx)
+    });
+
+    let mut member = server.identity_json();
+    member["home"] = json!(false);
+    server.route("GET", MOVE, FakeReply::ok(fixture!("home-move-done")));
+    server.route("GET", PROFILE, FakeReply::ok(member));
+    server.route("GET", MACHINES, seen_from_a_third(label, true));
+    after(3, cx);
+    section.read_with(cx, |section, _| {
+        assert_eq!(section.listed_home(), Some(DESKTOP));
+        assert!(!section.home_move.following);
+    });
+    let settled = sent(&server, "GET", MOVE).len();
+    after(60, cx);
+    assert_eq!(sent(&server, "GET", MOVE).len(), settled, "at rest again");
+}
+
+/// The pause can be over before the agents are read again, as while every window is
+/// hidden or the computer sleeps. Then only the home that they name tells.
+#[gpui::test]
+fn a_page_at_rest_learns_of_a_move_whose_pause_no_read_met(cx: &mut TestAppContext) {
+    let label = "pause-unmet";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let dir = tempfile::tempdir().unwrap();
+    let (pane, section, cx) = at_rest(label, &server, &dir, cx);
+
+    let stopping = "the service is not serving";
+    let stopping = FakeReply::refused(503, "unavailable", stopping);
+    server.route("GET", AGENTS, stopping);
+    let failed = sent(&server, "GET", AGENTS).len() + 1;
+    until("a read fails", cx, |_| {
+        sent(&server, "GET", AGENTS).len() > failed
+    });
+    assert_eq!(sent(&server, "GET", MOVE).len(), 1);
+
+    server.route("GET", MOVE, FakeReply::ok(fixture!("home-move-done")));
+    server.route("GET", MACHINES, seen_from_a_third(label, true));
+    server.route("GET", SERVICES, seen_from_a_third(label, true));
+    server.route("GET", AGENTS, no_agents());
+    until("the page names the new home", cx, |cx| {
+        section.read_with(cx, |section, _| section.listed_home() == Some(DESKTOP))
+    });
+    pane.read_with(cx, |pane, _| {
+        let (agents, _) = pane.agents.as_ref().unwrap();
+        assert!(agents.away().is_none());
+    });
+    section.read_with(cx, |section, _| assert!(!section.home_move.following));
+}
+
+/// Another client's move begins while this page is at rest. The refusal of what is
+/// pressed then says so, also where the read right after it fails.
+#[gpui::test]
+fn a_refused_press_leads_to_the_move_that_refused_it(cx: &mut TestAppContext) {
+    let delete = "/api/profile/home/copies/delete";
+    let moving = || FakeReply::json(503, fixture!("error-home-moving"));
+    let active = || FakeReply::json(409, fixture!("error-home-move-active"));
+    let mut followed = Vec::new();
+    for (label, path, refused) in [
+        ("check-moving", CHECK, moving()),
+        ("delete-moving", delete, moving()),
+        ("delete-active", delete, active()),
+    ] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let copy = json!({"move_id": "019a7e1f4c207b118a203c40d5e6f700",
+                          "kind": "before_move", "bytes": 5});
+        let here = format!("machine-{label}");
+        let machines = json!({"machines": [
+            {"id": here, "name": "laptop", "home": true, "state": "online"},
+            {"id": DESKTOP, "name": "desktop", "home": false, "state": "online",
+             "home_copies": [copy]}
+        ]});
+        server.route("GET", MACHINES, FakeReply::ok(machines));
+        server.route("POST", path, refused);
+        let (section, cx) = page(&server, cx);
+        let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+        server.enqueue("GET", MOVE, lost);
+        let going = from_here(label, fixture!("home-move"));
+        server.route("GET", MOVE, FakeReply::ok(going));
+        if path == CHECK {
+            press("machine-move-home-1", cx);
+        } else {
+            press("machine-copy-delete-1-0", cx);
+            press("copy-delete-confirm", cx);
+        }
+        let offered = cx.debug_bounds("machine-move-home-1").is_some()
+            || cx.debug_bounds("machine-copy-delete-1-0").is_some();
+        after(3, cx);
+        let shown = cx.debug_bounds("home-move-cancel").is_some();
+
+        let mut restarted = server.identity_json();
+        restarted["instance_id"] = json!("instance-after");
+        restarted["home"] = json!(false);
+        server.route("GET", PROFILE, FakeReply::ok(restarted));
+        server.route("GET", MACHINES, now_at_desktop(label));
+        let done = from_here(label, fixture!("home-move-done"));
+        server.route("GET", MOVE, FakeReply::ok(done));
+        after(3, cx);
+        let home = section.read_with(cx, |section, _| section.listed_home() == Some(DESKTOP));
+        followed.push((label, offered, shown, home));
+        cx.update(|window, _| window.remove_window());
+    }
+    let expected = ["check-moving", "delete-moving", "delete-active"];
+    assert_eq!(followed, expected.map(|label| (label, false, true, true)));
+}
+
+/// Another move can take the place of the one shown before the press arrives.
+#[gpui::test]
+fn only_the_move_that_was_shown_is_cancelled(cx: &mut TestAppContext) {
+    let label = "cancel-other";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let going = from_here(label, fixture!("home-move"));
+    server.route("GET", MOVE, FakeReply::ok(going));
+    let (section, cx) = page(&server, cx);
+    section.update(cx, |section, cx| {
+        section.cancel_home_move("019a7e1f4c207b118a203c40d5e6f700".into(), cx);
+        assert!(section.pending_cancel(cx).is_none());
+    });
+    drawn(cx);
+    assert!(sent(&server, "POST", CANCEL).is_empty());
 }
 
 /// The profile's own answer says that the home moves, and the read of the move

@@ -144,6 +144,15 @@ fn machine_names(entries: &[MachineEntry]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The ID of the machine that the roster names as the home; none while its list of
+/// the machines wasn't read.
+fn named_home(agents: &LiveAgents) -> Option<String> {
+    let (machines, _) = agents.machines();
+    let mut machines = machines.into_iter();
+    let home = machines.find(|machine| machine.home == Some(true))?;
+    Some(home.id)
+}
+
 /// Why the profile couldn't be connected to: its socket serves another
 /// profile now, which starting it won't change, its home moves, or it isn't running.
 fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
@@ -522,9 +531,22 @@ impl Management {
         });
         self.agents = agent_status::start_bound(connection, cx).map(|agents| {
             let (read, mut drawn) = (agents.clone(), agents.revision());
-            let observing = cx.observe_global::<agent_status::Sources>(move |_, cx| {
+            let (mut away, mut home) = (false, named_home(&agents));
+            let observing = cx.observe_global::<agent_status::Sources>(move |pane, cx| {
                 let now = read.revision();
                 if std::mem::replace(&mut drawn, now) != now {
+                    // Machines at rest doesn't ask for a move that another began. No
+                    // read may have met its pause: then another home is named.
+                    let known = std::mem::replace(&mut away, read.away().is_some());
+                    let mut moves = away && !known;
+                    if let Some(named) = named_home(&read)
+                        && home.as_ref() != Some(&named)
+                    {
+                        moves |= home.replace(named).is_some();
+                    }
+                    if moves && let Some(machines) = &pane.machines {
+                        machines.update(cx, |section, cx| section.home_moves(cx));
+                    }
                     cx.notify();
                 }
             });

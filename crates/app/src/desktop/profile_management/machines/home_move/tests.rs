@@ -18,7 +18,7 @@ macro_rules! fixture {
 pub(super) use fixture;
 
 pub(super) const MOVE: &str = "/api/profile/home/move";
-const CHECK: &str = "/api/profile/home/check";
+pub(super) const CHECK: &str = "/api/profile/home/check";
 /// The machine that the fixtures move to.
 pub(super) const DESKTOP: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
 

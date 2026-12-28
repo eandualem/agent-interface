@@ -222,6 +222,9 @@ impl Section {
                     Err(error) => {
                         section.home_move.note =
                             Some(copy::check_error(&error, "checking the move"));
+                        if says_home_moves(&error) {
+                            section.home_moves(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -485,6 +488,12 @@ fn button(
             press(section, cx);
             cx.notify();
         }))
+}
+
+/// Whether a refusal with `error` says that the home moves or has moved.
+fn says_home_moves(error: &ActionError) -> bool {
+    matches!(error, ActionError::Binding(away) if away.home_is_away())
+        || error.home_move_conflict() == Some(Conflict::MoveActive)
 }
 
 /// Whether a move can start with this check.

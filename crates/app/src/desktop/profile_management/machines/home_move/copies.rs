@@ -11,7 +11,7 @@ use agent_interface_roster::profiles::{
 };
 use gpui::{App, Context, Div, div, prelude::*, px};
 
-use super::{Section, button, copy, ui};
+use super::{Section, button, copy, says_home_moves, ui};
 use crate::desktop::{
     design::{colors, tokens},
     views::byte_size,
@@ -99,6 +99,9 @@ impl Section {
                         Some(copy::action_error(error, "deleting the copy"))
                     }
                 };
+                if matches!(&outcome, Err(Undeleted::Refused(error)) if says_home_moves(error)) {
+                    section.home_moves(cx);
+                }
                 section.reload_machines_only(cx);
                 cx.notify();
             });

@@ -6977,7 +6977,12 @@ generation pinning:
   `machines/home_move/follow.rs` has the rest, on every machine's page. The move
   is read again three seconds after each answer, or when Core says so with
   `home_moving`, while one is under way, a request ID is kept or the page was
-  opened in the pause; `home_moved` stops it. A failed read changes nothing
+  opened in the pause; `home_moved` stops it. A page at rest reads nothing. It learns
+  of another client's move from its agents, which `Management` observes: from
+  `LiveAgents::away`, or, where no read of them met the pause, from another home in
+  their machines than the one named last. A check or a deletion refused for a move
+  tells too. It follows the move from there on (`Section::home_moves`). A failed read
+  changes nothing
   shown. A read made while no move is known to be under way asks
   `Connection::verify` too, as another client's move can begin and end between two
   reads. An ended move can be read before the service restarts, so a page that saw
@@ -6989,12 +6994,14 @@ generation pinning:
   machine's offline status is read again too: the one known names the old home, or
   was held against the old list. With no list before, as when it couldn't be read in
   the pause, that status is read again only if it disagrees with the new list.
-  **Cancel the move** needs `can_cancel` and a move that began on this machine. Its
+  **Cancel the move** needs `can_cancel` and a move that began on this machine, and
+  cancels only the very move that was shown. Its
   ID is kept as the start's is, and is settled by its answer or by a read in which
   that move ended or another is the latest; Core can take minutes to answer, so the
   reads go on meanwhile. A page opened in the pause has no connection: it reads and
   cancels through `Paused`, and connects anew once the move has left the pause. It
-  follows the move from the refusal on, also one that it first reads as ended. If
+  follows the move from the refusal on, also one that it first reads as ended. Where
+  nothing answers any more, the profile's entry says whether to go on waiting. If
   Core restarts between the read of the profile's entry and the handshake, that is
   tried again up to three times; an entry of another profile or machine never is. That
   connection then also starts what the page could not: its connections ID, its agents
