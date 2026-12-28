@@ -18,7 +18,8 @@ use agent_interface_roster::{
 use gpui::{App, Context, Div, div, prelude::*};
 
 use super::{
-    Cancel, HomeMoveFlow, Section, Sent, Unconnected, button, copy, forget, keep, settle, ui,
+    Cancel, HomeMoveFlow, Section, Sent, Unconnected, button, copy, forget, keep, request, settle,
+    ui,
 };
 use crate::desktop::{
     design::{colors, tokens},
@@ -34,6 +35,11 @@ const POLL: Duration = Duration::from_secs(3);
 /// How long an ended move is shown: one that failed on a Friday evening is
 /// still there on Monday.
 const SHOWN: f64 = 7. * 24. * 60. * 60.;
+
+/// How long after its end a page that opens takes a move for one that the machines
+/// can still be behind. Its end is told by another machine's clock, so one as far
+/// ahead counts too.
+const JUST_ENDED: f64 = 10. * 60.;
 
 /// What the page can ask about the move.
 #[derive(Clone)]
@@ -353,7 +359,27 @@ impl Section {
         {
             self.home_move.follow();
         }
+        if !known {
+            self.catch_up();
+        }
         cx.notify();
+    }
+
+    /// The page opened beside its first word on a move. One that ended just now can
+    /// be ahead of the machines listed: they still name the home of before, or lack
+    /// the report of the other machine. One of long ago isn't, whatever they say.
+    fn catch_up(&mut self) {
+        let ended = self.home_move.ended();
+        let Some(ended) = ended.filter(|ended| just_ended(ended, now())) else {
+            return;
+        };
+        let listed = self.listed_home();
+        let behind = listed.is_some_and(|home| home != home_after(ended));
+        let unreported = listed.is_some() && !behind && self.other_is_unreported(ended);
+        if behind {
+            self.home_move.follow();
+        }
+        self.home_move.unreported = unreported;
     }
 
     /// A start or a cancellation was sent, or was answered: every page of the
@@ -478,9 +504,9 @@ impl Section {
         keep(cx, |kept| &mut kept.cancels, &profile, &cancel);
         cx.notify();
         let sent = cancel.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { reach.cancel(&sent.asked.move_id, &sent.request_id) });
+        let work = request(cx.background_executor(), move || {
+            reach.cancel(&sent.asked.move_id, &sent.request_id)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             // Whether or not the page is still open.
@@ -680,6 +706,13 @@ fn ending(ended: &HomeMove) -> (String, Vec<String>) {
 fn recent(ended: &HomeMove, now: f64) -> bool {
     let at = ended.ended_at.as_deref().and_then(epoch_seconds);
     at.is_none_or(|at| now - at < SHOWN)
+}
+
+/// Whether the machines can still be behind `ended` at `now`. One whose end can't be
+/// read isn't taken for that.
+fn just_ended(ended: &HomeMove, now: f64) -> bool {
+    let at = ended.ended_at.as_deref().and_then(epoch_seconds);
+    at.is_some_and(|at| (now - at).abs() < JUST_ENDED)
 }
 
 #[cfg(test)]
