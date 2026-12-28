@@ -30,8 +30,10 @@ fn page(items: Vec<Value>) -> FakeReply {
 fn idle_lists_badge_then_open_responses_use_the_existing_roster(cx: &mut gpui::TestAppContext) {
     let core = FakeCore::start("response-counts");
     route_default_core(&core);
-    let list =
-        json!({"items":[{"name":"worker", "runtime":"codex", "registration_id":"a".repeat(32)}]});
+    let list = json!({"items":[
+        {"name":"worker", "runtime":"codex", "registration_id":"a".repeat(32)},
+        {"name":"helper"}
+    ]});
     core.route("GET", "/api/agents", FakeReply::ok(&list));
     let first = answer(1, "worker", &"a".repeat(32));
     core.route("GET", RESPONSES, page(vec![first.clone()]));
@@ -85,6 +87,20 @@ fn idle_lists_badge_then_open_responses_use_the_existing_roster(cx: &mut gpui::T
             .is_some_and(|pane| pane.read(cx).shown_reports_count() == 2)
     });
     let opened = count(since);
+    window
+        .read_with(&visual, |browser, cx| {
+            let shown = browser.quick.shown().unwrap();
+            let pane = shown.read(cx);
+            let Some(Data::Reports(page)) = &pane.data else {
+                unreachable!()
+            };
+            assert_eq!(pane.reports.agents, ["helper", "worker"]);
+            assert!(
+                runtime(pane, &page.items[0]).is_some(),
+                "the first page uses the author's current CLI"
+            );
+        })
+        .unwrap();
     held.release();
     close_browser(window, &mut visual);
     assert_eq!(

@@ -673,7 +673,7 @@ impl Connection {
 
     fn roster_response(&self) -> Result<(Snapshot, Vec<u8>), Error> {
         let asked_at = Some(Instant::now());
-        let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
+        let response = self.response("/api/agents", None, crate::views::VIEW_LIMIT)?;
         successful(&response)?;
         let mut snapshot = Snapshot {
             asked_at,

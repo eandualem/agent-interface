@@ -1,6 +1,6 @@
 //! What an agent's swarms begin with, through the drawn pane and a fake Core.
 use super::{
-    extras::{RECORD, changes_sent, list_as, own_record},
+    extras::{RECORD, changes_sent, own_record, serve},
     *,
 };
 
@@ -33,22 +33,6 @@ fn record() -> Value {
     own_record(include_str!(
         "../../../../../../roster/src/profiles/access/fixtures/agent-access-swarm-access.json"
     ))
-}
-
-fn list_grants(h: &mut AccessHarness, record: &Value) {
-    let row = &mut h.agents_json["items"][0];
-    for part in ["execution_access", "target_scope", "capabilities"] {
-        row[part] = record[part].clone();
-    }
-}
-
-/// Serve `record` as the worker's own, with the list beside it.
-fn serve(h: &mut AccessHarness, record: &Value) {
-    list_grants(h, record);
-    list_as(&mut h.agents_json["items"][0], record);
-    h.core.route("GET", RECORD, FakeReply::ok(record));
-    h.core
-        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
 }
 
 /// The worker chosen with its row open, from a Core that keeps the setting.
@@ -87,7 +71,6 @@ fn open_on_core(cx: &mut gpui::TestAppContext, core: FakeCore, record: &Value) -
 }
 
 fn save(h: &mut AccessHarness, selector: &'static str, record: &Value) -> Value {
-    list_grants(h, record);
     h.put_record(PUT, record, FakeReply::ok(record));
     click_change(h, selector)
 }

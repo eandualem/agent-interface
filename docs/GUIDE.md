@@ -654,6 +654,7 @@ the preview can’t tell you, or the app doesn’t recognize the source.
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by lead (a card for each agent others answer to,
 with those agents beneath it), tag or (on multi-machine profiles) machine.
+Team, Access and the sidebar share one agent list of up to 4 MiB per profile.
 A swarm's agents come and go with its work, so they are not listed here: find
 them in the navigation panel under the agent that started the swarm, and in
 **Activity**. A row shows an agent's state, name and CLI; hover over its name for
@@ -680,8 +681,10 @@ the agent comes online, the message shows the reason Core reports.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
-confirmed. Any line goes when its agent is no longer registered under that name,
-so also when you rename a stopped agent.
+confirmed. If Core refuses because the registration changed, the reason
+stays until you close it, act on that name again or act on the renamed agent.
+Other lines go when
+the agent is no longer registered under that name, including after a rename.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -931,6 +934,7 @@ documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access reads an agent's own record when you choose
 it. If the list keeps refreshing while that record loads, settings such as
 **Development Access** can still appear alongside the latest grant warnings.
+If a grant changes status during that check, Access reads the settings again.
 Access checks browsers, open site requests and pending access changes every
 three seconds while shown, except while an agent's own record is still being
 read. Hiding Access pauses its browser updates. Showing it again reconnects
@@ -984,6 +988,10 @@ A workspace opened during the move says the same in place of its panes. You need
 not do anything: both go on by themselves once the profile is back. If the home
 moved where this computer can't follow by itself, the same place names the machine
 that is the home now.
+
+If you retry a share, chat message, its delivery, Sheet feedback or agent
+replacement after a lost reply, a home move can block the retry. The message tells you the earlier
+request may still have gone through.
 
 When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
@@ -1918,7 +1926,9 @@ restart button can move to separate lines. Hover over a shortened name to
 read it in full. Each row shows its value and note below the label.
 Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
-requires a role first. Machine badges
+requires a role first. If you close Access just after saving a change and
+open it again, the list waits for a fresh read before showing those choices.
+Machine badges
 throughout Access use the machine name or ID reported by Agent Interface Core rather
 than assuming the local host.
 
@@ -2114,7 +2124,10 @@ What is said of an agent's request also stands in
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
-whether to keep them on its sites, and **Save browser**. **Discard** signs out
+whether to keep them on its sites, and **Save browser**. If Access sees a
+different agent take a selected name before you save, or no agent of that name
+any more, the name leaves the card. Choose the new agent with **another agent**
+if you want it to use the browser. **Discard** signs out
 and deletes that Chrome, unless it was saved in another window or on another
 computer meanwhile: then it only closes the card. A browser left signing in
 offers **Finish signing in** on its card later.
@@ -2634,7 +2647,9 @@ a text over 2 MB, all code stays in one colour.
 **Responses** holds the answers agents gave to your questions: a list on the
 left, the answer you chose open beside it, each scrolling on its own.
 **All agents** lets you filter by the authors on the page and the agents
-in the profile. You can read answers while the list of agents loads.
+in the profile. If the agent list is ready, you see those choices and the
+authors' CLI badges as soon as you open Responses. You can read answers
+while the list of agents loads.
 **Unread** lists the answers you have not read, pinned ones first, and keeps
 those you open until you leave; **All** lists every answer not archived,
 newest first; **Archived** lists the ones you archived. A corrected answer is

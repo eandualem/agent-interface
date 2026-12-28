@@ -139,6 +139,19 @@ pub(super) struct NewBrowser {
     pub error: Option<String>,
 }
 
+impl NewBrowser {
+    /// Choose the agent of a chip, or no longer. A press can end on a chip that a
+    /// read has just taken away: that chooses nobody, as nobody would see it.
+    pub(super) fn toggle(&mut self, name: &str) {
+        if self.chosen.iter().any(|chosen| chosen == name) {
+            self.chosen.retain(|chosen| chosen != name);
+        } else if self.offered.iter().any(|offered| offered == name) {
+            self.chosen.push(name.to_owned());
+        }
+        self.error = None;
+    }
+}
+
 /// Which of a browser's lists an agent is being added to.
 #[derive(Clone, Copy)]
 pub(super) enum AddTo {
@@ -598,8 +611,9 @@ impl Pane {
             cx.notify();
             return;
         };
-        // A recipient no longer listed, or whose record this version can't
-        // write, is named rather than left out, so the person decides.
+        // The overview clears a choice when its registration disappears or
+        // changes. Name any remaining recipient whose record we can't write
+        // so the person can decide whether to leave them out.
         let held: Vec<&str> = new
             .chosen
             .iter()

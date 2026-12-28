@@ -1614,9 +1614,12 @@ Per-agent request start sequencing orders same-revision overview and detail
 reads so an older `ActiveInLaunch` reply never replaces a newer `Unknown`
 status or pending revocation, while fresh conflicting overviews trigger detail
 verification. If a later list arrives before the selected agent's detail,
-Access verifies the detail once. If another list overtakes that read, Access
-replays the accepted list over the verification reply for the same registration
-and revision. This keeps the list's newer fields and any retained grant warnings
+Access verifies the detail. If another list overtakes that read at the same
+registration and revision, Access compares the two lists' grant statuses by
+nonempty ID before using the combined reply. A change calls for a fresh
+verification because launch settings may have changed too. Otherwise Access
+replays the accepted list over the verification reply, even if the grants
+changed order. This keeps the list's newer fields and any retained grant warnings
 while filling in settings only the agent's own record supplies. Incompatible
 replies wait for the next poll or change. A change announced during a read
 still gets a fresh read.
@@ -1626,7 +1629,9 @@ The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Access takes its overview from the
 verified connection's roster worker. Each settled edit asks that worker
-for a new list and excludes reads started before the reply. A failed read
+for a new list. `LiveAgents` excludes lists requested before the edit settled
+across all panes on that connection, even after the writer closes. A manual
+refresh sets the same cutoff only in the requesting pane. A failed read
 leaves the last rows visible and marks the overview stale. While visible,
 the pane polls every three seconds for browsers and open browser requests,
 plus the selected browser's detail when the Browsers tab is open. Hiding
@@ -1687,7 +1692,10 @@ missing, `null` or unknown value is read as not known and never costs the
 record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
-top card until it is saved or discarded. A browser's limits are sent whole,
+top card until it is saved or discarded. Save and Done send grants by name,
+so `forget_forms` removes a name from both selections when the overview
+reports a missing or changed registration, and from the new card's chips, as one
+chosen while it is missing would hold for whoever takes the name. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
@@ -1978,11 +1986,15 @@ connection's roster worker. Each full response has a sequence assigned at
 request start, so a change in lead or role reaches Team even when sidebar
 status stays the same. Team uses the other bound views' reconnect message
 on a binding refusal and keeps the last rows. The worker decodes the Team and Access records
-separately from the sidebar and shares them across windows.
+separately from the sidebar and shares them across windows. Both the HTTP
+read of `/api/agents` and the sidebar decoder use Team's 4 MiB `VIEW_LIMIT`.
+The optional swarm and machine replies keep their own 1 MiB limits.
 Documents takes its writer choices from listed and pinned author IDs.
 Responses and its unread count read answer pages independently of the
 roster. The filter combines page authors with configured names from the
-shared roster, including swarm members. A late roster updates the choices
+shared roster, including swarm members. Responses takes the current listing
+on construction because a visible quick view can open without a wake.
+A late roster updates the choices
 and CLI badges without a page request. Only a registered author's matching
 registration ID can supply a badge, since a name can be reused.
 The connection knows whether the Core that runs now lists `document_streams_v1`
@@ -6078,7 +6090,11 @@ to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was
-renamed. A restart's line keeps the number that Core answered with. While the pane
+renamed. The exception is a `409 registration_changed` refusal. It keeps the
+registration for dismissal on the card and stays across roster reads until
+dismissed or replaced by another action on that name or the same registration
+under a new name, which takes the place of every such line it is about.
+A restart's line keeps the number that Core answered with. While the pane
 tracks that number, including during the history lookup, Team hides both Restart
 choices for that agent and ignores a Restart from an earlier menu. A restart
 listed only in the roster leaves both choices available. The roster lists a
@@ -6942,7 +6958,9 @@ generation pinning:
   (`Error::nothing_was_taken`), so a write that meets one is refused and never
   unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
   an earlier try of the same request: where a lost reply keeps a request ID,
-  such a refusal keeps it too. A terminal asks again while the home moves and
+  such a refusal keeps it too. Shares, chat messages and their redelivery, Sheet
+  feedback and agent replacement use `Error::home_repeated` on that retry so the earlier
+  outcome remains explicitly unknown. A terminal asks again while the home moves and
   stops once the home has moved without its machine.
 - **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
   Core's sentence nor a name, so `HomeAway` holds those, with the move when Core
@@ -7066,12 +7084,16 @@ generation pinning:
   one holds two of a kind, as after home and back, each is named with the end of its
   move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
   deletion that isn't known the note names it so too, and says by the present list
-  whether that very copy is still there, as the other may be alone by then.
+  whether that very copy is still listed, as the other may be alone by then. That is
+  all it says: a copy that can't be read isn't listed either.
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
-  confirmed. Each press has a new request ID. Whatever the answer, the machines
-  are read again, and nothing more is deleted before that list is there. What is said of the
-  deletion stays until the next press or Refresh.
+  confirmed. Each press has a new request ID. `UnansweredMoves` keeps by profile the
+  machine whose copy is being deleted, and counts the answers, also when the page that
+  sent the deletion is closed. So every page of the profile holds back **Delete**
+  meanwhile. Whatever the answer, each reads the machines again, and nothing more is
+  deleted before that list is there. What is said of the deletion stays, on the page
+  that sent it, until the next press or Refresh.
 
 ### Approving join requests
 

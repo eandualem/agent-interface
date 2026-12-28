@@ -812,6 +812,21 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
         assert_eq!(still_kept.execute, first_pending.execute);
     });
 
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::refused(503, "home_moving", "Moving."),
+    );
+    section.update(vcx, |s, cx| s.retry_pending_replace(cx));
+    vcx.run_until_parked();
+    section.read_with(vcx, |s, cx| {
+        let kept = s.pending_replace(cx).unwrap();
+        assert_eq!(kept.request_id, first_pending.request_id);
+        assert!(kept.prior_unknown);
+        let moving = Error::HomeMoving { retry_after: 1 };
+        assert_eq!(s.replace.note.as_deref(), moving.home_repeated());
+    });
+
     // Simulate closing and reopening the Machines section on a disconnected
     // member with an explicit destination folder: pending Replace stays visible,
     // retry is blocked while disconnected, and once Connected, 409

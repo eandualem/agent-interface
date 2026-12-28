@@ -180,6 +180,7 @@ impl Section {
                 Ok((connection, machines)) => {
                     section.connection = Some(connection);
                     section.apply_machines_list(machines);
+                    section.first_copies_listed(cx);
                     section.read_upgrade(cx);
                     section.read_home_move(cx);
                     section.take_undelivered_replace(cx);
@@ -241,6 +242,7 @@ impl Section {
             cx.notify();
         })
         .detach();
+        section.know_deletions(cx);
         cx.observe_global::<home_move::UnansweredMoves>(Self::unanswered_moves_changed)
             .detach();
         section.read_offline(cx);

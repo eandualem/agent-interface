@@ -590,7 +590,8 @@ and at a view's top level it does what the grid button does.
 A view keeps its last data when Agent Interface Core stops answering and says so in a
 band at the bottom.
 The Responses filter offers the authors on the page while the roster loads.
-Configured agents join those choices as the roster arrives. While the
+When the roster is already available, configured agents and matching CLI
+badges appear on the first page. Otherwise they join as the roster arrives. While the
 profile's home moves, the filter and CLI badges stay as last read.
 
 Views follow five rules:
@@ -626,7 +627,9 @@ Views follow five rules:
   tooltip, so a low pane cuts the button before the words.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
-  Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
+  Agent Interface Core returns, a refusal and its reason included. When a home
+  move interrupts a retry after a lost reply, the message says the earlier
+  outcome is still unknown. Pinning and archiving
   Documents, Sheets and Responses is kept on this computer and changes nothing
   in Agent Interface Core.
 - **Group, then list.** A list people browse is grouped: sections for what
@@ -635,7 +638,9 @@ Views follow five rules:
   Team groups agents by lead: a card for each agent others answer to, itself
   first and those agents beneath it on a guide, the card that most needs a
   look first. A change of lead moves the row as the shared roster refreshes,
-  even when the agent's state stays the same. Swarms are short teams of an agent, and a person manages the
+  even when the agent's state stays the same. Team, Access and the sidebar
+  share the same list size limit so a large team can appear in all three.
+  Swarms are short teams of an agent, and a person manages the
   agent, so a swarm and its agents stand under that agent in the navigation
   panel and in Activity, never in Team, Access or Plans. A row is a state, a name and a CLI; Resume sits on a stopped
   agent's row, the rest (its card, a new session, both ways to Restart, Stop) in the menu
@@ -650,6 +655,9 @@ Views follow five rules:
   without an answer the line says that the start goes on, as does the status
   row's for a start from the agent menu. The line goes away
   once the agent runs or shows Core's reason if the CLI exits first.
+  A refusal because the registration changed stays visible when the name
+  disappears or another agent takes it. An action on the renamed agent
+  replaces that same line.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):
@@ -779,6 +787,8 @@ If the Access tabs are wider than the line below the title, they wrap whole
 inside the same well. Access shares the agent list with Team and reads
 the selected agent's own record separately. Even when the list refreshes
 repeatedly, Access shows the agent's settings alongside newer grant warnings.
+If a grant changes status while Access checks those settings, it checks
+them again for the new status.
 Hiding Access pauses its browser updates. On return, the latest agent list
 and the browser list refresh in place, keeping the selection while the same
 registration remains.
@@ -792,6 +802,8 @@ panel does in the smallest window, the name, restart button and machine
 move to new lines as needed. Only a name longer than its own line gets an
 ellipsis, with the full name on hover. At this width each card row keeps the
 chevron beside its label and wraps the value and note below it.
+Reopening Access after an edit waits for a list requested after the reply
+before offering the role and reporting line for editing.
 **CLI extras** and **Development Access** appear
 independently when Core advertises them. Switches show saved choices. The text
 below each extra describes the running session, with a badge for limited or
@@ -820,7 +832,9 @@ share a row. An answer from before a change is dimmed and says so in place of
 its age. A card with no row to show is not drawn. The Browsers tab draws as the
 detail does: `group_card`s under uppercase headings (**NEEDS YOU**, then
 **BROWSERS** with this machine's name), each open card's parts labelled in the
-`access_label` column, and a quiet **New browser** after the cards. A card too
+`access_label` column, and a quiet **New browser** after the cards. The new
+browser card takes away an agent whose registration disappears or changes, chip
+and choice, and keeps the others. A card too
 narrow for `browser_lines` beside a label has them below it, and a line that is
 too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the

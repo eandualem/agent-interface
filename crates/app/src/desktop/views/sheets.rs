@@ -901,7 +901,7 @@ impl Sheets {
     /// Core doesn't answer right after that, as when it restarts.
     fn keep_link_over(&mut self, error: &api::Error) {
         self.linked_over_pause = match error {
-            api::Error::HomeRefused(_) => true,
+            api::Error::HomeRefused { .. } => true,
             api::Error::Unavailable => self.linked_over_pause,
             _ => false,
         };
@@ -1551,7 +1551,7 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
 /// What the shelf, which is read again by itself, says of a failed read: nothing
 /// while the profile's home is away, which the profile's line says.
 fn shelf_error(error: &api::Error) -> Option<&'static str> {
-    (!matches!(error, api::Error::HomeRefused(_))).then(|| error.message())
+    (!matches!(error, api::Error::HomeRefused { .. })).then(|| error.message())
 }
 
 /// What became of feedback sent again after its earlier attempt's outcome
@@ -1564,6 +1564,10 @@ fn feedback_error(pending: &mut Option<Prepared>, error: &api::Error) -> Outcome
             "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                 .into(),
         )
+    } else if let api::Error::HomeRefused { home, .. } = error
+        && let Some(said) = home.home_repeated()
+    {
+        Outcome::Unknown(said.into())
     } else {
         Outcome::Unknown(error.message().into())
     }
@@ -1997,6 +2001,7 @@ mod tests {
                     drop_reply: true,
                     ..reply(200, json!(null))
                 },
+                reply(409, json!({"detail":{"code":"home_moved"}})),
                 reply(409, json!({"detail":{"code":"request_conflict"}})),
             ],
         );
@@ -2029,6 +2034,15 @@ mod tests {
         assert!(pending.is_some());
         assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_none());
         let original = requests.try_recv().unwrap();
+
+        let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
+        let moved = agent_interface_roster::profiles::Error::HomeMoved;
+        assert_eq!(err.message(), moved.home_refusal().unwrap());
+        assert_eq!(
+            feedback_error(&mut pending, &err),
+            Outcome::Unknown(moved.home_repeated().unwrap().into())
+        );
+        assert_eq!(requests.try_recv().unwrap(), original);
 
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert_eq!(err, api::Error::RequestConflict);

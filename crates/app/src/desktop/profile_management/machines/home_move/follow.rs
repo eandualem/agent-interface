@@ -382,9 +382,10 @@ impl Section {
         self.home_move.unreported = unreported;
     }
 
-    /// A start or a cancellation was sent, or was answered: every page of the
-    /// profile reads how the move stands now.
+    /// A start, a cancellation or a deletion was sent, or was answered: every page of
+    /// the profile reads how the move stands now.
     pub(in super::super) fn unanswered_moves_changed(&mut self, cx: &mut Context<Self>) {
+        self.deletions_changed(cx);
         if self.pending_start(cx).is_none_or(|start| !start.in_flight) {
             self.read_home_move(cx);
         }

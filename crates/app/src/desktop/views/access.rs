@@ -1077,6 +1077,15 @@ impl Pane {
                 .map(|agent| agent.registration_id.clone())
         };
         let registered = registration(self, &name);
+        let grants = if verifying
+            && let Some(list) = self.agents.listing(&self.connection)
+            && let Ok(views) = list.views
+            && let Ok(overview) = &views.access
+        {
+            listing::grant_statuses(overview, &name)
+        } else {
+            HashSet::new()
+        };
         let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             connection.agent_access(&asked)
         });
@@ -1184,6 +1193,14 @@ impl Pane {
                             && let Ok(overview) = &views.access
                             && model.replay_overview(&mut record, overview, list.seq)
                         {
+                            // Grant checks coalesce with a busy read. If the
+                            // grants changed during verification, its launch
+                            // settings can predate the change. Verify once
+                            // from this list, even if more copies follow.
+                            if grants != listing::grant_statuses(overview, &name) {
+                                pane.fetch_record(name, true, cx);
+                                return;
+                            }
                             seq = list.seq;
                         }
                         let applied = model.apply_for_seq(&name, Some(record), seq);
@@ -1539,8 +1556,12 @@ impl Pane {
             self.reg_mismatch_reread = None;
         }
         self.add_drafts.retain(|(agent, _), _| other(agent));
-        // Done names agents, so another registered under the name is
-        // chosen again, not given the site.
+        // Save and Done grant by name. A replacement must be chosen again, and
+        // only from the agents listed: the chip of one that is gone goes too.
+        if let Some(new) = &mut self.browsing.new {
+            new.offered.retain(other);
+            new.chosen.retain(other);
+        }
         for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
         }

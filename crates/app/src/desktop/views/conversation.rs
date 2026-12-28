@@ -777,7 +777,7 @@ impl Redelivery {
         request: String,
         previously_unconfirmed: bool,
     ) -> (Self, Option<Box<stored::Entry>>) {
-        let refusal = match target.redeliver(entry, &request) {
+        let refusal = match target.redeliver(entry, &request, previously_unconfirmed) {
             stored::Outcome::Accepted(entry) => {
                 return (Self::Queued(std::time::Instant::now()), Some(entry));
             }
@@ -3374,7 +3374,7 @@ impl Conversation {
                     }
                 }
             }
-            let outcome = target.send(&request);
+            let outcome = target.send_attempt(&request, uncertain);
             // Settle directly against the shared store regardless of whether the pane stayed open.
             let mut settlement = RefusalSettlement::Cleared;
             if let Some((profile_id, key, _)) = &persist_ctx {
@@ -4561,6 +4561,7 @@ impl Conversation {
                         &text,
                         &request_id,
                         expected_target.as_deref(),
+                        uncertain,
                         |verified_target, exact_message| {
                             if expected_body
                                 .as_deref()
