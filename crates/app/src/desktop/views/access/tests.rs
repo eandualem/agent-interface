@@ -10,6 +10,8 @@ mod idle;
 #[cfg(debug_assertions)]
 mod orders;
 #[cfg(debug_assertions)]
+mod registration;
+#[cfg(debug_assertions)]
 mod swarms;
 #[cfg(debug_assertions)]
 mod tools;
