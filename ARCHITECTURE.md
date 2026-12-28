@@ -3045,21 +3045,28 @@ disabled (`script-src 'none'`).
   removes the marker attributes after recording node handles, and defines a
   frozen, non-writable, non-configurable reader property gated by a closed-over
   per-page random token. After `Notice::Loaded(generation)`, `documents.rs`
-  runs a serial pipeline: poll via `evaluate_script_with_callback`, sleeping
-  120 ms on idle polls only (unmeasured cadence keeping scroll reveals
-  responsive within the 600 px margin without per-frame evaluation), accept up
+  reads the near set via `evaluate_script_with_callback`. An empty set
+  arms the observer and stops the driver. The next entry wakes it once.
+  The script captures the native message handler and its method at document
+  start. A fresh random word for this WebView, separate from the reader and
+  video token, is checked before dispatch. The notice carries no figure ID.
+  Repeated crossings are coalesced until the next read and limited to one
+  notice per 120 ms. Load and reveal still read immediately. A wake racing
+  an empty reply causes one more read. Loading, failed evaluations and the
+  fallback for unavailable observation retain the 120 ms retry.
+  The serial pipeline accepts up
   to 16 in-range deduplicated IDs from one JSON string reply (rejected before
   parsing past 338 bytes, derived from 16 decimal `usize` IDs plus quotes),
-  resolve one figure off-thread on a lazily spawned single serial worker
+  resolves one figure off-thread on a lazily spawned single serial worker
   (`code_figures::Resolver`, no additional Git concurrency) with its own
-  8-second per-figure deadline (unmeasured), then dispatch that single figure
-  via `evaluate_script_with_callback` and await its callback or a 2-second
+  8-second per-figure deadline (unmeasured), then dispatches that single figure
+  via `evaluate_script_with_callback` and awaits its callback or a 2-second
   timeout (unmeasured). A normal callback (`true` or `false`) retires that ID
   once and immediately continues draining the batch. A timeout or dropped
   callback retires the dispatched ID, clears the remaining unattempted batch
   queue, sleeps 120 ms, and requires a fresh successful lightweight poll before
   resolving another payload so queued figures cannot pile up behind a stalled
-  WebView. On idle polls under `IntersectionObserver`, the script also sweeps
+  WebView. On empty reads under `IntersectionObserver`, the script also sweeps
   at most 16 entries per poll (with no layout reads) to prune offscreen nodes
   detached after attachment while keeping connected offscreen nodes eligible. A
   terminal `null` poll reply (zero observable marked nodes left, such as
@@ -3068,8 +3075,8 @@ disabled (`script-src 'none'`).
   WebView `page_generation` so stale callbacks never stop or mutate a
   replacement generation, then on both `pane.visible` and
   `surface.has_live_view()`. External wakes (`documents::wake` or reveal) are
-  pure no-ops while already driving or occluded so in-flight worker reads are
-  never dropped. Only the active driver pauses itself on hide, park, or
+  ignored while occluded and coalesced while driving so in-flight worker
+  reads are never dropped. Only the active driver pauses itself on hide, park, or
   occlusion after preserving a single already-resolved ready slot or retiring
   dispatched work, keeping the single serial worker and unattempted queued IDs
   so reveal resumes cleanly without repeating Git work or spawning overlapping

@@ -286,6 +286,8 @@ pub(super) enum Notice {
     Focus,
     /// WebView `generation` finished loading its page.
     Loaded(u64),
+    /// The reader's observer saw a figure enter the prefetch margin.
+    Figures(u64),
     /// WebView `generation` asks for a video with this word, which authored
     /// code may have said.
     Open(u64, String),
@@ -744,6 +746,12 @@ impl Surface {
                 let parent = window;
                 self.page_generation = self.page_generation.wrapping_add(1);
                 let generation = self.page_generation;
+                // Independent of the poll/apply token, which also goes through
+                // the video card's page-accessible IPC wrapper.
+                let wake = figure_script.map(|_| format!("near:{}", uuid::Uuid::new_v4().simple()));
+                let reader = figure_script
+                    .zip(wake.as_ref())
+                    .map(|(script, word)| format!(r#"{script}("{word}");"#));
                 let builder = WebViewBuilder::new();
                 #[cfg(target_os = "macos")]
                 let builder = builder
@@ -770,7 +778,7 @@ impl Surface {
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                     .with_permission_handler(|_| wry::PermissionResponse::Deny)
                     .with_download_started_handler(|_, _| false)
-                    // The page says two things, and authored code can say both: that it was
+                    // Authored code can say two things: that the page was
                     // pressed, and which of its own videos to open. What the second may do is
                     // for `Notice::Open`'s hearer to decide.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
@@ -784,6 +792,7 @@ impl Surface {
                         let focused = self.placing.focused();
                         move |request| match request.body().as_str() {
                             _ if parked.get() => {}
+                            word if wake.as_deref() == Some(word) => on_notice(Notice::Figures(generation)),
                             #[cfg(target_os = "linux")]
                             "focus" if focused.get() => on_notice(Notice::Focus),
                             #[cfg(target_os = "macos")]
@@ -795,7 +804,7 @@ impl Surface {
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
-                let builder = if let Some(script) = figure_script {
+                let builder = if let Some(script) = reader {
                     builder.with_initialization_script(script)
                 } else {
                     builder

@@ -156,6 +156,7 @@ enum GenerationGate {
 enum PollAction {
     Done,
     Work,
+    WaitForObserver,
     Sleep,
 }
 
@@ -203,6 +204,8 @@ struct Figures {
     worker: Option<std::sync::mpsc::Sender<FigureJob>>,
     /// Active GPUI serial poll/resolve/apply task (only while shown and unresolved).
     polling: Option<Task<()>>,
+    /// A notice or reveal may arrive between an empty read and its callback.
+    wake_pending: bool,
 }
 
 impl Figures {
@@ -227,6 +230,7 @@ impl Figures {
             cancel: Arc::new(AtomicBool::new(false)),
             worker: None,
             polling: None,
+            wake_pending: false,
         }
     }
 
@@ -255,6 +259,7 @@ impl Figures {
         self.cancel.store(true, Ordering::Relaxed);
         self.worker = None;
         self.polling = None;
+        self.wake_pending = false;
         self.pending = None;
         self.queued.clear();
     }
@@ -263,15 +268,18 @@ impl Figures {
         !self.terminal && self.retired < self.prepared.count()
     }
 
-    /// True only when an external wake/reveal should start a new driver task.
-    /// Already-driving or hidden/occluded states are pure no-ops so external
-    /// wakes never drop an in-flight worker read or spawn overlapping drivers.
-    fn can_arm(&self, visible: bool, live: bool, surface_generation: u64) -> bool {
-        self.polling.is_none()
-            && self.generation == Some(surface_generation)
-            && visible
-            && live
-            && self.has_unresolved()
+    /// Start one driver or let the existing one know its next empty reply
+    /// may predate the wake. Never interrupt a worker read or start a second.
+    fn request_wake(&mut self, visible: bool, live: bool, surface_generation: u64) -> bool {
+        if !visible
+            || !live
+            || self.generation != Some(surface_generation)
+            || !self.has_unresolved()
+        {
+            return false;
+        }
+        self.wake_pending = self.polling.is_some();
+        !self.wake_pending
     }
 
     /// The video that the page of `generation` asks for with `word`: only one
@@ -403,7 +411,9 @@ impl Figures {
                     PollAction::Sleep
                 }
             }
-            crate::code_figures::PollReply::Empty | crate::code_figures::PollReply::Invalid => {
+            crate::code_figures::PollReply::Empty if self.wake_pending => PollAction::Work,
+            crate::code_figures::PollReply::Empty => PollAction::WaitForObserver,
+            crate::code_figures::PollReply::Retry | crate::code_figures::PollReply::Invalid => {
                 PollAction::Sleep
             }
         }
@@ -701,10 +711,7 @@ const SCAN_WAIT: Duration = Duration::from_secs(8);
 /// per-figure guard so one stalled figure never starves subsequent figures).
 const FIGURE_WAIT: Duration = Duration::from_secs(8);
 
-/// Polling interval for near-visible unresolved figures while a page is shown
-/// (unmeasured cadence: ~8 checks/s keeps scroll reveals responsive within the
-/// 600 px IntersectionObserver margin without polling every frame, and stops
-/// completely on hide, park, occlusion, close, replace, or completion).
+/// Retry only for loading, unavailable observation, or failed evaluations.
 const FIGURE_POLL_INTERVAL: Duration = Duration::from_millis(120);
 
 /// Safety timeout for a single `evaluate_script_with_callback` poll or apply
@@ -784,29 +791,26 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
     picture(pane, id, generation, cx);
 }
 
-fn on_page_revealed(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
+fn wake_figures(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
     if pane.documents.surface.borrow().page_generation() == generation {
         arm_figures(pane, cx);
     }
 }
 
 fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    let (surface_gen, live) = {
+    let (generation, live) = {
         let surface = pane.documents.surface.borrow();
         (surface.page_generation(), surface.figures_live())
     };
     let visible = pane.visible.get();
-    let Some((generation, poll_script, count)) = pane.documents.figures.as_ref().and_then(|f| {
-        f.can_arm(visible, live, surface_gen).then(|| {
-            (
-                surface_gen,
-                f.prepared.poll_script().to_owned(),
-                f.prepared.count(),
-            )
-        })
-    }) else {
+    let Some(figures) = &mut pane.documents.figures else {
         return;
     };
+    if !figures.request_wake(visible, live, generation) {
+        return;
+    }
+    let poll_script = figures.prepared.poll_script().to_owned();
+    let count = figures.prepared.count();
 
     let task = cx.spawn(async move |pane, cx| {
         loop {
@@ -831,6 +835,7 @@ fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                             figures.pause_polling();
                             return NextStep::Stop;
                         }
+                        figures.wake_pending = false;
                     }
                     // Release `surface.borrow()` before any mutable `pane` access.
                     let poll_rx = pane
@@ -902,6 +907,8 @@ fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                                 let action = figures.handle_poll_reply(reply);
                                 if action == PollAction::Done {
                                     figures.stop_all();
+                                } else if action == PollAction::WaitForObserver {
+                                    figures.pause_polling();
                                 }
                                 action
                             }
@@ -910,7 +917,7 @@ fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                             Err(_) => return,
                         };
                     match action {
-                        PollAction::Done => return,
+                        PollAction::Done | PollAction::WaitForObserver => return,
                         PollAction::Work => continue,
                         PollAction::Sleep => {
                             cx.background_executor().timer(FIGURE_POLL_INTERVAL).await;
@@ -2056,6 +2063,9 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     Notice::Loaded(generation) => {
                         entity.update(cx, |pane, cx| on_page_loaded(pane, id, generation, cx))
                     }
+                    Notice::Figures(generation) => {
+                        entity.update(cx, |pane, cx| wake_figures(pane, generation, cx))
+                    }
                     Notice::Open(generation, word) => window.update(cx, |_, window, cx| {
                         let _ = entity.update(cx, |pane, cx| {
                             open_video(pane, generation, &word, window, cx);
@@ -2063,9 +2073,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     }),
                 };
             },
-            move |pane, generation, cx| {
-                on_page_revealed(pane, generation, cx);
-            },
+            wake_figures,
             move |pane, failed_generation, error, cx| {
                 if selected(pane).is_some_and(|metadata| metadata.id == id)
                     && pane.documents.surface.borrow().page_generation() == failed_generation
@@ -2718,18 +2726,18 @@ mod tests {
         let prepared = Arc::new(crate::code_figures::prepare(&html, false, &until).unwrap());
         let mut figures = Figures::new(prepared, Vec::new(), None);
 
-        assert!(!figures.can_arm(true, true, 1));
+        assert!(!figures.request_wake(true, true, 1));
         figures.bind_generation(1);
         assert!(figures.worker.is_none());
-        assert!(!figures.can_arm(false, true, 1));
-        assert!(!figures.can_arm(true, false, 1));
-        assert!(!figures.can_arm(true, true, 2));
-        assert!(figures.can_arm(true, true, 1));
+        assert!(!figures.request_wake(false, true, 1));
+        assert!(!figures.request_wake(true, false, 1));
+        assert!(!figures.request_wake(true, true, 2));
+        assert!(figures.request_wake(true, true, 1));
         assert!(figures.initial_wait_pending(1));
 
         assert_eq!(
             figures.handle_poll_reply(crate::code_figures::PollReply::Empty),
-            PollAction::Sleep
+            PollAction::WaitForObserver
         );
         assert_eq!(
             figures.handle_poll_reply(crate::code_figures::PollReply::Invalid),
@@ -2773,7 +2781,7 @@ mod tests {
             figures.handle_poll_reply(crate::code_figures::PollReply::Done),
             PollAction::Done
         );
-        assert!(!figures.can_arm(true, true, 2));
+        assert!(!figures.request_wake(true, true, 2));
         assert!(!figures.initial_wait_pending(2));
     }
 
@@ -3156,6 +3164,47 @@ mod tests {
             h.visual.executor().advance_clock(Duration::from_secs(1));
             h.visual.run_until_parked();
             assert_eq!(calls.borrow().len(), 0, "nothing came near");
+            let generation = page.page_generation();
+            drop(page);
+
+            h.update(|pane, _, cx| {
+                wake_figures(pane, generation.wrapping_sub(1), cx);
+                assert!(pane.documents.figures.as_ref().unwrap().polling.is_none());
+                pane.occlude_web(true);
+                wake_figures(pane, generation, cx);
+                assert!(pane.documents.figures.as_ref().unwrap().polling.is_none());
+                pane.occlude_web(false);
+                wake_figures(pane, generation, cx);
+            });
+            h.visual.run_until_parked();
+            let page = surface.borrow();
+            let calls = page.figure_calls.as_ref().unwrap();
+            assert_eq!(calls.borrow().len(), 1, "reveal reads immediately");
+            h.update(|pane, _, cx| {
+                for _ in 0..100 {
+                    wake_figures(pane, generation, cx);
+                }
+            });
+            calls
+                .borrow_mut()
+                .pop()
+                .unwrap()
+                .send(r#""""#.into())
+                .unwrap();
+            h.visual.run_until_parked();
+            assert_eq!(
+                calls.borrow().len(),
+                1,
+                "coalesce wakes racing the empty reply"
+            );
+            calls
+                .borrow_mut()
+                .pop()
+                .unwrap()
+                .send(r#""""#.into())
+                .unwrap();
+            h.visual.run_until_parked();
+            assert!(calls.borrow().is_empty());
             drop(page);
             h.finish();
         }
