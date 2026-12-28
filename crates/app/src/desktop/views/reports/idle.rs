@@ -177,6 +177,63 @@ fn idle_lists_authors_show_before_the_roster_and_gain_choices_without_a_page_rea
 }
 
 #[gpui::test]
+fn idle_lists_a_failed_roster_keeps_response_choices_and_the_open_answers_badge(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = BoundViewHarness::open_section(
+        "response-roster-failed",
+        Section::Responses,
+        |core| {
+            let id = "a".repeat(32);
+            let item = answer(1, "worker", &id);
+            core.route("GET", RESPONSES, page(vec![item.clone()]));
+            core.route("GET", "/api/responses/1", FakeReply::ok(item));
+            core.route(
+                "GET",
+                "/api/agents",
+                FakeReply::ok(json!({"items":[
+                    {"name":"worker", "registration_id":id, "runtime":"codex"},
+                    {"name":"helper"}
+                ]})),
+            );
+        },
+        cx,
+    );
+    h.wait_until(|pane, _| {
+        pane.shown_reports_count() == 1 && pane.agents.freshly_registered("worker")
+    });
+    h.update(|pane, _, cx| {
+        let Some(Data::Reports(page)) = &pane.data else {
+            unreachable!()
+        };
+        assert!(pane.open_linked(page.clone(), false, cx));
+    });
+    let shown = |pane: &super::ViewPane, _: &gpui::App| {
+        let item = pane.reports.open.as_ref().unwrap();
+        (pane.reports.agents.clone(), runtime(pane, item).is_some())
+    };
+    let before = h.read(shown);
+    assert_eq!(before.0, ["helper", "worker"]);
+    assert!(before.1);
+
+    h.core
+        .route("GET", "/api/agents", FakeReply::raw(500, "{}"));
+    let after = crate::roster::next_read_seq();
+    h.read(|pane, _| pane.agents.read_now());
+    h.wait_until(|pane, _| {
+        pane.agents
+            .listing(pane.connection.as_ref().unwrap())
+            .is_some_and(|list| {
+                list.seq > after
+                    && pane.listing_seq == list.seq
+                    && list.views.is_err_and(|error| !error.home_is_away())
+            })
+    });
+    assert_eq!(h.read(shown), before);
+    h.finish();
+}
+
+#[gpui::test]
 fn idle_lists_loading_responses_never_offers_document_only_writers(cx: &mut gpui::TestAppContext) {
     let doc: Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/views/fixtures/document-summary.json"

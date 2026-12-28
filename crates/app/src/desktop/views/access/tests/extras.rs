@@ -361,6 +361,7 @@ fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::Tes
     new["extras"]["plugin_tools"]["live"] = json!(true);
     h.core.enqueue("GET", RECORD, FakeReply::ok(&old));
     h.core.route("GET", RECORD, FakeReply::ok(&new));
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
     // No read ends before the last choice is made.
     h.window
@@ -372,6 +373,7 @@ fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::Tes
         .unwrap();
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 2);
+    held.release();
     h.open_fold(agents::Fold::Extras);
     assert_eq!((h.lines(LACKS), h.lines(HAS)), (3, 1));
     h.finish();
@@ -387,10 +389,12 @@ fn a_machine_that_goes_offline_before_the_first_list_has_the_record_read_again(
     h.select("reviewer");
     serve_machine(&h, Some("online"));
     h.read_list();
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
     h.select("worker");
     h.settle();
     serve_machine(&h, Some("offline"));
+    held.release();
     h.read_list();
     // As it was chosen, and at the first list read.
     assert_eq!(h.reads_of_worker(cursor), 2);
@@ -453,18 +457,40 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     assert_eq!(h.lines(LACKS), 4);
 
     // A change's reply without them has the record read.
-    let mut reply = record.clone();
+    let mut saved = record;
+    saved["revision"] = json!(6);
+    saved["restart_context"]["access_revision"] = json!(6);
+    saved["extras"]["plugin_tools"]["enabled"] = json!(true);
+    let mut reply = saved.clone();
     reply.as_object_mut().unwrap().remove("extras");
-    h.core.enqueue(
-        "PUT",
-        "/api/agents/worker/extras/plugin_tools",
-        FakeReply::ok(&reply),
-    );
+    let path = "/api/agents/worker/extras/plugin_tools";
+    h.core.enqueue("PUT", path, FakeReply::ok(&reply));
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, _| pane.change_gate = Some(gate))
+        .unwrap();
     let cursor = h.core.request_cursor();
     h.click("access-extra-plugin_tools");
+    drive_until_request(&h.core, &mut h.visual, cursor, "PUT", path, TEST_TIMEOUT);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending.as_deref(), Some("access-extra-plugin_tools"));
+        })
+        .unwrap();
+    // Let a roster read begun after the change reach the pane before its reply.
+    let after = crate::roster::next_read_seq();
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after
+    });
+    serve(&mut h, &saved);
+    release.send(()).unwrap();
     h.settle();
     assert!(h.reads_of_worker(cursor) >= 1);
     assert!(h.drawn("access-extra-plugin_tools"));
+    assert!(h.choices().contains(&(Extra::PluginTools, true)));
     h.finish();
 }
 

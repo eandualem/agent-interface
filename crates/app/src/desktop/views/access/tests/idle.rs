@@ -322,9 +322,11 @@ fn idle_roster_ssh_notifies_only_when_the_refusal_changes(cx: &mut gpui::TestApp
             .count()
     };
     assert_eq!(details(&h), 0);
+    let held = h.hold_roster();
     h.visual.executor().advance_clock(super::super::EVERY);
     h.settle();
     assert_eq!(details(&h), 1);
+    held.release();
     let changes = h
         .window
         .update(&mut h.visual, |_, _, cx| notifications(&cx.entity(), cx))

@@ -25,10 +25,12 @@ fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHar
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
     h.core.route("GET", RECORD, FakeReply::ok(record));
     h.settle();
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
     h.click(ROW);
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 1);
+    held.release();
     h
 }
 

@@ -2443,7 +2443,8 @@ tool that agents in a sandbox need for GitHub and can't use here yet: Git or the
 GitHub CLI. Each line is what Core says to do. Do it, and the line goes by
 itself, or says what is next. Where only Core's service has to start again, the
 line has a button, **Restart the service**. If agents run on this computer, it
-asks first; they keep running while the service restarts. If the restart fails,
+asks first. They keep running while the service restarts. Once the service is
+back, Access checks the agent list again. If the restart fails,
 the card gives the command to run in a terminal. The card speaks only of the
 computer you sit at, also where GitHub is changed on another machine: open Agent
 Interface on the profile's other computers to see theirs. It stops nothing else
@@ -2649,7 +2650,8 @@ left, the answer you chose open beside it, each scrolling on its own.
 **All agents** lets you filter by the authors on the page and the agents
 in the profile. If the agent list is ready, you see those choices and the
 authors' CLI badges as soon as you open Responses. You can read answers
-while the list of agents loads.
+while the list of agents loads. If a refresh fails, the filter and badges
+keep using the last list of agents.
 **Unread** lists the answers you have not read, pinned ones first, and keeps
 those you open until you leave; **All** lists every answer not archived,
 newest first; **Archived** lists the ones you archived. A corrected answer is

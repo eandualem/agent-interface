@@ -1860,9 +1860,7 @@ impl ViewPane {
         if self.view.kind == ViewKind::Reports {
             let authors = match listing.views {
                 Ok(views) => Some(views.authors.clone()),
-                // A move pauses the feed and its roster together.
-                Err(error) if error.home_is_away() => return,
-                Err(_) => None,
+                Err(_) => return,
             };
             if self.reports.authors != authors {
                 self.reports.authors = authors;

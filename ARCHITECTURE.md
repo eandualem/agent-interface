@@ -1994,9 +1994,10 @@ Responses and its unread count read answer pages independently of the
 roster. The filter combines page authors with configured names from the
 shared roster, including swarm members. Responses takes the current listing
 on construction because a visible quick view can open without a wake.
-A late roster updates the choices
-and CLI badges without a page request. Only a registered author's matching
-registration ID can supply a badge, since a name can be reused.
+A late roster updates the choices and CLI badges without a page request.
+Responses keeps the last successful author list across roster read failures.
+Only a registered author's matching registration ID can supply a badge,
+since a name can be reused.
 The connection knows whether the Core that runs now lists `document_streams_v1`
 in `/api/profile`. Without it, and for any peer-shared revision (`origin`
 present), Document reads use the single-JSON route with its wire limit and
@@ -7240,9 +7241,12 @@ tools to answer, which may take seconds, so
 each of the tab's reads, one at a time and for 15 seconds at most; the roster's own
 pass gives up after two and doesn't carry it. A read that fails keeps the lines. A
 restart (`Client::restart_service`, after `Client::agents_running`) is one of the
-tab's changes, so nothing else is sent meanwhile. Until it ends neither the tab nor,
-while the tab is shown, the pane reads, as the service is away and that is no
-error; an answer asked for before it is dropped. The identity's read carries
+tab's changes, so nothing else is sent meanwhile. The tab pauses its reads.
+While the tab is shown, Access also pauses browser reads and stops applying
+roster replies. The shared roster worker keeps running. On a successful
+restart, the tab advances the shared listing cutoff and requests a fresh
+read. A failure from a request started before the restart finished can then
+arrive late without showing an outage in Access. The identity's read carries
 `git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
 set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),
