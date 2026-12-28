@@ -455,13 +455,29 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     // A change's reply without them has the record read.
     let mut reply = record.clone();
     reply.as_object_mut().unwrap().remove("extras");
-    h.core.enqueue(
-        "PUT",
-        "/api/agents/worker/extras/plugin_tools",
-        FakeReply::ok(&reply),
-    );
+    let path = "/api/agents/worker/extras/plugin_tools";
+    h.core.enqueue("PUT", path, FakeReply::ok(&reply));
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, _| pane.change_gate = Some(gate))
+        .unwrap();
     let cursor = h.core.request_cursor();
     h.click("access-extra-plugin_tools");
+    drive_until_request(&h.core, &mut h.visual, cursor, "PUT", path, TEST_TIMEOUT);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending.as_deref(), Some("access-extra-plugin_tools"));
+        })
+        .unwrap();
+    // Let a roster read begun after the change reach the pane before its reply.
+    let after = crate::roster::next_read_seq();
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after
+    });
+    release.send(()).unwrap();
     h.settle();
     assert!(h.reads_of_worker(cursor) >= 1);
     assert!(h.drawn("access-extra-plugin_tools"));

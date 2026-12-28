@@ -268,6 +268,8 @@ pub(super) struct Pane {
     /// The control whose change to an agent is under way; one at a time.
     /// The orders to the browsers wait in `orders`.
     sending: Option<String>,
+    #[cfg(test)]
+    change_gate: Option<futures::channel::oneshot::Receiver<()>>,
     switching: Option<Switching>,
     placing: Option<Placing>,
     bulk: Option<bulk::Bulk>,
@@ -683,6 +685,8 @@ impl Pane {
             active_add_gen: 0,
             add_cancelled_gen: HashMap::new(),
             sending: None,
+            #[cfg(test)]
+            change_gate: None,
             switching: None,
             placing: None,
             bulk: None,
@@ -1781,8 +1785,15 @@ impl Pane {
                     .map(|()| Applied::Settled),
             }
         });
+        #[cfg(test)]
+        let gate = self.change_gate.take();
         cx.spawn(async move |this, cx| {
             let result = sent.await;
+            // Hold delivery after the synchronous request frees the test executor.
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
                 if let Some(id) = key.strip_prefix("access-cleanup-") {
