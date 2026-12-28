@@ -682,6 +682,10 @@ impl Sheets {
         .detach();
     }
     #[cfg(test)]
+    pub(super) fn shelf_idle(&self) -> bool {
+        !self.busy && !self.polling
+    }
+    #[cfg(test)]
     pub(super) fn catalog_ready(&self) -> bool {
         !self.busy && !self.catalog.is_empty()
     }

@@ -32,6 +32,8 @@ struct State {
     request_generation: u64,
     active: bool,
     stopped: bool,
+    #[cfg(test)]
+    remaining: Option<Duration>,
     /// Whether the current explicit request (`Document`) has already completed
     /// a successful read, so hiding and revealing the pane keeps it without
     /// re-fetching the immutable body until an explicit `set_request`.
@@ -109,6 +111,8 @@ impl BoundContentSource {
                 request_generation: 0,
                 active,
                 stopped: false,
+                #[cfg(test)]
+                remaining: None,
                 satisfied: false,
                 update: None,
             }),
@@ -195,6 +199,10 @@ impl BoundContentSource {
                     let satisfied = request.explicit() && read.result.is_ok();
                     let parked = request.explicit() && !away;
                     state.satisfied = satisfied;
+                    #[cfg(test)]
+                    {
+                        state.remaining = Some(every);
+                    }
                     state.update = Some(BoundContentUpdate { generation, read });
                     drop(state);
                     wake();
@@ -218,7 +226,13 @@ impl BoundContentSource {
                     } else {
                         drop(
                             changed
-                                .wait_timeout_while(state, every, |state| state.wants(generation))
+                                .wait_timeout_while(state, every, |state| {
+                                    #[cfg(test)]
+                                    if state.remaining == Some(Duration::ZERO) {
+                                        return false;
+                                    }
+                                    state.wants(generation)
+                                })
                                 .unwrap_or_else(|e| e.into_inner()),
                         );
                     }
@@ -230,10 +244,33 @@ impl BoundContentSource {
         })
     }
 
+    /// Let a simulated clock expire the worker's real polling wait. A tick
+    /// stays due until the next read has been published.
+    #[cfg(test)]
+    pub(crate) fn advance_poll(&self, by: Duration) -> bool {
+        let mut state = self.state.0.lock().unwrap();
+        if !state.active {
+            return true;
+        }
+        let Some(left) = state.remaining.as_mut() else {
+            return false;
+        };
+        *left = left.saturating_sub(by);
+        if left.is_zero() {
+            self.state.1.notify_one();
+            return false;
+        }
+        state.update.is_none()
+    }
+
     /// Select or refresh content on this connection, returning its new generation.
     /// Clears even a completed pending result for the previous selection.
     pub fn set_request(&self, request: Request) -> u64 {
         let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        {
+            state.remaining = None;
+        }
         state.request = request;
         state.satisfied = false;
         state.generation += 1;

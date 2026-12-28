@@ -1319,6 +1319,9 @@ pub(super) fn body(
 }
 
 #[cfg(test)]
+mod idle;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::{

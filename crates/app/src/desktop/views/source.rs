@@ -56,6 +56,11 @@ impl Source {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn advance_poll(&self, by: Duration) -> bool {
+        self.worker.advance_poll(by)
+    }
+
     pub fn set_active(&self, active: bool) {
         self.generation.set(self.worker.set_active(active));
     }

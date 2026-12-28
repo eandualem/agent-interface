@@ -1,0 +1,416 @@
+//! Count the actual list requests, excluding setup, the roster and badges.
+use super::*;
+use crate::desktop::views::{
+    Data, Section,
+    test_core::{BoundViewHarness as Pane, FakeCore, FakeReply, close_window, test_folders},
+};
+use agent_interface_model::{View, ViewKind};
+use gpui::WindowHandle;
+use serde_json::{Value, json};
+
+const STREAM: &str = "/api/stream?kinds=documents.changed,sheets.changed,responses.changed,decisions.changed,plans.changed,videos.changed,resync";
+const DOCS: &str = "/api/documents?limit=100";
+const SHEETS: &str = "/api/sheets?limit=50";
+const ANSWERS: &str = "/api/responses?limit=50";
+const HEAD: &str = "/api/responses?limit=1";
+const QUEUE: &str = "/api/decisions";
+const PLANS: &str = "/api/agent-plans";
+const AUTHOR: &str = "019a7b201f007a528b136c4d2e9f0a17";
+const DOC: &str = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+const PLAN: &str = include_str!("../../../../../roster/src/views/fixtures/agent-plan.json");
+
+fn answers(name: &str) -> FakeReply {
+    FakeReply::ok(json!({"items":[{
+        "id":1,"agent_name":name,"author_name":"original","author_id":AUTHOR,
+        "created_at":"2026-12-05T12:00:00Z","conversation_id":"1",
+        "response":{"question":"Ready?", "answer":"Yes.", "action":"Done"}
+    }],"has_more":false}))
+}
+
+fn roster(name: &str) -> FakeReply {
+    FakeReply::ok(json!({"items":[{"name":name,"registration_id":AUTHOR,"runtime":"codex"}]}))
+}
+
+fn setup(core: &FakeCore) {
+    core.delay_hello(STREAM);
+    core.route("GET", "/api/agents", roster("builder"));
+    core.route(
+        "GET",
+        DOCS,
+        FakeReply::ok(json!({"items":[],"has_more":false})),
+    );
+    let sheet: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/tests/fixtures/sheets-api.json"
+    ))
+    .unwrap();
+    core.route("GET", SHEETS, FakeReply::ok(&sheet["list"]));
+    core.route("GET", ANSWERS, answers("builder"));
+    core.route("GET", HEAD, answers("builder"));
+    core.route(
+        "GET",
+        QUEUE,
+        FakeReply::raw(
+            200,
+            include_str!("../../../../../roster/src/views/fixtures/decisions.json"),
+        ),
+    );
+    core.route(
+        "GET",
+        PLANS,
+        FakeReply::raw(
+            200,
+            include_str!("../../../../../roster/src/views/fixtures/agent-plans.json"),
+        ),
+    );
+}
+
+fn count(core: &FakeCore, since: usize, path: &str) -> usize {
+    core.requests()[since..]
+        .iter()
+        .filter(|r| r.path == path)
+        .count()
+}
+
+fn counts(core: &FakeCore, since: usize) -> [usize; 5] {
+    let mut reads = [DOCS, SHEETS, ANSWERS, QUEUE, PLANS].map(|path| count(core, since, path));
+    reads[2] += count(core, since, HEAD);
+    reads
+}
+
+fn event(h: &Pane, kind: &str, data: Value) {
+    h.core.push_event_on(STREAM, kind, &data);
+}
+
+fn advance(h: &mut Pane, seconds: u64) {
+    h.visual
+        .executor()
+        .advance_clock(Duration::from_secs(seconds));
+    h.visual.run_until_parked();
+}
+
+fn plan(pane: &ViewPane, cx: &gpui::App) -> Arc<Fleet> {
+    pane.plans.as_ref().unwrap().read(cx).frame.fleet.clone()
+}
+
+fn author(pane: &ViewPane) -> Option<&str> {
+    let Some(Data::Reports(page)) = &pane.data else {
+        return None;
+    };
+    page.items.first().map(|item| item.author.as_str())
+}
+
+fn ready(pane: &ViewPane, cx: &gpui::App) -> bool {
+    if let Some(sheets) = &pane.sheets {
+        return sheets.read(cx).catalog_ready() && sheets.read(cx).shelf_idle();
+    }
+    if let Some(plans) = &pane.plans {
+        return plans.read(cx).frame.read && !plans.read(cx).reading;
+    }
+    pane.data.is_some() && pane.source.as_ref().unwrap().advance_poll(Duration::ZERO)
+}
+
+fn open(section: Section, cx: &mut gpui::TestAppContext) -> Pane {
+    let mut h = Pane::open_section("lists", section, setup, cx);
+    h.wait_until(ready);
+    h
+}
+
+fn signal(h: &mut Pane, kind: &str, path: &str) {
+    let since = h.core.request_cursor();
+    event(h, kind, json!({}));
+    h.drive_until_request(since, "GET", path);
+    h.wait_until(ready);
+}
+
+fn visible(h: &mut Pane, window: WindowHandle<ViewPane>, shown: bool) {
+    window
+        .update(&mut h.visual, |pane, _, cx| {
+            if pane.set_visible(shown, false, cx).0 {
+                pane.wake(cx);
+            }
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn idle_lists_one_minute_before_and_after_hello(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Plans, cx);
+    let others = [
+        Section::Documents,
+        Section::Sheets,
+        Section::Responses,
+        Section::Waiting,
+    ]
+    .map(|section| {
+        let agents = h.read(|pane, _| pane.agents.clone());
+        let window = cx.add_window(|window, cx| {
+            let mut pane = ViewPane::new_bound(
+                View::of(ViewKind::Reports),
+                h.core.connection(),
+                agents,
+                test_folders(),
+                window,
+                cx,
+            );
+            if !section.opens_in_pane() {
+                pane.make_quick(cx);
+            }
+            pane.open_section(section, window, cx);
+            pane
+        });
+        visible(&mut h, window, true);
+        window
+    });
+    let roots = others.map(|w| w.root(cx).unwrap());
+    let settled = |pane: &ViewPane, cx: &gpui::App| {
+        ready(pane, cx) && roots.iter().all(|w| ready(w.read(cx), cx))
+    };
+    h.wait_until(settled);
+    let minute = |h: &mut Pane| {
+        let since = h.core.request_cursor();
+        for _ in 0..60 {
+            for w in others {
+                w.read_with(&h.visual, |pane, _| {
+                    pane.source
+                        .as_ref()
+                        .unwrap()
+                        .advance_poll(Duration::from_secs(1))
+                })
+                .unwrap();
+            }
+            advance(h, 1);
+            h.wait_until(settled);
+        }
+        counts(&h.core, since)
+    };
+    let before = minute(&mut h);
+    assert_eq!(before, [20, 20, 20, 20, 3]);
+    let since = h.core.request_cursor();
+    event(&h, "hello", json!({"cursor":"c1"}));
+    for path in [DOCS, SHEETS, ANSWERS, QUEUE, PLANS] {
+        h.drive_until_request(since, "GET", path);
+    }
+    h.wait_until(settled);
+    assert_eq!(count(&h.core, 0, STREAM), 1);
+    assert_eq!(counts(&h.core, since), [1; 5]);
+    let after = minute(&mut h);
+    assert_eq!((before, after), ([20, 20, 20, 20, 3], [1; 5]));
+    drop(roots);
+    for w in others {
+        close_window(&mut h.visual, w);
+    }
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_plan_burst_keeps_same_revision_dependency(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Plans, cx);
+    signal(&mut h, "hello", PLANS);
+    let since = h.core.request_cursor();
+    let mut fleet: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/views/fixtures/agent-plans.json"
+    ))
+    .unwrap();
+    let change = json!({"author_id":AUTHOR,"revision_id":fleet["plans"][0]["revision_id"],"cause":"dependency"});
+    event(&h, "plans.changed", change.clone());
+    h.drive_until_request(since, "GET", PLANS);
+    h.wait_until(ready);
+    for _ in 1..10 {
+        event(&h, "plans.changed", change.clone());
+    }
+    fleet["plans"][0]["directions"][0]["work"][0]["waits_on"][0]["title"] = json!("New wording");
+    h.core.route("GET", PLANS, FakeReply::ok(fleet));
+    advance(&mut h, 4);
+    assert_eq!(count(&h.core, since, PLANS), 1);
+    advance(&mut h, 1);
+    h.wait_until(|pane, cx| {
+        plan(pane, cx).plans[0].directions[0].below()[0].waits_on[0].title == "New wording"
+    });
+    advance(&mut h, 5);
+    assert_eq!(count(&h.core, since, PLANS), 2);
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_response_changed_during_read_bypasses_unchanged_head(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Responses, cx);
+    signal(&mut h, "hello", ANSWERS);
+    let held = h.core.enqueue_held("GET", ANSWERS, answers("first"));
+    let since = h.core.request_cursor();
+    event(&h, "responses.changed", json!({"id":2}));
+    h.drive_until_request(since, "GET", ANSWERS);
+    h.core.route("GET", ANSWERS, answers("last"));
+    event(&h, "responses.changed", json!({"id":3}));
+    advance(&mut h, 2);
+    assert_eq!(count(&h.core, since, ANSWERS), 1);
+    held.release();
+    advance(&mut h, 1);
+    h.wait_until(|pane, _| author(pane) == Some("last"));
+    assert_eq!(count(&h.core, since, ANSWERS), 2);
+    assert_eq!(count(&h.core, since, HEAD), 0);
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_resync_supersedes_slow_reply(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Responses, cx);
+    signal(&mut h, "hello", ANSWERS);
+    let held = h.core.enqueue_held("GET", ANSWERS, answers("old"));
+    let since = h.core.request_cursor();
+    event(&h, "responses.changed", json!({"id":2}));
+    h.drive_until_request(since, "GET", ANSWERS);
+    h.core.route("GET", ANSWERS, answers("new"));
+    signal(&mut h, "resync", ANSWERS);
+    h.wait_until(|pane, _| author(pane) == Some("new"));
+    held.release();
+    h.visual.run_until_parked();
+    assert_eq!(h.read(|pane, _| author(pane).unwrap().to_owned()), "new");
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_failed_roster_then_rename_and_disappearance(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Responses, cx);
+    h.wait_until(|pane, _| pane.agents.freshly_registered("builder"));
+    let since = h.core.request_cursor();
+    for (reply, label) in [
+        (FakeReply::raw(500, "{}"), None),
+        (roster("renamed"), Some("renamed")),
+        (FakeReply::ok(json!({"items":[]})), Some("original")),
+        (FakeReply::ok(json!({"items":[]})), None),
+    ] {
+        let seq = h.read(|pane, _| pane.listing_seq);
+        h.core.route("GET", "/api/agents", reply);
+        if let Some(label) = label {
+            h.core.route("GET", ANSWERS, answers(label));
+        }
+        h.read(|pane, _| pane.agents.read_now());
+        h.wait_until(|pane, _| {
+            pane.listing_seq > seq && label.is_none_or(|name| author(pane) == Some(name))
+        });
+    }
+    assert_eq!(count(&h.core, since, ANSWERS), 2);
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_hidden_release_and_reopen_once(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Plans, cx);
+    let window = h.window;
+    visible(&mut h, window, false);
+    let since = h.core.request_cursor();
+    event(&h, "plans.changed", json!({}));
+    advance(&mut h, 61);
+    assert_eq!(counts(&h.core, since), [0; 5]);
+    h.core.end_streams(STREAM);
+    visible(&mut h, window, true);
+    h.drive_until_request(since, "GET", PLANS);
+    h.drive_until_request(since, "GET", STREAM);
+    h.wait_until(ready);
+    assert_eq!(count(&h.core, 0, STREAM), 2);
+    assert_eq!(count(&h.core, since, PLANS), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_drop_polls_again_until_reconnected_hello(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Plans, cx);
+    signal(&mut h, "hello", PLANS);
+    let since = h.core.request_cursor();
+    h.core.end_streams(STREAM);
+    // Drive the retry timer while the socket worker reports EOF.
+    let deadline = std::time::Instant::now() + crate::desktop::views::test_core::TEST_TIMEOUT;
+    while count(&h.core, since, STREAM) == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        advance(&mut h, 1);
+        std::thread::yield_now();
+    }
+    let since = h.core.request_cursor();
+    for _ in 0..40 {
+        advance(&mut h, 1);
+    }
+    assert_eq!(count(&h.core, since, PLANS), 2);
+    let since = h.core.request_cursor();
+    signal(&mut h, "hello", PLANS);
+    advance(&mut h, 21);
+    assert_eq!(count(&h.core, since, PLANS), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_only_matching_expanded_plan_links_share_twenty_seconds(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(Section::Plans, cx);
+    signal(&mut h, "hello", PLANS);
+    let path = format!("{PLANS}/{AUTHOR}?limit=20");
+    let mut focused: Value = serde_json::from_str(PLAN).unwrap();
+    let direction = focused["directions"][0]["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    focused["directions"][0]["links"] = json!([
+        {"kind":"document","document_id":DOC,"title":"Old"},
+        {"kind":"response","conversation_id":42,"title":"Before correction"},
+        {"kind":"decision","decision_id":"one","title":"Decision"},
+        {"kind":"video","video_id":"two","title":"Video"}
+    ]);
+    h.core.route("GET", &path, FakeReply::ok(&focused));
+    let plans = h.read(|pane, _| pane.plans.clone().unwrap());
+    h.update(|_, _, cx| plans.update(cx, |plans, cx| plans.open(AUTHOR.into(), cx)));
+    h.wait_until(|_, cx| plans.read(cx).frame.plan.is_some());
+    let detail = |h: &mut Pane| {
+        h.update(|_, _, cx| {
+            plans.update(cx, |plans, cx| {
+                let act = plans
+                    .keyable()
+                    .into_iter()
+                    .find(|(id, _)| id == &direction)
+                    .unwrap()
+                    .1
+                    .unwrap();
+                plans.press(act, cx);
+            })
+        })
+    };
+    detail(&mut h);
+    let since = h.core.request_cursor();
+    for (kind, data) in [
+        ("documents.changed", json!({"document_id":"other"})),
+        ("decisions.changed", json!({"decision_id":"other"})),
+        ("videos.changed", json!({"video_id":"other"})),
+        ("sheets.changed", json!({})),
+    ] {
+        event(&h, kind, data);
+    }
+    advance(&mut h, 5);
+    assert_eq!(count(&h.core, since, PLANS), 0);
+    focused["directions"][0]["links"][0]["title"] = json!("New");
+    h.core.route("GET", &path, FakeReply::ok(&focused));
+    event(&h, "documents.changed", json!({"document_id":DOC}));
+    let title = |cx: &gpui::App, index: usize| {
+        plans.read(cx).frame.plan.as_ref().unwrap().directions[0].links[index]
+            .title
+            .clone()
+    };
+    h.wait_until(|_, cx| title(cx, 0) == "New");
+    focused["directions"][0]["links"][1]["title"] = json!("After correction");
+    h.core.route("GET", &path, FakeReply::ok(&focused));
+    for id in 100..110 {
+        event(&h, "responses.changed", json!({"id":id}));
+    }
+    advance(&mut h, 19);
+    assert_eq!(count(&h.core, since, PLANS), 1);
+    advance(&mut h, 1);
+    h.wait_until(|_, cx| title(cx, 1) == "After correction");
+    assert_eq!(count(&h.core, since, PLANS), 2);
+    detail(&mut h);
+    let since = h.core.request_cursor();
+    event(&h, "videos.changed", json!({"video_id":"two"}));
+    advance(&mut h, 21);
+    assert_eq!(count(&h.core, since, PLANS), 0);
+    detail(&mut h);
+    h.drive_until_request(since, "GET", &path);
+    drop(plans);
+    h.finish();
+}
