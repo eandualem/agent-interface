@@ -194,6 +194,66 @@ fn scope_removal_cancels_a_press_when_the_owner_changes(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn replacing_the_page_agent_closes_its_superior_menu(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.open_fold(agents::Fold::Role);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.menu = Some(Menu::Superior);
+            cx.notify();
+        })
+        .unwrap();
+    h.read_list();
+    assert_listed(&h, "worker", WORKER);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.menu, Some(Menu::Superior));
+        })
+        .unwrap();
+    replace_at_core(&h, "worker");
+    h.read_list();
+    assert_listed(&h, "worker", NEW);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some("worker"));
+            assert_eq!(pane.menu, None, "the replacement inherited the open menu");
+        })
+        .unwrap();
+    assert_eq!(h.lines("worker was replaced. Choose again."), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn replacing_an_agent_explains_the_loss_of_its_saved_add_draft(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Repository(RepositoryAccess::Write), window, cx);
+            pane.set_add_field("example/docs", cx);
+        })
+        .unwrap();
+    h.select("reviewer");
+    let draft = ("worker".to_owned(), Slot::Repository);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.add_drafts[&draft].text, "example/docs");
+        })
+        .unwrap();
+    replace_at_core(&h, "worker");
+    h.read_list();
+    assert_listed(&h, "worker", NEW);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some("reviewer"));
+            assert!(!pane.add_drafts.contains_key(&draft));
+        })
+        .unwrap();
+    assert_eq!(h.lines("worker was replaced. Choose again."), 1);
+    h.finish();
+}
+
+#[gpui::test]
 fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_with(cx, "role-superior", r#"{"items":[]}"#, |list| {
         list["items"][0]["role"] = json!("main");
