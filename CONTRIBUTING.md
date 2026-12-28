@@ -144,18 +144,19 @@ Install the version CI
 uses with `cargo install cargo-deny --version 0.20.2 --locked`.
 
 The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-`cargo nextest run --workspace --locked --timings`, `cargo build --workspace --locked` and
+the tests, `cargo build --workspace --locked` and
 `cargo doc --workspace --no-deps --locked` on macOS (`macos-15`, arm64) and
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
 parallel in `.github/workflows/ci-test.yml`. A pull request for `develop` and a
-push to it run no tests on macOS: GitHub has few Macs, and one takes nine
-minutes to compile and run them. Clippy and the build compile the code for macOS
+push to it run no tests on macOS: GitHub has few Macs, and the tests take four.
+Clippy and the build compile the code for macOS
 there, so a green `Build and test (macos-15)` does not say that the tests pass
 on a Mac: run `cargo nextest run --workspace --locked` on one before the change
 lands. CI runs them on macOS for `main`, for pull requests to it, and in a run
-started by hand. One job compiles the tests (`cargo nextest archive`) and more
+started by hand. One job compiles the tests
+(`cargo nextest archive --workspace --locked --timings`) and more
 run a part of them each, two on Linux (`--partition slice:1/2` and `slice:2/2`)
 and three on macOS. Once both Linux targets finish, the graphical checks run in
 parallel using the debug apps from those builds.

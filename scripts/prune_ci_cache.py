@@ -34,7 +34,9 @@ def main():
     )
     if build.returncode:
         print("Build artifacts kept: the build failed.", file=sys.stderr)
-        return 0
+        # The test job saves what a failed run built under a key of its own.
+        # The build job has only the real key, so it must save nothing.
+        return build.returncode if command == ["build"] else 0
     kept = set()
     for line in build.stdout.splitlines():
         message = json.loads(line) if line.startswith("{") else {}
