@@ -382,15 +382,13 @@ fn a_machine_that_goes_offline_before_the_first_list_has_the_record_read_again(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut h = open(cx, "extras-first-list", &default_record());
+    // Only the choice of worker can observe its machine online. The first
+    // list while worker is selected already shows it offline.
+    h.select("reviewer");
     serve_machine(&h, Some("online"));
     h.read_list();
     let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.select_agent("reviewer".into(), window, cx);
-            pane.select_agent("worker".into(), window, cx);
-        })
-        .unwrap();
+    h.select("worker");
     h.settle();
     serve_machine(&h, Some("offline"));
     h.read_list();
