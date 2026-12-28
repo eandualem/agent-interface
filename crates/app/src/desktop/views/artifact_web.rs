@@ -931,7 +931,7 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
 }
 
 #[cfg(target_os = "linux")]
-fn pump_with(cx: &mut gpui::App, dispatch: impl Fn() + 'static) -> gpui::Task<()> {
+pub(super) fn pump_with(cx: &mut gpui::App, dispatch: impl Fn() + 'static) -> gpui::Task<()> {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |_| {
         loop {

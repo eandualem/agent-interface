@@ -121,6 +121,53 @@ fn open(cx: &mut TestAppContext, videos: WindowHandle<Videos>, title: &str) {
         .unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn idle_web_hidden_video_keeps_fast_dispatch_only_during_playback(cx: &mut TestAppContext) {
+    use crate::desktop::views::{artifact_web::pump_with, web_placing::dispatch};
+
+    let files = Arc::new(Files::default());
+    let here = window(cx, &files, true);
+    open(cx, here, "boats");
+    let wakes = Rc::new(Cell::new(0));
+    let counter = wakes.clone();
+    let (parked, _task) = here
+        .update(cx, |videos, window, cx| {
+            let parked = videos.placing.borrow().parked();
+            dispatch::register(window.window_handle().window_id(), false, parked.clone());
+            let task = pump_with(cx, move || counter.set(counter.get() + 1));
+            (parked, task)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut after = |event, expected| {
+        here.update(cx, |videos, window, cx| {
+            if let Some(word) = page::Word::parse(event) {
+                videos.heard(Told::Said(word), window, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        wakes.set(0);
+        // A pause can leave one 16 ms turn in flight.
+        for _ in 0..15 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        assert_eq!(wakes.get(), expected, "GTK turns in 240 ms after {event}");
+    };
+    after("play", 15);
+    after("waiting", 15);
+    after("pause", 1);
+    after("play", 15);
+    after("ended", 1);
+    after("play", 15);
+    parked.set(true);
+    after("waiting", 1);
+    dispatch::forget(&parked);
+    files.let_go.lock().unwrap().insert("boats".into());
+}
+
 /// Let the threads and the app go on until `done`.
 fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     for _ in 0..1_000 {

@@ -68,7 +68,7 @@ pub(super) enum Word {
 }
 
 impl Word {
-    fn parse(word: &str) -> Option<Self> {
+    pub(super) fn parse(word: &str) -> Option<Self> {
         Some(match word {
             "pressed" => Self::Pressed,
             "escape" => Self::Escape,
