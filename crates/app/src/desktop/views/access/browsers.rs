@@ -211,11 +211,16 @@ impl Browsing {
         if self.chosen != id {
             self.chosen = id;
             self.closed = false;
-            self.detail = None;
-            self.detail_fresh = false;
-            self.older.clear();
-            self.older_before = None;
+            self.drop_detail();
         }
+    }
+
+    /// Show the open card as not read yet.
+    pub fn drop_detail(&mut self) {
+        self.detail = None;
+        self.detail_fresh = false;
+        self.older.clear();
+        self.older_before = None;
     }
 
     /// Whether the browser `id`'s card is open: it is the chosen one, the
@@ -679,11 +684,24 @@ impl Pane {
         listed.is_some_and(|agent| &agent.registration_id == registration)
     }
 
+    /// Whether the sheet's browser may be one not saved yet, or a saved one
+    /// signing in to a site: its detail, which alone tells, is not read.
+    pub(super) fn sheet_unread(&self) -> bool {
+        let Some(id) = self.browsing.new.as_ref().and_then(|new| new.id.as_ref()) else {
+            return false;
+        };
+        let detail = self.browsing.detail.as_ref();
+        let mut listed = self.model.iter().flat_map(|m| &m.browsers.items);
+        detail.is_none_or(|d| &d.browser.id != id)
+            && listed.any(|b| &b.id == id && b.state == State::SigningIn && !b.is_default)
+    }
+
     /// Close the new browser sheet; once Core has made the browser, this
     /// signs it out and deletes it, but not one saved elsewhere since.
     pub(super) fn cancel_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // While a browser sheet change is under way, wait for it to finish.
-        if self.browser_sheet_in_flight(cx) {
+        // While a browser sheet change is under way, wait for it to finish; and
+        // for the read that says whether there is a browser to delete.
+        if self.browser_sheet_in_flight(cx) || self.sheet_unread() {
             return;
         }
         let made = self

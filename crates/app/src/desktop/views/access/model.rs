@@ -10,7 +10,7 @@ use agent_interface_roster::{
             RepositoryAccess, Role, ScopeKind, Source,
             swarm_states::{Known, SwarmStates},
         },
-        browsers::{Browser, Browsers, Request, Session, Site},
+        browsers::{Browser, Browsers, Detail, Given, Request, Session, Site},
         github_identity::AgentGitHub,
     },
 };
@@ -51,6 +51,22 @@ pub(super) struct Model {
     /// still held an obsolete one; keeps that obsolete registration read-only
     /// until overview delivers a different registration.
     mismatched_registrations: std::collections::HashMap<String, String>,
+    /// When a list last showed that a name's agent was removed or registered
+    /// again, in the order of the reads.
+    replaced: std::collections::HashMap<String, u64>,
+    /// When the first list shown was asked for. Who was replaced before is not
+    /// known here.
+    first_list: Option<u64>,
+}
+
+/// Whether `detail` names an agent that `is` one asked about, as one that may
+/// use or give the browser or that gave it. It names them by name alone, which
+/// another can have since.
+pub(super) fn names(detail: &Detail, is: impl Fn(&str) -> bool) -> bool {
+    let given = |g: &Given| is(&g.agent) || g.given_by.as_deref().is_some_and(&is);
+    detail.grants.iter().any(given)
+        || detail.givers.iter().any(|giver| is(&giver.agent))
+        || detail.sites.iter().flat_map(|s| &s.agents).any(|a| is(a))
 }
 
 /// A browser's sites as read, with the sites revision they were read at.
@@ -1044,7 +1060,9 @@ impl Model {
 
     /// A verification can finish after yet another list. Combine them in
     /// request order only if that exact list is still the one shown. Never
-    /// promote the older detail on its own or unlock an incomplete record.
+    /// promote the older detail on its own. Two complete replies that agree
+    /// also restore an incomplete record, as a slow detail may never arrive
+    /// before the next list, but only if the detail names the registration too.
     pub fn replay_overview(&self, detail: &mut AgentAccess, list: &Overview, seq: u64) -> bool {
         let Some(shown) = self.agent(&detail.name) else {
             return false;
@@ -1059,8 +1077,14 @@ impl Model {
             || listed.access.revision != detail.revision
             || shown.access.revision != detail.revision
             || !listed.access.writable()
-            || !shown.access.writable()
+            || self.mismatched_registrations.contains_key(&detail.name)
             || !detail.writable()
+            || (!shown.access.writable()
+                && detail
+                    .restart_context
+                    .as_deref()
+                    .map(|ctx| &ctx.registration_id)
+                    != shown.registration_id.as_ref())
         {
             return false;
         }
@@ -1224,9 +1248,22 @@ impl Model {
             }
             agent.access = access;
         }
+        self.first_list.get_or_insert(started_seq);
+        let now = crate::roster::next_read_seq();
+        self.replaced
+            .extend(anew.iter().map(|name| (name.clone(), now)));
         let changed = self.overview != overview;
         self.overview = overview;
         (changed, anew, verify)
+    }
+
+    /// Whether `detail`, the answer to an order sent at `asked`, may name an
+    /// agent that was removed or registered again since.
+    pub fn doubts(&self, detail: &Detail, asked: u64) -> bool {
+        self.first_list.is_none_or(|first| first > asked)
+            || names(detail, |name| {
+                self.replaced.get(name).is_some_and(|at| *at > asked)
+            })
     }
 
     /// Show a browser as Core returned it, in its place or after the

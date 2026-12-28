@@ -4,7 +4,7 @@
 //! answer, so this outlives the view an order was pressed in, its window and
 //! its connection. Access, in any window, and Waiting on You send through it.
 
-use super::views::access_refusal;
+use super::{agent_status::outdate_listings, views::access_refusal};
 use agent_interface_roster::profiles::{
     Connection, Error,
     access::{Failure, Refusal},
@@ -134,6 +134,8 @@ impl Order {
 /// An order Core answered, told to every view of the profile's browsers.
 pub(super) struct Settled {
     pub number: u64,
+    /// When it was sent, in the order of the reads.
+    pub asked: u64,
     pub change: BrowserChange,
     /// The browser as Core returned it, where its reply has one.
     pub result: Result<Option<Box<Detail>>, Failure>,
@@ -236,12 +238,18 @@ impl BrowserOrders {
             name,
         };
         self.under_way.insert(turn.clone(), order);
+        let asked = crate::roster::next_read_seq();
+        let identity = connection.identity().clone();
         let answer = cx
             .background_executor()
             .spawn(async move { send(&connection, change) });
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
-            let _ = this.update(cx, |orders, cx| orders.answered(&turn, answer, cx));
+            let _ = this.update(cx, |orders, cx| {
+                orders.answered(&turn, asked, answer, cx);
+                // Its views hear of the answer first, so they stay current.
+                outdate_listings(&identity, cx);
+            });
         })
         .detach();
         cx.notify();
@@ -249,7 +257,13 @@ impl BrowserOrders {
     }
 
     /// Settle the order that had this `turn`, carried out or not.
-    fn answered(&mut self, turn: &str, answer: Result<Answer, Failure>, cx: &mut Context<Self>) {
+    fn answered(
+        &mut self,
+        turn: &str,
+        asked: u64,
+        answer: Result<Answer, Failure>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(order) = self.under_way.remove(turn) else {
             return;
         };
@@ -289,6 +303,7 @@ impl BrowserOrders {
         }
         cx.emit(Settled {
             number,
+            asked,
             change,
             result: answer.map(|answer| match answer {
                 Answer::Browser(detail) => Some(detail),

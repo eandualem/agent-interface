@@ -1569,6 +1569,13 @@ impl Pane {
         for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
         }
+        // Nor does Retry give the browser to the replacement.
+        for list in browsers::AddTo::ALL {
+            let errors = self.browsing.add_errors(list);
+            errors.retain(|_, (agent, _)| other(agent));
+            let pending = self.browsing.pending_add(list);
+            *pending = pending.take().filter(|(_, agent)| other(agent));
+        }
         // An add still in flight for it keeps no draft when it ends.
         self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
@@ -1723,6 +1730,7 @@ impl Pane {
             Change::SwarmAccess(_, to) => Some(to.clone()),
             _ => None,
         };
+        let placing = matches!(&change, Change::Place(..));
         let ssh_revoke = matches!(&change, Change::Revoke(name, id)
             if self.model.as_ref().and_then(|model| model.agent(name)).is_some_and(|agent|
                 model::grants(agent).iter().any(|entry| entry.id == *id && matches!(entry.grant, Grant::SshDestination(_)))));
@@ -1731,6 +1739,7 @@ impl Pane {
             _ => None,
         };
         let started_seq = self.next_fetch_seq();
+        let listed = self.listing_seq;
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -1785,6 +1794,7 @@ impl Pane {
                     .map(|()| Applied::Settled),
             }
         });
+        let agents = self.agents.clone();
         #[cfg(test)]
         let gate = self.change_gate.take();
         cx.spawn(async move |this, cx| {
@@ -1793,6 +1803,12 @@ impl Pane {
             #[cfg(test)]
             if let Some(gate) = gate {
                 let _ = gate.await;
+            }
+            // Access may have closed meanwhile. One opened since must not go by
+            // a list from before the change.
+            if this.upgrade().is_none() {
+                cx.update(|cx| agents.outdate_listings(cx));
+                return;
             }
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
@@ -1804,7 +1820,23 @@ impl Pane {
                 }
                 // Every change settled, made or not, outdates reads started
                 // before it.
-                pane.wrote();
+                pane.wrote(cx);
+                // A list accepted meanwhile may be of a later placement.
+                let overtaken = placing && pane.listing_seq != listed;
+                // A placement Core may have made: the role and the superior
+                // shown are sent together no more until a list has them.
+                let unsure = match &result {
+                    _ if overtaken => true,
+                    Err(Failure::Connection(_)) => true,
+                    Err(Failure::Refused(refused)) => model::outcome_unknown(refused),
+                    _ => false,
+                };
+                if placing
+                    && unsure
+                    && let Some(model) = pane.model.as_mut()
+                {
+                    model.overview_fresh = false;
+                }
                 let one = record_for.first().cloned();
                 // A reply's records count only for agents it was sent to that
                 // are still the registration they were: another registered
@@ -1828,6 +1860,7 @@ impl Pane {
                     Ok(Applied::Placed(_) | Applied::GitHub(..)) if !moved.is_empty() => {
                         Err(Failure::Refused(registered_again(&moved[0])))
                     }
+                    Ok(Applied::Placed(_)) if overtaken => Ok(Applied::Settled),
                     // Only one row for each agent asked about counts; one
                     // with none is shown read-only below until read again.
                     Ok(Applied::Bulk(results)) => {

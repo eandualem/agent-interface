@@ -1367,7 +1367,7 @@ impl Pane {
                     ui::text_action_if(false, "access-browser-cancel", "Discarding…")
                 } else {
                     // Nothing is made yet that Cancel would have to end.
-                    let ready = free || !made;
+                    let ready = (free && !self.sheet_unread()) || !made;
                     let action = ui::text_action_if(
                         ready,
                         "access-browser-cancel",

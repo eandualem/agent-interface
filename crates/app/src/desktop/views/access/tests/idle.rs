@@ -36,6 +36,33 @@ fn idle_roster_shares_a_large_agents_reply_with_team_and_access() {
 fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
     cx: &mut gpui::TestAppContext,
 ) {
+    reopen_after_a_role_change(cx, Reopened::Settled);
+}
+
+#[gpui::test]
+fn idle_roster_closing_access_before_the_reply_still_outdates_the_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    reopen_after_a_role_change(cx, Reopened::Answered);
+}
+
+#[gpui::test]
+fn idle_roster_access_opened_before_the_reply_places_nobody_from_the_old_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    reopen_after_a_role_change(cx, Reopened::Waiting);
+}
+
+/// How far the change was when Access was opened again.
+#[derive(PartialEq)]
+enum Reopened {
+    Settled,
+    /// Its answer came while Access was closed.
+    Answered,
+    Waiting,
+}
+
+fn reopen_after_a_role_change(cx: &mut gpui::TestAppContext, reopened: Reopened) {
     let mut h = AccessHarness::open(cx, "role-reopen", r#"{"items":[]}"#);
     h.select("reviewer");
     let held = h.hold_roster();
@@ -50,8 +77,11 @@ fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
         .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
     h.core
         .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    let (reply, gate) = futures::channel::oneshot::channel();
+    let mut reply = Some(reply);
     h.window
         .update(&mut h.visual, |pane, _, cx| {
+            pane.change_gate = Some(gate);
             pane.send(
                 "access-role".into(),
                 Change::Place("reviewer".into(), Role::Coordinator, None),
@@ -60,17 +90,29 @@ fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
         })
         .unwrap();
     let role = |pane: &Pane| pane.model.as_ref()?.agent("reviewer")?.role;
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && role(pane) == Some(Role::Coordinator)
-    });
-
+    // The role a placement would send along: only a fresh list offers one.
+    let offered = |pane: &Pane| role(pane).filter(|_| pane.model.as_ref().unwrap().overview_fresh);
     // Closing Access drops its pane. The window keeps the same roster worker.
     let live = h
         .window
         .read_with(&h.visual, |pane, _| pane.agents.clone())
         .unwrap();
-    h.visible.set(false);
-    close_window(&mut h.visual, h.window);
+    if reopened != Reopened::Settled {
+        h.visual.run_until_parked();
+        h.visible.set(false);
+        close_window(&mut h.visual, h.window);
+        if reopened == Reopened::Answered {
+            reply.take().unwrap().send(()).unwrap();
+            h.visual.run_until_parked();
+        }
+    } else {
+        reply.take().unwrap().send(()).unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.sending.is_none() && role(pane) == Some(Role::Coordinator)
+        });
+        h.visible.set(false);
+        close_window(&mut h.visual, h.window);
+    }
     let (window, mut visual) = open_window(cx, |window, cx| {
         Pane::new(
             h.core.connection(),
@@ -81,17 +123,25 @@ fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
         )
     });
     visual.run_until_parked();
+    if let Some(reply) = reply {
+        let old = window.read_with(&visual, |pane, _| offered(pane)).unwrap();
+        assert!(old.is_some_and(|role| role != Role::Coordinator));
+        reply.send(()).unwrap();
+        visual.run_until_parked();
+    }
     let (early, before) = window
-        .read_with(&visual, |pane, _| (role(pane), pane.agents.observed_seq()))
+        .read_with(&visual, |pane, _| {
+            (offered(pane), pane.agents.observed_seq())
+        })
         .unwrap();
     held.release();
     wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
         pane.agents.observed_seq() > before
     });
-    let late = window.read_with(&visual, |pane, _| role(pane)).unwrap();
+    let late = window.read_with(&visual, |pane, _| offered(pane)).unwrap();
     fresh.release();
     wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
-        role(pane) == Some(Role::Coordinator)
+        offered(pane) == Some(Role::Coordinator)
     });
     close_window(&mut visual, window);
     assert_eq!(
@@ -99,6 +149,61 @@ fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
         (None, None),
         "both lists predate the confirmed placement"
     );
+}
+
+/// Another window's later placement can be listed before the answer to this one.
+#[gpui::test]
+fn idle_roster_a_late_answer_does_not_undo_a_newer_placement(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-overtaken", r#"{"items":[]}"#);
+    h.select("reviewer");
+    let mut placed: Value = serde_json::from_str(ROLE_COORDINATOR_FIXTURE).unwrap();
+    placed["name"] = json!("reviewer");
+    placed["superior"] = Value::Null;
+    h.core
+        .enqueue("PUT", "/api/agents/reviewer/place", FakeReply::ok(placed));
+    let (reply, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.change_gate = Some(gate);
+            pane.send(
+                "access-role".into(),
+                Change::Place("reviewer".into(), Role::Coordinator, None),
+                cx,
+            );
+        })
+        .unwrap();
+    let superior = |pane: &Pane| {
+        let model = pane.model.as_ref().unwrap();
+        (
+            model.agent("reviewer").unwrap().superior.clone(),
+            model.overview_fresh,
+        )
+    };
+    h.agents_json["items"][1]["superior"] = json!("worker");
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    let newer = (Some("worker".to_owned()), true);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        superior(pane) == newer
+    });
+    let held = h.hold_roster();
+    reply.send(()).unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    let late = h
+        .window
+        .read_with(&h.visual, |pane, _| superior(pane))
+        .unwrap();
+    held.release();
+    assert_eq!(late, (Some("worker".to_owned()), false));
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        superior(pane) == newer
+    });
+    h.finish();
 }
 
 #[gpui::test]
@@ -236,6 +341,76 @@ fn idle_roster_a_late_overview_keeps_the_newer_detail_at_the_same_revision(
             .count(),
         1
     );
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_roster_a_replaced_agent_shows_no_site_of_the_one_before(cx: &mut gpui::TestAppContext) {
+    let mut detail: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    let agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    detail["browser"]["machine"] = agents["items"][0]["machine"]["id"].clone();
+    detail["sites"] =
+        json!([{"host":"mail.example.org","agents":["worker"],"allow_all_agents":false}]);
+    detail["grants"] = json!([{"agent": "worker"}, {"agent": "reviewer"}]);
+    let mut h = AccessHarness::open_listed_browser(
+        cx,
+        "replaced-site",
+        &detail.to_string(),
+        &detail["browser"],
+    );
+    let sites = |pane: &Pane| {
+        let model = pane.model.as_ref().unwrap();
+        let hosts = model::site_hosts(
+            model,
+            model.agent("worker").unwrap(),
+            &model.browsers.items[0],
+        );
+        hosts.map(|hosts| hosts.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    };
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        sites(pane).is_some()
+    });
+    assert_eq!(
+        h.window
+            .read_with(&h.visual, |pane, _| sites(pane))
+            .unwrap(),
+        Some(vec!["mail.example.org".to_owned()])
+    );
+
+    let asked = crate::roster::next_read_seq();
+
+    // The list names the replacement while no read of the browsers succeeds.
+    for path in ["/api/browsers", DEFAULT_PATH] {
+        h.core.route("GET", path, FakeReply::raw(500, "{}"));
+    }
+    let new = "abcdef1234567890abcdef1234567899";
+    h.agents_json["items"][0]["registration_id"] = json!(new);
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+        worker.registration_id.as_deref() == Some(new)
+    });
+    // The open card named it too, and is as one not read yet.
+    let card = |pane: &Pane| pane.browsing.detail.is_some();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert_eq!((sites(pane), card(pane)), (None, false));
+            // An order's answer from before the replacement brings none back.
+            let late = serde_json::from_value(detail.clone()).unwrap();
+            let change = BrowserChange::Check(DEFAULT_ID.into());
+            pane.browsed(&change, asked, None, late, cx);
+            assert_eq!((sites(pane), card(pane)), (None, false));
+            // One sent since does say what the new agent has.
+            let now = serde_json::from_value(detail).unwrap();
+            pane.browsed(&change, crate::roster::next_read_seq(), None, now, cx);
+            assert_eq!(sites(pane), Some(vec!["mail.example.org".to_owned()]));
+            assert!(pane.browsing.detail_fresh);
+        })
+        .unwrap();
     h.finish();
 }
 

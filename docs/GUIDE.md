@@ -922,13 +922,20 @@ workspace window can be seen. Team and Access use this same list. A change in an
 role, lead or access prompts a fresh read when Core announces it.
 If Core refuses the original profile binding, Team keeps the last rows
 and asks you to reconnect to that profile.
-The answer and document lists are read again three seconds after
-each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
-10 seconds while shown, and at once when Agent Interface Core reports a change; an
-open Document is read again only when you refresh it, but checks every three
-seconds for a newer revision. Plans and Interactions are read every 20
-seconds while shown, and the Sheets list every three seconds; an open workbook
-when opened or refreshed. Reviews are read when shown and when Agent Interface
+
+The lists in Documents, Sheets, Responses, Decisions and Plans refresh as
+soon as you return to them. While visible, they refresh when Core reports
+a change and check again once a minute in case they missed one. Without
+a live connection to Core's change stream, Plans checks every 20 seconds
+and the other four lists every three seconds.
+An open Document checks every three seconds for a newer revision and
+reads the contents again only when you refresh it. A workbook loads when
+you open or refresh it.
+
+Activity refreshes ten seconds after each read, and Skills and Policies
+after 30. Interactions refreshes every 20 seconds while shown. Usage reads
+its accounts every 10 seconds while shown and at once when Agent Interface
+Core reports a change. Reviews are read when shown and when Agent Interface
 Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access reads an agent's own record when you choose
@@ -941,8 +948,9 @@ read. Hiding Access pauses its browser updates. Showing it again reconnects
 and refreshes the list.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document checks for a newer
-revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open
-workbook keeps what it shows until you refresh it. A Workspace pane
+revision, rereading only if there is one or its last read failed. The Sheets
+list refreshes at once. An open workbook keeps what it shows until you
+refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
 Documents, Sheets, Code or Videos, when you open the library again.
@@ -3146,9 +3154,10 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 **Plans**, in the status row, shows the plans agents publish to Agent Interface Core, one
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
-schedule: it has no dates. Plans are kept current by their agents; the view
-reads them every 20 seconds while it is shown. A swarm works on one task of the
-agent that started it, so its agents have no plan here.
+schedule: it has no dates. Agents keep their plans current. While shown,
+Plans refreshes when Core reports a change and checks again every minute.
+Without the change stream, it checks every 20 seconds. A swarm works on
+one task of the agent that started it, so its agents have no plan here.
 
 Agents are grouped by how they are, each group on its own card:
 

@@ -303,6 +303,47 @@ fn idle_lists_rename_while_an_author_joins_the_feed(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn idle_lists_return_to_sheets_during_a_shelf_refresh(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Sheets, cx);
+    signal(&mut h, "hello", SHEETS);
+    let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+    let since = h.core.request_cursor();
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.update(|_, _, cx| {
+        sheets.update(cx, |s, cx| {
+            s.catalog_gate = Some(gate);
+            s.refresh(cx);
+        });
+    });
+    h.drive_until_request(since, "GET", SHEETS);
+    h.update(|pane, window, cx| pane.open_section(Section::Documents, window, cx));
+    h.drive_until_request(since, "GET", DOCS);
+
+    let mut list = workbook()["list"].take();
+    let mut new = list["items"][0].clone();
+    new["sheet_id"] = json!("12".repeat(16));
+    new["revision_id"] = json!("34".repeat(16));
+    new["current_revision_id"] = new["revision_id"].clone();
+    new["author_id"] = json!(AUTHOR);
+    new["agent_name"] = json!("builder");
+    let change = json!({"sheet_id":new["sheet_id"],"revision_id":new["revision_id"]});
+    list["items"].as_array_mut().unwrap().insert(0, new);
+    h.core.route("GET", SHEETS, FakeReply::ok(list));
+    event(&mut h, "sheets.changed", change);
+    h.update(|pane, window, cx| pane.open_section(Section::Sheets, window, cx));
+    assert!(!h.read(|_, cx| sheets.read(cx).shelf_idle()));
+    release.send(()).unwrap();
+    h.wait_until(ready);
+    let owner = h.read(|_, cx| sheets.read(cx).shelf_owner().unwrap().to_owned());
+    assert_eq!(
+        (count(&h.core, since, SHEETS), owner.as_str()),
+        (2, "builder")
+    );
+    drop(sheets);
+    h.finish();
+}
+
+#[gpui::test]
 fn idle_lists_back_joins_after_the_catalog_was_read(cx: &mut gpui::TestAppContext) {
     let mut h = open(Section::Sheets, cx);
     let other = other_window(&mut h, Section::Plans, cx);

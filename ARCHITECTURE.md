@@ -1620,7 +1620,9 @@ nonempty ID before using the combined reply. A change calls for a fresh
 verification because launch settings may have changed too. Otherwise Access
 replays the accepted list over the verification reply, even if the grants
 changed order. This keeps the list's newer fields and any retained grant warnings
-while filling in settings only the agent's own record supplies. Incompatible
+while filling in settings only the agent's own record supplies. The two
+together also restore a record that a lost answer had left read-only, if the
+agent's own record names the listed registration. Incompatible
 replies wait for the next poll or change. A change announced during a read
 still gets a fresh read.
 Core's restart-context and guarded-restart fixtures are vendored byte for byte
@@ -1630,7 +1632,16 @@ with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Access takes its overview from the
 verified connection's roster worker. Each settled edit asks that worker
 for a new list. `LiveAgents` excludes lists requested before the edit settled
-across all panes on that connection, even after the writer closes. A manual
+across all panes on that connection, even if the writer closed before its
+answer came. A pane that shows an older list marks it stale until the next one,
+so a placement never sends a role or superior from before another change. The
+same holds for a placement whose answer a newer list overtook.
+Browsers, their grants and their sites name agents by name alone. When a name
+gets another registration, Access drops the sites it had read, an open card and
+refused adds that name it, and any answer to an order sent before that. It then
+reads the browsers again. What such an answer confirmed still counts: a finished
+sign-in is over. Until a new browser's card is read again, its sheet cannot tell
+whether it was saved, so Discard waits. A manual
 refresh sets the same cutoff only in the requesting pane. A failed read
 leaves the last rows visible and marks the overview stale. While visible,
 the pane polls every three seconds for browsers and open browser requests,

@@ -2363,6 +2363,29 @@ fn save_refused_for_a_replaced_agent_keeps_the_sheet_and_names_it(cx: &mut gpui:
     h.finish();
 }
 
+/// Retry sends an add again by the agent's name, which another has now.
+#[gpui::test]
+fn a_replaced_agent_leaves_no_add_to_retry(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "add-replaced");
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            for list in browsers::AddTo::ALL {
+                *pane.browsing.pending_add(list) = Some(("youtube".into(), "worker".into()));
+                let errors = pane.browsing.add_errors(list);
+                errors.insert("youtube".into(), ("worker".into(), "Refused.".into()));
+                errors.insert("other".into(), ("reviewer".into(), "Refused.".into()));
+            }
+            pane.forget_forms("worker");
+            for list in browsers::AddTo::ALL {
+                assert!(pane.browsing.pending_add(list).is_none());
+                let left: Vec<_> = pane.browsing.add_errors(list).keys().cloned().collect();
+                assert_eq!(left, ["other"]);
+            }
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-user-refused");
@@ -2555,7 +2578,8 @@ fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppCo
         let detail = serde_json::from_value(reply.clone()).unwrap();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
-                pane.browsed(&BrowserChange::Check("youtube".into()), None, detail, cx);
+                let change = BrowserChange::Check("youtube".into());
+                pane.browsed(&change, crate::roster::next_read_seq(), None, detail, cx);
             })
             .unwrap();
     };
@@ -3352,6 +3376,96 @@ fn github_says_what_is_wrong_with_the_app() {
         github::problem_words(&unknown).as_deref(),
         Some("GitHub is rate limiting. Try later.")
     );
+}
+
+/// The list says whom each agent acts as, so one opened later must not be of
+/// before the change.
+#[gpui::test]
+fn choosing_who_agents_act_as_outdates_the_list_without_its_pane(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_identity::Choice;
+    let mut h = AccessHarness::open_github(cx, "github-outlives", FakeReply::raw(404, ""));
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    for method in ["GET", "PUT"] {
+        let reply = FakeReply::raw(200, personal);
+        h.core.route(method, "/api/github/identity", reply);
+    }
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
+    let live = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.agents.clone())
+        .unwrap();
+    let before = live.listing_cutoff();
+    h.github(|github, cx| github.choose(Choice::Personal, cx));
+    h.visible.set(false);
+    close_window(&mut h.visual, h.window);
+    h.visual.run_until_parked();
+    assert!(live.listing_cutoff() > before);
+}
+
+/// A sign-in to GitHub ends in a read, not in the answer to a change.
+#[gpui::test]
+fn another_identity_read_outdates_the_list(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-read-anew", FakeReply::raw(404, ""));
+    let cutoff = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
+            .unwrap()
+    };
+    let before = cutoff(&h);
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    let reply = FakeReply::raw(200, personal);
+    h.core.route("GET", "/api/github/identity", reply);
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
+    assert!(cutoff(&h) > before);
+    h.finish();
+}
+
+/// It can end while another tab is shown, which keeps no earlier read.
+#[gpui::test]
+fn a_sign_in_finished_between_visits_outdates_the_list(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-between", FakeReply::raw(404, ""));
+    let pending = github_fixture!("github-signin-pending.json");
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.core
+        .enqueue("POST", "/api/github/sign-in", FakeReply::raw(200, pending));
+    h.core.route("GET", path, FakeReply::raw(200, pending));
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some() && !github.reading());
+    let show = |h: &mut AccessHarness, shown| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.show(shown, window, cx);
+            })
+            .unwrap();
+    };
+    show(&mut h, Shown::Agents);
+    let connected = github_fixture!("github-signin-connected.json");
+    h.core.route("GET", path, FakeReply::raw(200, connected));
+    // The sign-in stored a token.
+    let stored = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, stored));
+    let cutoff = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
+            .unwrap()
+    };
+    let before = cutoff(&h);
+    show(&mut h, Shown::GitHub);
+    h.wait_github(|github| {
+        let sign_in = github.sign_in.as_ref();
+        sign_in.is_some_and(|sign_in| sign_in.state == SignInState::Connected)
+    });
+    assert!(cutoff(&h) > before);
+    h.finish();
 }
 
 #[gpui::test]
@@ -7855,7 +7969,7 @@ fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestA
             pane.watch_browser("instagram", &since, cx);
             pane.pushed(pushed, cx);
             let change = BrowserChange::Check("instagram".into());
-            pane.browsed(&change, None, older, cx);
+            pane.browsed(&change, crate::roster::next_read_seq(), None, older, cx);
             assert!(holds(pane));
         })
         .unwrap();

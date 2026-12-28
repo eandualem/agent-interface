@@ -169,10 +169,6 @@ impl GitHub {
                     Restart::Ask(running) => tools.ask = same_visit.then_some(running),
                     Restart::Done => {
                         tools.working = Some(Working::Checking);
-                        // The shared worker can still report a failure from the restart.
-                        view.agents
-                            .ignore_listings_before(crate::roster::next_read_seq());
-                        view.agents.read_now();
                     }
                     Restart::Failed => tools.failed = true,
                 }

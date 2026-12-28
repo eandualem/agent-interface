@@ -441,15 +441,21 @@ impl Pane {
         self.notice = None;
         let started = self.next_fetch_seq();
         let connection = self.connection.clone();
+        let agents = self.agents.clone();
         let sent = cx.background_executor().spawn(async move {
             let outcome = perform(&connection, &target, &request, action);
             (target, request, outcome)
         });
         cx.spawn(async move |this, cx| {
             let (target, request, outcome) = sent.await;
+            // As for any other change that outlives its pane.
+            if this.upgrade().is_none() {
+                cx.update(|cx| agents.outdate_listings(cx));
+                return;
+            }
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
-                pane.wrote();
+                pane.wrote(cx);
                 pane.sync_ssh();
                 let current = pane
                     .model
