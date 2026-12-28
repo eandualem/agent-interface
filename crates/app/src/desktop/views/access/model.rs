@@ -1042,6 +1042,42 @@ impl Model {
         true
     }
 
+    /// A verification can finish after yet another list. Combine them in
+    /// request order only if that exact list is still the one shown. Never
+    /// promote the older detail on its own or unlock an incomplete record.
+    pub fn replay_overview(&self, detail: &mut AgentAccess, list: &Overview, seq: u64) -> bool {
+        let Some(shown) = self.agent(&detail.name) else {
+            return false;
+        };
+        let Some(listed) = list.agents.iter().find(|agent| agent.name == detail.name) else {
+            return false;
+        };
+        if !self.overview_fresh
+            || self.applied_seq.get(&detail.name) != Some(&seq)
+            || shown.registration_id.is_none()
+            || listed.registration_id != shown.registration_id
+            || listed.access.revision != detail.revision
+            || shown.access.revision != detail.revision
+            || !listed.access.writable()
+            || !shown.access.writable()
+            || !detail.writable()
+        {
+            return false;
+        }
+        // The effective row can retain a safer status than the raw list
+        // reports. Nor can an overtaken detail confirm a pending stop ended.
+        merge_overview(detail, listed.access.clone(), true);
+        preserve_safer_statuses(&shown.access, detail, true);
+        if self.pending_revocations.contains_key(&detail.name) {
+            detail.restart_context = shown
+                .access
+                .restart_context
+                .clone()
+                .filter(|ctx| ctx.is_revocation_pending());
+        }
+        true
+    }
+
     /// Whether a read begun after `seq` has already been applied to the
     /// agent `name`.
     pub fn applied_after(&self, name: &str, seq: u64) -> bool {

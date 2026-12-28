@@ -449,7 +449,7 @@ impl Pane {
             let (target, request, outcome) = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
-                pane.writes += 1;
+                pane.wrote();
                 pane.sync_ssh();
                 let current = pane
                     .model
@@ -460,7 +460,7 @@ impl Pane {
                     pane.settle_ssh(&target.agent, seq, started, request, outcome, cx);
                     pane.sync_restart_selected();
                 }
-                pane.read(cx);
+                pane.poll_browsers(cx);
                 cx.notify();
             });
         })

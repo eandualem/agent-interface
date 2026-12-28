@@ -373,6 +373,8 @@ pub(in crate::desktop) struct Pane {
     held: HashMap<String, Held>,
     /// The machine both tabs show, by ID.
     chosen: String,
+    /// The machine whose Refresh button last showed a read in progress.
+    refreshing_drawn: Option<String>,
     pub(in crate::desktop) tab: Tab,
     /// The account whose row opens on the Accounts tab, while `opened`.
     selected: Option<String>,
@@ -477,6 +479,7 @@ impl Pane {
             modelling: None,
             held: HashMap::new(),
             chosen,
+            refreshing_drawn: None,
             tab: Tab::Accounts,
             selected: None,
             menu: None,
@@ -2030,6 +2033,14 @@ impl Pane {
             let behind = this.update(cx, |pane, cx| {
                 let held = pane.held.entry(machine.clone()).or_default();
                 held.reading = false;
+                // Clear a painted indicator only when the last read ends.
+                // Most background reads start and finish between draws.
+                let finished_refresh = !held.again
+                    && !held.asking
+                    && pane
+                        .refreshing_drawn
+                        .take_if(|on| on.as_str() == machine)
+                        .is_some();
                 // Whether this read's bindings are the ones shown: only they
                 // can say a missing restart was read under the agent's name.
                 let fresh = read.as_ref().is_ok_and(|read| {
@@ -2037,6 +2048,25 @@ impl Pane {
                         .as_ref()
                         .is_none_or(|shown| shown.revision <= read.revision)
                 });
+                let changed = fresh && read.as_ref().ok() != held.snapshot.as_ref();
+                // A reply can release controls or finish a restart even
+                // when it brings the same snapshot.
+                let status = |pane: &Self| {
+                    let held = pane.held_of(&machine);
+                    (
+                        held.current(),
+                        held.stale(),
+                        held.owed(),
+                        held.awaiting.is_some(),
+                        held.error.clone(),
+                        held.unreadable,
+                        pane.menu.is_some(),
+                        pane.pinning.is_some(),
+                        pane.restarts.len(),
+                        pane.untracked.clone(),
+                    )
+                };
+                let before = status(pane);
                 let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
@@ -2050,7 +2080,9 @@ impl Pane {
                 }
                 pane.sync_dialog(&machine, fresh, cx);
                 pane.pin_next(cx);
-                cx.notify();
+                if changed || finished_refresh || before != status(pane) {
+                    cx.notify();
+                }
                 let held = pane.held.entry(machine.clone()).or_default();
                 if std::mem::take(&mut held.again) {
                     pane.read(machine.clone(), cx);

@@ -80,7 +80,7 @@ impl Whole {
     fn read(&mut self, pane: &Entity<Pane>) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |_, cx| {
             let pane = pane.read(cx);
-            pane.model.is_some() && !pane.reading && !pane.again
+            pane.model.is_some() && !pane.is_reading() && !pane.again
         });
         draw_window(&mut self.visual);
     }
@@ -266,13 +266,13 @@ fn beside(
 ) -> (WindowHandle<Pane>, VisualTestContext) {
     let (connection, visible) = (h.core.connection(), h.visible.clone());
     let (window, mut visual) = open_window(cx, |window, cx| {
-        let agents = crate::desktop::agent_status::LiveAgents::default();
+        let agents = crate::desktop::agent_status::start_bound(connection.clone(), cx).unwrap();
         let mut pane = Pane::new(connection, visible, agents, window, cx);
         pane.show(Shown::Browsers, window, cx);
         pane
     });
     wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
-        pane.model.is_some() && !pane.reading && !pane.again
+        pane.model.is_some() && !pane.is_reading() && !pane.again
     });
     draw_window(&mut visual);
     (window, visual)

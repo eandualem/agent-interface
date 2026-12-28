@@ -170,7 +170,7 @@ pub(super) fn problem_words(problem: &Problem) -> Option<String> {
 }
 
 /// What one read of the view returned.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct Read {
     /// Who agents act as and the App's state; none when it couldn't be read.
     pub identity: Option<Identity>,
@@ -380,6 +380,20 @@ impl GitHub {
                     || gone(sign_in.as_ref().and_then(|read| read.as_ref().err()));
                 if writes == view.writes && !away {
                     let read = read_of(identity, setup);
+                    // A poll can also finish a sign-in or dismiss a confirmation
+                    // even if the App and identity haven't changed.
+                    let controls = |view: &Self| (
+                        view.sign_in.clone(),
+                        view.sign_in_note.clone(),
+                        view.sign_in_unread.clone(),
+                        view.sign_in_off.is_some(),
+                        view.replacing.is_some(),
+                        view.replacing_token.is_some(),
+                        view.removing_token.is_some(),
+                        view.token_form.is_some(),
+                    );
+                    let before = controls(view);
+                    let changed = view.read.as_ref() != Some(&read);
                     view.sign_in_unread = None;
                     match sign_in {
                         Some(Ok(sign_in)) => {
@@ -422,11 +436,13 @@ impl GitHub {
                     view.open_on_ending(read.setup.as_ref());
                     view.read = Some(read);
                     view.settle();
+                    if changed || before != controls(view) {
+                        cx.notify();
+                    }
                 }
                 if std::mem::take(&mut view.again) {
                     view.read(cx);
                 }
-                cx.notify();
             });
         })
         .detach();
