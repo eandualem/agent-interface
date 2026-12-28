@@ -2000,10 +2000,34 @@ Responses and its unread count read answer pages independently of the
 roster. The filter combines page authors with configured names from the
 shared roster, including swarm members. Responses takes the current listing
 on construction because a visible quick view can open without a wake.
-A late roster updates the choices and CLI badges without a page request.
+The first roster updates the choices and CLI badges without a page request.
 Responses keeps the last successful author list across roster read failures.
 Only a registered author's matching registration ID can supply a badge,
 since a name can be reused.
+
+Visible Documents, Sheets, Responses, Decisions (including history) and Plans
+share one `/api/stream` subscription per verified connection across windows
+(`desktop/views/lists.rs`). Hiding the last list stops it. Before `hello`
+and on disconnect, the lists poll every three seconds, Plans every twenty.
+Short-lived connections reopen after two seconds, doubling the wait up to
+thirty seconds. Thirty seconds connected restores the initial delay.
+Showing a list asks for a full read. When a read began before the pane
+joined a live stream, a catch-up read covers any change missed in between.
+The first change reads immediately. Further changes, including `hello`,
+`resync` and catch-up requests, share one read per three seconds (five
+for Plans). A running read can still land before the trailing refresh.
+While connected the safety read runs every minute. After a failed read,
+including a failure to load the focused plan or its finished direction,
+the same timer retries at the polling interval until a read succeeds.
+The next safety read is a minute after recovery. Even
+at the same revision a dependency, name or delivery can have changed.
+Each pane compares names by registration ID between successful shared
+roster reads. The first good read sets the baseline. If any existing
+registration changes name or disappears, each visible list refreshes
+once. A pending reply can introduce an author absent from the displayed
+rows. New registrations alone trigger no refresh. Badge reads and the
+open Document's revision check keep their own schedules.
+
 The connection knows whether the Core that runs now lists `document_streams_v1`
 in `/api/profile`. Without it, and for any peer-shared revision (`origin`
 present), Document reads use the single-JSON route with its wire limit and
@@ -2551,8 +2575,8 @@ so a wording read but not yet drawn holds it, and is judged on its own. Chosen o
 and notes live in the pane until they are sent; a decision that leaves the
 queue drops them, and one reworded since holds its answer until the person
 takes it again. The queue and each receipt are read up to 32 MiB, since the
-queue comes whole; the history reads 20 at a time. The queue is polled like the other feeds rather than followed on
-the stream's `decisions.changed`. The protocol fixtures under
+queue comes whole and the history reads 20 at a time. Both follow `decisions.changed`.
+The protocol fixtures under
 `crates/roster/src/views/fixtures` are Agent Interface Core's, copied to test the
 decoding against.
 
@@ -2581,9 +2605,9 @@ Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
 response side by side, read as up to ten pages of 50 from `/api/responses`
 (each page capped at 32 MiB, which 50 of the longest answers fit), so the
 list holds the newest 500 answers and **Older responses** reads on from
-`before_id`; a later page refused, too large or too slow ends the read
-there without failing it, and Older responses tries it again. A poll of the
-newest answers first reads the newest answer alone: while it is the one the
+`before_id`. If a later page is refused, too large or too slow, the rows
+already read stay visible and the list retries in three seconds. Fallback polling
+checks only the newest answer first. While it is the one the
 last full read began with, that read is kept, since every answer and every
 correction is a new newest answer. The pane's polling worker keeps that
 read for its current request, and reads whole at least once a minute, on
@@ -2860,8 +2884,9 @@ Interface owns native selection, filtering and rendering. The list is latest
 per document, not per author. The list filters by agent itself, over its whole
 read; **More from** asks Agent Interface Core for one stable author's documents instead,
 until **All agents** returns to everyone's. The reader keeps the selected revision until an explicit navigation;
-checking for a correction does not replace its contents. Document lists poll
-like the answer feed; a body is read on an explicit request, on reveal if a
+checking for a correction does not replace its contents. Document lists follow
+`documents.changed` as Responses follows `responses.changed`. A body is
+read on an explicit request, on reveal if a
 prior read has not yet satisfied that revision, or on reveal of a parked older
 openable revision when a newer head exists (`NeedsExactValidation`) so its
 continued availability is verified via the exact revision endpoint.
@@ -2870,7 +2895,7 @@ While a Document is open and its pane visible, the reader reads
 without HTML; it offers any newer revision it finds, refreshes mutable
 `author_name` and `agent_name` when the head matches the open revision, and
 surfaces missing-document (404) and binding-refusal banners even on periodic
-polls. Agent Interface Core has no change stream for Documents or Sheets, so these poll.
+polls.
 
 Read marks (`desktop::views::seen`) keep opened records beside settings with no
 entry cap, combining any legacy `seen.json` entries with owner-only (`0600`)
@@ -2894,7 +2919,7 @@ lists no title or size, so those stay as last read until the document is on a
 page read or opened; a size too large to open is not carried to a newer
 revision, whose own is checked when it is read. A document Agent Interface Core answers
 404 for loses its pin. The Documents list reads up to five pages of 100
-documents on each poll, so search, agent chips and sorting work on the whole
+documents on each read, so search, agent chips and sorting work on the whole
 set rather than one page. **Older documents** reads the next five pages from
 where the list ended, and **Newer documents** goes back. A page after a cursor
 that lists a revision not older than the cursor is refused, so no document is
@@ -4088,8 +4113,10 @@ rows or columns exist. Copy uses selected cells or the displayed range; the labe
 states its scope. Export uses an occluding deferred menu above the grid.
 No spreadsheet widget or formula engine is added. An explicitly bound Reports
 pane opens Sheets with the same verified connection. List refreshes, navigation,
-exports and prepared feedback keep that original source and connection. While
-the list is shown and visible, it reads its first page every three seconds and
+exports and prepared feedback keep that original source and connection.
+The shelf reads all pages on `sheets.changed`. Returning from a workbook
+also reads all pages, covering changes received before that read began.
+When polling, it reads its first page every three seconds and
 reads the whole list again when that page's workbooks or revisions differ
 from what it shows, since Agent Interface Core lists the most recently changed first, and
 at least once a minute, so a change that moves nothing on the first page,
@@ -5136,8 +5163,16 @@ takes its answers for the versions they were made with.
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
-same authenticated local transport as Sheets, on a worker, every 20 seconds
-while the section is shown: `/api/agent-plans` for every agent's plan, without
+same authenticated local transport as Sheets. Any `plans.changed` can
+change a dependency in another plan. Links in the focused plan follow Document,
+Decision and Video IDs and any `responses.changed`, since a correction
+names the new answer. A Sheet's title is fixed at creation. Linked changes
+share one read per twenty seconds, including links in folded detail.
+While a focused read is running or the selected finished direction's work
+is missing, the displayed plan cannot rule out a newly added link. Target
+changes during that time use the same twenty-second limit. A complete
+focused read covers only changes received before it began. The worker reads
+`/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,
 so the one in focus is read from `/api/agent-plans/{author_id}/nodes/{node_id}`,

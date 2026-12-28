@@ -131,6 +131,13 @@ pub struct ReportPage {
     pub agents: Vec<String>,
 }
 
+impl ReportPage {
+    /// A later Responses page can fail while the earlier rows still show.
+    pub(super) fn responses_complete(&self) -> bool {
+        self.next.is_none() || self.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES
+    }
+}
+
 #[derive(Deserialize)]
 struct RawResponseRecord {
     id: u64,
@@ -224,7 +231,7 @@ pub(super) fn read_knowing(
     // publication timestamp so restarted numbering within a profile never
     // reuses an obsolete cached feed.
     if let (ReportQuery::Responses(None), Some(known)) = (query, known)
-        && (known.next.is_none() || known.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES)
+        && known.responses_complete()
         && newest_response(api, query, agent)?
             == known
                 .items
