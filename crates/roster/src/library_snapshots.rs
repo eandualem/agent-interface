@@ -339,7 +339,7 @@ impl Artifact {
                     reason: None,
                     capability: None,
                     reasons: Vec::new(),
-                    agents: Vec::new(),
+                    agents: Box::default(),
                 })
             })
     }

@@ -1444,9 +1444,10 @@ pub struct Refusal {
     #[serde(default, deserialize_with = "crate::lenient_strings")]
     pub reasons: Vec<String>,
     /// The agents a `registration_changed` refusal is about: each was replaced
-    /// by another under its name.
+    /// by another under its name. Boxed to keep the results that carry a
+    /// refusal small.
     #[serde(default, deserialize_with = "crate::lenient_strings")]
-    pub agents: Vec<String>,
+    pub agents: Box<[String]>,
 }
 
 /// What a cleanup notice says was left on disk.
@@ -1514,7 +1515,7 @@ impl From<Error> for Failure {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
-                agents: Vec::new(),
+                agents: Box::default(),
             }),
             _ => Self::Connection(error),
         }
@@ -1711,7 +1712,7 @@ impl Connection {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
-                agents: Vec::new(),
+                agents: Box::default(),
             })
         };
         let name = &access.name;
@@ -1787,7 +1788,7 @@ impl Connection {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
-                agents: Vec::new(),
+                agents: Box::default(),
             }));
         }
         match refusal(&response) {

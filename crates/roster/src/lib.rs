@@ -347,12 +347,13 @@ where
 }
 
 /// As [`lenient`], for an array of strings: non-array or non-string entries are skipped.
-pub(crate) fn lenient_strings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+pub(crate) fn lenient_strings<'de, D, L>(deserializer: D) -> Result<L, D::Error>
 where
     D: serde::Deserializer<'de>,
+    L: From<Vec<String>>,
 {
     let raw = <Box<RawValue> as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(decode_strings(raw.get()))
+    Ok(decode_strings(raw.get()).into())
 }
 
 pub(crate) fn decode_strings(raw: &str) -> Vec<String> {

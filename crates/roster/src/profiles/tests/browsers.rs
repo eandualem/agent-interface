@@ -205,7 +205,7 @@ fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
     match c.complete_sign_in("one", &done) {
         Err(Failure::Refused(refused)) => {
             assert_eq!(refused.code, "registration_changed");
-            assert_eq!(refused.agents, ["reader"]);
+            assert_eq!(*refused.agents, ["reader"]);
         }
         other => panic!("expected a refusal, got {other:?}"),
     }

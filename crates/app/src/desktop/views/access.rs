@@ -3038,7 +3038,7 @@ fn stale(agent: &str, parts: Option<&[&str]>) -> Refusal {
         reason: None,
         capability: None,
         reasons: Vec::new(),
-        agents: Vec::new(),
+        agents: Box::default(),
     }
 }
 
@@ -3054,7 +3054,7 @@ fn unanswered(agent: &str) -> Refusal {
         reason: None,
         capability: None,
         reasons: Vec::new(),
-        agents: Vec::new(),
+        agents: Box::default(),
     }
 }
 
@@ -3070,7 +3070,7 @@ fn registered_again(agent: &str) -> Refusal {
         reason: None,
         capability: None,
         reasons: Vec::new(),
-        agents: Vec::new(),
+        agents: Box::default(),
     }
 }
 
