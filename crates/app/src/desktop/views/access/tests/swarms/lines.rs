@@ -229,9 +229,8 @@ fn what_is_still_there_outlives_every_answer_that_says_nothing_certain(
     let mut now = record();
     now["revision"] = json!(9);
     now["swarm_access"]["development_access"] = json!(false);
-    serve(&mut h, &now);
     let cursor = h.core.request_cursor();
-    change(&mut h, SWITCH, FakeReply::ok(&now));
+    save(&mut h, SWITCH, &now);
     assert!(h.reads_of_worker(cursor) > 0);
     assert_eq!(said(&h)[..], [&DOCS[..], &[NOT_KNOWN]].concat());
 
@@ -366,10 +365,9 @@ fn apply_again_sends_the_setting_as_it_is_and_stands_only_where_core_says_it_hel
 
     let mut now = swarm("waiting", json!(null));
     now["revision"] = json!(9);
-    serve(&mut h, &now);
     let grants = &helps["swarm_access"]["grants"];
     assert_eq!(
-        change(&mut h, APPLY, FakeReply::ok(&now)),
+        save(&mut h, APPLY, &now),
         json!({"expected_revision": 8, "development_access": true, "grants": grants})
     );
     assert_eq!((h.drawn(APPLY), h.lines(AGAIN)), (false, 0));
@@ -388,6 +386,16 @@ fn apply_again_sends_the_setting_as_it_is_and_stands_only_where_core_says_it_hel
     let mut later = newer(helps, 13);
     later["schema_version"] = json!(3);
     read(&mut h, &later);
+    // A pane refresh can also reread the record for the unknown swarm.
+    // Check what the roster alone leaves on screen.
+    let after = crate::roster::next_read_seq();
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after
+    });
+    draw_window(&mut h.visual);
     assert_eq!((h.lines("old"), h.drawn(APPLY)), (1, false));
     h.finish();
 }
@@ -401,13 +409,13 @@ fn a_setting_changed_elsewhere_is_shown_and_not_applied_again(cx: &mut gpui::Tes
     current["swarm_access"]["grants"] = json!([
         {"kind": "folder", "entry": "folder", "path": "/work/rules", "access": "read",
          "external_read_only": false}]);
-    serve(&mut h, &current);
     let refusal = json!({"detail": {
         "code": "stale_revision", "message": "stale",
         "current_revision": 9, "current_access": current
     }});
     let cursor = h.core.request_cursor();
-    change(&mut h, APPLY, FakeReply::json(409, refusal));
+    h.put_record(PUT, &current, FakeReply::json(409, refusal));
+    click_change(&mut h, APPLY);
     assert_eq!((h.lines("/work/rules"), h.lines(SET)), (1, 0));
     h.read_list();
     assert_eq!(changes_sent(&h, cursor).len(), 1);

@@ -831,7 +831,7 @@ pub(super) fn body(
         .flex_col()
         .child(super::reports::controls_saying(
             pane,
-            &page.agents,
+            &pane.reports.agents,
             false,
             (unread > 0)
                 .then(|| format!("{} unread", ui::count_label(unread, page.next.is_some()))),
@@ -1725,7 +1725,6 @@ mod tests {
             ],
             next: None,
             agents: Vec::new(),
-            runtimes: Default::default(),
         };
         let origin = agent_interface_roster::profiles::Identity {
             profile_id: "unread-count".into(),

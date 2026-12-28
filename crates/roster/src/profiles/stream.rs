@@ -89,7 +89,7 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
-        let mut path = "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync".to_owned();
+        let mut path = "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync,agent.place,agent.access".to_owned();
         if self.preview_browsers_listed() {
             path.push_str(",agent.preview_browser.changed");
         }
@@ -263,7 +263,8 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             .map_or(Change::Read, |changed| of(changed.agent, changed.browser))
     };
     Some(match kind {
-        b"hello" | b"run.changed" | b"agent.restart" | b"resync" => Change::Read,
+        b"hello" | b"run.changed" | b"agent.restart" | b"resync" | b"agent.place"
+        | b"agent.access" => Change::Read,
         b"agent.state" => {
             serde_json::from_slice::<State>(data).map_or(Change::Read, |state| Change::State {
                 agent: state.agent,
@@ -315,6 +316,14 @@ mod tests {
             })
         });
         (changes, within)
+    }
+
+    #[test]
+    fn placement_and_access_each_request_a_new_roster() {
+        for kind in ["agent.place", "agent.access"] {
+            let frame = format!("event: {kind}\ndata: {{\"agent\":\"worker\",\"revision\":2}}\n\n");
+            assert_eq!(read(&[frame.as_bytes()]).0, [Change::Read]);
+        }
     }
 
     #[test]

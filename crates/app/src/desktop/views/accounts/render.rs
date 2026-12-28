@@ -780,9 +780,10 @@ impl Pane {
 
     /// In the Usage header, after the machine: Refresh where Core holds
     /// readings, and Add account where it can sign one in.
-    pub(in crate::desktop) fn header_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(in crate::desktop) fn header_actions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = colors();
         let mut actions = Vec::new();
+        self.refreshing_drawn = None;
         if self.tab != Tab::Accounts {
             return actions;
         }
@@ -799,6 +800,9 @@ impl Pane {
         if reads {
             let asking = self.shown().asking;
             let refreshing = self.shown().reading || asking;
+            if refreshing {
+                self.refreshing_drawn = Some(self.chosen.clone());
+            }
             // While it only reads, a press still asks the providers.
             let button = ui::icon_button_if(!asking, "account-refresh", "refresh-cw")
                 .debug_selector(|| "account-refresh".into())

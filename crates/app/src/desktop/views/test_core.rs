@@ -1,7 +1,7 @@
 //! GPUI test-window helpers over the shared [`crate::desktop::tests::FakeCore`].
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     thread,
     time::{Duration, Instant},
@@ -16,6 +16,18 @@ pub(super) use crate::desktop::tests::{FakeCore, FakeReply, RecordedRequest};
 
 /// Bounded timeout used by deterministic view test waits.
 pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Count the changes an entity announces, independently of window repaints.
+pub(super) fn notifications<T: 'static>(
+    entity: &gpui::Entity<T>,
+    cx: &mut gpui::App,
+) -> Rc<Cell<usize>> {
+    let count = Rc::new(Cell::new(0));
+    let seen = count.clone();
+    cx.observe(entity, move |_, _| seen.set(seen.get() + 1))
+        .detach();
+    count
+}
 
 /// Empty workspace folder callback for [`super::ViewPane`] tests.
 pub(super) fn test_folders() -> super::Folders {

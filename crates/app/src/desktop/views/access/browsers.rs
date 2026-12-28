@@ -391,7 +391,7 @@ impl Pane {
             self.menu = None;
             self.notice = None;
         }
-        self.read(cx);
+        self.poll_browsers(cx);
         cx.notify();
     }
 
@@ -488,7 +488,7 @@ impl Pane {
         self.menu = None;
         self.notice = None;
         self.leave_field(window, cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         cx.notify();
     }
 
@@ -611,8 +611,9 @@ impl Pane {
             cx.notify();
             return;
         };
-        // A recipient no longer listed, or whose record this version can't
-        // write, is named rather than left out, so the person decides.
+        // The overview clears a choice when its registration disappears or
+        // changes. Name any remaining recipient whose record we can't write
+        // so the person can decide whether to leave them out.
         let held: Vec<&str> = new
             .chosen
             .iter()

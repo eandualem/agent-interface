@@ -235,6 +235,70 @@ fn a_restart_runs_once_and_shows_what_core_says_after_it(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn a_roster_failure_during_restart_does_not_show_after_service_returns(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut tab = Tab::open(cx, "tools-restart-roster");
+    tab.one_runs_here();
+    tab.serve_both();
+    tab.read();
+    tab.click(RESTART);
+    assert!(tab.asks());
+
+    // Confirm after the check for running agents has made its own list read.
+    press_in(&mut tab.h.visual, NOW);
+    let live = tab
+        .h
+        .window
+        .read_with(&tab.h.visual, |pane, cx| {
+            assert!(pane.github.read(cx).tools.restarting());
+            pane.agents.clone()
+        })
+        .unwrap();
+    let path = "/api/agents";
+    let failed = tab
+        .h
+        .core
+        .enqueue_held("GET", path, FakeReply::raw(503, ""));
+    live.read_now();
+    failed.wait_arrived();
+    let good = tab
+        .h
+        .core
+        .enqueue_held("GET", path, FakeReply::ok(&tab.h.agents_json));
+    tab.settle();
+    assert_eq!(tab.restarts(), 1);
+    assert_eq!(live.registered("worker"), Some(true));
+
+    // Let the worker report the failure before a good list can hide the band.
+    let after = crate::roster::next_read_seq();
+    failed.release();
+    let h = &mut tab.h;
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        live.registered("worker").is_none()
+    });
+    draw_window(&mut h.visual);
+    let band = failure(Error::Refused(503)).unwrap();
+    assert_eq!(h.lines(&band), 0);
+
+    good.release();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after && pane.model.as_ref().unwrap().overview_fresh
+    });
+    // A failure of a read started after the restart still belongs on screen.
+    h.core.route("GET", path, FakeReply::raw(503, ""));
+    let after = crate::roster::next_read_seq();
+    live.read_now();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after
+    });
+    draw_window(&mut h.visual);
+    assert_eq!(h.lines(&band), 1);
+    drop(live);
+    tab.h.finish();
+}
+
+#[gpui::test]
 fn a_restart_asks_first_where_agents_run_and_says_when_it_failed(cx: &mut gpui::TestAppContext) {
     let mut tab = Tab::open(cx, "tools-asks");
     tab.one_runs_here();

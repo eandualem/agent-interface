@@ -566,7 +566,7 @@ impl Snapshot {
 type Decoded = (BTreeMap<String, String>, BTreeMap<String, AgentDetails>);
 
 fn decode(response: &[u8]) -> Option<Decoded> {
-    if response.len() > RESPONSE_LIMIT || !within_depth(response) {
+    if response.len() > views::VIEW_LIMIT || !within_depth(response) {
         return None;
     }
     // Typed containers and raw field values preserve literal JSON types. Value

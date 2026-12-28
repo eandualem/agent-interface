@@ -414,6 +414,8 @@ pub(super) struct ViewPane {
     folders: Folders,
     pub view: View,
     source: Option<Source>,
+    /// Last full roster applied, independent of sidebar status changes.
+    listing_seq: u64,
     connections: Option<Entity<connections::Pane>>,
     access: Option<Entity<access::Pane>>,
     /// The Usage view's Accounts and Agents tabs, with a profile.
@@ -980,6 +982,9 @@ impl ViewPane {
         if let Some(interactions) = &self.interactions {
             interactions.read(cx).set_pane_visible(visible);
         }
+        if !visible && let Some(access) = &self.access {
+            access.read(cx).hide();
+        }
         let appeared = show_source(
             &self.visible,
             self.source.as_ref(),
@@ -1072,6 +1077,7 @@ impl ViewPane {
             return;
         }
         cx.notify();
+        self.follow_listing(cx);
         // Its chat may have been opened or closed in another pane meanwhile.
         let mut conversation_refreshed = false;
         if let Some(conversation) = &self.conversation {
@@ -1372,6 +1378,7 @@ impl ViewPane {
             agents,
             folders,
             source: None,
+            listing_seq: 0,
             connections: None,
             access: None,
             accounts: None,
@@ -1512,6 +1519,7 @@ impl ViewPane {
         let mut was_away = pane.agents.away().is_some();
         pane._search
             .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
+                pane.follow_listing(cx);
                 if let Some(card) = &pane.bound_agent {
                     card.update(cx, |card, _| card.follow_stop());
                 }
@@ -1602,6 +1610,11 @@ impl ViewPane {
             pane.error = Some("Choose a profile for this workspace to show this view.");
             return pane;
         };
+        // A newly opened quick view can already be visible and never get a wake.
+        pane.follow_listing(cx);
+        if pane.view.kind == ViewKind::Team {
+            return pane;
+        }
         if pane.view.kind == ViewKind::Connections {
             let visible = pane.visible.clone();
             let agents = pane.agents.clone();
@@ -1827,6 +1840,68 @@ impl ViewPane {
             }
         }));
         pane
+    }
+
+    fn follow_listing(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.view.kind, ViewKind::Team | ViewKind::Reports) {
+            return;
+        }
+        let Some(listing) = self
+            .connection
+            .as_ref()
+            .and_then(|connection| self.agents.listing(connection))
+        else {
+            return;
+        };
+        if self.listing_seq == listing.seq {
+            return;
+        }
+        self.listing_seq = listing.seq;
+        if self.view.kind == ViewKind::Reports {
+            let authors = match listing.views {
+                Ok(views) => Some(views.authors.clone()),
+                Err(_) => return,
+            };
+            if self.reports.authors != authors {
+                self.reports.authors = authors;
+                if matches!(self.reports.query, views::ReportQuery::Responses(_)) {
+                    let page = match &self.data {
+                        Some(Data::Reports(page)) => Some(page),
+                        _ => None,
+                    };
+                    self.reports.choices(page);
+                    if self.visible.get() {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+        let changed = match listing.views {
+            Err(error) if error.home_is_away() => self.error.take().is_some(),
+            result => {
+                let update = result
+                    .map_err(|error| match error {
+                        agent_interface_roster::profiles::Error::Invalid => views::UNREADABLE,
+                        error => source::message(views::content::Error::Connection(error)),
+                    })
+                    .and_then(|views| views.team.clone().map(Data::Team));
+                apply_read(
+                    &mut self.data,
+                    &mut self.error,
+                    &mut self.read_at,
+                    &mut self.reports,
+                    update,
+                )
+            }
+        };
+        if changed {
+            self.follow_team_menu();
+            self.data_rev = self.data_rev.wrapping_add(1);
+            if self.visible.get() {
+                cx.notify();
+            }
+        }
     }
 
     fn request(&self) -> Request {
@@ -2493,11 +2568,16 @@ impl ViewPane {
     /// Ask the worker for the current request now. `clear` drops data that
     /// would be wrong under the new request, such as another range's totals.
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
+        if self.view.kind == ViewKind::Team {
+            self.agents.read_now();
+            return;
+        }
         // A pinned-Document check made before is not for what is read next.
         self.reports.pin_check = None;
         self.reports.pin_check_again = false;
         if clear {
             self.reports.waiting.drop_links();
+            self.reports.choices(None);
             self.data = None;
             self.data_rev = self.data_rev.wrapping_add(1);
             // Without a worker nothing will arrive, so keep saying why.
@@ -3942,6 +4022,9 @@ fn apply_read(
                 _ => false,
             };
             let changed = observed || error.is_some() || data.as_ref() != Some(&new);
+            if changed && let Data::Reports(page) = &new {
+                reports.choices(Some(page));
+            }
             *data = Some(new);
             *error = None;
             *read_at = Some(std::time::Instant::now());

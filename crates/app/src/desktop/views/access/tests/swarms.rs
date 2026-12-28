@@ -1,6 +1,6 @@
 //! What an agent's swarms begin with, through the drawn pane and a fake Core.
 use super::{
-    extras::{RECORD, changes_sent, list_as, own_record},
+    extras::{RECORD, changes_sent, own_record, serve},
     *,
 };
 
@@ -33,18 +33,6 @@ fn record() -> Value {
     own_record(include_str!(
         "../../../../../../roster/src/profiles/access/fixtures/agent-access-swarm-access.json"
     ))
-}
-
-/// Serve `record` as the worker's own, with the list beside it.
-fn serve(h: &mut AccessHarness, record: &Value) {
-    let row = &mut h.agents_json["items"][0];
-    list_as(row, record);
-    for part in ["execution_access", "target_scope", "capabilities"] {
-        row[part] = record[part].clone();
-    }
-    h.core.route("GET", RECORD, FakeReply::ok(record));
-    h.core
-        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
 }
 
 /// The worker chosen with its row open, from a Core that keeps the setting.
@@ -82,10 +70,18 @@ fn open_on_core(cx: &mut gpui::TestAppContext, core: FakeCore, record: &Value) -
     h
 }
 
-/// Click `selector`, which Core answers with `reply`, and return the one
-/// change it sent.
+fn save(h: &mut AccessHarness, selector: &'static str, record: &Value) -> Value {
+    h.put_record(PUT, record, FakeReply::ok(record));
+    click_change(h, selector)
+}
+
 fn change(h: &mut AccessHarness, selector: &'static str, reply: FakeReply) -> Value {
     h.core.enqueue("PUT", PUT, reply);
+    click_change(h, selector)
+}
+
+/// Click `selector` and return the one change it sent.
+fn click_change(h: &mut AccessHarness, selector: &'static str) -> Value {
     let cursor = h.core.request_cursor();
     h.click(selector);
     h.settle();
@@ -197,15 +193,13 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     });
     now["revision"] = json!(9);
     now["swarm_access"]["development_access"] = json!(false);
-    serve(&mut h, &now);
-    assert_eq!(change(&mut h, SWITCH, FakeReply::ok(&now)), sent);
+    assert_eq!(save(&mut h, SWITCH, &now), sent);
 
     sent["expected_revision"] = json!(9);
     sent["grants"][1]["access"] = json!("read");
     now["revision"] = json!(10);
     now["swarm_access"]["grants"][1]["access"] = json!("read");
-    serve(&mut h, &now);
-    let body = change(&mut h, "access-swarm-1-Read", FakeReply::ok(&now));
+    let body = save(&mut h, "access-swarm-1-Read", &now);
     assert_eq!(body, sent);
 
     sent["expected_revision"] = json!(10);
@@ -213,8 +207,7 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     now["revision"] = json!(11);
     let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
     grants.remove(0);
-    serve(&mut h, &now);
-    let body = change(&mut h, "access-swarm-0-remove", FakeReply::ok(&now));
+    let body = save(&mut h, "access-swarm-0-remove", &now);
     assert_eq!(body, sent);
 
     let folder = json!({
@@ -227,9 +220,8 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
     grants.push(folder);
     type_in(&mut h, Slot::SwarmFolder, NOTES);
-    serve(&mut h, &now);
     let submit = "access-add-swarm-folder-submit";
-    assert_eq!(change(&mut h, submit, FakeReply::ok(&now)), sent);
+    assert_eq!(save(&mut h, submit, &now), sent);
     assert!(!h.drawn(submit));
     assert_eq!(h.lines(NOTES), 1);
 
@@ -241,9 +233,8 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
     grants.push(repository);
     type_in(&mut h, Slot::SwarmRepository, "example/notes");
-    serve(&mut h, &now);
     let submit = "access-add-swarm-repo-submit";
-    assert_eq!(change(&mut h, submit, FakeReply::ok(&now)), sent);
+    assert_eq!(save(&mut h, submit, &now), sent);
     assert!(!h.drawn(submit));
     assert_eq!(h.lines("example/notes"), 1);
     h.finish();
@@ -330,12 +321,12 @@ fn a_setting_changed_elsewhere_is_shown_and_not_overwritten(cx: &mut gpui::TestA
     assert_eq!(revision(&h), 9);
     assert_eq!(h.lines("/home/user/work/handbook"), 1);
 
-    h.core.route("GET", RECORD, FakeReply::ok(&current));
     let refusal = json!({"detail": {
         "code": "stale_revision", "message": "stale",
         "current_revision": 9, "current_access": current
     }});
-    let body = change(&mut h, SWITCH, FakeReply::json(409, refusal));
+    h.put_record(PUT, &current, FakeReply::json(409, refusal));
+    let body = click_change(&mut h, SWITCH);
     assert_eq!(body["expected_revision"], 8);
     h.window
         .read_with(&h.visual, |pane, _| {
@@ -373,10 +364,9 @@ fn remove_all_clears_grants_that_core_refuses_every_other_change_for(
 
     now["revision"] = json!(9);
     now["swarm_access"]["grants"] = json!([]);
-    serve(&mut h, &now);
     let clear = "access-swarm-clear";
     assert_eq!(
-        change(&mut h, clear, FakeReply::ok(&now)),
+        save(&mut h, clear, &now),
         json!({"expected_revision": 8, "development_access": true, "grants": []})
     );
     assert_eq!(

@@ -847,6 +847,18 @@ pub(super) fn key(
 }
 
 #[cfg(test)]
+pub(super) fn list_for_test(pane: &ViewPane) -> (Vec<Entry>, listing::Shown) {
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return Default::default();
+    };
+    let extra = unlisted(pane, page);
+    let docs = documents(pane, page, &extra);
+    let entries: Vec<Entry> = docs.iter().map(|d| d.entry.clone()).collect();
+    let shown = listing::show(&entries, &pane.reports.list, listing::today());
+    (entries, shown)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::views::{
@@ -911,13 +923,7 @@ mod tests {
     }
 
     fn visible_doc_ids(pane: &ViewPane) -> Vec<String> {
-        let Some(Data::Reports(page)) = &pane.data else {
-            return Vec::new();
-        };
-        let extra = unlisted(pane, page);
-        let docs = documents(pane, page, &extra);
-        let entries: Vec<Entry> = docs.iter().map(|d| d.entry.clone()).collect();
-        let shown = listing::show(&entries, &pane.reports.list, listing::today());
+        let (entries, shown) = list_for_test(pane);
         shown.order().map(|i| entries[i].key.clone()).collect()
     }
 

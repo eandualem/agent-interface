@@ -114,12 +114,17 @@ impl GitHub {
                     }
                     return;
                 }
-                tools.working = None;
+                let mut changed = tools.working.take().is_some();
                 // One that fails keeps what was there.
                 if let Ok(health) = health {
+                    let before = (tools.ask, tools.failed);
+                    changed |= tools.missing != health.tools_missing;
                     tools.show(health.tools_missing);
+                    changed |= before != (tools.ask, tools.failed);
                 }
-                cx.notify();
+                if changed {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -162,8 +167,13 @@ impl GitHub {
                 match restart {
                     // Asked of a tab left since, it is asked no more.
                     Restart::Ask(running) => tools.ask = same_visit.then_some(running),
-                    // The read that follows every change ends it.
-                    Restart::Done => tools.working = Some(Working::Checking),
+                    Restart::Done => {
+                        tools.working = Some(Working::Checking);
+                        // The shared worker can still report a failure from the restart.
+                        view.agents
+                            .ignore_listings_before(crate::roster::next_read_seq());
+                        view.agents.read_now();
+                    }
                     Restart::Failed => tools.failed = true,
                 }
             },

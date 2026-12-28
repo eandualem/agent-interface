@@ -1,7 +1,5 @@
 //! The CLI extras row, through the drawn pane and a fake Core.
 use super::*;
-use crate::desktop::agent_status::LiveAgents;
-use agent_interface_roster::{ProfileMachine, Snapshot};
 
 pub(super) const RECORD: &str = "/api/agents/worker/access";
 const MACHINE: &str = "5f2c9e0d1b7a4e38";
@@ -58,37 +56,41 @@ pub(super) fn changes_sent(h: &AccessHarness, cursor: usize) -> Vec<(String, Str
         .collect()
 }
 
-/// Make the list's `row` say what it would beside the agent's own `record`.
-pub(super) fn list_as(row: &mut Value, record: &Value) {
-    row["registration_id"] = record["restart_context"]["registration_id"].clone();
-    row["access_revision"] = record["revision"].clone();
-    row["live_mode"] = record["live_mode"].clone();
-    row["mode_pending_until_restart"] = record["mode_pending_until_restart"].clone();
+/// Serve `record` as the worker's own, with the list beside it.
+pub(super) fn serve(h: &mut AccessHarness, record: &Value) {
+    list_as(&mut h.agents_json["items"][0], record);
+    h.core.route("GET", RECORD, FakeReply::ok(record));
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
 }
 
 /// The profile's machines as read, with the worker's in `state`, or that they
 /// were not read.
-fn agents_on(h: &AccessHarness, state: Option<MachineState>) -> LiveAgents {
-    let listed = state.map(|state| ProfileMachine {
-        id: MACHINE.into(),
-        name: "laptop".into(),
-        home: Some(true),
-        state,
-        joined_at: None,
-        last_seen: None,
-        version: None,
-    });
-    LiveAgents::for_identity(
-        h.core.connection().identity().clone(),
-        Snapshot {
-            machines_read: listed.is_some(),
-            machines: listed.into_iter().collect(),
-            ..Default::default()
-        },
-    )
+fn serve_machine(h: &AccessHarness, state: Option<&str>) {
+    let reply = match state {
+        Some(state) => FakeReply::ok(json!({"machines": [{
+            "id": MACHINE, "name":"laptop", "home": true, "state": state
+        }]})),
+        None => FakeReply::raw(500, ""),
+    };
+    h.core.route("GET", "/api/status/services", reply);
 }
 
 impl AccessHarness {
+    /// Publish both views of the record together when Core handles the PUT.
+    pub(super) fn put_record(&mut self, path: &str, record: &Value, reply: FakeReply) {
+        list_as(&mut self.agents_json["items"][0], record);
+        self.core.enqueue_with_gets(
+            "PUT",
+            path,
+            reply,
+            vec![
+                (RECORD, FakeReply::ok(record)),
+                ("/api/agents", FakeReply::ok(&self.agents_json)),
+            ],
+        );
+    }
+
     /// Wait until the pane has taken every event sent before this: it reads
     /// the reviewer's record for one sent after them.
     fn events_settled(&mut self) {
@@ -202,11 +204,7 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
     saved["restart_context"]["pending_changes"] =
         json!([{"kind": "runtime_extra", "category": "synced_skills"}]);
     saved["extras"]["synced_skills"]["enabled"] = json!(true);
-    h.core.enqueue("PUT", route, FakeReply::ok(&saved));
-    h.core.route("GET", RECORD, FakeReply::ok(&saved));
-    let mut agents = h.agents_json.clone();
-    list_as(&mut agents["items"][0], &saved);
-    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    h.put_record(route, &saved, FakeReply::ok(&saved));
     let cursor = h.core.request_cursor();
     h.click("access-extra-synced_skills");
     h.settle();
@@ -227,10 +225,7 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
     let mut off = default_record();
     off["revision"] = json!(7);
     off["restart_context"]["access_revision"] = json!(7);
-    h.core.enqueue("PUT", route, FakeReply::ok(&off));
-    h.core.route("GET", RECORD, FakeReply::ok(&off));
-    list_as(&mut agents["items"][0], &off);
-    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    h.put_record(route, &off, FakeReply::ok(&off));
     let cursor = h.core.request_cursor();
     h.click("access-extra-synced_skills");
     h.settle();
@@ -313,6 +308,9 @@ fn an_event_at_the_revision_shown_reads_what_runs_again(cx: &mut gpui::TestAppCo
     assert_eq!(h.lines(LACKS), 4);
     assert_eq!(h.reads_of_worker(cursor), 0);
 
+    // Count the event and row reads alone. A later roster reply can also
+    // trigger verification, covered separately by the overtake tests.
+    let held = h.hold_roster();
     let mut running = record.clone();
     running["extras"]["plugin_tools"]["live"] = json!(true);
     h.core.route("GET", RECORD, FakeReply::ok(&running));
@@ -351,6 +349,7 @@ fn an_event_at_the_revision_shown_reads_what_runs_again(cx: &mut gpui::TestAppCo
     h.click("access-fold-CLI extras");
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 1);
+    held.release();
     h.finish();
 }
 
@@ -362,6 +361,7 @@ fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::Tes
     new["extras"]["plugin_tools"]["live"] = json!(true);
     h.core.enqueue("GET", RECORD, FakeReply::ok(&old));
     h.core.route("GET", RECORD, FakeReply::ok(&new));
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
     // No read ends before the last choice is made.
     h.window
@@ -373,6 +373,7 @@ fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::Tes
         .unwrap();
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 2);
+    held.release();
     h.open_fold(agents::Fold::Extras);
     assert_eq!((h.lines(LACKS), h.lines(HAS)), (3, 1));
     h.finish();
@@ -383,20 +384,17 @@ fn a_machine_that_goes_offline_before_the_first_list_has_the_record_read_again(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut h = open(cx, "extras-first-list", &default_record());
-    let (online, offline) = (
-        agents_on(&h, Some(MachineState::Online)),
-        agents_on(&h, Some(MachineState::Offline)),
-    );
+    // Only the choice of worker can observe its machine online. The first
+    // list while worker is selected already shows it offline.
+    h.select("reviewer");
+    serve_machine(&h, Some("online"));
+    h.read_list();
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.agents = online;
-            pane.select_agent("reviewer".into(), window, cx);
-            pane.select_agent("worker".into(), window, cx);
-            pane.agents = offline;
-        })
-        .unwrap();
+    h.select("worker");
     h.settle();
+    serve_machine(&h, Some("offline"));
+    held.release();
     h.read_list();
     // As it was chosen, and at the first list read.
     assert_eq!(h.reads_of_worker(cursor), 2);
@@ -459,18 +457,40 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     assert_eq!(h.lines(LACKS), 4);
 
     // A change's reply without them has the record read.
-    let mut reply = record.clone();
+    let mut saved = record;
+    saved["revision"] = json!(6);
+    saved["restart_context"]["access_revision"] = json!(6);
+    saved["extras"]["plugin_tools"]["enabled"] = json!(true);
+    let mut reply = saved.clone();
     reply.as_object_mut().unwrap().remove("extras");
-    h.core.enqueue(
-        "PUT",
-        "/api/agents/worker/extras/plugin_tools",
-        FakeReply::ok(&reply),
-    );
+    let path = "/api/agents/worker/extras/plugin_tools";
+    h.core.enqueue("PUT", path, FakeReply::ok(&reply));
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, _| pane.change_gate = Some(gate))
+        .unwrap();
     let cursor = h.core.request_cursor();
     h.click("access-extra-plugin_tools");
+    drive_until_request(&h.core, &mut h.visual, cursor, "PUT", path, TEST_TIMEOUT);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending.as_deref(), Some("access-extra-plugin_tools"));
+        })
+        .unwrap();
+    // Let a roster read begun after the change reach the pane before its reply.
+    let after = crate::roster::next_read_seq();
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after
+    });
+    serve(&mut h, &saved);
+    release.send(()).unwrap();
     h.settle();
     assert!(h.reads_of_worker(cursor) >= 1);
     assert!(h.drawn("access-extra-plugin_tools"));
+    assert!(h.choices().contains(&(Extra::PluginTools, true)));
     h.finish();
 }
 
@@ -480,39 +500,33 @@ fn the_record_is_read_again_when_its_machine_or_pending_mode_changes(
 ) {
     let record = default_record();
     let mut h = open(cx, "extras-machine", &record);
-    let machine = |h: &mut AccessHarness, state: Option<MachineState>| {
-        let agents = agents_on(h, state);
-        h.window
-            .update(&mut h.visual, |pane, _, _| pane.agents = agents)
-            .unwrap();
+    let machine = |h: &mut AccessHarness, state: Option<&str>| {
+        serve_machine(h, state);
         let cursor = h.core.request_cursor();
         h.read_list();
         h.reads_of_worker(cursor)
     };
-    assert_eq!(machine(&mut h, Some(MachineState::Online)), 0);
+    assert_eq!(machine(&mut h, Some("online")), 0);
     let mut away = record.clone();
     for extra in Extra::ALL {
         away["extras"][extra.key()]["live"] = Value::Null;
     }
     h.core.route("GET", RECORD, FakeReply::ok(&away));
     assert_eq!(machine(&mut h, None), 0);
-    assert_eq!(machine(&mut h, Some(MachineState::Unknown)), 0);
+    assert_eq!(machine(&mut h, Some("unknown")), 0);
     assert_eq!(h.lines(LACKS), 4);
-    assert_eq!(machine(&mut h, Some(MachineState::Offline)), 1);
+    assert_eq!(machine(&mut h, Some("offline")), 1);
     assert_eq!((h.lines(LACKS), h.lines(UNKNOWN)), (0, 4));
-    assert_eq!(machine(&mut h, Some(MachineState::Offline)), 0);
+    assert_eq!(machine(&mut h, Some("offline")), 0);
     h.core.route("GET", RECORD, FakeReply::ok(&record));
-    assert_eq!(machine(&mut h, Some(MachineState::Online)), 1);
+    assert_eq!(machine(&mut h, Some("online")), 1);
     assert_eq!(h.lines(LACKS), 4);
 
     // A mode set that now waits for a restart, at the same revision.
     let mut waiting = record.clone();
     waiting["mode_pending_until_restart"] = json!(true);
-    h.core.route("GET", RECORD, FakeReply::ok(&waiting));
-    let mut agents = h.agents_json.clone();
-    list_as(&mut agents["items"][0], &waiting);
-    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
-    assert_eq!(machine(&mut h, Some(MachineState::Online)), 1);
-    assert_eq!(machine(&mut h, Some(MachineState::Online)), 0);
+    serve(&mut h, &waiting);
+    assert_eq!(machine(&mut h, Some("online")), 1);
+    assert_eq!(machine(&mut h, Some("online")), 0);
     h.finish();
 }

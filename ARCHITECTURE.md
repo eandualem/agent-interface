@@ -1613,16 +1613,31 @@ unknown apart.
 Per-agent request start sequencing orders same-revision overview and detail
 reads so an older `ActiveInLaunch` reply never replaces a newer `Unknown`
 status or pending revocation, while fresh conflicting overviews trigger detail
-verification.
+verification. If a later list arrives before the selected agent's detail,
+Access verifies the detail. If another list overtakes that read at the same
+registration and revision, Access compares the two lists' grant statuses by
+nonempty ID before using the combined reply. A change calls for a fresh
+verification because launch settings may have changed too. Otherwise Access
+replays the accepted list over the verification reply, even if the grants
+changed order. This keeps the list's newer fields and any retained grant warnings
+while filling in settings only the agent's own record supplies. Incompatible
+replies wait for the next poll or change. A change announced during a read
+still gets a fresh read.
 Core's restart-context and guarded-restart fixtures are vendored byte for byte
 under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
-for the selected agent after a resync. Separately, while visible, the pane
-polls every three seconds for the agents, browsers and open
-browser requests, plus the selected browser's detail when the Browsers tab
-is open. It skips a poll while
-an agent's own record is still being read, which the list would overtake. It refreshes
+for the selected agent after a resync. Access takes its overview from the
+verified connection's roster worker. Each settled edit asks that worker
+for a new list. `LiveAgents` excludes lists requested before the edit settled
+across all panes on that connection, even after the writer closes. A manual
+refresh sets the same cutoff only in the requesting pane. A failed read
+leaves the last rows visible and marks the overview stale. While visible,
+the pane polls every three seconds for browsers and open browser requests,
+plus the selected browser's detail when the Browsers tab is open. Hiding
+Access closes its browser stream. Showing it again opens a new stream,
+takes the latest overview and refreshes browsers. It skips a timer poll
+while an agent's own record is still being read. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open
 with an SSH grant or a recent refusal, the same poll refreshes the agent's
@@ -1854,9 +1869,10 @@ for a read behind it, which corrects the row's issue number. The opening
 read each ask the roster worker for a read at once. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
-No cursor is kept, so a stream opened again starts with a read. `agent.place`
-is not followed on the roster stream because the sidebar roster does not show
-role or superior (Access reads them from the agents endpoint). A stream that
+No cursor is kept, so a stream opened again starts with a read. Both
+`agent.place` and `agent.access` ask the same worker for a fresh list. It
+combines requests pending at the start of a read and keeps requests that
+arrive during it for the next pass. A stream that
 breaks, or stays silent for 45 seconds against the
 service's 15-second heartbeat, is opened again two seconds later; a 404
 stops the worker. Without the stream, the roster is polled as before. While
@@ -1964,7 +1980,24 @@ No global selected source supplies
 status to readers. Authored records and historical events never update this model.
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,
-Team, Policies, Skills and Activity reads to `roster::views::bound`.
+Team, Policies, Skills and Activity requests to `roster::views::bound`.
+The Team pane takes its standing members directly from the verified
+connection's roster worker. Each full response has a sequence assigned at
+request start, so a change in lead or role reaches Team even when sidebar
+status stays the same. Team uses the other bound views' reconnect message
+on a binding refusal and keeps the last rows. The worker decodes the Team and Access records
+separately from the sidebar and shares them across windows. Both the HTTP
+read of `/api/agents` and the sidebar decoder use Team's 4 MiB `VIEW_LIMIT`.
+The optional swarm and machine replies keep their own 1 MiB limits.
+Documents takes its writer choices from listed and pinned author IDs.
+Responses and its unread count read answer pages independently of the
+roster. The filter combines page authors with configured names from the
+shared roster, including swarm members. Responses takes the current listing
+on construction because a visible quick view can open without a wake.
+A late roster updates the choices and CLI badges without a page request.
+Responses keeps the last successful author list across roster read failures.
+Only a registered author's matching registration ID can supply a badge,
+since a name can be reused.
 The connection knows whether the Core that runs now lists `document_streams_v1`
 in `/api/profile`. Without it, and for any peer-shared revision (`origin`
 present), Document reads use the single-JSON route with its wire limit and
@@ -1989,7 +2022,9 @@ still open keeps its full wait. Writes are never stopped this way, since a
 write stopped in flight would leave its outcome unknown. Its wake callback
 belongs to the original owner. Dropping the source waits for its in-flight
 request to stop, so UI owners must drop it off the UI thread. A view redraws when a read changes what it
-draws, not after every read. Hiding its source drops a read still pending and
+draws. The Sheets shelf, Accounts, GitHub and the selected agent's SSH
+record compare completed reads, including changes in errors, freshness and
+pending actions. Hiding its source drops a read still pending and
 discards one that lands, keeping the last data shown; showing it again starts
 a fresh read. Work a view started that finishes while it is hidden, such as
 a send, an agent action or an older page, is kept and drawn when it shows.
@@ -2153,8 +2188,8 @@ for checking, starting or cancelling a move of the home and for deleting a copy
 it left, a little over six for removing an account, and the fifteen
 minutes Core allows a checkout on top of a first start in a repository. Right after an agent is removed, a profile's agent list refuses
 reads until its next refresh, so the roster read tries again every quarter second
-for up to ten seconds. Team and agent-card metadata still poll every three
-seconds; these reads do not supply live status. Activity's historical spans
+for up to ten seconds. Team follows the roster. Agent-card metadata still
+polls every three seconds. Activity's historical spans
 remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
@@ -2530,7 +2565,8 @@ it and reading at once when you return to it. Pagination follows each feed's cur
 at the newest page. An optional agent filter is sent to the feed and retained
 across view changes and pagination; choosing another agent restarts at the
 newest page. The picker reads configured agents, with page authors as a
-fallback when the roster is unavailable. An open record keeps its contents
+fallback when the roster is unavailable. A home move pauses both reads,
+preserving the last filter choices and matched CLI badges. An open record keeps its contents
 through background refreshes. A Response open in the record reader, as from a
 link, is polled by ID so its correction metadata stays current even after newer
 publications move it off its former list page.
@@ -6030,7 +6066,11 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 ### Bound native Team
 
-`roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+`desktop::views` owns Team, a quick view of the status row. Bound Team
+takes members and live status from `LiveAgents` for the same profile identity
+and connection key. Bound Team rows can open registration-pinned Agent cards
+in a pane. Name-only terminal navigation and ambient tag-mutation commands
+remain unavailable.
 
 Team, Plans and agent cards send Start and Resume with `wait: true` so Core
 can report why the CLI exited before coming online. An offline
@@ -6193,7 +6233,10 @@ name); `renew` is an object, with the `reason` it can't be done (such as
 machine can't isolate the sign-in), and any other shape fails the read.
 **Refresh** calls `POST /api/runtime-accounts/refresh` to ask Core to check
 the machine's accounts with their providers (reusing recent readings) and
-rereads the snapshot. Each account carries the `origin` it was first signed
+rereads the snapshot. If the Usage header showed a refresh in progress,
+the final read for that machine clears the indicator even when the snapshot
+is unchanged. A background read with no visible change skips the redraw.
+Each account carries the `origin` it was first signed
 in to from (`usage`, `terminal`, `pane` or `migrated`). An
 `account.changed` event may originate from Usage, a terminal or a pane
 (including a sign-in inside an agent's own CLI), and carries optional
@@ -7198,9 +7241,12 @@ tools to answer, which may take seconds, so
 each of the tab's reads, one at a time and for 15 seconds at most; the roster's own
 pass gives up after two and doesn't carry it. A read that fails keeps the lines. A
 restart (`Client::restart_service`, after `Client::agents_running`) is one of the
-tab's changes, so nothing else is sent meanwhile. Until it ends neither the tab nor,
-while the tab is shown, the pane reads, as the service is away and that is no
-error; an answer asked for before it is dropped. The identity's read carries
+tab's changes, so nothing else is sent meanwhile. The tab pauses its reads.
+While the tab is shown, Access also pauses browser reads and stops applying
+roster replies. The shared roster worker keeps running. On a successful
+restart, the tab advances the shared listing cutoff and requests a fresh
+read. A failure from a request started before the restart finished can then
+arrive late without showing an outage in Access. The identity's read carries
 `git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
 set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),
