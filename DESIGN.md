@@ -792,6 +792,8 @@ panel does in the smallest window, the name, restart button and machine
 move to new lines as needed. Only a name longer than its own line gets an
 ellipsis, with the full name on hover. At this width each card row keeps the
 chevron beside its label and wraps the value and note below it.
+Reopening Access after an edit waits for a list requested after the reply
+before offering the role and reporting line for editing.
 **CLI extras** and **Development Access** appear
 independently when Core advertises them. Switches show saved choices. The text
 below each extra describes the running session, with a badge for limited or

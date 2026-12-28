@@ -194,6 +194,8 @@ pub(super) struct Activity {
 struct Current {
     snapshot: Option<Snapshot>,
     listing: Option<crate::roster::Listing>,
+    /// A settled edit outdates both the cached list and any earlier read still in flight.
+    min_listing_seq: u64,
     statuses: HashMap<String, Rc<Status>>,
     /// The registered names, sorted, once asked for; cleared when the
     /// agents change.
@@ -254,6 +256,7 @@ impl Default for Current {
         Self {
             snapshot: None,
             listing: None,
+            min_listing_seq: 0,
             statuses: HashMap::new(),
             names: None,
             active: None,
@@ -990,7 +993,17 @@ impl LiveAgents {
         {
             return None;
         }
-        self.0.current.borrow().listing.clone()
+        let current = self.0.current.borrow();
+        current
+            .listing
+            .as_ref()
+            .filter(|list| list.seq >= current.min_listing_seq)
+            .cloned()
+    }
+
+    /// The write can outlive the Access pane that asked for the next list.
+    pub fn ignore_listings_before(&self, seq: u64) {
+        self.0.current.borrow_mut().min_listing_seq = seq;
     }
 
     /// Ask for one read of the roster now, not only when the next is due.

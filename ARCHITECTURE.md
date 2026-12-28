@@ -1626,7 +1626,9 @@ The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Access takes its overview from the
 verified connection's roster worker. Each settled edit asks that worker
-for a new list and excludes reads started before the reply. A failed read
+for a new list. `LiveAgents` excludes lists requested before the edit settled
+across all panes on that connection, even after the writer closes. A manual
+refresh sets the same cutoff only in the requesting pane. A failed read
 leaves the last rows visible and marks the overview stale. While visible,
 the pane polls every three seconds for browsers and open browser requests,
 plus the selected browser's detail when the Browsers tab is open. Hiding

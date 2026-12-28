@@ -10,6 +10,75 @@ use crate::desktop::{
 use agent_interface_model::{View, ViewKind};
 
 #[gpui::test]
+fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "role-reopen", r#"{"items":[]}"#);
+    h.select("reviewer");
+    let held = h.hold_roster();
+    let mut placed: Value = serde_json::from_str(ROLE_COORDINATOR_FIXTURE).unwrap();
+    placed["name"] = json!("reviewer");
+    placed["superior"] = Value::Null;
+    h.core
+        .enqueue("PUT", "/api/agents/reviewer/place", FakeReply::ok(placed));
+    h.agents_json["items"][1]["role"] = json!("coordinator");
+    let fresh = h
+        .core
+        .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-role".into(),
+                Change::Place("reviewer".into(), Role::Coordinator, None),
+                cx,
+            );
+        })
+        .unwrap();
+    let role = |pane: &Pane| pane.model.as_ref()?.agent("reviewer")?.role;
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && role(pane) == Some(Role::Coordinator)
+    });
+
+    // Closing Access drops its pane. The window keeps the same roster worker.
+    let live = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.agents.clone())
+        .unwrap();
+    h.visible.set(false);
+    close_window(&mut h.visual, h.window);
+    let (window, mut visual) = open_window(cx, |window, cx| {
+        Pane::new(
+            h.core.connection(),
+            Rc::new(Cell::new(true)),
+            live,
+            window,
+            cx,
+        )
+    });
+    visual.run_until_parked();
+    let (early, before) = window
+        .read_with(&visual, |pane, _| (role(pane), pane.agents.observed_seq()))
+        .unwrap();
+    held.release();
+    wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
+        pane.agents.observed_seq() > before
+    });
+    let late = window.read_with(&visual, |pane, _| role(pane)).unwrap();
+    fresh.release();
+    wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
+        role(pane) == Some(Role::Coordinator)
+    });
+    close_window(&mut visual, window);
+    assert_eq!(
+        (early, late),
+        (None, None),
+        "both lists predate the confirmed placement"
+    );
+}
+
+#[gpui::test]
 fn idle_roster_three_windows_share_one_agents_read(cx: &mut gpui::TestAppContext) {
     let core = FakeCore::start("shared-roster");
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();

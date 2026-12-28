@@ -1918,7 +1918,9 @@ restart button can move to separate lines. Hover over a shortened name to
 read it in full. Each row shows its value and note below the label.
 Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
-requires a role first. Machine badges
+requires a role first. If you close Access just after saving a change and
+open it again, the list waits for a fresh read before showing those choices.
+Machine badges
 throughout Access use the machine name or ID reported by Agent Interface Core rather
 than assuming the local host.
 

@@ -8,6 +8,7 @@ impl Pane {
     pub(super) fn wrote(&mut self) {
         self.writes += 1;
         self.request_listing();
+        self.agents.ignore_listings_before(self.min_listing_seq);
     }
 
     fn request_listing(&mut self) {
