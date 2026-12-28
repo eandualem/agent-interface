@@ -1,0 +1,169 @@
+{
+  "request": {
+    "decision": {
+      "priority": "normal",
+      "about": "the checkout form",
+      "question": "Which address form do we ship?",
+      "outline": "Both forms keep the address in a narrow window. The short one hides two fields until they are needed.",
+      "options": [
+        {
+          "option_id": "019b4b7e200004117a108b203c40d5e6",
+          "label": "The short form",
+          "recommended": false
+        },
+        {
+          "option_id": "019b4b7e200004127a108b203c40d5e6",
+          "label": "The full form",
+          "recommended": true
+        }
+      ],
+      "note_accepted": true,
+      "details": [
+        {
+          "kind": "paragraph",
+          "text": "The first picture shows the form as it is today. Then come the short form, with a video of it in use, and the full form."
+        },
+        {
+          "kind": "image",
+          "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+          "name": "checkout-today.png",
+          "text": "The form today."
+        },
+        {
+          "kind": "image",
+          "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+          "name": "checkout-short.png",
+          "text": "The short form: two fields are hidden.",
+          "option_id": "019b4b7e200004117a108b203c40d5e6"
+        },
+        {
+          "kind": "video",
+          "video_id": "019b4a10c2f07d138e5a6b7c8d9e1a01",
+          "text": "The short form in use: the hidden fields open.",
+          "option_id": "019b4b7e200004117a108b203c40d5e6"
+        },
+        {
+          "kind": "image",
+          "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+          "name": "checkout-full.jpg",
+          "text": "The full form: every field is there.",
+          "option_id": "019b4b7e200004127a108b203c40d5e6"
+        }
+      ],
+      "holds_up": [],
+      "context": [],
+      "work": []
+    }
+  },
+  "response": {
+    "decision_id": "019b4b7e200004017a108b203c40d5e6",
+    "revision": 1,
+    "state": "open",
+    "asked_by": {
+      "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "author_name": "builder",
+      "agent_name": "builder"
+    },
+    "concerns": {
+      "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "author_name": "builder",
+      "agent_name": "builder"
+    },
+    "deliver_to": [
+      {
+        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "author_name": "builder",
+        "agent_name": "builder"
+      }
+    ],
+    "priority": "normal",
+    "about": "the checkout form",
+    "asked_at": "2026-12-24T09:00:00Z",
+    "revised_at": "2026-12-24T09:00:00Z",
+    "question": "Which address form do we ship?",
+    "outline": "Both forms keep the address in a narrow window. The short one hides two fields until they are needed.",
+    "options": [
+      {
+        "option_id": "019b4b7e200004117a108b203c40d5e6",
+        "label": "The short form",
+        "recommended": false
+      },
+      {
+        "option_id": "019b4b7e200004127a108b203c40d5e6",
+        "label": "The full form",
+        "recommended": true
+      }
+    ],
+    "note_accepted": true,
+    "details": [
+      {
+        "kind": "paragraph",
+        "text": "The first picture shows the form as it is today. Then come the short form, with a video of it in use, and the full form."
+      },
+      {
+        "kind": "image",
+        "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+        "revision_id": 42,
+        "media_id": "019a7b2d0a107c3e9a412f6b8c0d1e42",
+        "media_type": "image/png",
+        "bytes": 48211,
+        "width": 1280,
+        "height": 800,
+        "text": "The form today."
+      },
+      {
+        "kind": "image",
+        "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+        "revision_id": 42,
+        "media_id": "019a7b2d0a107c3e9a412f6b8c0d1e43",
+        "media_type": "image/png",
+        "bytes": 39120,
+        "width": 750,
+        "height": 1334,
+        "text": "The short form: two fields are hidden.",
+        "option_id": "019b4b7e200004117a108b203c40d5e6"
+      },
+      {
+        "kind": "video",
+        "video_id": "019b4a10c2f07d138e5a6b7c8d9e1a01",
+        "revision_id": 42,
+        "title": "The new checkout, start to finish",
+        "state": "found",
+        "duration_ms": 94500,
+        "width": 1920,
+        "height": 1080,
+        "still": {
+          "media_type": "image/jpeg",
+          "bytes": 84211,
+          "sha256": "043a718774c572bd8a25adbeb1bfcd5c0256ae11cecf9f9c3f925d0e52beaf89"
+        },
+        "text": "The short form in use: the hidden fields open.",
+        "option_id": "019b4b7e200004117a108b203c40d5e6"
+      },
+      {
+        "kind": "image",
+        "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+        "revision_id": 42,
+        "media_id": "019a7b2d0a107c3e9a412f6b8c0d1e44",
+        "media_type": "image/jpeg",
+        "bytes": 91377,
+        "width": 1334,
+        "height": 750,
+        "text": "The full form: every field is there.",
+        "option_id": "019b4b7e200004127a108b203c40d5e6"
+      }
+    ],
+    "holds_up": [],
+    "context": [],
+    "work": [],
+    "answer": null,
+    "timeline": [
+      {
+        "at": "2026-12-24T09:00:00Z",
+        "kind": "posted"
+      }
+    ],
+    "supersedes_id": null,
+    "superseded_by": null
+  }
+}

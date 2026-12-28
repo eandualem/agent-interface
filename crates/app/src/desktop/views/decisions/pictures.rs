@@ -47,6 +47,9 @@ enum Held {
     Gone,
     /// Read, and not a picture this app can draw.
     Unshown,
+    /// The profile's home was away. Drawn as one still read, and read again
+    /// with [`answered`].
+    Away,
     /// Not read; another try may.
     Failed,
 }
@@ -232,17 +235,23 @@ fn wanted(pane: &ViewPane) -> Vec<(Source, u64)> {
     } else {
         let open = page.items.iter().filter(|d| d.state == DecisionState::Open);
         open.enumerate()
-            .filter(|(at, d)| {
-                waiting.unfolded(&d.decision_id, *at)
-                    && !waiting.context_hidden.contains(&d.decision_id)
-            })
+            .filter(|(at, d)| waiting.unfolded(&d.decision_id, *at))
             .map(|(_, d)| d)
             .collect()
     };
     let mut wants: Vec<(Source, u64)> = Vec::new();
-    for want in shown.iter().flat_map(|d| &d.details).filter_map(picture) {
-        if !wants.iter().any(|(source, _)| *source == want.0) {
-            wants.push(want);
+    for decision in shown {
+        // What shows an option stands on it, with the context hidden too.
+        let hidden = !waiting.history && waiting.context_hidden.contains(&decision.decision_id);
+        for block in &decision.details {
+            if hidden && decision.option_of(block).is_none() {
+                continue;
+            }
+            if let Some(want) = picture(block)
+                && !wants.iter().any(|(source, _)| *source == want.0)
+            {
+                wants.push(want);
+            }
         }
     }
     wants
@@ -350,6 +359,17 @@ pub(in crate::desktop::views) fn settle(
     }
 }
 
+/// Core gave the decisions, so the pictures it refused because the profile's
+/// home was away are read again when the pane is drawn next.
+pub(in crate::desktop::views) fn answered(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let held = &mut pane.reports.waiting.pictures.held;
+    let before = held.len();
+    held.retain(|_, held| !matches!(held, Held::Away));
+    if held.len() != before && pane.visible.get() {
+        cx.notify();
+    }
+}
+
 /// Run `read` on a thread of its own, as Videos reads: it blocks until Core
 /// answers or it is cancelled, and a Core that hangs must not keep the
 /// workers every view shares.
@@ -381,6 +401,7 @@ fn load(
         Err(Unread::Cancelled) => return None,
         Err(Unread::Gone) => Held::Gone,
         Err(Unread::TooLarge) => Held::Unshown,
+        Err(Unread::HomeAway) => Held::Away,
         Err(Unread::Failed) => Held::Failed,
     })
 }

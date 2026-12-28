@@ -106,6 +106,11 @@ fn interaction_state_binding_refusal_invalidates_the_whole_snapshot() {
                 reply: Some((404, json!({}))),
                 ..Step::get(state_path, json!({}))
             },
+            // A home that moves says nothing of the states either.
+            Step {
+                reply: Some((503, json!({"detail":{"code":"home_moving"}}))),
+                ..Step::get(state_path, json!({}))
+            },
             Step::get(summary_path, interaction_summary_fixture()),
             Step {
                 reply: Some((409, json!({"detail":{"code":"binding_required"}}))),
@@ -122,6 +127,12 @@ fn interaction_state_binding_refusal_invalidates_the_whole_snapshot() {
             .unwrap()
             .state_error,
         Some(interactions::Error::Unavailable)
+    );
+    assert_eq!(
+        client
+            .read_first_page_while("start", "end", None, Some((&summary, at)), &|| true)
+            .unwrap_err(),
+        interactions::Error::Connection(Error::HomeMoving { retry_after: 1 })
     );
     let (summary, at) = client.read_summary_while("start", "end", &|| true).unwrap();
     assert_eq!(

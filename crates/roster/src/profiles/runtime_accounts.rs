@@ -874,6 +874,13 @@ impl From<Error> for Failure {
     }
 }
 
+impl Failure {
+    /// As [`Error::home_is_away`].
+    pub fn home_is_away(&self) -> bool {
+        matches!(self, Self::Connection(error) if error.home_is_away())
+    }
+}
+
 /// Whether a CLI on a machine still needs something before Core keeps an
 /// account for all its agents there, from `GET /api/profile/auth-migration`.
 /// Core takes over no login the CLI had on the machine. The states and

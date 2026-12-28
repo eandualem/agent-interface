@@ -4,7 +4,7 @@
 use super::{Client, Error, validate_id};
 use agent_interface_roster::{
     pro::Feature,
-    profiles::{Connection, Item, State},
+    profiles::{Connection, Item, State, home_move::HomeAway},
 };
 use std::sync::{
     Arc,
@@ -99,19 +99,25 @@ impl Attempt {
     pub fn run(self) -> Completion {
         let live = || self.live.load(Ordering::Acquire);
         let mut reason = None;
+        let mut away = None;
+        let mut locked = false;
         let result = self
             .client
             .show(&self.profile_id, &live)
             .and_then(|profile| {
                 reason.clone_from(&profile.item().reason);
                 // Agent Interface Core serves no profile locked without Pro: say so.
-                if profile.item().state == State::Locked {
+                locked = profile.item().state == State::Locked;
+                if locked {
                     reason = Some(Feature::InactiveProfile.needs_pro().to_owned());
                 }
                 if !live() {
                     return Err(Error::Cancelled);
                 }
-                let connection = profile.connect().map_err(Error::Profile)?;
+                let connection = profile.connect().map_err(|error| {
+                    away = profile.home_away(error);
+                    Error::Profile(error)
+                })?;
                 if !live() {
                     return Err(Error::Cancelled);
                 }
@@ -125,6 +131,8 @@ impl Attempt {
             live: self.live,
             result,
             reason,
+            away,
+            locked,
         }
     }
 }
@@ -136,9 +144,23 @@ pub struct Completion {
     live: Arc<AtomicBool>,
     result: Result<Selected, Error>,
     reason: Option<String>,
+    away: Option<HomeAway>,
+    locked: bool,
 }
 
 impl Completion {
+    /// Whether Core serves the profile no more for want of Pro, which no waiting
+    /// changes, unlike one listed as failed.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// What Core said of the profile's home, when the attempt failed because it
+    /// moves or has moved.
+    pub fn away(&self) -> Option<&HomeAway> {
+        self.away.as_ref()
+    }
+
     /// The service's sentence on why it does not serve the profile, when the
     /// attempt read one.
     pub fn reason(&self) -> Option<&str> {

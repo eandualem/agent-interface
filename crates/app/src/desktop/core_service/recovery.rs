@@ -34,6 +34,8 @@ pub(super) enum Phase {
 #[derive(Default)]
 struct Service {
     phase: Phase,
+    /// The listener last seen ([`Machine::bound`]).
+    seen: Option<(u64, i64, i64)>,
     kept: Kept,
     interested: Weak<()>,
     monitor: Option<Task<()>>,
@@ -80,12 +82,14 @@ impl Service {
                 };
                 let check = client.clone();
                 let watching = interested.clone();
-                let result = cx
+                let (seen, result) = cx
                     .background_executor()
                     .spawn(async move {
+                        // Read first: one that is replaced meanwhile is new next time.
+                        let seen = check.machine().and_then(|machine| machine.bound());
                         // Once offered, only watch for the listener to return.
                         // A press checks the upgrade record again independently.
-                        if missed && !offered {
+                        let result = if missed && !offered {
                             check.service_availability(&|| watching.strong_count() > 0)
                         } else {
                             match check.machine().and_then(|machine| machine.listening()) {
@@ -93,7 +97,8 @@ impl Service {
                                 Some(false) => Availability::Stopped,
                                 None => Availability::Unknown,
                             }
-                        }
+                        };
+                        (seen, result)
                     })
                     .await;
                 if interested.strong_count() == 0 {
@@ -110,7 +115,13 @@ impl Service {
                         Availability::Updating => Phase::Updating,
                         _ => Phase::Checking,
                     };
-                    if service.phase != next {
+                    // Core can stop and return between two looks, after the lookup
+                    // that the first return led to: another listener is a return too.
+                    let another = next == Phase::Returned && service.seen != seen;
+                    if next == Phase::Returned {
+                        service.seen = seen;
+                    }
+                    if service.phase != next || another {
                         service.phase = next;
                         cx.notify();
                     }

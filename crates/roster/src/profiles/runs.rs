@@ -317,11 +317,13 @@ pub struct Book {
     /// When the roster read that the last good list read followed was
     /// observed: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
+    /// The last failure said that the profile's home is away.
+    away: bool,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
-    /// IDs of ended runs an earlier start of the app kept, still to read
-    /// back, in the order they are asked for: the service lists only active
-    /// runs.
+    /// IDs of ended runs an earlier start of the app kept, or that couldn't be
+    /// read as they ended, still to read back, in the order they are asked for:
+    /// the service lists only active runs.
     recalled: Vec<String>,
     /// The IDs as that start kept them, newest first, so the order they are
     /// kept in again doesn't change while some can't be read.
@@ -367,17 +369,17 @@ impl Book {
     }
 
     /// The IDs of the ended runs kept, newest first, for the next start of
-    /// the app to recall: those that ended since this start, then those an
+    /// the app to recall: those that ended since this start, the ones still to
+    /// read back before the others, as nothing else holds them, then those an
     /// earlier start kept, in the order it kept them, whether read back yet
     /// or not.
     pub fn finished_ids(&self) -> Vec<String> {
         let finished = |id: &String| self.runs.finished.iter().any(|run| &run.run_id == id);
-        let mut ids: Vec<String> = self
-            .runs
-            .finished
-            .iter()
-            .map(|run| run.run_id.clone())
+        let ended = self.runs.finished.iter().map(|run| &run.run_id);
+        let ended = ended.filter(|id| !self.recalled.contains(id));
+        let mut ids: Vec<String> = (self.recalled.iter().chain(ended))
             .filter(|id| !self.kept_order.contains(id))
+            .cloned()
             .collect();
         for id in &self.kept_order {
             if finished(id) || self.recalled.contains(id) {
@@ -418,10 +420,10 @@ impl Book {
         let deadline = now + LOOKING;
         let listed = match connection.runs() {
             Ok(listed) => listed,
-            Err(_) => {
+            Err(error) => {
                 // The list stays inside, so a later read still finds the
                 // runs that ended meanwhile.
-                self.expire_at(now);
+                self.age_at(Some(error), now);
                 return Gone {
                     missed: true,
                     ..Gone::default()
@@ -484,9 +486,10 @@ impl Book {
     }
 
     /// Mark the list stale when it is too old to show. The worker calls it at
-    /// the start of every pass, before the pass publishes anything.
-    pub fn expire(&mut self) {
-        self.expire_at(Instant::now());
+    /// the start of every pass, before the pass publishes anything, with the
+    /// roster's `failure` if that stands.
+    pub fn expire(&mut self, failure: Option<Error>) {
+        self.age_at(failure, Instant::now());
     }
 
     /// The one rule: a book with active runs whose last good list read
@@ -497,7 +500,17 @@ impl Book {
     /// good list read followed a roster read 30 seconds or more old at the
     /// start of that pass (or, after a failed list read, when that read
     /// started).
-    fn expire_at(&mut self, now: Instant) {
+    /// While the profile's home is away the roster stays as last read, and the runs
+    /// with it: that time doesn't count towards their age, nor does that until the
+    /// first pass after it, which can come as late as Core said.
+    fn age_at(&mut self, failure: Option<Error>, now: Instant) {
+        let away = failure.is_some_and(Error::home_is_away);
+        if std::mem::replace(&mut self.away, away) || away {
+            if !self.runs.stale {
+                self.listed_at = self.listed_at.map(|_| now);
+            }
+            return;
+        }
         self.runs.stale = !self.runs.active.is_empty()
             && self
                 .listed_at
@@ -506,19 +519,26 @@ impl Book {
 
     /// Read each run that left the list once by its ID and keep those that
     /// ended, newest first. A run that can't be read, or isn't reached
-    /// before the deadline or while `live`, is forgotten. Then read again the
-    /// ended runs whose views are due. Runs on an I/O worker.
+    /// before the deadline or while `live`, is forgotten, but one refused or not
+    /// answered for is read back later as an earlier start's are. Then read again
+    /// the ended runs whose views are due. Runs on an I/O worker.
     pub fn settle(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
         // Runs read back share the round's lookups and its deadline, and
         // wait while the list can't be read.
         let missed = gone.missed;
         let deadline = gone.deadline.unwrap_or_else(|| Instant::now() + LOOKING);
-        let asked = self.settle_gone(connection, gone, live);
+        let (asked, owed) = self.settle_gone(connection, gone, live);
         let recalled = if missed {
             0
         } else {
             self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live)
         };
+        // Not in this round: what refused them does so still.
+        for id in owed {
+            if !self.recalled.contains(&id) {
+                self.recalled.push(id);
+            }
+        }
         // Views wait for a round in which no run was read back.
         if recalled == 0 {
             self.review_views(connection, Instant::now(), live);
@@ -564,16 +584,17 @@ impl Book {
         read
     }
 
-    /// Returns how many runs it asked for.
+    /// Returns how many runs it asked for, and those to read back later.
     fn settle_gone(
         &mut self,
         connection: &Connection,
         gone: Gone,
         live: &dyn Fn() -> bool,
-    ) -> usize {
+    ) -> (usize, Vec<String>) {
         let Some(deadline) = gone.deadline else {
-            return 0;
+            return (0, Vec::new());
         };
+        let mut owed = Vec::new();
         let mut ended = Vec::new();
         let mut asked = 0;
         for run in gone.runs {
@@ -582,15 +603,20 @@ impl Book {
                 break;
             }
             asked += 1;
-            let Ok(run) = connection.run_within(&run.run_id, left.min(WAIT)) else {
-                continue;
+            let run = match connection.run_within(&run.run_id, left.min(WAIT)) {
+                Ok(run) => run,
+                Err(Error::Refused(404) | Error::Invalid) => continue,
+                Err(_) => {
+                    owed.push(run.run_id);
+                    continue;
+                }
             };
             if !matches!(run.state.as_str(), "queued" | "running") {
                 ended.push(run);
             }
         }
         self.keep_ended(ended);
-        asked
+        (asked, owed)
     }
 
     /// Keep `ended` with the ended runs already kept, newest first, at most

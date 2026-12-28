@@ -334,6 +334,31 @@ fn a_listener_with_a_still_unavailable_profile_retries_only_once(cx: &mut TestAp
     close_browser(window, &mut vcx);
 }
 
+/// Core returns, stops again before the lookup that follows, and is back for
+/// good before the next look at its socket, which sees a listener both times.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_service_back_again_between_two_looks_reconnects(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    let service = machine.dir.path().join("service");
+    let (path, listener) =
+        agent_interface_test_support::unix_http::bind_private(&service, "service.sock").unwrap();
+    vcx.executor().advance_clock(Duration::from_secs(4));
+    settle(&mut vcx);
+    assert!(shows("change-profile", &mut vcx));
+    let _back = agent_interface_test_support::unix_http::replace_socket(listener, &path).unwrap();
+    let socket = machine.team.socket_path();
+    std::fs::rename(socket.with_file_name("away.sock"), socket).unwrap();
+    machine.lists(&[machine.team(Some(true))]);
+    vcx.executor().advance_clock(Duration::from_secs(4));
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.active_agents().is_some()
+    });
+    close_browser(window, &mut vcx);
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_folded_panel_moves_start_to_new_pane_and_keeps_its_search(cx: &mut TestAppContext) {

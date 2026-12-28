@@ -537,7 +537,9 @@ toggle (the same library setting as **Agents** in the status row's editor) and a
 legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
-**Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
+**Off** disables optional diagnostic records. **Warnings** is the quiet default; it
+also records when an agent's start fails, where you asked for it and how long it
+took, but not the reason shown. **Debug** records startup, terminal lifecycle,
 layout and settings saves, and provider availability. **Trace** adds timings and
 outcomes for individual connection and refresh operations. The selection applies
 immediately and is saved for later launches, including opening the app normally
@@ -671,7 +673,9 @@ choices for that agent so you can see how the first request ends.
 If you close it while waiting, the request continues and the line stays closed
 even if Core refuses it.
 In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
-goes away once the agent runs, however it was started. If the CLI exits before
+goes away once the agent runs, however it was started. When that takes longer, the
+message says that the agent is still starting; so does the status row after a
+start from the agent menu. If the CLI exits before
 the agent comes online, the message shows the reason Core reports.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
@@ -962,6 +966,15 @@ then press Tab and Enter. If the workspace opens to **Workspace profile
 unavailable**, **Start** is there and Enter starts it. The workspace stays
 open and reconnects when the service returns. If starting fails, the notice
 says why and offers **Try again**. During an update, wait for it to finish.
+
+While a profile's home moves to another machine, the profile is closed for a time.
+A line above the panes says where it moves, how much is left to copy and when the
+copying ends at the latest; the profile is back some time after that. The panes
+and views stay as they were last read, and nothing you change meanwhile is taken.
+A workspace opened during the move says the same in place of its panes. You need
+not do anything: both go on by themselves once the profile is back. If the home
+moved where this computer can't follow by itself, the same place names the machine
+that is the home now.
 
 When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
@@ -1452,7 +1465,10 @@ on disk always stay where they are:
   another machine): checks locally which agents on this machine will stop, how
   many local items are unsynced, whether home is reachable, open panes in
   this profile that will close, and how many unsent or unconfirmed
-  drafts the profile has.
+  drafts the profile has. If leaving also deletes a copy that a move of the
+  profile's home left on this machine, it says so with the copy's size, and when
+  it may be the only copy of the records; if that copy changed since, nothing has
+  begun and it asks again.
   Leaving reports whether home acknowledged it, whether this machine left
   locally without telling home yet, whether agents only partly stopped (which
   keeps this machine in the profile until you run a fresh check), or whether
@@ -1468,7 +1484,32 @@ on disk always stay where they are:
   home, cancels pending home launch requests for that machine, and reports
   whether remote stop was confirmed (offline machines cannot be confirmed
   stopped). If membership changes meanwhile, the list refreshes so you can
-  confirm again.
+  confirm again. A copy that the machine still holds from a move of the
+  profile's home is named with its size. It stays on that machine and can be
+  deleted only once the machine has joined the profile again.
+- **Move home here** (shown on home for each member row, once Agent Interface
+  Core can move a home): first checks whether the profile's home can move to that
+  machine, and shows everything the check found, how much is copied and about how
+  long that takes. Nothing starts until you choose **Move home**. The profile
+  stays open while most of it is copied, then closes for the rest, and Agent
+  Interface Core restarts on every machine. If what the check found changes
+  before the move starts, nothing starts and a new check is shown. If the answer
+  is lost, **Send the start again** repeats the same request: it begins the move if
+  it hasn't begun, and never a second one. **Dismiss** sends nothing and lets you
+  start over; if the move did begin, the page shows it.
+  While the home moves, **Machines** says on every machine how far it is and
+  whether the profile is open. **Cancel the move** is there on the machine it
+  began on for as long as Core can still cancel it, also while the profile is
+  closed. How the move ended, and why if it failed, stays there for seven days or
+  until you choose **Dismiss**.
+- **Copies left by a move** (listed under the machine that holds them, with
+  their size, on every machine): the old home keeps what it had when the home
+  moved, and a move that failed can leave its finished copy. On home, **Delete**
+  beside a copy asks first and says how much it frees; it can't be undone. If it
+  isn't known whether a copy was deleted, the list is read again: a copy still
+  there can be deleted again. A finished copy of a failed move may be the only
+  copy of the profile's records, and the question says so. Under a machine that
+  can't be asked, offline or not, nothing is listed.
 - **Continue offline** (shown on a member machine only while disconnected from
   home and allowed by Core): lets you keep working locally without leaving the
   profile, and returns to connected automatically when home is reachable again.
@@ -2637,21 +2678,23 @@ Each decision card says who asks and what it is about, then the question. The
 first card is open; choose a card's top line to open or fold it. A folded card
 keeps its question and one line of its outline, and a check once it has an
 answer. An open card shows, in order, what the agent wrote: its outline, the
-documents it linked to (choose one to open it in a pane), its background, and
-the options, each with what the agent says it sets in motion; the recommended
-one says so. The Videos it linked to stand among the documents. Choose an option, write a note, or both; a note alone is your own
+documents and Videos it linked to (choose one to open it in a pane), its background,
+and the options, each with what the agent says it sets in motion; the recommended
+one says so. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
 A note takes text only: the card says so when you paste a picture into it.
 Pictures the agent put in the background show where it put them, with what they
-show under each. Choose one to see it over the whole window; Escape or another
+show under each. Those that belong to one option, and its Videos, stand on that
+option; choosing one there opens it and leaves your answer as it is. Choose one to see it over the whole window; Escape or another
 click closes it, and the keys go back to your note if you were writing one. You
 can answer while a picture is still being read. When one could not be read,
 **Try again** reads it once more; one that is no longer there says so and keeps
 its text; and one the app can't draw, such as an AVIF picture or one over 32 MiB,
 has **Open its Document** instead. A Video shows its picture with its length,
-then its title and what it is about.
+then its title and what it is about. Choose it to play it in a pane, in the
+version the agent asked about.
 Under the background are the plan item your answer unblocks (choose it to open
-that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
+that agent's plan) and **Sources the agent had**: documents, sheets and Videos open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these
 away, and **More context** brings them back. Your answers stay.
 

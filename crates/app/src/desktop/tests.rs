@@ -174,6 +174,11 @@ impl FakeReply {
         }
     }
 
+    /// No answer: the connection closes, as when Core restarts.
+    pub fn none() -> Self {
+        Self::raw(0, "")
+    }
+
     pub fn bytes(body: Vec<u8>) -> Self {
         Self {
             status: 200,
@@ -182,8 +187,20 @@ impl FakeReply {
         }
     }
 
-    fn sent(&self) -> &[u8] {
-        self.bytes.as_deref().unwrap_or(self.body.as_bytes())
+    /// The digest of the bytes it sends, which it names as their version.
+    pub fn digest(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = self.bytes.as_deref()?;
+        Some(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    fn write(&self, stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<()> {
+        use agent_interface_test_support::unix_http;
+        if self.status == 0 {
+            return Ok(());
+        }
+        let body = self.bytes.as_deref().unwrap_or(self.body.as_bytes());
+        unix_http::write_bytes(stream, self.status, self.digest().as_deref(), body)
     }
 
     pub fn refused(status: u16, code: &str, message: &str) -> Self {
@@ -274,6 +291,8 @@ struct ServerState {
     queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<QueuedReply>>,
     held_gates: Vec<ReplyGate>,
     recorded: Vec<RecordedRequest>,
+    /// Whether the profile's home is away, which every request is then told.
+    away: bool,
     peer_stream: bool,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
     /// Who has each name now, by registration, where a test says so.
@@ -629,6 +648,14 @@ impl FakeCore {
         state.peer_stream = true;
     }
 
+    /// Move the profile's home away, which ends the held streams, or bring it back.
+    pub fn set_away(&self, away: bool) {
+        self.shared.0.lock().expect("lock fake core state").away = away;
+        if away {
+            self.push_frame(None, None);
+        }
+    }
+
     /// Send an event on the held peer streams; one opened later sends it
     /// after its hello.
     pub fn push_event(&self, kind: &str, data: &serde_json::Value) {
@@ -920,7 +947,10 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         } else {
             None
         };
-        let (action, is_boilerplate) = if changed {
+        let (action, is_boilerplate) = if state.away {
+            let reply = FakeReply::refused(503, "home_moving", "The home is moving.");
+            (Action::Reply(reply), false)
+        } else if changed {
             let said = "The agent's registration changed.";
             let reply = FakeReply::refused(409, "registration_changed", said);
             (Action::Reply(reply), false)
@@ -997,7 +1027,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     match action {
         Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
-            let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
+            let _ = reply.write(&mut stream);
             drop(stream);
         }
         Action::Held {
@@ -1014,7 +1044,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     while !*released {
                         released = condvar.wait(released).expect("wait on held reply gate");
                     }
-                    let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
+                    let _ = reply.write(&mut stream);
                     drop(stream);
                 })
             {

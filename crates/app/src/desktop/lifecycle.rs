@@ -1756,7 +1756,7 @@ mod tests {
     mod gpui_tests {
         use agent_interface_model::{Direction, View, ViewKind};
         use agent_interface_roster::{AgentDetails, Snapshot, Swarm};
-        use gpui::{TestAppContext, point, px};
+        use gpui::{TestAppContext, VisualTestContext, point, px};
 
         use super::*;
         use crate::desktop::{
@@ -1837,6 +1837,77 @@ mod tests {
                 .unwrap();
             assert_eq!(notice.as_deref(), Some("Starting…"));
             harness.close(&mut vcx);
+        }
+
+        /// Core can take minutes to answer a start from the menu.
+        #[gpui::test]
+        fn an_unanswered_start_from_the_menu_says_that_it_goes_on(cx: &mut TestAppContext) {
+            const WHY: &str = "The agent's machine did not prepare the launch.";
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-slow"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            let refused = serde_json::json!({
+                "ok": false, "session": "coder", "already_existed": false,
+                "ready": "not_waited", "reason": WHY,
+            });
+            let path = "/api/agents/coder/start";
+            let held = server.enqueue_held("POST", path, FakeReply::ok(refused));
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let start = AgentAction::Start { resume: true };
+                    browser.agent_action(&ticket, start, window, cx);
+                })
+                .unwrap();
+            held.wait_arrived();
+            let notice = |vcx: &VisualTestContext| {
+                let notice = harness.window.read_with(vcx, |b, _| b.save_notice.clone());
+                notice.unwrap().unwrap_or_default()
+            };
+            let first = notice(&vcx);
+            let slow = std::time::Duration::from_secs(11);
+            vcx.executor().advance_clock(slow);
+            vcx.run_until_parked();
+            let still = notice(&vcx);
+            held.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let answered = notice(&vcx);
+            harness.close(&mut vcx);
+            assert_eq!(first, "Resuming coder…");
+            assert_eq!(still, "Still resuming coder. This can take a few minutes.");
+            assert_eq!(answered, WHY);
+        }
+
+        /// Another workspace's status row may speak of an agent of the same name.
+        #[gpui::test]
+        fn an_unanswered_start_says_nothing_more_in_another_workspace(cx: &mut TestAppContext) {
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-slow-other"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            let refused = FakeReply::refused(409, "start_refused", "Its folder is gone.");
+            let held = server.enqueue_held("POST", "/api/agents/coder/start", refused);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let start = AgentAction::Start { resume: false };
+                    browser.agent_action(&ticket, start, window, cx);
+                })
+                .unwrap();
+            go_elsewhere(&harness, &mut vcx);
+            held.wait_arrived();
+            let slow = std::time::Duration::from_secs(11);
+            vcx.executor().advance_clock(slow);
+            vcx.run_until_parked();
+            let notice = harness.window.read_with(&vcx, |b, _| b.save_notice.clone());
+            held.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            harness.close(&mut vcx);
+            assert_eq!(notice.unwrap().as_deref(), Some("Starting coder…"));
         }
 
         /// Whoever has the name by the time Core hears of it is not started or

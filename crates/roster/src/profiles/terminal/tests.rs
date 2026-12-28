@@ -235,6 +235,35 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
     }
 }
 
+/// A home that is moving is back by itself, so the terminal is asked for again. One
+/// that moved without this machine would refuse it for ever.
+#[test]
+fn a_terminal_waits_for_a_home_that_moves_and_not_for_one_that_moved() {
+    use serde_json::json;
+    let moving = include_str!("../home_move/fixtures/error-home-moving.json");
+    let moved = include_str!("../home_move/fixtures/error-home-moved.json");
+    for (status, refusal, kind) in [
+        (503, moving, io::ErrorKind::HostUnreachable),
+        (409, moved, io::ErrorKind::PermissionDenied),
+    ] {
+        let answers = Answers {
+            home: Some(json!(false)),
+            agents: (status, serde_json::from_str(refusal).unwrap()),
+            ..Answers::default()
+        };
+        assert_eq!(asked_to_open("worker", answers).1, Some(kind));
+    }
+    let checked = |error| verify_error(error, false).kind();
+    assert_eq!(
+        checked(crate::profiles::Error::HomeMoving { retry_after: 30 }),
+        io::ErrorKind::NotConnected
+    );
+    assert_eq!(
+        checked(crate::profiles::Error::HomeMoved),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
 /// The home cannot be removed from its own profile. Told so, it was the agent's
 /// machine that is stopping, and it may be back in a moment.
 #[test]

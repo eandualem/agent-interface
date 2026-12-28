@@ -9,7 +9,7 @@ use std::{
 };
 
 use agent_interface_roster::{
-    profiles::Connection,
+    profiles::{Connection, Error as ProfileError},
     views::{Request, content},
 };
 
@@ -85,7 +85,9 @@ fn ensure_private_dir(directory: &Path) -> io::Result<()> {
 }
 
 impl BoundContentSource {
-    /// Read immediately, then `every` after each read, except explicit Documents.
+    /// Read immediately, then `every` after each read, except explicit Documents:
+    /// one is read again only while the profile's home is away, and while Core
+    /// doesn't answer right after that, as when it restarts.
     /// Started inactive, it makes no read until [`Self::set_active`].
     /// `wake` belongs to the original owner and runs after publishing an update.
     /// Streamed Documents stage into an unnamed private file inside
@@ -122,6 +124,8 @@ impl BoundContentSource {
                 // it reusable across quick-view hide/reopen, while an explicit
                 // set_request bumps request_generation and reads whole.
                 let mut kept: Option<(Request, u64, Instant, content::Data)> = None;
+                // Whether the profile's home was away, and nothing was answered since.
+                let mut away = false;
                 loop {
                     let state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     let state = changed
@@ -176,11 +180,20 @@ impl BoundContentSource {
                             data.clone(),
                         ));
                     }
+                    let unanswered = matches!(
+                        read.result,
+                        Err(content::Error::Connection(
+                            ProfileError::Unavailable | ProfileError::NotReady
+                        ))
+                    );
+                    let cancelled = matches!(read.result, Err(content::Error::Cancelled));
+                    away = read.home_is_away() || (away && (unanswered || cancelled));
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if !state.wants(generation) {
                         continue;
                     }
                     let satisfied = request.explicit() && read.result.is_ok();
+                    let parked = request.explicit() && !away;
                     state.satisfied = satisfied;
                     state.update = Some(BoundContentUpdate { generation, read });
                     drop(state);
@@ -196,7 +209,7 @@ impl BoundContentSource {
                                 })
                                 .unwrap_or_else(|e| e.into_inner()),
                         );
-                    } else if request.explicit() {
+                    } else if parked {
                         drop(
                             changed
                                 .wait_while(state, |state| state.wants(generation))

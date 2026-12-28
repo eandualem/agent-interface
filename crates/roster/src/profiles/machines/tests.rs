@@ -4,7 +4,13 @@ use agent_interface_test_support::unix_http;
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::{MachineState, profiles::secrets::tests::served};
+use crate::{
+    MachineState,
+    profiles::{
+        home_move::{Conflict, CopyKind},
+        secrets::tests::served,
+    },
+};
 
 const HOME_ID: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 const MEMBER_ID: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
@@ -218,26 +224,28 @@ fn leave_preflight_execute_and_history_omit_profile_header_on_service_socket() {
     assert_eq!(preflight.unsynced_count, 1);
     assert_eq!(preflight.membership_generation, GEN_1);
 
-    let ack = machine.leave_profile(PROFILE_ID, GEN_1, OP_ACK).unwrap();
+    let ack = machine
+        .leave_profile(PROFILE_ID, GEN_1, None, OP_ACK)
+        .unwrap();
     assert_eq!(ack.outcome, LeaveOutcome::LeftHomeAcknowledged);
     assert_eq!(ack.sync, LeaveSync::Synced);
     assert!(ack.remaining_agents.is_empty());
 
     let pending = machine
-        .leave_profile("1b2c3d4e5f60", GEN_2, OP_PENDING)
+        .leave_profile("1b2c3d4e5f60", GEN_2, None, OP_PENDING)
         .unwrap();
     assert_eq!(pending.outcome, LeaveOutcome::LeftHomePending);
     assert_eq!(pending.sync, LeaveSync::Unavailable);
 
     let partial = machine
-        .leave_profile("2c3d4e5f6071", GEN_3, OP_PARTIAL)
+        .leave_profile("2c3d4e5f6071", GEN_3, None, OP_PARTIAL)
         .unwrap();
     assert_eq!(partial.outcome, LeaveOutcome::PartialStop);
     assert_eq!(partial.sync, LeaveSync::Pending);
     assert_eq!(partial.remaining_agents, vec!["builder"]);
 
     let unknown = machine
-        .leave_profile("1b2c3d4e5f60", GEN_2, OP_PENDING)
+        .leave_profile("1b2c3d4e5f60", GEN_2, None, OP_PENDING)
         .unwrap();
     assert_eq!(unknown.outcome, LeaveOutcome::Unknown);
     assert_eq!(unknown.sync, LeaveSync::Unknown);
@@ -683,4 +691,65 @@ fn strict_decoders_fail_closed_on_missing_security_fields() {
         .unwrap()
         .remove("remote_stop_confirmed");
     assert!(serde_json::from_value::<MachineRemoved>(bad_removed).is_err());
+}
+
+#[test]
+fn leaving_names_the_copy_that_goes_with_it_and_refuses_one_it_cannot_read() {
+    let question = parse_json(include_str!(
+        "fixtures/profile-leave-preflight-set-aside.json"
+    ));
+    let mut newer = question.clone();
+    newer["set_aside"]["kind"] = json!("snapshot");
+    let mut unread = question.clone();
+    unread["set_aside"]["bytes"] = json!("much");
+    let changed = parse_json(include_str!(
+        "../home_move/fixtures/error-home-copy-changed.json"
+    ));
+    let (_dir, machine, server) = serve_service(vec![
+        (200, question),
+        (200, newer),
+        (200, unread),
+        (409, changed),
+    ]);
+
+    let copy = machine.leave_preflight(PROFILE_ID).unwrap().set_aside;
+    let copy = copy.expect("leaving deletes it too");
+    assert_eq!((copy.kind, copy.bytes), (CopyKind::SetAside, 5_680_000_000));
+    let newer = machine.leave_preflight(PROFILE_ID).unwrap().set_aside;
+    assert_eq!(newer.unwrap().kind, CopyKind::Other("snapshot".into()));
+    assert_eq!(
+        machine.leave_preflight(PROFILE_ID),
+        Err(ActionError::Invalid)
+    );
+
+    let refused = machine
+        .leave_profile(PROFILE_ID, GEN_1, Some(&copy.move_id), OP_ACK)
+        .unwrap_err();
+    assert_eq!(refused.home_move_conflict(), Some(Conflict::CopyChanged));
+    let sent: Json = serde_json::from_slice(&server.join().unwrap()[3].1).unwrap();
+    let request = include_str!("fixtures/profile-leave-request-set-aside.json");
+    assert_eq!(sent, parse_json(request));
+}
+
+#[test]
+fn leave_and_continue_offline_say_that_a_moving_home_took_nothing() {
+    let moving = parse_json(include_str!("../home_move/fixtures/error-home-moving.json"));
+    let moved = parse_json(include_str!("../home_move/fixtures/error-home-moved.json"));
+    let (_dir, machine, server) = serve_service(vec![
+        (503, moving.clone()),
+        (409, moved.clone()),
+        (503, moving),
+        (409, moved),
+    ]);
+    let moving = ActionError::Binding(Error::HomeMoving { retry_after: 30 });
+    let moved = ActionError::Binding(Error::HomeMoved);
+    for refused in [&moving, &moved] {
+        let left = machine.leave_profile(PROFILE_ID, GEN_1, None, OP_ACK);
+        assert_eq!(left.as_ref(), Err(refused));
+    }
+    for refused in [&moving, &moved] {
+        let went_on = machine.continue_offline(PROFILE_ID, GEN_1, OP_ACK);
+        assert_eq!(went_on.as_ref(), Err(refused));
+    }
+    server.join().unwrap();
 }

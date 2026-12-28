@@ -507,16 +507,16 @@ SHOTS = {uid("shot wide"): png(1280, 720, marked) if DECISIONS_MODE else PICTURE
          uid("shot slow"): None}
 
 
-def shot_block(name, text, media_type="image/png"):
+def shot_block(name, text, media_type="image/png", **more):
     return dict(kind="image", document_id=DOC1, revision_id=latest(DOC1), media_id=uid(f"shot {name}"),
-                media_type=media_type, bytes=48213, text=text)
+                media_type=media_type, bytes=48213, text=text, **more)
 
 
 STILL = png(640, 360, lambda x, y: sketch(x * 480 // 640, y * 300 // 360))
 
 
-def video_block(name, title, text, still, state="found", width=1920, height=1080):
-    return dict(kind="video", video_id=uid(f"video {name}"), revision_id=57, title=title, state=state,
+def video_block(name, title, text, still, state="found", width=1920, height=1080, **more):
+    return dict(kind="video", **more, video_id=uid(f"video {name}"), revision_id=57, title=title, state=state,
                 duration_ms=42000, width=width, height=height, text=text,
                 still=still and dict(media_type="image/png", bytes=len(still), sha256=hashlib.sha256(still).hexdigest()))
 
@@ -535,6 +535,11 @@ if DECISIONS_MODE:
         shot_block("failed", "The page on Linux"),
         shot_block("slow", "The page on a slow line"),
         shot_block("avif", "The page as a print", media_type="image/avif"),
+        # These stand on the option they name.
+        shot_block("wide", "Homebrew first, the script under it", option_id="homebrew", width=1280, height=720),
+        shot_block("small", "The script first", option_id="script", width=480, height=300),
+        video_block("start", "A first start with the script", "The same start from the script", STILL,
+                    option_id="script"),
     ]
 
 DECISION_NOTE = [
@@ -1002,7 +1007,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.key("Escape", settle=2)
         shot("62-large-picture-closed")
         # The rest of the card, each shot about where the one before ended.
-        for at in range(16 if H < 600 else 7):
+        for at in range(20 if H < 600 else 10):
             ui.scroll(W // 2, H // 2, times=3 if H < 600 else 6)
             shot(f"{63 + at}-further-down")
 

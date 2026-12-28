@@ -68,9 +68,11 @@ impl Source {
         self.worker.is_explicit_satisfied()
     }
 
+    /// The latest read. One refused because the profile's home is away changes
+    /// nothing: the profile's line says it.
     pub fn take_update(&self) -> Option<ViewUpdate> {
         let update = self.worker.take_update()?;
-        if !accepts(&self.identity, self.generation.get(), &update) {
+        if !accepts(&self.identity, self.generation.get(), &update) || update.read.home_is_away() {
             return None;
         }
         let wanted = update.read.request;

@@ -871,7 +871,7 @@ impl Pane {
                             .extend(page.items.into_iter().filter(|s| !shown.contains(&s.id)));
                         pane.browsing.older_before = page.next_before.filter(|_| page.has_more);
                     }
-                    Err(error) => pane.error = Some(super::failure(error)),
+                    Err(error) => pane.error = super::failure(error),
                 }
                 if pane.visible.get() {
                     cx.notify();

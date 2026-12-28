@@ -266,6 +266,94 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
     server.join().unwrap();
 }
 
+/// While the home moves, the last roster stays, with what Core says of the move,
+/// and Core is asked again when it said so.
+#[test]
+fn a_moving_home_keeps_the_roster_and_is_asked_again_when_core_says() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
+    let entry = profile("a", &path);
+    let server = thread::spawn(move || {
+        let moving = json!({"detail": {
+            "code": "home_moving", "retry_after": 1,
+            "message": "The profile is paused while its home moves to desktop.",
+        }});
+        let served = json!({
+            "protocol_version": 2, "profile_id": "profile-a", "instance_id": "instance-a",
+            "machine": {"id": "machine-a"},
+        });
+        let roster = json!({"items": [{"name": "worker", "state": "busy"}]});
+        let (mut asked, mut rosters) = (0, 0);
+        while rosters < 3 {
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(10), "request").unwrap();
+            let request = unix_http::read_headers(&mut stream).unwrap();
+            let (status, body) = match request.split(' ').nth(1).unwrap() {
+                "/health" => (200, health()),
+                "/api/profile" => {
+                    asked += 1;
+                    if asked == 1 {
+                        (200, served.to_string())
+                    } else {
+                        (503, moving.to_string())
+                    }
+                }
+                "/api/agents" => {
+                    rosters += 1;
+                    if rosters == 2 {
+                        (503, moving.to_string())
+                    } else {
+                        (200, roster.to_string())
+                    }
+                }
+                _ => (404, "{}".into()),
+            };
+            unix_http::write_response(&mut stream, status, &body).unwrap();
+        }
+    });
+    let connection = entry.connect().unwrap();
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(connection, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let next = || loop {
+        woken.recv_timeout(Duration::from_secs(10)).unwrap();
+        if let Some(update) = source.take_update() {
+            break update;
+        }
+    };
+    let first = next();
+    assert!(first.error.is_none() && first.away.is_none());
+    let paused = next();
+    let at = Instant::now();
+    assert_eq!(paused.error, Some(Error::HomeMoving { retry_after: 1 }));
+    assert_eq!(
+        paused.away,
+        Some(HomeAway::Moving {
+            message: "The profile is paused while its home moves to desktop.".into(),
+            movement: None
+        })
+    );
+    assert_eq!(paused.snapshot.states, first.snapshot.states);
+    let back = next();
+    assert!(back.error.is_none() && back.away.is_none());
+    assert!(at.elapsed() >= Duration::from_millis(900));
+    drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_moving_home_that_gives_no_answer_for_long_is_an_outage() {
+    let moving = Some(Error::HomeMoving { retry_after: 10 });
+    let gone = Error::Unavailable;
+    assert_eq!(Some(standing(moving, gone, Duration::ZERO)), moving);
+    assert_eq!(standing(moving, gone, RESTART), gone);
+    // One that moved does not come back by itself.
+    let moved = Some(Error::HomeMoved);
+    assert_eq!(standing(moved, gone, RESTART), Error::HomeMoved);
+}
+
 /// How a service answers one read of its health: with a status and a body, or never.
 type Answer = Option<(u16, String)>;
 

@@ -61,7 +61,7 @@ mod bound_snapshot;
 mod clock;
 pub(super) mod code;
 mod connections;
-pub(super) use connections::clock as local_clock;
+pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
 #[cfg(all(test, target_os = "linux"))]
 mod dispatch_tests;
@@ -99,6 +99,7 @@ mod selection;
 mod share_menu;
 mod sheets;
 mod skills;
+pub(super) mod slow_start;
 pub(super) mod source;
 mod team;
 mod team_notices;
@@ -252,6 +253,14 @@ pub(super) enum TeamAgentAction {
 }
 
 impl TeamAgentAction {
+    /// For a start, whether it resumes the agent's conversation.
+    fn resumes(self) -> Option<bool> {
+        match self {
+            Self::Start { resume } => Some(resume),
+            Self::Stop | Self::Restart { .. } => None,
+        }
+    }
+
     /// What is shown while this action runs for `name`.
     fn pending(self, name: &str) -> String {
         match self {
@@ -263,9 +272,10 @@ impl TeamAgentAction {
     }
 
     /// Record when Core answered, before the view picks up the reply. Core can
-    /// take minutes over each of these.
+    /// take minutes over each of these. `asked` is where, for the log.
     fn dispatch(
         self,
+        asked: &'static str,
         executor: &gpui::BackgroundExecutor,
         connection: Connection,
         name: String,
@@ -278,7 +288,10 @@ impl TeamAgentAction {
             let outcome = match self {
                 Self::Start { resume } => {
                     let expected = registration.as_deref();
-                    connection.start_agent(&name, expected, resume, true).into()
+                    let since = Instant::now();
+                    let outcome = connection.start_agent(&name, expected, resume, true);
+                    slow_start::record(asked, since, &outcome);
+                    outcome.into()
                 }
                 Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
                 Self::Restart { resume } => connection
@@ -1496,6 +1509,7 @@ impl ViewPane {
         // An agent that is no longer running ends the question to stop it. A
         // hidden pane draws a changed roster when it shows.
         let mut drawn = pane.agents.revision();
+        let mut was_away = pane.agents.away().is_some();
         pane._search
             .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
                 if let Some(card) = &pane.bound_agent {
@@ -1520,6 +1534,13 @@ impl ViewPane {
                     if let Some(repos) = pane.code_repos.clone() {
                         let agents = pane.code_agents();
                         repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
+                    }
+                    let away = pane.agents.away().is_some();
+                    if std::mem::replace(&mut was_away, away)
+                        && !away
+                        && pane.shown == Shown::Videos
+                    {
+                        pane.list_videos(cx);
                     }
                     if pane.visible.get() {
                         cx.notify();
@@ -1705,9 +1726,13 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    if let Some((request, update)) =
-                        pane.source.as_ref().and_then(Source::take_update)
-                    {
+                    let update = pane.source.as_ref().and_then(Source::take_update);
+                    // An error from before the home went away goes: the
+                    // profile's line says what holds now.
+                    if pane.agents.away().is_some() && pane.error.take().is_some() {
+                        cx.notify();
+                    }
+                    if let Some((request, update)) = update {
                         // A read for an earlier request must not be shown
                         // under the new one.
                         if request != pane.request() {
@@ -1742,6 +1767,8 @@ impl ViewPane {
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
                         let before_open = pane.reports.open.as_ref().map(|item| item.id);
+                        let decisions_read =
+                            update.is_ok() && matches!(request, Request::Decisions(_));
                         let queue_read = update.is_ok()
                             && request == Request::Decisions(views::decisions::DecisionQuery::Open);
                         let changed =
@@ -1760,6 +1787,9 @@ impl ViewPane {
                         }
                         if queue_read {
                             decisions::clear_closed_notes(pane, cx);
+                        }
+                        if decisions_read {
+                            decisions::pictures::answered(pane, cx);
                         }
                         if pane.visible.get()
                             && let Some(item) = pane.reports.open.clone()
@@ -2255,7 +2285,6 @@ impl ViewPane {
 
     /// Show Videos with the version `revision_id` of `video_id` open, or
     /// without one its latest.
-    #[cfg_attr(not(test), expect(dead_code, reason = "a link to a video will use it"))]
     fn show_video(
         &mut self,
         video_id: &str,
@@ -3321,7 +3350,17 @@ impl ViewPane {
             return;
         }
         self.team_notices.ask(&name, known, action);
+        let slow = action.resumes().map(|resume| {
+            let name = name.clone();
+            slow_start::when_slow(cx, move |pane: &mut Self, cx| {
+                pane.team_notices.slow(&name, resume);
+                if pane.visible.get() {
+                    cx.notify();
+                }
+            })
+        });
         let work = action.dispatch(
+            "list",
             cx.background_executor(),
             connection,
             name.clone(),
@@ -3329,6 +3368,7 @@ impl ViewPane {
         );
         cx.spawn(async move |this, cx| {
             let (outcome, at) = work.await;
+            drop(slow);
             let _ = this.update(cx, |pane, cx| {
                 pane.team_actions_in_flight.remove(&name);
                 pane.team_notices.answer(&name, action, outcome, at);

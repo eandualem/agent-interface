@@ -188,6 +188,7 @@ impl Conversation {
         }
         self.requested_images.push_back(id.to_owned());
         self.wanted_images.insert(id.to_owned());
+        self.images_refused = false;
         if matches!(self.shown_images.get(id), Some(images::Shown::Failed)) {
             self.shown_images.remove(id);
         }
@@ -200,7 +201,7 @@ impl Conversation {
     /// crowds Core's readers: those asked for first, then the newest,
     /// as the thread opens at its end. Only its thumbnail is kept.
     pub(super) fn read_images(&mut self, cx: &mut Context<Self>) {
-        if self.reading_image || !self.open || !self.shown() {
+        if self.reading_image || self.images_refused || !self.open || !self.shown() {
             return;
         }
         let wanted = self
@@ -214,13 +215,29 @@ impl Conversation {
         self.reading_image = true;
         let read = id.clone();
         let worker = cx.background_executor().spawn(async move {
-            let bytes = target.image(&read).ok()?;
-            images::still(&bytes, images::THUMBNAIL)
+            match target.image(&read) {
+                Ok(bytes) => Ok(images::still(&bytes, images::THUMBNAIL)),
+                Err(error) if error.home_is_away() => Err(error),
+                Err(_) => Ok(None),
+            }
         });
         cx.spawn(async move |this, cx| {
             let thumbnail = worker.await;
             let _ = this.update(cx, |conversation, cx| {
                 conversation.reading_image = false;
+                // The profile's home is away: neither this one nor another is asked
+                // for until Core gives the messages again.
+                let Ok(thumbnail) = thumbnail else {
+                    conversation.images_refused = true;
+                    if matches!(
+                        conversation.shown_images.get(&id),
+                        Some(images::Shown::Loading)
+                    ) {
+                        conversation.shown_images.remove(&id);
+                    }
+                    cx.notify();
+                    return;
+                };
                 // Only into the place it was read for: a sent image's own
                 // thumbnail may have taken it, drawn already, or the thread
                 // let it go, hidden or moved on, meanwhile.

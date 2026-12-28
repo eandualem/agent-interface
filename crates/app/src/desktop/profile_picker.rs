@@ -542,6 +542,9 @@ pub(super) fn message(error: &Error) -> SharedString {
         Error::Profile(ProfileError::BindingMismatch | ProfileError::BindingRequired) => {
             "The profile identity changed or its binding was refused. Refresh and try again."
         }
+        Error::Profile(error @ (ProfileError::HomeMoving { .. } | ProfileError::HomeMoved)) => {
+            error.home_unread().unwrap_or_default()
+        }
         Error::Profile(ProfileError::Unsupported) => {
             "The app cannot read this profile’s protocol version or state."
         }

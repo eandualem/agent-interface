@@ -290,7 +290,10 @@ impl Connection {
         let path = format!("/api/reviews/{id}/stop");
         let response = self
             .write("POST", &path, Some(b"{}".to_vec()), None)
-            .map_err(|_| StopFailure::Unconfirmed)?;
+            .map_err(|error| match error.home_refusal() {
+                Some(said) => StopFailure::Refused(said.into()),
+                None => StopFailure::Unconfirmed,
+            })?;
         if (200..300).contains(&response.status) {
             return detail(&response.body, id).map_err(|_| StopFailure::Unconfirmed);
         }

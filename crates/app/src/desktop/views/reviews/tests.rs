@@ -481,6 +481,35 @@ fn a_read_that_failed_never_looks_like_no_reviews(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn reviews_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let running = review(1, "running", Value::Null);
+    let mut harness = open(
+        "reviews-home-moves",
+        |core| {
+            core.enable_peer_stream();
+            core.route("GET", LIST, page(&[running], None));
+        },
+        cx,
+    );
+    let since = harness.core.request_cursor();
+    harness.core.set_away(true);
+    harness.drive_until_request(since, "GET", LIST);
+    settle(&mut harness);
+    let text = drawn(&mut harness);
+    assert!(text.contains("example/repo-1"), "{text}");
+    assert!(!text.contains("out of date"), "{text}");
+
+    let ended = review(1, "completed", json!("approve"));
+    harness.core.route("GET", LIST, page(&[ended], None));
+    harness.core.set_away(false);
+    wait(&mut harness, |view| {
+        let list = view.list.as_ref().unwrap();
+        !list.items[0].state.active()
+    });
+    harness.finish();
+}
+
+#[gpui::test]
 fn stopping_shows_what_the_service_answered(cx: &mut gpui::TestAppContext) {
     let one = format!("/api/reviews/{}", id(1));
     let stop = format!("{one}/stop");

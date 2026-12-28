@@ -1895,11 +1895,13 @@ a save that finds the lock busy waits for the next roster read. At its next star
 reads each of them again by its ID, within the lookups and seconds the list
 read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and
 tries one that couldn't be read again after the next roster read, keeping
-its place in the file. A run that starts
+its place in the file. One that has just left the list and couldn't be read is
+kept and tried so too, first in the file while it is still to be read. A run that starts
 and ends between two reads is not recorded. Once the list has not been
 read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
-read followed, so the runs stop showing when the roster does. The next good read
+read followed, so the runs stop showing when the roster does. While the profile's
+home is away the roster stays, so that time doesn't count. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
 runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
 and the agent card read. Between the roster and the runs, a good pass asks
@@ -1950,7 +1952,9 @@ flight its worker owns that ID until it answers. A new watch after a gap
 discards the old retry ID. Bound panes continue their own retries. A cold
 workspace retries on finding a listener, including one already seen in
 another window. Its watch stays through that lookup so the same listener
-cannot trigger another retry if the lookup still fails.
+cannot trigger another retry if the lookup still fails. Another listener at the
+socket (`Machine::bound`) is a return of its own, even if no check saw the
+service stop between the two.
 
 No global selected source supplies
 status to readers. Authored records and historical events never update this model.
@@ -2140,8 +2144,9 @@ open. Offline stays distinct from idle; an unavailable roster suppresses working
 indicators rather than presenting cached observations as current. Requests on
 a profile connection have a fifteen-second deadline, and longer ones where
 Core itself takes longer: three minutes for starting, stopping, restarting or
-removing an agent and for access changes that may stop one, a little over six
-minutes for removing an account, and the fifteen
+removing an agent and for access changes that may stop one, a little over five
+for checking, starting or cancelling a move of the home and for deleting a copy
+it left, a little over six for removing an account, and the fifteen
 minutes Core allows a checkout on top of a first start in a repository. Right after an agent is removed, a profile's agent list refuses
 reads until its next refresh, so the roster read tries again every quarter second
 for up to ten seconds. Team and agent-card metadata still poll every three
@@ -4136,6 +4141,10 @@ built for a very large number:
 - A Core without videos answers the first page with 404. The list says that
   videos need a newer Core. That page, or a first page that failed, is read
   again in the same way, once for each report.
+- A page refused because the profile's home is away (`videos::Error::HomeAway`)
+  leaves the list as it is, without an error: the profile's line says why. It is
+  asked for again once the pane's `LiveAgents` hear that the home is back, or the
+  stream reports a change. A video opened then says that it can't be shown.
 - `listing::long` lays out any number of cards under their headings. A card's
   height follows from its width, so the page knows its own height and what is
   in sight without building anything. It builds the cards in sight, those half
@@ -6826,14 +6835,14 @@ shown, and the actions stay available when the list can't be read.
 ### Machine membership, offline mode, replacement and upgrade progress
 
 The roster crate's `profiles::machines` module and
-`crates/app/src/desktop/profile_management/machines/{copy,disconnect,leave,offline,replace,upgrade}.rs`
+`crates/app/src/desktop/profile_management/machines/{copy,disconnect,home_move,leave,offline,replace,upgrade}.rs`
 extend **Machines** and **Saved requests** with strict fail-closed decoding and
 generation pinning:
 
 - **Membership metadata**: `Connection::machines_with_membership` decodes
   `GET /api/profile/machines` with the existing `ProfileMachine` decoder and
-  joins each machine's optional `membership_generation` by full machine ID from
-  the same response, leaving `ProfileMachine` unchanged. Role gating uses
+  joins each machine's optional `membership_generation` and `home_copies` by full
+  machine ID from the same response, leaving `ProfileMachine` unchanged. Role gating uses
   explicit `home: Option<bool>` (`None` fails closed and shows neither Leave
   nor Disconnect nor Replace).
 - **Disconnect (Home only)**: `POST /api/profile/machines/{id}/remove` on the
@@ -6850,7 +6859,11 @@ generation pinning:
   when its file is unreadable). Unknown or unrecognized leave outcomes persist in
   app state and poll `GET /api/machine/leaves/{operation_id}` until resolved
   (HTTP 404 reports "no longer known"); `partial_stop` requires a fresh
-  preflight and new operation ID. **Saved requests** (`Page::History`, and even
+  preflight and new operation ID. A preflight with `set_aside` names the copy of
+  an ended move that leaving deletes; one that can't be read fails the preflight,
+  so nothing is deleted unseen. The request sends its `move_id`. After `409
+  copy_changed` nothing has begun: the page reads the preflight again and the
+  person answers anew, under a new operation ID. **Saved requests** (`Page::History`, and even
   when the local operations journal is unavailable) also lists
   `GET /api/machine/leaves` and merges retained unresolved leaves from
   `UnansweredLeaves` so lost replies stay checkable even after the last profile
@@ -6887,6 +6900,140 @@ generation pinning:
   `state.id` attempts separately from last reported `version`; lost contact
   during home restarts re-verifies with `Connection::verify()` and keeps the
   last reported plan without marking machines failed.
+- **A home that moves or has moved**: any route can answer `503 home_moving`
+  (with `retry_after`) or `409 home_moved`, and `binding_refusal_for` alone
+  decodes both, as `Error::HomeMoving` and `Error::HomeMoved`, for every
+  request on a profile connection and for Leave and Continue offline on
+  `service.sock`. Both say that nothing was taken, as a refused binding does
+  (`Error::nothing_was_taken`), so a write that meets one is refused and never
+  unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
+  an earlier try of the same request: where a lost reply keeps a request ID,
+  such a refusal keeps it too. A terminal asks again while the home moves and
+  stops once the home has moved without its machine.
+- **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
+  Core's sentence nor a name, so `HomeAway` holds those, with the move when Core
+  gives one. `Connection::home_away` and `Profile::home_away` ask
+  `GET /api/profile` for them after a refusal. `Profile::paused` gives, after
+  `home_moving` alone, what still answers without that check of who it is: how
+  the move stands, and its cancellation. It is no `Connection` and never becomes
+  one. The roster poll does so for a
+  workspace that is open: `LiveAgents::away` is the one state for a connection,
+  the roster stays as last read however long it takes, and one line stands above
+  the panes. The poll waits for Core's `retry_after`. A profile that can't be
+  opened because its home moves keeps `HomeAway` in the workspace's `Registry`
+  entry; its page says how far the move is, and a timer for each profile looks
+  it up again when Core said so. No other failure is looked up again without the
+  person, `home_moved` included. Core's service restarts at the end of a move, so
+  no answer within 30 seconds of the first one missed counts as part of it, for
+  both; after that it is an outage as any other. Core can also list the profile as
+  failed meanwhile, until its start has settled the move, which counts the same. One
+  locked for want of Pro is said at once, and the profile's page asks for it no more.
+- **What the views do meanwhile**: a read refused with either code changes
+  nothing. A view asks `Error::home_is_away` where its read failed, keeps what it
+  last read and shows no error, as the line says it; its next read is made as
+  always. A read made of several fails whole with either, as with a refused
+  binding (`Error::refuses_any_request`), so no part is taken for missing: the
+  roster, the policies with their amendments, the history of states.
+  `views::source::Source` keeps every feed so, and a Document, which is asked for
+  once, is asked for again until the home is back, and while Core restarts right
+  after that. A decision's picture is read again with the next answer that brings
+  the decisions, a workbook a link chose opens with the shelf's next good read
+  (over Core's restart too), and so does a plan a link chose. The images of a chat
+  wait for its next messages, the still of a video's card for its list, and why an
+  agent asks for a browser for the next list of those held: one refusal stops them
+  all, so none is asked for at each draw. The lists of Waiting on You say nothing
+  of their own, and Connections says when it was last read (`Inbox::is_current`)
+  and sends nothing. A refused write always says so where it was made
+  (`Error::home_refusal`), and so does what a person asks to see and nothing reads
+  again (`Error::home_unread`). A repeat after a lost reply says that the earlier
+  try isn't known (`Error::home_repeated`). A stream's refusal holds its status
+  alone, so the Connections inbox asks `GET /api/profile` whether the home is
+  away. What a view failed to read just before is hidden where it is drawn while
+  `LiveAgents::away` holds, and stays unread, never shown as empty.
+- **Moving the home** (`profiles::home_move`):
+  `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
+  machine lists for itself. `GET /api/profile/home/move` keeps three answers
+  apart: a home that knows no moves (`404` with code `not_found`, as an older
+  home answers through a joined machine), none begun (`{"move":null}`), and the
+  latest move; anything else is a failure. `POST /api/profile/home/check`
+  changes nothing and takes no request ID. Start (`home/move`, `202`), cancel
+  (`home/move/cancel`) and the deletion of a copy (`home/copies/delete`) each go
+  out once under the caller's request ID, which the caller sends again unchanged
+  after an unknown outcome. Only a deletion is not repeated so, as it names one
+  very copy: `Undeleted::Unknown` has Core's sentence, the machines are read
+  again, and another try has a new ID. A lost reply, one that can't be read or
+  is about another move, machine or kind, and any `5xx` but `home_unreachable`
+  are such outcomes. `ActionError::home_move_conflict` tells refusals apart by
+  `detail.reason`; a reason, finding, failure or copy kind this version does not
+  know keeps Core's text, and an unknown phase counts as moving. Only a
+  finding's `blocking` rules a move out, and an estimate or total that Core
+  gives as `null` stays absent. `HomeCopy::deletion` alone makes what the delete
+  call takes, and makes none for an unknown kind; a copy in `home_copies` that
+  can't be read is left out without losing its machine, and a machine without
+  that list is one Core said nothing of, not one without copies.
+- **The move on its page** (`machines/home_move.rs`): **Move home here** is on a
+  member's row only where this machine is the home, the state of the last move
+  was read and none is under way or being started. It runs the check, whose
+  findings stay in the page's own state. **Move home** sends the check's ID.
+  `UnansweredMoves` keeps the start by profile while the app runs (IDs only, with
+  the move known before it), so a page opened again repeats it unchanged. It is
+  settled by its answer, by a `409` of its own, or, once its outcome is unknown,
+  by a read begun after that which proves that nothing is left to send. Another
+  move than the one known before does so while it is under way, wherever it
+  goes, as Core has one at a time, and once it took the home to another machine,
+  as only the home starts one. One that failed, or came here, may be another
+  client's: the start stays unknown, with how that one ended below it, and
+  Core's answer to the same request tells. A repeat refused for any other
+  reason, a moving home included, says nothing of the first try and settles
+  nothing. Only the person's **Dismiss** drops it unsettled,
+  which sends nothing and reads the move once more. `stale_check` and
+  `check_changed` lead to a new check, never to a new start. An open check, and an
+  open question about a copy, is closed once the latest move is another or stands
+  otherwise, or Core says that the home moves: it was asked of the profile as it was.
+  `machines/home_move/follow.rs` has the rest, on every machine's page. The move
+  is read again three seconds after each answer, or when Core says so with
+  `home_moving`, while one is under way, a request ID is kept or the page was
+  opened in the pause; `home_moved` stops it. A page at rest reads nothing. It learns
+  of another client's move from its agents, which `Management` observes: from
+  `LiveAgents::away`, or, where no read of them met the pause, from another home in
+  their machines than the one named last. A check or a deletion refused for a move
+  tells too. It follows the move from there on (`Section::home_moves`). A failed read
+  changes nothing
+  shown. A read made while no move is known to be under way asks
+  `Connection::verify` too, as another client's move can begin and end between two
+  reads. An ended move can be read before the service restarts, so a page that saw
+  it go on, or first read it as ended, asks until it knows the new home: until
+  `Connection::home` is as the move left it and a list of the machines read after
+  that names it, which alone tells on a machine that is the home neither before
+  nor after. The page then offers again what it does at rest, and asks on while that
+  list has no `home_copies` of the move's other machine: Core has no report of it yet,
+  so its copies are missing and it can still be listed as offline. After 40 such
+  answers in a row, both together, it stops, as the home can change without a move and
+  that machine can be off; Refresh reads once more. Once their list shows another home
+  than before, this machine's offline status is read again too: the one known names the old home, or
+  was held against the old list. With no list before, as when it couldn't be read in
+  the pause, that status is read again only if it disagrees with the new list.
+  **Cancel the move** needs `can_cancel` and a move that began on this machine, and
+  cancels only the very move that was shown. Its
+  ID is kept as the start's is, and is settled by its answer or by a read in which
+  that move ended or another is the latest; Core can take minutes to answer, so the
+  reads go on meanwhile. A page opened in the pause has no connection: it reads and
+  cancels through `Paused`, and connects anew once the move has left the pause. It
+  follows the move from the refusal on, also one that it first reads as ended. Where
+  nothing answers any more, the profile's entry says whether to go on waiting. If
+  Core restarts between the read of the profile's entry and the handshake, that is
+  tried again up to three times; an entry of another profile or machine never is. That
+  connection then also starts what the page could not: its connections ID, its agents
+  and Secrets (`Management::connected`); what is connected already is left alone. How a
+  move ended is shown for seven days, or until it is dismissed in this run of the app.
+  `machines/home_move/copies.rs` lists what moves left on each machine. Where
+  one holds two of a kind, as after home and back, each is named with the end of its
+  move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
+  deletion that isn't known the note names it so too, as the other may be alone by then.
+  **Delete** is there under the same condition as a new move (`home_at_rest`),
+  for one copy at a time, and only for the very copy still listed when it is
+  confirmed. Each press has a new request ID. Whatever the answer, the machines
+  are read again, and what is said of it stays until the next press or Refresh.
 
 ### Approving join requests
 

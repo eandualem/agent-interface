@@ -1139,7 +1139,9 @@ fn reconcile_history(
                 ProfileError::BindingRequired | ProfileError::BindingMismatch,
             ),
         ) => HistoryOutcome::Failed(super::source::message(error)),
-        Err(error) if validating_reveal => HistoryOutcome::Failed(super::source::message(error)),
+        Err(error) if validating_reveal && !error.home_is_away() => {
+            HistoryOutcome::Failed(super::source::message(error))
+        }
         Err(_) => HistoryOutcome::Ignored,
     }
 }

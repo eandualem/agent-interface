@@ -1063,9 +1063,10 @@ impl Pane {
             .background_executor()
             .spawn(async move { connection.role_defaults(role) });
         cx.spawn(async move |this, cx| {
-            let defaults = read
-                .await
-                .map_err(|error| super::refusal(Failure::Connection(error)));
+            let defaults = read.await.map_err(|error| match error.home_unread() {
+                Some(said) => said.to_owned(),
+                None => super::refusal(Failure::Connection(error)),
+            });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(placing) = pane
                     .placing

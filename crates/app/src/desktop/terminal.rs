@@ -21,7 +21,7 @@ use stopped::Launch;
 use super::{
     components as ui, design,
     notes::NoteDrag,
-    views::{NOT_SENT, apart},
+    views::{NOT_SENT, apart, slow_start},
 };
 use crate::{
     library,
@@ -202,7 +202,9 @@ fn shell_refusal(error: agent_interface_roster::profiles::Error) -> String {
         Error::Refused(422) => "This folder is not available to the profile.",
         Error::Refused(503) => "The profile could not start this shell.",
         Error::Refused(_) => "The profile refused this shell.",
-        _ => "The workspace profile connection is unavailable.",
+        _ => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable."),
     }
     .to_owned()
 }
@@ -799,9 +801,14 @@ impl LiveTerminal {
             Launch::Fresh { runtime, .. } => (false, runtime.clone()),
         };
         self.card.ask(launch);
-        let work = apart("agent-lifecycle", move || match runtime {
-            Some(runtime) => connection.start_agent_in(&name, shown.as_deref(), &runtime),
-            None => connection.start_agent(&name, shown.as_deref(), resume, false),
+        let work = apart("agent-lifecycle", move || {
+            let since = Instant::now();
+            let outcome = match runtime {
+                Some(runtime) => connection.start_agent_in(&name, shown.as_deref(), &runtime),
+                None => connection.start_agent(&name, shown.as_deref(), resume, false),
+            };
+            slow_start::record("terminal", since, &outcome);
+            outcome
         });
         cx.spawn(async move |this, cx| {
             use agent_interface_roster::lifecycle::Outcome;

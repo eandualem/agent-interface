@@ -377,6 +377,20 @@ pub enum Error {
 }
 
 impl Error {
+    /// As [`crate::profiles::Error::home_is_away`].
+    pub fn home_is_away(self) -> bool {
+        matches!(self, Self::Connection(error) if error.home_is_away())
+    }
+
+    /// As [`Self::message`], of a page the person asked for.
+    pub fn unread(self) -> &'static str {
+        match self {
+            Self::Connection(error) => error.home_unread(),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.message())
+    }
+
     /// Safe, fixed text for the person.
     pub fn message(self) -> &'static str {
         match self {
@@ -389,7 +403,9 @@ impl Error {
             ) => {
                 "The Agent Interface Core profile binding was refused. Reconnect to the original profile."
             }
-            Self::Connection(_) => "The original Agent Interface Core profile is unavailable.",
+            Self::Connection(error) => error
+                .home_refusal()
+                .unwrap_or("The original Agent Interface Core profile is unavailable."),
         }
     }
 }
@@ -652,11 +668,9 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
     }
     let response = match response {
         Ok(response) => response,
-        Err(
-            error @ Error::Connection(
-                crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ),
-        ) => return Upload::Refused(error.message().into()),
+        Err(refused @ Error::Connection(error)) if error.nothing_was_taken() => {
+            return Upload::Refused(refused.message().into());
+        }
         Err(_) => return Upload::Unknown,
     };
     if response.status == 201 {
@@ -719,14 +733,10 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
     }
     let response = match response {
         Ok(response) => response,
-        Err(
-            error @ Error::Connection(
-                crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ),
-        ) => {
+        Err(refused @ Error::Connection(error)) if error.nothing_was_taken() => {
             return Outcome::Refused {
-                error: "binding_refused".into(),
-                message: error.message().into(),
+                error: error.home_code().unwrap_or("binding_refused").into(),
+                message: refused.message().into(),
             };
         }
         Err(_) => return Outcome::Unknown,

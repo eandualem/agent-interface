@@ -134,6 +134,9 @@ impl Pane {
             }
             (notice, None) => notice.clone(),
         };
+        // What failed before the profile's home went away stays unread, but its
+        // line says why.
+        let away = self.agents.away().is_some();
         let body = match self.tab {
             Tab::Accounts => self.accounts_tab(cx),
             Tab::Agents => self.agents_tab(cx),
@@ -153,7 +156,7 @@ impl Pane {
                     .on_click(cx.listener(|pane, _, _, cx| pane.read_machines(cx)));
                 ui::column_strip(ui::notice("triangle-alert", message, Some(retry)))
             }))
-            .children(self.migration.unread.then(|| {
+            .children((self.migration.unread && !away).then(|| {
                 let retry = div()
                     .id("accounts-retry-migration")
                     .debug_selector(|| "accounts-retry-migration".into())
@@ -167,7 +170,7 @@ impl Pane {
             }))
             .children((!self.alerts.list.is_empty()).then(|| self.alerts_strip(cx)))
             .children(
-                (self.tab == Tab::Agents && self.strategies.unread).then(|| {
+                (self.tab == Tab::Agents && self.strategies.unread && !away).then(|| {
                     let retry = div()
                         .id("accounts-retry-strategies")
                         .debug_selector(|| "accounts-retry-strategies".into())

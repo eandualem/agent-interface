@@ -213,7 +213,14 @@ pub enum Failure {
 
 impl From<Error> for Failure {
     fn from(value: Error) -> Self {
-        Self::Connection(value)
+        match (value.home_code(), value.home_refusal()) {
+            (Some(code), Some(message)) => Self::Refused {
+                code: code.into(),
+                reason: Reason::default(),
+                message: message.into(),
+            },
+            _ => Self::Connection(value),
+        }
     }
 }
 

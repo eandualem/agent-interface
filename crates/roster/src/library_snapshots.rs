@@ -257,9 +257,7 @@ impl Artifact {
             .connection
             .write("PUT", &route, Some(body.into_bytes()), None)
             .map_err(|error| match error {
-                ConnectionError::BindingMismatch | ConnectionError::BindingRequired => {
-                    SaveError::Refused(error.into())
-                }
+                error if error.nothing_was_taken() => SaveError::Refused(error.into()),
                 _ => SaveError::Unknown,
             })?;
         if !(200..300).contains(&response.status) {

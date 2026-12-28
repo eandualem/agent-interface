@@ -1776,7 +1776,8 @@ pub(super) fn restore_action(kind: &str, place: &str, id: &str) -> Stateful<Div>
     )
 }
 
-/// The line a list shows when it shows nothing.
+/// The line a list shows when it shows nothing. One longer than the pane is wide
+/// wraps.
 pub(super) fn nothing(line: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -1789,7 +1790,13 @@ pub(super) fn nothing(line: impl Into<SharedString>) -> Div {
             .text_color(c.muted),
         &t.text.row,
     )
-    .child(line.into())
+    .child(
+        div()
+            .debug_selector(|| "list-nothing".into())
+            .min_w_0()
+            .text_center()
+            .child(line.into()),
+    )
 }
 
 /// An empty state: a title and one line.
