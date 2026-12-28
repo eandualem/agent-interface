@@ -65,6 +65,28 @@ fn agent_access_from_fixture(agents_json: &Value, name: &str) -> Value {
     record
 }
 
+/// A roster read can follow any detail reply at the same revision. Keep
+/// their shared fields in step without putting detail-only settings on the list.
+fn list_as(row: &mut Value, record: &Value) {
+    row["registration_id"] = record["restart_context"]["registration_id"].clone();
+    row["access_schema_version"] = record["schema_version"].clone();
+    row["access_revision"] = record["revision"].clone();
+    for field in [
+        "mode",
+        "live_mode",
+        "mode_pending_until_restart",
+        "unsandboxed_skip_prompts",
+        "target_scope",
+        "capabilities",
+        "execution_access",
+    ] {
+        row[field] = record[field].clone();
+    }
+    if let Some(grants) = row["execution_access"]["grants"].as_array_mut() {
+        grants.retain(|entry| entry["grant"]["kind"] != "ssh_destination");
+    }
+}
+
 fn coordinator_defaults_json() -> Value {
     let mut caps = serde_json::Map::new();
     for cap in Capability::ALL {
@@ -3579,11 +3601,7 @@ fn access_detail_fits_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
     );
 
     h.visual.simulate_resize(gpui::size(width, px(301.)));
-    h.core.route(
-        "GET",
-        extras::RECORD,
-        FakeReply::ok(worker_access_with_restart_context()),
-    );
+    extras::serve(&mut h, &worker_access_with_restart_context());
     h.read_worker();
     let due = header(&h);
     let apply = h.visual.debug_bounds(APPLY);
@@ -6034,9 +6052,7 @@ fn open_restart_harness(
     detail: &Value,
 ) -> AccessHarness {
     let mut harness = AccessHarness::open_with(cx, label, BROWSERS_FIXTURE, |agents| {
-        let worker = &mut agents["items"][0];
-        worker["registration_id"] = json!(RESTART_REG_ID);
-        worker["access_revision"] = json!(9);
+        list_as(&mut agents["items"][0], detail);
     });
     harness
         .core

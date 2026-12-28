@@ -1,6 +1,6 @@
 //! Development access through the drawn pane and a fake Core.
 use super::{
-    extras::{RECORD, changes_sent, list_as, own_record},
+    extras::{RECORD, changes_sent, own_record, serve},
     *,
 };
 
@@ -20,10 +20,7 @@ macro_rules! fixture {
 fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHarness {
     let core = FakeCore::start_listing(label, &["development_access_v1"]);
     let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |agents| {
-        let row = &mut agents["items"][0];
-        list_as(row, record);
-        row["mode"] = record["mode"].clone();
-        row["execution_access"] = record["execution_access"].clone();
+        list_as(&mut agents["items"][0], record);
     });
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
     h.core.route("GET", RECORD, FakeReply::ok(record));
@@ -112,7 +109,7 @@ fn enabling_development_access_waits_for_restart_and_keeps_command_grants(
     assert_eq!(h.lines("• Development Access will turn on"), 1);
     assert_eq!(grants(&h), before);
     let on = with_commands(fixture!("agent-access-development-on.json"));
-    h.core.route("GET", RECORD, FakeReply::ok(&on));
+    serve(&mut h, &on);
     h.read_worker();
     assert_eq!(h.lines("Saved on. On in the running session."), 1);
     assert_eq!(h.lines("• Development Access will turn on"), 0);

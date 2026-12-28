@@ -56,12 +56,12 @@ pub(super) fn changes_sent(h: &AccessHarness, cursor: usize) -> Vec<(String, Str
         .collect()
 }
 
-/// Make the list's `row` say what it would beside the agent's own `record`.
-pub(super) fn list_as(row: &mut Value, record: &Value) {
-    row["registration_id"] = record["restart_context"]["registration_id"].clone();
-    row["access_revision"] = record["revision"].clone();
-    row["live_mode"] = record["live_mode"].clone();
-    row["mode_pending_until_restart"] = record["mode_pending_until_restart"].clone();
+/// Serve `record` as the worker's own, with the list beside it.
+pub(super) fn serve(h: &mut AccessHarness, record: &Value) {
+    list_as(&mut h.agents_json["items"][0], record);
+    h.core.route("GET", RECORD, FakeReply::ok(record));
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
 }
 
 /// The profile's machines as read, with the worker's in `state`, or that they
@@ -499,10 +499,7 @@ fn the_record_is_read_again_when_its_machine_or_pending_mode_changes(
     // A mode set that now waits for a restart, at the same revision.
     let mut waiting = record.clone();
     waiting["mode_pending_until_restart"] = json!(true);
-    h.core.route("GET", RECORD, FakeReply::ok(&waiting));
-    let mut agents = h.agents_json.clone();
-    list_as(&mut agents["items"][0], &waiting);
-    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    serve(&mut h, &waiting);
     assert_eq!(machine(&mut h, Some("online")), 1);
     assert_eq!(machine(&mut h, Some("online")), 0);
     h.finish();

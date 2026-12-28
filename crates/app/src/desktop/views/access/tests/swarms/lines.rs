@@ -409,7 +409,6 @@ fn a_setting_changed_elsewhere_is_shown_and_not_applied_again(cx: &mut gpui::Tes
     current["swarm_access"]["grants"] = json!([
         {"kind": "folder", "entry": "folder", "path": "/work/rules", "access": "read",
          "external_read_only": false}]);
-    list_grants(&mut h, &current);
     let refusal = json!({"detail": {
         "code": "stale_revision", "message": "stale",
         "current_revision": 9, "current_access": current
