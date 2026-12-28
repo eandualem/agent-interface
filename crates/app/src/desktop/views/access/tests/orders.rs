@@ -593,8 +593,8 @@ fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext
 }
 
 /// Hidden, Access hears of no change. A browser saved from another computer
-/// meanwhile is not deleted by a Discard pressed before Access has read again,
-/// nor after a read that began before it was hidden.
+/// meanwhile is not deleted by a Discard pressed as soon as Access is in sight,
+/// or before it has read again, nor after a read that began before it was hidden.
 #[gpui::test]
 fn discard_after_hiding_keeps_a_browser_saved_meanwhile(cx: &mut gpui::TestAppContext) {
     for (label, begun_before) in [
@@ -620,6 +620,15 @@ fn discard_after_hiding_keeps_a_browser_saved_meanwhile(cx: &mut gpui::TestAppCo
             .unwrap();
         save_elsewhere(&h);
         h.visible.set(true);
+        let discard = |h: &mut AccessHarness| {
+            h.window
+                .update(&mut h.visual, |pane, window, cx| {
+                    pane.cancel_new(window, cx)
+                })
+                .unwrap();
+        };
+        // The window wakes its views a frame after it shows them.
+        discard(&mut h);
         // The read that tells of the save has not answered when Discard is pressed.
         let next = h
             .core
@@ -639,13 +648,6 @@ fn discard_after_hiding_keeps_a_browser_saved_meanwhile(cx: &mut gpui::TestAppCo
             "/api/browsers",
             TEST_TIMEOUT,
         );
-        let discard = |h: &mut AccessHarness| {
-            h.window
-                .update(&mut h.visual, |pane, window, cx| {
-                    pane.cancel_new(window, cx)
-                })
-                .unwrap();
-        };
         discard(&mut h);
         next.release();
         h.settle();
