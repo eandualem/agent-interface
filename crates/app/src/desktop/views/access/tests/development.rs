@@ -152,23 +152,50 @@ fn unavailable_explains_why_and_allows_only_turning_off(cx: &mut gpui::TestAppCo
 
 #[gpui::test]
 fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui::TestAppContext) {
-    repeated_lists(cx, false);
-    repeated_lists(cx, true);
+    repeated_lists(cx, DuringVerification::Unchanged);
+    repeated_lists(cx, DuringVerification::ProtectGrants);
 }
 
-fn repeated_lists(cx: &mut gpui::TestAppContext, protect_grants: bool) {
+#[gpui::test]
+fn a_grant_becoming_unknown_during_verification_refreshes_launch_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    repeated_lists(cx, DuringVerification::BecomesUnknown);
+}
+
+#[gpui::test]
+fn a_grant_returning_during_verification_refreshes_launch_settings(cx: &mut gpui::TestAppContext) {
+    repeated_lists(cx, DuringVerification::Returns);
+}
+
+enum DuringVerification {
+    Unchanged,
+    ProtectGrants,
+    BecomesUnknown,
+    Returns,
+}
+
+fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
+    use DuringVerification::*;
     let core = FakeCore::start_listing("development-overtaken", &["development_access_v1"]);
-    let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
+    let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |agents| {
+        if matches!(change, Returns) {
+            agents["items"][0]["execution_access"]["grants"][0]["status"] = json!("unknown");
+        }
+    });
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
     h.settle();
     let on = own_record(fixture!("agent-access-development-on.json"));
     h.worker_access["development_access"] = on["development_access"].clone();
     h.core.route("GET", RECORD, FakeReply::ok(&h.worker_access));
 
-    // Deliver up to three replies. Keep a fourth, if requested, parked so
-    // the test cannot pass just because we stopped sending newer lists.
-    let (releases, gates): (Vec<_>, _) =
-        (0..4).map(|_| futures::channel::oneshot::channel()).unzip();
+    // For the launch change let the fresh detail arrive last. For the
+    // starvation cases overtake even the third reply and park any fourth.
+    let launch_changed = matches!(change, BecomesUnknown | Returns);
+    let held = if launch_changed { 2 } else { 4 };
+    let (releases, gates): (Vec<_>, _) = (0..held)
+        .map(|_| futures::channel::oneshot::channel())
+        .unzip();
     let cursor = h.core.request_cursor();
     let revision = h
         .window
@@ -191,12 +218,24 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, protect_grants: bool) {
             break;
         }
         assert_eq!(h.reads_of_worker(cursor), index + 1);
-        // The verification still reports both grants active. Its detail-only
-        // settings must land without reviving either grant.
-        if protect_grants && index == 1 {
+        if index == 1 && !matches!(change, Unchanged) {
             let grants = &mut h.agents_json["items"][0]["execution_access"]["grants"];
-            grants[0]["status"] = json!("unknown");
-            grants[1]["status"] = json!("revocation_pending");
+            if launch_changed {
+                let status = if matches!(change, Returns) {
+                    "active_in_launch"
+                } else {
+                    "unknown"
+                };
+                grants[0]["status"] = json!(status);
+                h.worker_access["execution_access"]["grants"][0]["status"] = json!(status);
+                h.worker_access["development_access"]["live"] = json!(false);
+                h.core.route("GET", RECORD, FakeReply::ok(&h.worker_access));
+            } else {
+                // Both details still say active. Even the fresh one must
+                // respect the newer list without starting a fourth read.
+                grants[0]["status"] = json!("unknown");
+                grants[1]["status"] = json!("revocation_pending");
+            }
             h.core
                 .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
         }
@@ -217,10 +256,16 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, protect_grants: bool) {
         release.send(()).unwrap();
         h.visual.run_until_parked();
     }
+    if launch_changed {
+        h.settle();
+    }
     draw_window(&mut h.visual);
-    let shown = h.lines("Saved on. On in the running session.");
+    let shown = (
+        h.lines("Saved on. On in the running session."),
+        h.lines("Saved on. Off in the running session."),
+    );
     let reads = h.reads_of_worker(cursor);
-    if protect_grants {
+    if matches!(change, ProtectGrants) {
         h.window
             .read_with(&h.visual, |pane, _| {
                 let grants = pane.agent_access("worker").unwrap().execution_access.grants;
@@ -230,11 +275,9 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, protect_grants: bool) {
             .unwrap();
     }
     h.finish();
-    assert_eq!(
-        (reads, shown),
-        (2, 1),
-        "(detail GETs, lines showing Development Access on)"
-    );
+    assert_eq!(shown, if launch_changed { (0, 1) } else { (1, 0) });
+    // Initial read, verification and, only for changed grants, one fresh verification.
+    assert_eq!(reads, if matches!(change, Unchanged) { 2 } else { 3 });
 }
 
 #[gpui::test]

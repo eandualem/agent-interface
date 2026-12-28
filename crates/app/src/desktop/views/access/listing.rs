@@ -1,6 +1,20 @@
 //! Access follows the verified connection's full roster reads. Browser
 //! events and the pane's own timer never fetch another copy of the list.
 use super::*;
+use agent_interface_roster::profiles::access::Overview;
+
+/// Compare what each list reported, before the model retains safer statuses.
+pub(super) fn grant_statuses(overview: &Overview, name: &str) -> HashSet<(String, GrantStatus)> {
+    overview
+        .agents
+        .iter()
+        .find(|agent| agent.name == name)
+        .into_iter()
+        .flat_map(model::grants)
+        .filter(|grant| !grant.id.is_empty())
+        .map(|grant| (grant.id.clone(), grant.status))
+        .collect()
+}
 
 impl Pane {
     /// A reply can invalidate both an in-flight browser or detail read and
