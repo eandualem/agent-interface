@@ -370,6 +370,8 @@ fn a_refused_done_keeps_what_another_window_chose_since(cx: &mut gpui::TestAppCo
     let first = registered(&h.agents_json);
     register_again(&h);
     let (second, mut second_visual) = beside(&h, cx);
+    // It opens with the list the windows share, which is of before.
+    read_again(second, &mut second_visual);
     let choose = |pane: &mut Pane| {
         let done = pane.browsing.done_for(DEFAULT_ID, SIGN_IN_ID);
         done.agents = vec!["worker".into()];

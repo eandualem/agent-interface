@@ -5321,6 +5321,15 @@ fn register_again(h: &AccessHarness) {
     h.core.route("GET", "/api/agents", FakeReply::ok(&again));
 }
 
+/// Read the agents in `window` until it lists the worker registered again.
+fn read_again(window: WindowHandle<Pane>, visual: &mut VisualTestContext) {
+    window.update(visual, |pane, _, cx| pane.read(cx)).unwrap();
+    wait_until(visual, window, TEST_TIMEOUT, |pane, _| {
+        let worker = pane.model.as_ref().and_then(|model| model.agent("worker"));
+        worker.is_some_and(|worker| worker.registration_id.as_deref() == Some("reg-worker-2"))
+    });
+}
+
 /// A press on an agent in Done's menu that ends once another has its name chooses
 /// nobody. The one listed then can be chosen, and Done names it.
 #[cfg(debug_assertions)]
@@ -5354,13 +5363,7 @@ fn dones_menu_never_chooses_an_agent_it_did_not_show(cx: &mut gpui::TestAppConte
     h.visual
         .simulate_mouse_down(at, left, gpui::Modifiers::none());
     register_again(&h);
-    h.window
-        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
-        .unwrap();
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        let worker = pane.model.as_ref().and_then(|model| model.agent("worker"));
-        worker.is_some_and(|worker| worker.registration_id.as_deref() == Some("reg-worker-2"))
-    });
+    read_again(h.window, &mut h.visual);
     draw_window(&mut h.visual);
     let now = h.visual.debug_bounds(WORKER).expect("the menu stays open");
     assert!(now.contains(&at), "{now:?} is not where the press began");
