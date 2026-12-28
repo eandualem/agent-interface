@@ -191,25 +191,38 @@ fn idle_roster_ssh_notifies_only_when_the_refusal_changes(cx: &mut gpui::TestApp
         "../../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
     ))
     .unwrap();
-    let mut h = AccessHarness::open_with(cx, "idle-ssh", r#"{"items":[]}"#, |agents| {
-        agents["items"][0]["ssh_last_refusal"] = ssh["ssh_last_refusal"].clone();
-    });
+    let mut h = AccessHarness::open(cx, "idle-ssh", r#"{"items":[]}"#);
+    let read_detail = |h: &mut AccessHarness| {
+        h.core.route(
+            "GET",
+            "/api/agents/worker/access",
+            FakeReply::ok(&h.worker_access),
+        );
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.read_record("worker".into(), cx)
+            })
+            .unwrap();
+        h.settle();
+    };
+    let read_roster = |h: &mut AccessHarness| {
+        let after = crate::roster::next_read_seq();
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.read_now())
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.listing_seq > after
+        });
+        h.settle();
+    };
+    // Core reports the refusal on the agent's own record. The shared
+    // roster omits it, even after a new refusal at the same revision.
+    h.worker_access["ssh_last_refusal"] = ssh["ssh_last_refusal"].clone();
     h.open_fold(agents::Fold::Docker);
-    h.settle();
-    // The shared roster can land between two pane polls. Only the
-    // pane's timer should ask again about the same refusal.
+    read_detail(&mut h);
+    // Only the pane's timer should ask again about the same refusal.
     let since = h.core.request_cursor();
-    let previous = h
-        .window
-        .read_with(&h.visual, |pane, _| {
-            pane.agents.read_now();
-            pane.listing_seq
-        })
-        .unwrap();
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.listing_seq > previous
-    });
-    h.settle();
+    read_roster(&mut h);
     let details = |h: &AccessHarness| {
         h.core.requests()[since..]
             .iter()
@@ -227,20 +240,21 @@ fn idle_roster_ssh_notifies_only_when_the_refusal_changes(cx: &mut gpui::TestApp
     for changed in [false, true] {
         if changed {
             h.worker_access["ssh_last_refusal"]["message"] = json!("Another sign-in refused");
-            h.core.route(
-                "GET",
-                "/api/agents/worker/access",
-                FakeReply::ok(&h.worker_access),
-            );
         }
-        h.window
-            .update(&mut h.visual, |pane, _, cx| {
-                pane.read_record("worker".into(), cx)
-            })
-            .unwrap();
-        h.settle();
+        read_detail(&mut h);
         assert_eq!(changes.replace(0), usize::from(changed));
     }
+    read_roster(&mut h);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let shown = pane.agent_access("worker").unwrap();
+            assert_eq!(
+                shown.ssh_last_refusal.unwrap().message,
+                "Another sign-in refused"
+            );
+        })
+        .unwrap();
+    assert_eq!(changes.get(), 0);
     h.finish();
 }
 
