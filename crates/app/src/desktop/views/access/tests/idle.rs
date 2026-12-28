@@ -36,6 +36,17 @@ fn idle_roster_shares_a_large_agents_reply_with_team_and_access() {
 fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
     cx: &mut gpui::TestAppContext,
 ) {
+    reopen_after_a_role_change(cx, false);
+}
+
+#[gpui::test]
+fn idle_roster_closing_access_before_the_reply_still_outdates_the_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    reopen_after_a_role_change(cx, true);
+}
+
+fn reopen_after_a_role_change(cx: &mut gpui::TestAppContext, close_first: bool) {
     let mut h = AccessHarness::open(cx, "role-reopen", r#"{"items":[]}"#);
     h.select("reviewer");
     let held = h.hold_roster();
@@ -50,8 +61,10 @@ fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
         .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
     h.core
         .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    let (reply, gate) = futures::channel::oneshot::channel();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
+            pane.change_gate = Some(gate);
             pane.send(
                 "access-role".into(),
                 Change::Place("reviewer".into(), Role::Coordinator, None),
@@ -60,17 +73,25 @@ fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
         })
         .unwrap();
     let role = |pane: &Pane| pane.model.as_ref()?.agent("reviewer")?.role;
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && role(pane) == Some(Role::Coordinator)
-    });
-
     // Closing Access drops its pane. The window keeps the same roster worker.
     let live = h
         .window
         .read_with(&h.visual, |pane, _| pane.agents.clone())
         .unwrap();
-    h.visible.set(false);
-    close_window(&mut h.visual, h.window);
+    if close_first {
+        h.visual.run_until_parked();
+        h.visible.set(false);
+        close_window(&mut h.visual, h.window);
+        reply.send(()).unwrap();
+        h.visual.run_until_parked();
+    } else {
+        reply.send(()).unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.sending.is_none() && role(pane) == Some(Role::Coordinator)
+        });
+        h.visible.set(false);
+        close_window(&mut h.visual, h.window);
+    }
     let (window, mut visual) = open_window(cx, |window, cx| {
         Pane::new(
             h.core.connection(),
@@ -235,6 +256,62 @@ fn idle_roster_a_late_overview_keeps_the_newer_detail_at_the_same_revision(
             .filter(|r| r.path == path)
             .count(),
         1
+    );
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_roster_a_replaced_agent_shows_no_site_of_the_one_before(cx: &mut gpui::TestAppContext) {
+    let mut detail: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    let agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    detail["browser"]["machine"] = agents["items"][0]["machine"]["id"].clone();
+    detail["sites"] =
+        json!([{"host":"mail.example.org","agents":["worker"],"allow_all_agents":false}]);
+    let mut h = AccessHarness::open_listed_browser(
+        cx,
+        "replaced-site",
+        &detail.to_string(),
+        &detail["browser"],
+    );
+    let sites = |pane: &Pane| {
+        let model = pane.model.as_ref().unwrap();
+        let hosts = model::site_hosts(
+            model,
+            model.agent("worker").unwrap(),
+            &model.browsers.items[0],
+        );
+        hosts.map(|hosts| hosts.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    };
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        sites(pane).is_some()
+    });
+    assert_eq!(
+        h.window
+            .read_with(&h.visual, |pane, _| sites(pane))
+            .unwrap(),
+        Some(vec!["mail.example.org".to_owned()])
+    );
+
+    // The list names the replacement while no read of the browsers succeeds.
+    for path in ["/api/browsers", DEFAULT_PATH] {
+        h.core.route("GET", path, FakeReply::raw(500, "{}"));
+    }
+    let new = "abcdef1234567890abcdef1234567899";
+    h.agents_json["items"][0]["registration_id"] = json!(new);
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+        worker.registration_id.as_deref() == Some(new)
+    });
+    assert_eq!(
+        h.window
+            .read_with(&h.visual, |pane, _| sites(pane))
+            .unwrap(),
+        None
     );
     h.finish();
 }

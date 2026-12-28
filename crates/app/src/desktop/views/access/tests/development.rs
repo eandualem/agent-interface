@@ -156,6 +156,11 @@ fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn repeated_lists_cannot_keep_an_incomplete_record_read_only(cx: &mut gpui::TestAppContext) {
+    repeated_lists(cx, DuringVerification::RestoresIncomplete);
+}
+
+#[gpui::test]
 fn a_grant_becoming_unknown_during_verification_refreshes_launch_settings(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -169,6 +174,7 @@ fn a_grant_returning_during_verification_refreshes_launch_settings(cx: &mut gpui
 
 enum DuringVerification {
     Unchanged,
+    RestoresIncomplete,
     ProtectGrants,
     BecomesUnknown,
     Returns,
@@ -188,6 +194,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
     h.worker_access["development_access"] = on["development_access"].clone();
     h.core.route("GET", RECORD, FakeReply::ok(&h.worker_access));
 
+    let incomplete = matches!(change, RestoresIncomplete);
     // For the launch change let the fresh detail arrive last. For the
     // starvation cases overtake even the third reply and park any fourth.
     let launch_changed = matches!(change, BecomesUnknown | Returns);
@@ -202,6 +209,12 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
             let shown = pane.agent_access("worker").unwrap();
             assert!(shown.complete() && shown.development_access.is_none());
             pane.record_gates = gates;
+            if incomplete {
+                // As after a change whose answer was lost.
+                let seq = crate::roster::next_read_seq();
+                let model = pane.model.as_mut().unwrap();
+                assert!(model.apply_for_seq("worker", None, seq));
+            }
             shown.revision
         })
         .unwrap();
@@ -217,7 +230,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
             break;
         }
         assert_eq!(h.reads_of_worker(cursor), index + 1);
-        if index == 1 && !matches!(change, Unchanged) {
+        if index == 1 && !matches!(change, Unchanged | RestoresIncomplete) {
             let grants = &mut h.agents_json["items"][0]["execution_access"]["grants"];
             if launch_changed {
                 let status = if matches!(change, Returns) {
@@ -248,7 +261,8 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         h.window
             .read_with(&h.visual, |pane, _| {
                 let shown = pane.agent_access("worker").unwrap();
-                assert!(pane.model.as_ref().unwrap().overview_fresh && shown.complete());
+                assert!(pane.model.as_ref().unwrap().overview_fresh);
+                assert_eq!(shown.complete(), !incomplete);
                 assert_eq!(shown.revision, revision);
             })
             .unwrap();
@@ -264,6 +278,14 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         h.lines("Saved on. Off in the running session."),
     );
     let reads = h.reads_of_worker(cursor);
+    assert!(
+        h.window
+            .read_with(&h.visual, |pane, _| pane
+                .agent_access("worker")
+                .unwrap()
+                .writable())
+            .unwrap()
+    );
     if matches!(change, ProtectGrants) {
         h.window
             .read_with(&h.visual, |pane, _| {
@@ -276,7 +298,8 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
     h.finish();
     assert_eq!(shown, if launch_changed { (0, 1) } else { (1, 0) });
     // Initial read, verification and, only for changed grants, one fresh verification.
-    assert_eq!(reads, if matches!(change, Unchanged) { 2 } else { 3 });
+    let settled = matches!(change, Unchanged | RestoresIncomplete);
+    assert_eq!(reads, if settled { 2 } else { 3 });
 }
 
 #[gpui::test]
