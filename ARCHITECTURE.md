@@ -1618,12 +1618,15 @@ Core's restart-context and guarded-restart fixtures are vendored byte for byte
 under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
-for the selected agent after a resync. Separately, while visible, the pane
-polls every three seconds for the agents, browsers and open
-browser requests, plus the selected browser's detail when the Browsers tab
-is open. Hiding Access closes its browser stream. Showing it again opens a
-new stream and reads the lists again. It skips a poll while
-an agent's own record is still being read, which the list would overtake. It refreshes
+for the selected agent after a resync. Access takes its overview from the
+verified connection's roster worker. Each settled edit asks that worker
+for a new list and excludes reads started before the reply. A failed read
+leaves the last rows visible and marks the overview stale. While visible,
+the pane polls every three seconds for browsers and open browser requests,
+plus the selected browser's detail when the Browsers tab is open. Hiding
+Access closes its browser stream. Showing it again opens a new stream,
+takes the latest overview and refreshes browsers. It skips a timer poll
+while an agent's own record is still being read. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open
 with an SSH grant or a recent refusal, the same poll refreshes the agent's
@@ -2164,8 +2167,8 @@ for checking, starting or cancelling a move of the home and for deleting a copy
 it left, a little over six for removing an account, and the fifteen
 minutes Core allows a checkout on top of a first start in a repository. Right after an agent is removed, a profile's agent list refuses
 reads until its next refresh, so the roster read tries again every quarter second
-for up to ten seconds. Team and agent-card metadata still poll every three
-seconds; these reads do not supply live status. Activity's historical spans
+for up to ten seconds. Team follows the roster. Agent-card metadata still
+polls every three seconds. Activity's historical spans
 remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
@@ -6041,7 +6044,11 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 ### Bound native Team
 
-`roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+`desktop::views` owns Team, a quick view of the status row. Bound Team
+takes members and live status from `LiveAgents` for the same profile identity
+and connection key. Bound Team rows can open registration-pinned Agent cards
+in a pane. Name-only terminal navigation and ambient tag-mutation commands
+remain unavailable.
 
 Team, Plans and agent cards send Start and Resume with `wait: true` so Core
 can report why the CLI exited before coming online. An offline

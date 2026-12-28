@@ -13,8 +13,8 @@ use agent_interface_roster::{
         Connection, Error,
         access::{
             AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
-            CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
-            Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
+            CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Placed, Preflight, Refusal,
+            Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
             swarm_states::Known,
         },
         browsers::{self as served, Browsers, Detail, Request, Session},
@@ -41,6 +41,7 @@ mod commands;
 mod development;
 mod extras;
 mod github;
+mod listing;
 mod model;
 mod preflight;
 mod restart;
@@ -57,15 +58,8 @@ use adding::{Adding, Slot};
 /// How often the pane reads Core again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
 
-/// What one read of the pane returns: the agents, the browsers, the shown
-/// browser's detail, the agents' site requests and the sites of each
-/// browser given site by site (none where its read failed).
-type Read = (
-    Result<Overview, Error>,
-    Option<Browsers>,
-    Option<Detail>,
-    Option<Vec<Request>>,
-);
+/// Browser list, selected detail and open site requests.
+type Read = (Option<Browsers>, Option<Detail>, Option<Vec<Request>>);
 
 /// Which of the pane's two views is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,10 +196,13 @@ pub(super) struct Pane {
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
     agents: crate::desktop::agent_status::LiveAgents,
+    /// Last shared overview consumed, and the earliest request that can
+    /// still be trusted after an edit.
+    listing_seq: u64,
+    min_listing_seq: u64,
+    _listing: Subscription,
     /// The records last read; none before the first read.
     model: Option<model::Model>,
-    /// When they were read, as HH:MM.
-    read_at: Option<String>,
     /// A digest of the ages the pane last drew, so a read that changes no
     /// record still draws one that has grown.
     drawn_ages: Option<u64>,
@@ -642,8 +639,15 @@ impl Pane {
             connection,
             visible,
             agents,
+            listing_seq: 0,
+            min_listing_seq: 0,
+            _listing: cx.observe_global::<crate::desktop::agent_status::Sources>(|pane, cx| {
+                let first = pane.model.is_none();
+                if pane.follow_listing(cx) && first && pane.model.is_some() {
+                    pane.poll_browsers(cx);
+                }
+            }),
             model: None,
-            read_at: None,
             drawn_ages: None,
             error: None,
             reading: false,
@@ -717,7 +721,7 @@ impl Pane {
                     pane.reading,
                     pane.model.is_some() || pane.error.is_some(),
                 ) {
-                    pane.read(cx);
+                    pane.poll(cx);
                     pane.ensure_polling(cx);
                 } else if pane.visible.get() {
                     pane.ensure_polling(cx);
@@ -749,10 +753,9 @@ impl Pane {
                         pane._poll = None;
                         return false;
                     }
-                    // A list read begun now would overtake an agent's own
-                    // record still being read, each time it is this slow.
+                    // Let a slow detail read finish before checking it again.
                     if pane.records_reading.is_empty() {
-                        pane.read(cx);
+                        pane.poll(cx);
                     }
                     true
                 });
@@ -773,15 +776,15 @@ impl Pane {
         self.github.update(cx, |github, _| github.stale());
         self.cleanup_due = true;
         self.see(cx);
-        self.read(cx);
+        self.poll(cx);
         self.ensure_polling(cx);
         cx.notify();
     }
 
-    /// Read the agents and browsers, unless the view is hidden. A
+    /// Read the browsers, unless the view is hidden. A
     /// read asked for while one is under way follows it, so a change's
     /// result is never left behind an older read.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    fn poll_browsers(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
         }
@@ -793,6 +796,9 @@ impl Pane {
                 return;
             }
         }
+        if self.model.is_none() {
+            return;
+        }
         if self.reading {
             self.again = true;
             return;
@@ -800,12 +806,10 @@ impl Pane {
         self.reading = true;
         let (writes, forgotten) = (self.writes, self.browsers_changed);
         let started_seq = self.next_fetch_seq();
-        let before_signs = self.launch_signs();
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
         let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
-            let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
@@ -814,12 +818,10 @@ impl Pane {
             let detail = shown.and_then(|id| connection.browser(&id).ok());
             // As for the browsers: a failed read keeps the requests shown.
             let requests = connection.browser_requests(None).ok();
-            (overview, browsers, detail, requests)
+            (browsers, detail, requests)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail, requests): Read =
-                read.await
-                    .unwrap_or((Err(Error::Unavailable), None, None, None));
+            let (browsers, detail, requests): Read = read.await.unwrap_or_default();
             // The shown browser's detail says who may use its sites.
             let sites: Vec<_> = detail
                 .iter()
@@ -835,15 +837,7 @@ impl Pane {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
                 // nothing drawn, so only a change draws again.
-                let small = |pane: &Self| {
-                    (
-                        pane.browsing.new.clone(),
-                        pane.browsing.chosen.clone(),
-                        pane.selected.clone(),
-                        pane.error.clone(),
-                        pane.read_at.clone(),
-                    )
-                };
+                let small = |pane: &Self| (pane.browsing.new.clone(), pane.browsing.chosen.clone());
                 let before = small(pane);
                 let whole = browsers.as_ref().map(|browsers| !browsers.incomplete);
                 let asked = requests.is_some();
@@ -853,116 +847,36 @@ impl Pane {
                     // a pushed change or sites forgotten that this read may
                     // bring back: the read that follows shows the newer state.
                     pane.again = true;
-                } else if pane.model.is_none() {
-                    match overview {
-                        Ok(overview) => {
-                            changed = true;
-                            let model = pane.model.get_or_insert_with(Default::default);
-                            let _ = model.read_overview_seq(overview, started_seq);
-                            model.overview_fresh = true;
-                            if let Some(browsers) = browsers {
-                                let complete = !browsers.incomplete;
-                                model.browsers = browsers;
-                                model.browsers_read = complete;
-                                model.read_sites(sites);
-                            } else {
-                                model.browsers_read = false;
-                            }
-                            model.requests = requests;
-                            if let Some(detail) = &detail {
-                                pane.browsing.endpoint_read(detail, started_seq);
-                            }
-                            if detail.is_some() {
-                                changed |= pane.browsing.read(detail);
-                            } else if requested_detail {
-                                changed |= replace(&mut pane.browsing.detail_fresh, false);
-                            }
-                            pane.listed_now(whole, asked, cx);
-                            pane.keep_new(cx);
-                            pane.keep_browser();
-                            pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                            pane.error = None;
-                            pane.keep_selection(cx);
-                            pane.sync_restart_selected();
-                            pane.reread_restart_selected(None, cx);
-                            pane.read_unread_record(cx);
-                            pane.reread_unknown_selected(None, cx);
-                        }
-                        Err(error) => {
-                            changed |= replace(&mut pane.browsing.detail_fresh, false);
-                            pane.error = failure(error);
-                        }
+                } else if let Some(model) = pane.model.as_mut() {
+                    if let Some(browsers) = browsers {
+                        let complete = !browsers.incomplete;
+                        changed |= replace(&mut model.browsers, browsers);
+                        changed |= replace(&mut model.browsers_read, complete);
+                        changed |= model.read_sites(sites);
+                    } else {
+                        changed |= replace(&mut model.browsers_read, false);
                     }
-                } else {
-                    let mut read_error: Option<Error> = None;
-                    let mut replaced = Vec::new();
-                    let mut verify_agents = Vec::new();
-                    let overview_ok = overview.is_ok();
-                    let before_known = overview_ok.then(|| pane.selected_known_grants()).flatten();
-                    if let Some(model) = pane.model.as_mut() {
-                        match overview {
-                            Ok(overview) => {
-                                let (read, anew, verify) =
-                                    model.read_overview_seq(overview, started_seq);
-                                changed |= read;
-                                changed |= replace(&mut model.overview_fresh, true);
-                                replaced = anew;
-                                verify_agents = verify;
-                            }
-                            Err(error) => {
-                                changed |= replace(&mut model.overview_fresh, false);
-                                read_error = Some(error);
-                            }
-                        }
-                        if let Some(browsers) = browsers {
-                            let complete = !browsers.incomplete;
-                            changed |= replace(&mut model.browsers, browsers);
-                            changed |= replace(&mut model.browsers_read, complete);
-                            changed |= model.read_sites(sites);
-                        } else {
-                            changed |= replace(&mut model.browsers_read, false);
-                        }
-                        if requests.is_some() {
-                            changed |= replace(&mut model.requests, requests);
-                        }
-                    }
-                    for name in &replaced {
-                        pane.forget_forms(name);
-                        changed = true;
+                    if requests.is_some() {
+                        changed |= replace(&mut model.requests, requests);
                     }
                     if let Some(detail) = &detail {
                         pane.browsing.endpoint_read(detail, started_seq);
                     }
                     if detail.is_some() {
                         changed |= pane.browsing.read(detail);
-                    } else if requested_detail || !overview_ok {
+                    } else if requested_detail {
                         changed |= replace(&mut pane.browsing.detail_fresh, false);
                     }
-                    if overview_ok {
-                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                    }
-                    pane.error = read_error.and_then(failure);
                     pane.listed_now(whole, asked, cx);
                     pane.keep_new(cx);
                     pane.keep_browser();
-                    if overview_ok {
-                        pane.keep_selection(cx);
-                        pane.sync_restart_selected();
-                        // First, as it repeats a read already under way.
-                        pane.reread_restart_selected(before_signs, cx);
-                        pane.read_unread_record(cx);
-                        pane.reread_unknown_selected(before_known, cx);
-                        for name in verify_agents {
-                            pane.read_record(name, cx);
-                        }
-                    }
                 }
                 pane.see(cx);
                 pane.sync_commands(cx);
                 pane.sync_ssh();
                 pane.poll_restart_jobs(cx);
                 if std::mem::take(&mut pane.again) {
-                    pane.read(cx);
+                    pane.poll_browsers(cx);
                 }
                 pane.read_newest(cx);
                 pane.read_sites(cx);
@@ -1488,18 +1402,23 @@ impl Pane {
         }
     }
 
-    /// Re-read the selected agent's access record when it has a pending
-    /// revocation, pending restart changes, an unknown launch state, an
-    /// invalid restart context, or the overview poll changed what it says of
-    /// its launch or its machine (so revocation clearing or launch transitions
-    /// at the same revision are picked up even when `GET /api/agents` omits
-    /// `restart_context`).
-    fn reread_restart_selected(&mut self, before: Option<LaunchSigns>, cx: &mut Context<Self>) {
+    /// A change of launch or machine needs a new detail even at the same
+    /// revision. Unchanged lists must not add another round of SSH or
+    /// pending restart reads to the pane's regular poll.
+    fn reread_restart_selected(
+        &mut self,
+        before: Option<LaunchSigns>,
+        poll: bool,
+        cx: &mut Context<Self>,
+    ) {
         let machine_moved = self.machine_moved();
         let changed = machine_moved
             || before
                 .zip(self.launch_signs())
                 .is_some_and(|(before, now)| before.agent == now.agent && before != now);
+        if !poll && !changed {
+            return;
+        }
         let Some(model) = &self.model else {
             return;
         };
@@ -1819,7 +1738,7 @@ impl Pane {
                 }
                 // Every change settled, made or not, outdates reads started
                 // before it.
-                pane.writes += 1;
+                pane.wrote();
                 let one = record_for.first().cloned();
                 // A reply's records count only for agents it was sent to that
                 // are still the registration they were: another registered
@@ -1971,7 +1890,7 @@ impl Pane {
                         (Err(failure), Some(bulk)) => {
                             bulk.error = Some(refusal(failure));
                             // Its agents may be read-only until read again.
-                            pane.read(cx);
+                            pane.poll_browsers(cx);
                         }
                         _ => {}
                     }
@@ -2148,7 +2067,7 @@ impl Pane {
                         }
                     }
                     pane.read_missing_settings(cx);
-                    pane.read(cx);
+                    pane.poll_browsers(cx);
                     if pane.visible.get() {
                         cx.notify();
                     }
@@ -2160,7 +2079,7 @@ impl Pane {
                 {
                     settle_browser_add(pane, list, result, started_seq);
                     pane.read_missing_settings(cx);
-                    pane.read(cx);
+                    pane.poll_browsers(cx);
                     if pane.visible.get() {
                         cx.notify();
                     }
@@ -2215,7 +2134,7 @@ impl Pane {
                     pane.read_record(name, cx);
                 }
                 pane.read_missing_settings(cx);
-                pane.read(cx);
+                pane.poll_browsers(cx);
                 if pane.visible.get() {
                     cx.notify();
                 }
@@ -2503,7 +2422,7 @@ impl Pane {
         }
         self.leave_field(window, cx);
         self.see(cx);
-        self.read(cx);
+        self.poll_browsers(cx);
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
@@ -3198,7 +3117,7 @@ impl Pane {
         }
         self.newest_due = true;
         self.keep_new(cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         // Kept while hidden and drawn on show.
         if self.visible.get() {
             cx.notify();

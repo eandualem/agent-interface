@@ -120,6 +120,12 @@ struct AccessHarness {
     visual: VisualTestContext,
 }
 
+impl Pane {
+    fn is_reading(&self) -> bool {
+        self.reading || self.listing_seq < self.min_listing_seq
+    }
+}
+
 impl AccessHarness {
     fn open(cx: &mut gpui::TestAppContext, label: &str, browsers_body: &str) -> Self {
         Self::open_with(cx, label, browsers_body, |_| {})
@@ -163,13 +169,8 @@ impl AccessHarness {
         let pane_visible = visible.clone();
         let connection = core.connection();
         let (window, mut visual) = open_window(cx, |window, cx| {
-            Pane::new(
-                connection,
-                pane_visible,
-                crate::desktop::agent_status::LiveAgents::default(),
-                window,
-                cx,
-            )
+            let agents = crate::desktop::agent_status::start_bound(connection.clone(), cx).unwrap();
+            Pane::new(connection, pane_visible, agents, window, cx)
         });
 
         drive_until_request(
@@ -181,10 +182,12 @@ impl AccessHarness {
             TEST_TIMEOUT,
         );
         wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
-            pane.model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .is_some_and(|agent| !agent.access.consequences.is_empty())
+            !pane.is_reading()
+                && pane
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.agent("worker"))
+                    .is_some_and(|agent| !agent.access.consequences.is_empty())
         });
         draw_window(&mut visual);
 
@@ -229,7 +232,10 @@ impl AccessHarness {
     /// Wait until the pane neither reads nor sends.
     fn settle(&mut self) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            !pane.reading && !pane.again && !pane.is_sending() && pane.records_reading.is_empty()
+            !pane.is_reading()
+                && !pane.again
+                && !pane.is_sending()
+                && pane.records_reading.is_empty()
         });
         draw_window(&mut self.visual);
     }
@@ -403,7 +409,7 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
+        !pane.is_reading()
     });
     assert_eq!(selected(&mut h), None);
 
@@ -559,6 +565,14 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
     updated_agents["items"][1]["role"] = json!("coordinator");
     updated_agents["items"][1]["superior"] = Value::Null;
 
+    // A read started before the edit is still in flight when it settles.
+    let held = h
+        .core
+        .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .update(&mut h.visual, |pane, _, _| pane.agents.read_now())
+        .unwrap();
+    held.wait_arrived();
     h.core
         .enqueue("PUT", "/api/agents/reviewer/place", FakeReply::ok(&placed));
     h.core
@@ -591,7 +605,16 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.sending.is_none() && pane.placing.is_none()
     });
-    draw_window(&mut h.visual);
+    held.release();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    h.settle();
 
     h.window
         .read_with(&h.visual, |pane, _| {
@@ -1426,7 +1449,7 @@ fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppCont
     };
     wake(&mut h);
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.cleanup.len() == 2 && !pane.reading
+        pane.cleanup.len() == 2 && !pane.is_reading()
     });
     draw_window(&mut h.visual);
     let words = h
@@ -1446,7 +1469,7 @@ fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppCont
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
+        !pane.is_reading()
     });
     assert!(
         h.core.requests()[cursor..]
@@ -2902,7 +2925,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
         .unwrap();
     // Wait for any in-flight 500 reads to settle, then verify a later good read restores writability.
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading && pane.records_reading.is_empty()
+        !pane.is_reading() && pane.records_reading.is_empty()
     });
     h.core
         .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
@@ -2920,7 +2943,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
+        !pane.is_reading()
             && pane.records_reading.is_empty()
             && writable(pane, "worker")
             && writable(pane, "reviewer")
@@ -2970,7 +2993,7 @@ fn a_record_overtaken_by_a_list_read_is_read_again(cx: &mut gpui::TestAppContext
 #[gpui::test]
 fn a_slow_record_holds_the_poll_and_a_failed_one_is_read_again(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "record-slow", r#"{"items":[]}"#);
-    let idle = |pane: &Pane| !pane.reading && pane.records_reading.is_empty();
+    let idle = |pane: &Pane| !pane.is_reading() && pane.records_reading.is_empty();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| idle(pane));
     for held in [true, false] {
         h.window
@@ -3069,6 +3092,7 @@ fn access_and_github_stay_without_an_error_while_the_home_moves(cx: &mut gpui::T
     h.window
         .read_with(&h.visual, |pane, cx| {
             assert_eq!(pane.error, None);
+            assert!(!pane.model.as_ref().unwrap().overview_fresh);
             let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
             assert!(!worker.access.consequences.is_empty());
             let read = pane.github.read(cx).read.as_ref().unwrap();
@@ -5565,7 +5589,7 @@ fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         !harness.core.requests()[cursor..]
@@ -5605,7 +5629,7 @@ fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         !harness
@@ -5634,7 +5658,7 @@ fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         !harness.core.requests()[cursor..]
@@ -6756,7 +6780,7 @@ fn revocation_preserved_across_denied_detail_then_clears_and_drops_stale_notice(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         harness
@@ -6849,7 +6873,7 @@ fn detail_registration_mismatch_invalidates_obsolete_record_without_hot_loop(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     harness.visual.run_until_parked();
     assert_eq!(

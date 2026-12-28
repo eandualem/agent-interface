@@ -914,7 +914,7 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team uses this same list. A change in an agent's
+workspace window can be seen. Team and Access use this same list. A change in an agent's
 role, lead or access prompts a fresh read when Core announces it.
 The answer and document lists are read again three seconds after
 each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
@@ -925,9 +925,11 @@ seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed. Reviews are read when shown and when Agent Interface
 Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
-find them as you type. Access is read every three seconds while shown,
-except while an agent's own record is still being read. Hiding Access
-pauses its browser updates. Showing it again reconnects and refreshes the list.
+find them as you type. Access reads an agent's own record when you choose
+it. It checks browsers, open site requests and pending access changes every
+three seconds while shown, except while an agent's own record is still being
+read. Hiding Access pauses its browser updates. Showing it again reconnects
+and refreshes the list.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document checks for a newer
 revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open

@@ -100,6 +100,54 @@ fn idle_roster_three_windows_share_one_agents_read(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
+fn idle_roster_a_late_overview_keeps_the_newer_detail_at_the_same_revision(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "late-overview", r#"{"items":[]}"#);
+    let held = h
+        .core
+        .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    held.wait_arrived();
+
+    let path = "/api/agents/worker/access";
+    let since = h.core.request_cursor();
+    h.worker_access["execution_access"]["grants"][0]["status"] = json!("unknown");
+    h.core.route("GET", path, FakeReply::ok(&h.worker_access));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read_record("worker".into(), cx)
+        })
+        .unwrap();
+    let unknown = |pane: &Pane| {
+        let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+        model::grants(worker)
+            .iter()
+            .any(|grant| grant.status == GrantStatus::Unknown)
+    };
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        unknown(pane)
+    });
+    held.release();
+    h.settle();
+    assert!(
+        h.window
+            .read_with(&h.visual, |pane, _| unknown(pane))
+            .unwrap()
+    );
+    assert_eq!(
+        h.core.requests()[since..]
+            .iter()
+            .filter(|r| r.path == path)
+            .count(),
+        1
+    );
+    h.finish();
+}
+
+#[gpui::test]
 fn idle_roster_access_releases_its_stream_while_hidden(cx: &mut gpui::TestAppContext) {
     let mut h = BoundViewHarness::open(
         "access-hidden",
@@ -148,6 +196,30 @@ fn idle_roster_ssh_notifies_only_when_the_refusal_changes(cx: &mut gpui::TestApp
     });
     h.open_fold(agents::Fold::Docker);
     h.settle();
+    // The shared roster can land between two pane polls. Only the
+    // pane's timer should ask again about the same refusal.
+    let since = h.core.request_cursor();
+    let previous = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            pane.agents.read_now();
+            pane.listing_seq
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > previous
+    });
+    h.settle();
+    let details = |h: &AccessHarness| {
+        h.core.requests()[since..]
+            .iter()
+            .filter(|request| request.path == "/api/agents/worker/access")
+            .count()
+    };
+    assert_eq!(details(&h), 0);
+    h.visual.executor().advance_clock(super::super::EVERY);
+    h.settle();
+    assert_eq!(details(&h), 1);
     let changes = h
         .window
         .update(&mut h.visual, |_, _, cx| notifications(&cx.entity(), cx))
