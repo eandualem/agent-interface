@@ -1460,8 +1460,9 @@ on disk always stay where they are:
   many local items are unsynced, whether home is reachable, open panes in
   this profile that will close, and how many unsent or unconfirmed
   drafts the profile has. If leaving also deletes a copy that a move of the
-  profile's home left on this machine, it says so with the copy's size; if that
-  copy changed since, nothing has begun and it asks again.
+  profile's home left on this machine, it says so with the copy's size, and when
+  it may be the only copy of the records; if that copy changed since, nothing has
+  begun and it asks again.
   Leaving reports whether home acknowledged it, whether this machine left
   locally without telling home yet, whether agents only partly stopped (which
   keeps this machine in the profile until you run a fresh check), or whether

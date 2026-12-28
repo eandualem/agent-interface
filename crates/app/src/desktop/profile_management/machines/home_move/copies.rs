@@ -17,9 +17,6 @@ use crate::desktop::{
     views::byte_size,
 };
 
-/// Of a copy set aside: the move that made it failed.
-const ONLY_COPY: &str = "It may be the only copy of the profile\u{2019}s records.";
-
 #[derive(Default)]
 pub(super) struct CopiesFlow {
     /// The copy in question, and the machine that holds it.
@@ -237,7 +234,7 @@ impl Section {
             let what = copy::copy_called(copy, "it");
             let mut line = format!("{name} still holds {what}, {}.", byte_size(copy.bytes));
             if copy.kind == CopyKind::SetAside {
-                line = format!("{line} {ONLY_COPY}");
+                line = format!("{line} {}", copy::ONLY_COPY);
             }
             if offered && copy.deletion(machine).is_some() {
                 line.push_str(" Delete it first if you don\u{2019}t need it.");
@@ -260,7 +257,7 @@ impl Section {
 /// What deleting `copy` from the machine `on` means.
 fn consequence(copy: &HomeCopy, on: &str) -> String {
     let rest = match copy.kind {
-        CopyKind::SetAside => ONLY_COPY,
+        CopyKind::SetAside => copy::ONLY_COPY,
         _ => "The profile as it is now stays.",
     };
     let size = byte_size(copy.bytes);

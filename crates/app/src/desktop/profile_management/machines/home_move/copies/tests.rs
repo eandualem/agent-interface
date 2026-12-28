@@ -230,9 +230,9 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
 
     for (copy, last) in [
         (before_move, "The profile as it is now stays."),
-        (set_aside, ONLY_COPY),
+        (set_aside, copy::ONLY_COPY),
     ] {
-        let copy = serde_json::from_value(copy).unwrap();
-        assert!(consequence(&copy, "desktop").ends_with(last));
+        let left = serde_json::from_value(copy).unwrap();
+        assert!(consequence(&left, "desktop").ends_with(last));
     }
 }

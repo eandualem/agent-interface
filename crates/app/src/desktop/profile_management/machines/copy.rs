@@ -98,6 +98,9 @@ pub(in crate::desktop::profile_management) fn check_error(
     action_error(error, action)
 }
 
+/// Of a copy set aside: the move that made it failed.
+pub(super) const ONLY_COPY: &str = "It may be the only copy of the profile\u{2019}s records.";
+
 /// What a copy that a move left on `machine` goes by in a sentence.
 pub(super) fn copy_called(copy: &HomeCopy, machine: &str) -> String {
     match copy.kind {
@@ -109,8 +112,12 @@ pub(super) fn copy_called(copy: &HomeCopy, machine: &str) -> String {
 
 /// What leaving the profile on `machine` deletes beside the profile.
 pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str) -> String {
+    let only = match copy.kind {
+        CopyKind::SetAside => format!(" {ONLY_COPY}"),
+        _ => String::new(),
+    };
     format!(
-        "Leaving also deletes {}, {}. This can\u{2019}t be undone.",
+        "Leaving also deletes {}, {}.{only} This can\u{2019}t be undone.",
         copy_called(copy, machine),
         byte_size(copy.bytes)
     )
