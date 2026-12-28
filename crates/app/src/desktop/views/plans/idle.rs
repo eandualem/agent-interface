@@ -471,13 +471,20 @@ fn idle_lists_first_switch_to_sheets_keeps_the_live_stream(cx: &mut gpui::TestAp
         pane.list_frames(cx)
     });
     h.wait_until(ready);
+    // A replacement stream would replay hello before this event. Wait for
+    // both frames and the shelf request so its connection is counted too.
+    let opened = h.core.request_cursor();
+    h.core.push_event_on(STREAM, "sheets.changed", &json!({}));
+    h.wait_until(|pane, cx| pane.list_frames(cx) >= 2);
+    h.drive_until_request(opened, "GET", SHEETS);
+    h.wait_until(ready);
     assert_eq!(
         (
             frames,
             count(&h.core, 0, STREAM),
             count(&h.core, since, SHEETS)
         ),
-        (1, 1, 1)
+        (1, 1, 2)
     );
     h.finish();
 }
@@ -512,28 +519,26 @@ fn idle_lists_failed_or_earlier_plan_read_leaves_folded_change_due(cx: &mut gpui
         })
     };
 
-    // A fleet reply alone doesn't cover the focused plan's links.
-    event(&mut h, "documents.changed", json!({"document_id":DOC}));
-    h.core.enqueue("GET", &path, FakeReply::raw(500, "{}"));
-    event(&mut h, "plans.changed", json!({"author_id":AUTHOR}));
-    h.wait_until(|_, cx| plans.read(cx).frame.error.is_some());
-    let since = h.core.request_cursor();
-    toggle(&mut h);
-    h.wait_until(ready);
-    assert_eq!(count(&h.core, since, &path), 1);
-    toggle(&mut h);
-    advance(&mut h, 21);
-
-    // A successful reply to a request begun before the change is older too.
-    h.update(|pane, _, cx| {
-        plans.update(cx, |plans, cx| plans.refresh(cx));
-        pane.during_read(ListChange::Documents(Some(DOC.into())), cx);
-    });
-    h.wait_until(ready);
-    let since = h.core.request_cursor();
-    toggle(&mut h);
-    h.wait_until(ready);
-    assert_eq!(count(&h.core, since, &path), 1);
+    for failed_resync in [false, true] {
+        // A successful reply to a request begun before the change is older.
+        h.update(|pane, _, cx| {
+            plans.update(cx, |plans, cx| plans.refresh(cx));
+            pane.during_read(ListChange::Documents(Some(DOC.into())), cx);
+        });
+        h.wait_until(ready);
+        if failed_resync {
+            // A fleet reply alone doesn't cover the focused plan's links.
+            h.core.enqueue("GET", &path, FakeReply::raw(500, "{}"));
+            event(&mut h, "resync", json!({}));
+            h.wait_until(|_, cx| plans.read(cx).frame.error.is_some());
+        }
+        let since = h.core.request_cursor();
+        toggle(&mut h);
+        h.wait_until(ready);
+        assert_eq!(count(&h.core, since, &path), 1);
+        toggle(&mut h);
+        advance(&mut h, 21);
+    }
     drop(plans);
     h.finish();
 }
