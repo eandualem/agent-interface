@@ -783,6 +783,8 @@ impl Pane {
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
         self.cleanup_due = true;
+        // Hidden, it followed no changes either.
+        self.missed_browser_changes();
         self.see(cx);
         self.poll(cx);
         self.ensure_polling(cx);
@@ -3160,6 +3162,20 @@ impl BrowserStream {
 }
 
 impl Pane {
+    /// Browsers may have changed unheard: what is shown of the open one waits
+    /// for a read begun from now on.
+    fn missed_browser_changes(&mut self) {
+        // A browser deleted and made again under its ID meanwhile starts its
+        // sites revision over.
+        if let Some(model) = self.model.as_mut() {
+            model.sites.clear();
+        }
+        self.browsers_changed += 1;
+        if let Some(id) = self.browsing.detail.as_ref().map(|d| d.browser.id.clone()) {
+            self.browsing.forget_detail(&id);
+        }
+    }
+
     /// Take a change the service pushed: the list is read again after any
     /// but an agent's record, which is read alone when it is newer.
     fn pushed(&mut self, change: served::Change, cx: &mut Context<Self>) {
@@ -3207,15 +3223,7 @@ impl Pane {
                 if let Some(name) = self.selected.clone() {
                     self.read_record_again(name, cx);
                 }
-                // A browser deleted and made again under its ID
-                // meanwhile starts its sites revision over.
-                if let Some(model) = self.model.as_mut() {
-                    model.sites.clear();
-                }
-                self.browsers_changed += 1;
-                if let Some(id) = self.browsing.detail.as_ref().map(|d| d.browser.id.clone()) {
-                    self.browsing.forget_detail(&id);
-                }
+                self.missed_browser_changes();
             }
         }
         self.newest_due = true;

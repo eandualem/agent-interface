@@ -685,15 +685,19 @@ impl Pane {
     }
 
     /// Whether the sheet's browser may be one not saved yet, or a saved one
-    /// signing in to a site: its detail, which alone tells, is not read.
+    /// signing in to a site: its detail, which alone tells, is not read, or not
+    /// since it may have changed. Without its stream Access hears of no change,
+    /// also for a moment once it is shown again.
     pub(super) fn sheet_unread(&self) -> bool {
         let Some(id) = self.browsing.new.as_ref().and_then(|new| new.id.as_ref()) else {
             return false;
         };
         let detail = self.browsing.detail.as_ref();
         let mut listed = self.model.iter().flat_map(|m| &m.browsers.items);
-        detail.is_none_or(|d| &d.browser.id != id)
-            && listed.any(|b| &b.id == id && b.state == State::SigningIn && !b.is_default)
+        let read = self.stream.borrow().is_some()
+            && self.browsing.detail_fresh
+            && detail.is_some_and(|d| &d.browser.id == id);
+        !read && listed.any(|b| &b.id == id && b.state == State::SigningIn && !b.is_default)
     }
 
     /// Close the new browser sheet; once Core has made the browser, this

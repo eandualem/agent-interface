@@ -918,9 +918,12 @@ impl Sheets {
                     return s.follow_changes(changes, cx);
                 }
                 cx.emit(super::lists::ListRead(true));
+                // Until its first read succeeds an empty shelf says that it is read.
+                let first = s.client.is_none();
                 s.client.get_or_insert(client);
                 // A failed shelf read says so until a read of it succeeds.
-                let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
+                let mut changed =
+                    std::mem::take(&mut s.shelf_failed) && s.error.take().is_some() || first;
                 if let Some(records) = records {
                     s.covered = changes;
                     s.shelf_whole_at = Some(std::time::Instant::now());
@@ -2306,6 +2309,37 @@ mod tests {
                 h.wait_until(|_, cx| !sheets.read(cx).polling);
                 assert_eq!(changes.replace(0), usize::from(changed));
             }
+            h.finish();
+        }
+
+        /// Opened while the home moves, the shelf says that it is read. The read
+        /// that finds it empty draws it, though nothing listed has changed.
+        #[gpui::test]
+        fn an_empty_shelf_is_drawn_once_the_home_is_back(cx: &mut gpui::TestAppContext) {
+            use crate::desktop::views::test_core::notifications;
+            const LIST: &str = "/api/sheets?limit=50";
+            let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+            let mut h = BoundViewHarness::open_section(
+                "sheets-empty-moves",
+                Section::Sheets,
+                |core| core.route("GET", LIST, moving),
+                cx,
+            );
+            h.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && !s.polling && s.shelf_failed
+            });
+            let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+            let changes = h.update(|_, _, cx| notifications(&sheets, cx));
+            let mut empty = sheets_api_fixture()["list"].clone();
+            empty["items"] = json!([]);
+            h.core.route("GET", LIST, FakeReply::ok(&empty));
+            h.update(|_, _, cx| sheets.update(cx, |s, cx| s.poll(cx)));
+            h.wait_until(|_, cx| {
+                let s = sheets.read(cx);
+                !s.polling && s.client.is_some()
+            });
+            assert_eq!(changes.get(), 1);
             h.finish();
         }
 
