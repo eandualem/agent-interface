@@ -138,10 +138,12 @@ pub fn write_bytes(
     body: &[u8],
 ) -> io::Result<()> {
     let etag = version.map_or_else(String::new, |version| format!("ETag: \"{version}\"\r\n"));
-    write!(
-        stream,
+    let mut reply = format!(
         "HTTP/1.1 {status} Fixture\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
-    )?;
-    stream.write_all(body)
+    )
+    .into_bytes();
+    reply.extend_from_slice(body);
+    // In one piece: a client may hang up once it has read a refusal's status.
+    stream.write_all(&reply)
 }
