@@ -1056,6 +1056,10 @@ impl Pane {
     /// leaves out, and apply it unless the one shown is newer. A failed read
     /// keeps what is shown; the next change or read tries again.
     pub(super) fn read_record(&mut self, name: String, cx: &mut Context<Self>) {
+        self.fetch_record(name, false, cx);
+    }
+
+    fn fetch_record(&mut self, name: String, verifying: bool, cx: &mut Context<Self>) {
         if !self.records_reading.insert(name.clone()) {
             return;
         }
@@ -1162,12 +1166,27 @@ impl Pane {
                 // A reply that can't be read leaves the agent shown and no
                 // longer written.
                 let applied = match (record, pane.model.as_mut()) {
-                    (Ok(record), Some(model)) => {
+                    (Ok(mut record), Some(model)) => {
                         if pane.record_retry.as_ref().is_some_and(|(n, _)| n == &name) {
                             pane.record_retry = None;
                         }
                         let matched = record.name == name;
-                        let applied = model.apply_for_seq(&name, Some(record), started_seq);
+                        // A busy roster can also overtake the verification.
+                        // Replay the actual later list over that detail only.
+                        let mut seq = started_seq;
+                        if verifying
+                            && matched
+                            && !again
+                            && pane.selected.as_deref() == Some(name.as_str())
+                            && let Some(list) = pane.agents.listing(&pane.connection)
+                            && list.seq > started_seq
+                            && let Ok(views) = list.views
+                            && let Ok(overview) = &views.access
+                            && model.replay_overview(&mut record, overview, list.seq)
+                        {
+                            seq = list.seq;
+                        }
+                        let applied = model.apply_for_seq(&name, Some(record), seq);
                         if matched && applied {
                             let reg = current.as_ref().and_then(|r| r.as_deref());
                             pane.restart.finish_refresh(&name, reg, started_seq);
@@ -1204,24 +1223,28 @@ impl Pane {
                             model.doubt_swarms(&name);
                         }
                         if pane.selected.as_deref() == Some(name.as_str()) {
-                            pane.record_retry = current.map(|reg| (name.clone(), reg));
+                            pane.record_retry = current.clone().map(|reg| (name.clone(), reg));
                         }
                         false
                     }
                     _ => false,
                 };
-                // A list read that began later landed first, without what only
-                // this record carries, such as its launch: read it again now,
-                // as nothing else may ask for it.
+                // Verify once. If the replies still can't be combined, retry
+                // on the next poll. A queued change gets its own fresh read.
                 if answered
                     && !applied
+                    && !again
                     && pane.selected.as_deref() == Some(name.as_str())
                     && pane
                         .model
                         .as_ref()
                         .is_some_and(|model| model.applied_after(&name, started_seq))
                 {
-                    pane.read_record(name.clone(), cx);
+                    if verifying {
+                        pane.record_retry = current.map(|reg| (name.clone(), reg));
+                    } else {
+                        pane.fetch_record(name.clone(), true, cx);
+                    }
                 }
                 if applied {
                     pane.sync_revoking();

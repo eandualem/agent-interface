@@ -156,6 +156,11 @@ fn unavailable_explains_why_and_allows_only_turning_off(cx: &mut gpui::TestAppCo
 
 #[gpui::test]
 fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui::TestAppContext) {
+    repeated_lists(cx, false);
+    repeated_lists(cx, true);
+}
+
+fn repeated_lists(cx: &mut gpui::TestAppContext, protect_grants: bool) {
     let core = FakeCore::start_listing("development-overtaken", &["development_access_v1"]);
     let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
@@ -190,6 +195,15 @@ fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui:
             break;
         }
         assert_eq!(h.reads_of_worker(cursor), index + 1);
+        // The verification still reports both grants active. Its detail-only
+        // settings must land without reviving either grant.
+        if protect_grants && index == 1 {
+            let grants = &mut h.agents_json["items"][0]["execution_access"]["grants"];
+            grants[0]["status"] = json!("unknown");
+            grants[1]["status"] = json!("revocation_pending");
+            h.core
+                .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+        }
         let after = crate::roster::next_read_seq();
         h.window
             .read_with(&h.visual, |pane, _| pane.agents.read_now())
@@ -210,6 +224,15 @@ fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui:
     draw_window(&mut h.visual);
     let shown = h.lines("Saved on. On in the running session.");
     let reads = h.reads_of_worker(cursor);
+    if protect_grants {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let grants = pane.agent_access("worker").unwrap().execution_access.grants;
+                assert_eq!(grants[0].status, GrantStatus::Unknown);
+                assert_eq!(grants[1].status, GrantStatus::RevocationPending);
+            })
+            .unwrap();
+    }
     h.finish();
     assert_eq!(
         (reads, shown),

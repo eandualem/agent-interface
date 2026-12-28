@@ -929,7 +929,9 @@ when opened or refreshed. Reviews are read when shown and when Agent Interface
 Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access reads an agent's own record when you choose
-it. It checks browsers, open site requests and pending access changes every
+it. If the list keeps refreshing while that record loads, settings such as
+**Development Access** can still appear alongside the latest grant warnings.
+Access checks browsers, open site requests and pending access changes every
 three seconds while shown, except while an agent's own record is still being
 read. Hiding Access pauses its browser updates. Showing it again reconnects
 and refreshes the list.

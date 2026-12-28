@@ -1613,7 +1613,13 @@ unknown apart.
 Per-agent request start sequencing orders same-revision overview and detail
 reads so an older `ActiveInLaunch` reply never replaces a newer `Unknown`
 status or pending revocation, while fresh conflicting overviews trigger detail
-verification.
+verification. If a later list arrives before the selected agent's detail,
+Access verifies the detail once. If another list overtakes that read, Access
+replays the accepted list over the verification reply for the same registration
+and revision. This keeps the list's newer fields and any retained grant warnings
+while filling in settings only the agent's own record supplies. Incompatible
+replies wait for the next poll or change. A change announced during a read
+still gets a fresh read.
 Core's restart-context and guarded-restart fixtures are vendored byte for byte
 under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event

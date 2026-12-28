@@ -777,9 +777,11 @@ reviews and reviewer sessions.
 
 If the Access tabs are wider than the line below the title, they wrap whole
 inside the same well. Access shares the agent list with Team and reads
-the selected agent's own record separately. Hiding Access pauses its browser
-updates. On return, the latest agent list and the browser list refresh in
-place, keeping the selection while the same registration remains.
+the selected agent's own record separately. Even when the list refreshes
+repeatedly, Access shows the agent's settings alongside newer grant warnings.
+Hiding Access pauses its browser updates. On return, the latest agent list
+and the browser list refresh in place, keeping the selection while the same
+registration remains.
 
 Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
