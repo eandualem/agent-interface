@@ -623,7 +623,9 @@ Views follow five rules:
   tooltip, so a low pane cuts the button before the words.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
-  Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
+  Agent Interface Core returns, a refusal and its reason included. When a home
+  move interrupts a retry after a lost reply, the message says the earlier
+  outcome is still unknown. Pinning and archiving
   Documents, Sheets and Responses is kept on this computer and changes nothing
   in Agent Interface Core.
 - **Group, then list.** A list people browse is grouped: sections for what

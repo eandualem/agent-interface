@@ -1519,6 +1519,11 @@ mod view_tests {
                 core.enqueue(
                     "POST",
                     &msg_path,
+                    FakeReply::refused(409, "home_moved", "Moved."),
+                );
+                core.enqueue(
+                    "POST",
+                    &msg_path,
                     FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
                 );
             },
@@ -1545,6 +1550,24 @@ mod view_tests {
                 .first()
                 .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
         });
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            matches!(c.messages[0].delivery, Delivery::Unconfirmed(_))
+        });
+        harness
+            .window
+            .read_with(&harness.visual, |c, _| {
+                let moved = agent_interface_roster::profiles::Error::HomeMoved;
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::Unconfirmed(moved.home_repeated().unwrap().into())
+                );
+            })
+            .unwrap();
 
         // Simulate restart: close window, reload profile drafts from disk, reopen on same core.
         let profile_id = harness.core.profile_id().to_owned();

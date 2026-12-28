@@ -465,7 +465,13 @@ impl Client {
     /// Send on the original connection. Retry an uncertain result with the same
     /// message, including its original request ID, recipient and anchor.
     pub fn send(&self, message: &Message) -> Outcome {
-        send_using(&self.connection, self.kind, &self.id, message)
+        self.send_attempt(message, false)
+    }
+
+    /// As [`Self::send`], keeping the earlier outcome unknown when a retry
+    /// after a lost reply meets a home move.
+    pub fn send_attempt(&self, message: &Message, uncertain: bool) -> Outcome {
+        send_using(&self.connection, self.kind, &self.id, message, uncertain)
     }
 
     /// Retry delivery of the original entry; preserve the request ID on retry.
@@ -541,14 +547,23 @@ fn show_using(
 }
 
 /// Append an owner message. Runs on an I/O worker.
-fn send_using(connection: &Connection, kind: Kind, id: &str, message: &Message) -> Outcome {
+fn send_using(
+    connection: &Connection,
+    kind: Kind,
+    id: &str,
+    message: &Message,
+    uncertain: bool,
+) -> Outcome {
     let Some(path) = base(kind, id).map(|base| base + "/messages") else {
         return Outcome::Unknown;
     };
     let Ok(body) = serde_json::to_vec(message) else {
         return Outcome::Unknown;
     };
-    outcome(post(connection, &path, body, &message.request_id))
+    outcome(
+        post(connection, &path, body, &message.request_id),
+        uncertain,
+    )
 }
 
 /// Queue a new delivery for a failed owner message. Runs on an I/O worker.
@@ -562,7 +577,7 @@ fn redeliver_using(
     let Some(path) = base(kind, id).map(|base| format!("{base}/messages/{entry}/redeliver")) else {
         return Outcome::Unknown;
     };
-    outcome(post(connection, &path, b"{}".to_vec(), request_id))
+    outcome(post(connection, &path, b"{}".to_vec(), request_id), false)
 }
 
 /// Move the owner's read marker forward. Runs on an I/O worker.
@@ -720,7 +735,7 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
 
 const REFUSED: &str = "Agent Interface Core refused the message.";
 
-fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcome {
+fn outcome(response: Result<crate::transport::local::Response, Error>, uncertain: bool) -> Outcome {
     #[derive(Deserialize)]
     struct Reply {
         result: String,
@@ -736,7 +751,12 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
         Err(refused @ Error::Connection(error)) if error.nothing_was_taken() => {
             return Outcome::Refused {
                 error: error.home_code().unwrap_or("binding_refused").into(),
-                message: refused.message().into(),
+                message: if uncertain {
+                    error.home_repeated().unwrap_or_else(|| refused.message())
+                } else {
+                    refused.message()
+                }
+                .into(),
             };
         }
         Err(_) => return Outcome::Unknown,
@@ -800,11 +820,14 @@ mod tests {
         assert!(matches!(&page.entries[2].body,
             Body::Message { resulting_revision_id: Some(id), in_reply_to: Some(1), .. } if id == "2"));
         let reply = |status, body: &str| {
-            outcome(Ok(crate::transport::local::Response {
-                status,
-                body: body.as_bytes().to_vec(),
-                sheet_warnings: None,
-            }))
+            outcome(
+                Ok(crate::transport::local::Response {
+                    status,
+                    body: body.as_bytes().to_vec(),
+                    sheet_warnings: None,
+                }),
+                false,
+            )
         };
         assert_eq!(
             reply(

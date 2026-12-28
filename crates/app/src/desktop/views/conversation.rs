@@ -3374,7 +3374,7 @@ impl Conversation {
                     }
                 }
             }
-            let outcome = target.send(&request);
+            let outcome = target.send_attempt(&request, uncertain);
             // Settle directly against the shared store regardless of whether the pane stayed open.
             let mut settlement = RefusalSettlement::Cleared;
             if let Some((profile_id, key, _)) = &persist_ctx {

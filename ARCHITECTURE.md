@@ -6912,7 +6912,9 @@ generation pinning:
   (`Error::nothing_was_taken`), so a write that meets one is refused and never
   unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
   an earlier try of the same request: where a lost reply keeps a request ID,
-  such a refusal keeps it too. A terminal asks again while the home moves and
+  such a refusal keeps it too. Shares, chat messages, Sheet feedback and
+  agent replacement use `Error::home_repeated` on that retry so the earlier
+  outcome remains explicitly unknown. A terminal asks again while the home moves and
   stops once the home has moved without its machine.
 - **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
   Core's sentence nor a name, so `HomeAway` holds those, with the move when Core

@@ -977,6 +977,10 @@ not do anything: both go on by themselves once the profile is back. If the home
 moved where this computer can't follow by itself, the same place names the machine
 that is the home now.
 
+If you retry a share, chat message, Sheet feedback or agent replacement after a
+lost reply, a home move can block the retry. The message tells you the earlier
+request may still have gone through.
+
 When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
