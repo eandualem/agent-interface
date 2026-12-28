@@ -594,32 +594,44 @@ fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext
 
 /// Hidden, Access hears of no change. A browser saved from another computer
 /// meanwhile is not deleted by a Discard pressed as soon as Access is in sight,
-/// or before it has read again, nor after a read that began before it was hidden.
+/// or before it has read again, nor offered for it by a read from before.
 #[gpui::test]
 fn discard_after_hiding_keeps_a_browser_saved_meanwhile(cx: &mut gpui::TestAppContext) {
-    for (label, begun_before) in [
-        ("orders-sheet-hidden", false),
-        ("orders-sheet-hidden-read", true),
+    for (label, woken, read_before) in [
+        ("orders-hidden-shown", false, false),
+        ("orders-hidden-woken", true, false),
+        ("orders-hidden-read", true, true),
     ] {
-        let mut h = open_sheet(cx, label, &unsaved());
+        let made = unsaved();
+        let mut h = open_sheet(cx, label, &made);
         h.core
             .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
         let cursor = h.core.request_cursor();
-        let held = begun_before.then(|| {
-            let made = FakeReply::ok(unsaved());
-            let held = h.core.enqueue_held("GET", DEFAULT_PATH, made);
+        // No read or order runs before the test lets it, in `settle`.
+        if read_before {
+            let listed = json!({ "items": [made["browser"]] });
+            h.core
+                .enqueue("GET", "/api/browsers", FakeReply::ok(&listed));
+            h.core.enqueue("GET", DEFAULT_PATH, FakeReply::ok(&made));
             h.window
                 .update(&mut h.visual, |pane, _, cx| pane.read(cx))
                 .unwrap();
-            held.wait_arrived();
-            held
-        });
-        h.visible.set(false);
+        }
         h.window
             .read_with(&h.visual, |pane, _| pane.hide())
             .unwrap();
         save_elsewhere(&h);
-        h.visible.set(true);
+        let offered = Rc::new(Cell::new(false));
+        let seen = offered.clone();
+        h.window
+            .update(&mut h.visual, |_, _, cx| {
+                cx.observe_self(move |pane, _| {
+                    let offers = pane.browsing.new.is_some() && !pane.sheet_unread();
+                    seen.set(seen.get() || offers);
+                })
+                .detach();
+            })
+            .unwrap();
         let discard = |h: &mut AccessHarness| {
             h.window
                 .update(&mut h.visual, |pane, window, cx| {
@@ -628,36 +640,22 @@ fn discard_after_hiding_keeps_a_browser_saved_meanwhile(cx: &mut gpui::TestAppCo
                 .unwrap();
         };
         // The window wakes its views a frame after it shows them.
-        discard(&mut h);
-        // The read that tells of the save has not answered when Discard is pressed.
-        let next = h
-            .core
-            .enqueue_held("GET", "/api/browsers", FakeReply::raw(500, "{}"));
-        let woken = h.core.request_cursor();
+        if !woken {
+            discard(&mut h);
+        }
         h.window
             .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
             .unwrap();
-        if let Some(held) = held {
-            held.release();
+        if woken && !read_before {
+            discard(&mut h);
         }
-        drive_until_request(
-            &h.core,
-            &mut h.visual,
-            woken,
-            "GET",
-            "/api/browsers",
-            TEST_TIMEOUT,
-        );
-        discard(&mut h);
-        next.release();
-        h.settle();
-        discard(&mut h);
         h.settle();
         let open = h
             .window
             .read_with(&h.visual, |pane, _| pane.browsing.new.is_some())
             .unwrap();
-        assert_eq!((sent(&h.core, cursor), open), (vec![], false), "{label}");
+        let found = (sent(&h.core, cursor), offered.get(), open);
+        assert_eq!(found, (vec![], false, false), "{label}");
         h.finish();
     }
 }
