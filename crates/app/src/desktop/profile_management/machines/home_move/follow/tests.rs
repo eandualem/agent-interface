@@ -473,6 +473,37 @@ fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
     }
 }
 
+/// Core waits for a machine that stays silent, so the list can take longer than the
+/// next answer on the move: it is waited for, not thrown away for a new one.
+#[gpui::test]
+fn a_list_slower_than_the_reads_is_shown(cx: &mut TestAppContext) {
+    let label = "slow-list";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    server.route("GET", MACHINES, now_at_desktop(label));
+    let lists = || sent(&server, "GET", MACHINES).len();
+    let before = lists();
+    let failed = from_here(label, fixture!("home-move-failed"));
+    let failed = a_move(failed, json!({}));
+    section.update(cx, |section, cx| {
+        for _ in 0..3 {
+            let read = Read {
+                moves: Ok(HomeMoves::Latest(Box::new(failed.clone()))),
+                verified: Some(true),
+                away: None,
+            };
+            section.home_move_read(read, cx);
+            assert!(section.reading);
+            assert!(!section.reload_again, "the one on its way is let go");
+        }
+    });
+    drawn(cx);
+    assert_eq!(lists(), before + 1);
+    section.read_with(cx, |section, _| {
+        assert_eq!(section.listed_home(), Some(DESKTOP));
+    });
+}
+
 /// Core restarts between the read of the profile's entry and the handshake, so
 /// another run answers than the entry names. An entry of another machine is no
 /// such thing.
@@ -558,6 +589,7 @@ fn a_start_on_its_way_is_settled_by_its_own_answer_alone(cx: &mut TestAppContext
         drawn(cx);
         assert!(under_way(&section, cx));
         assert!(pending(cx), "a read settled it");
+        assert!(cx.debug_bounds("home-move-cancel").is_some());
     };
 
     // Its reply is lost: a read begun after that tells, none before.

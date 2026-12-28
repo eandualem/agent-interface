@@ -336,7 +336,9 @@ impl Section {
         if let Some(moved) = self.moved_card() {
             return Some(moved);
         }
-        if let Some(start) = self.pending_start(cx) {
+        // A start whose answer takes long doesn't hide a move that goes on.
+        let hidden = |start: &Sent<Start>| start.in_flight && flow.under_way().is_some();
+        if let Some(start) = self.pending_start(cx).filter(|start| !hidden(start)) {
             let to = self.machine_called(&start.asked.machine);
             if start.in_flight {
                 return Some(ui::info_card().child(title(format!(

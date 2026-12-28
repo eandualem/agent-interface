@@ -206,8 +206,11 @@ impl Section {
                         self.home_move.following = false;
                         cx.notify();
                     } else if verified && self.home_is_as_moved() {
-                        self.home_move.listing = true;
-                        self.reload_machines_only(cx);
+                        // One asked for since the end can take longer than this read
+                        // comes round: it is waited for, not begun anew.
+                        if !std::mem::replace(&mut self.home_move.listing, true) {
+                            self.reload_machines_only(cx);
+                        }
                     }
                 }
                 POLL
@@ -301,6 +304,7 @@ impl Section {
             self.home_move.note = None;
             self.home_move.close_check();
             self.home_move.ended_reads = 0;
+            self.home_move.listing = false;
         }
         // One that began and ended between two reads is followed too.
         let unseen = shown.as_ref().map(|(id, _)| id) != before.as_ref().map(|(id, _)| id);
