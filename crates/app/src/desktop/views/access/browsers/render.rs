@@ -1456,8 +1456,11 @@ impl Pane {
                         .map(|agent| {
                             let name = agent.name.clone();
                             let registration = agent.registration_id.clone();
+                            // A press begun on another agent of this name isn't
+                            // for this row.
+                            let id = registration.as_deref().unwrap_or(&name);
                             ui::menu_item(
-                                SharedString::from(format!("access-browser-another-{name}")),
+                                SharedString::from(format!("access-browser-another-{id}")),
                                 None,
                                 name.clone(),
                                 None,
