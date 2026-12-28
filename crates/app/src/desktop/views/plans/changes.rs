@@ -19,32 +19,35 @@ fn nodes(plan: &Plan) -> impl Iterator<Item = &Node> {
 }
 
 impl Plans {
+    // The fleet omits steps, and a finished direction comes without its
+    // work. Either missing part can still reveal a matching name or link.
+    fn loaded_focus(&self) -> Option<&Plan> {
+        self.frame
+            .plan
+            .as_deref()
+            .filter(|_| self.frame.unread_detail().is_none())
+    }
+
     pub(in crate::desktop::views) fn names(&self, named: &impl Fn(&str) -> bool) -> bool {
-        if !self.frame.read || (self.frame.focus.is_some() && self.frame.plan.is_none()) {
+        let focus = self.loaded_focus();
+        if !self.frame.read || (self.frame.focus.is_some() && focus.is_none()) {
             return true;
         }
-        self.frame
-            .fleet
-            .plans
-            .iter()
-            .chain(self.frame.plan.as_deref())
-            .any(|plan| {
-                named(&plan.author_id)
-                    || nodes(plan).any(|node| {
-                        node.waits_on.iter().chain(&node.unblocks).any(
-                            |d| matches!(&d.on, On::PlanNode { author_id, .. } if named(author_id)),
-                        )
-                    })
-            })
+        self.frame.fleet.plans.iter().chain(focus).any(|plan| {
+            named(&plan.author_id)
+                || nodes(plan).any(|node| {
+                    node.waits_on.iter().chain(&node.unblocks).any(
+                        |d| matches!(&d.on, On::PlanNode { author_id, .. } if named(author_id)),
+                    )
+                })
+        })
     }
 
     pub(in crate::desktop::views) fn changed_links(&mut self, change: &ListChange) -> bool {
         if self.frame.focus.is_none() || matches!(change, ListChange::Sheets) {
             return false;
         }
-        // The fleet omits steps. Until the first whole plan arrives we
-        // cannot rule out a match, even for a link in a folded step.
-        let affected = self.frame.plan.as_ref().is_none_or(|plan| {
+        let affected = self.loaded_focus().is_none_or(|plan| {
             nodes(plan)
                 .flat_map(|node| &node.links)
                 .any(|link| match (change, &link.target) {

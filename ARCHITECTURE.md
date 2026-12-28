@@ -5160,9 +5160,11 @@ same authenticated local transport as Sheets. Any `plans.changed` can
 change a dependency in another plan. Links in the focused plan follow Document,
 Decision and Video IDs and any `responses.changed`, since a correction
 names the new answer. A Sheet's title is fixed at creation. Linked changes
-share one read per twenty seconds, including links in folded detail or
-steps still missing from the first read. A complete focused read covers
-only changes received before it began. The worker reads
+share one read per twenty seconds, including links in folded detail.
+Until the focused plan and the selected finished direction's work have
+loaded, a changed name or link may match an item still missing from the
+screen. A complete focused read covers only changes received before it
+began. The worker reads
 `/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,
