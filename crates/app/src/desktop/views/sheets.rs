@@ -2309,6 +2309,37 @@ mod tests {
             h.finish();
         }
 
+        /// Opened while the home moves, the shelf says that it is read. The read
+        /// that finds it empty draws it, though nothing listed has changed.
+        #[gpui::test]
+        fn an_empty_shelf_is_drawn_once_the_home_is_back(cx: &mut gpui::TestAppContext) {
+            use crate::desktop::views::test_core::notifications;
+            const LIST: &str = "/api/sheets?limit=50";
+            let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+            let mut h = BoundViewHarness::open_section(
+                "sheets-empty-moves",
+                Section::Sheets,
+                |core| core.route("GET", LIST, moving),
+                cx,
+            );
+            h.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && !s.polling && s.shelf_failed
+            });
+            let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+            let changes = h.update(|_, _, cx| notifications(&sheets, cx));
+            let mut empty = sheets_api_fixture()["list"].clone();
+            empty["items"] = json!([]);
+            h.core.route("GET", LIST, FakeReply::ok(&empty));
+            h.update(|_, _, cx| sheets.update(cx, |s, cx| s.poll(cx)));
+            h.wait_until(|_, cx| {
+                let s = sheets.read(cx);
+                !s.polling && s.client.is_some()
+            });
+            assert_eq!(changes.get(), 1);
+            h.finish();
+        }
+
         fn open_first_workbook(harness: &mut BoundViewHarness) {
             choose_first_workbook(harness);
             // Open, and Core has said whether it keeps the conversation.
