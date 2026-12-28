@@ -978,8 +978,8 @@ not do anything: both go on by themselves once the profile is back. If the home
 moved where this computer can't follow by itself, the same place names the machine
 that is the home now.
 
-If you retry a share, chat message, Sheet feedback or agent replacement after a
-lost reply, a home move can block the retry. The message tells you the earlier
+If you retry a share, chat message, its delivery, Sheet feedback or agent
+replacement after a lost reply, a home move can block the retry. The message tells you the earlier
 request may still have gone through.
 
 When the tmux server that runs on this machine and
@@ -2112,8 +2112,9 @@ What is said of an agent's request also stands in
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
 whether to keep them on its sites, and **Save browser**. If Access sees a
-different agent take a selected name before you save, it clears that choice.
-Select the new agent if you want it to use the browser. **Discard** signs out
+different agent take a selected name before you save, or no agent of that name
+any more, the name leaves the card. Choose the new agent with **another agent**
+if you want it to use the browser. **Discard** signs out
 and deletes that Chrome, unless it was saved in another window or on another
 computer meanwhile: then it only closes the card. A browser left signing in
 offers **Finish signing in** on its card later.

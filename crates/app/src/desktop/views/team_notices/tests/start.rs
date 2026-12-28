@@ -31,6 +31,27 @@ fn a_changed_registration_stays_until_the_next_action_or_dismissal(cx: &mut gpui
     harness.finish();
 }
 
+/// After two names changed hands, one press can be about two refusals: about one
+/// by the registration, about the other by the name.
+#[test]
+fn an_action_takes_the_place_of_every_refusal_it_is_about() {
+    use super::super::{Notices, Outcome, Went};
+
+    let mut notices = Notices::default();
+    for (name, registration) in [("alpha", COORD), ("beta", WORKER)] {
+        notices.ask(name, Some(registration.into()), START);
+        let outcome = Outcome {
+            went: Went::RegistrationChanged,
+            text: format!("{name} is another agent now."),
+            restart: None,
+        };
+        notices.answer(name, START, outcome, Instant::now());
+    }
+    notices.ask("beta", Some(COORD.into()), START);
+    let said: Vec<_> = notices.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(said, ["Starting beta…"]);
+}
+
 #[gpui::test]
 fn team_shows_why_the_cli_exited_before_coming_online(cx: &mut gpui::TestAppContext) {
     const WHY: &str = "The CLI exited with status 17.";

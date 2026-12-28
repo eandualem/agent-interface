@@ -2166,14 +2166,14 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
     h.window
         .update(&mut h.visual, |pane, window, cx| {
             pane.set_browser_name_field("Billing Portal", cx);
-            pane.browsing
-                .new
-                .as_mut()
-                .expect("sheet open")
-                .chosen
-                .extend(["worker".into(), "reviewer".into()]);
-            // The overview now lists a different registration under this name.
+            let new = pane.browsing.new.as_mut().expect("sheet open");
+            new.offered.push("reviewer".into());
+            new.chosen.extend(["worker".into(), "reviewer".into()]);
+            // The overview lists no agent, or another one, under this name. Its
+            // chip could be chosen again before a replacement is listed.
             pane.forget_forms("reviewer");
+            let new = pane.browsing.new.as_ref().expect("sheet open");
+            assert!(!new.offered.contains(&"reviewer".into()));
             pane.save_new(window, cx);
         })
         .unwrap();

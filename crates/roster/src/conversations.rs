@@ -475,8 +475,12 @@ impl Client {
     }
 
     /// Retry delivery of the original entry; preserve the request ID on retry.
-    pub fn redeliver(&self, entry: u64, request_id: &str) -> Outcome {
-        redeliver_using(&self.connection, self.kind, &self.id, entry, request_id)
+    /// `uncertain` as for [`Self::send_attempt`].
+    pub fn redeliver(&self, entry: u64, request_id: &str, uncertain: bool) -> Outcome {
+        let connection = &self.connection;
+        redeliver_using(
+            connection, self.kind, &self.id, entry, request_id, uncertain,
+        )
     }
 
     /// Upload an image of type `media_type` for a message to name, on an I/O
@@ -573,11 +577,15 @@ fn redeliver_using(
     id: &str,
     entry: u64,
     request_id: &str,
+    uncertain: bool,
 ) -> Outcome {
     let Some(path) = base(kind, id).map(|base| format!("{base}/messages/{entry}/redeliver")) else {
         return Outcome::Unknown;
     };
-    outcome(post(connection, &path, b"{}".to_vec(), request_id), false)
+    outcome(
+        post(connection, &path, b"{}".to_vec(), request_id),
+        uncertain,
+    )
 }
 
 /// Move the owner's read marker forward. Runs on an I/O worker.

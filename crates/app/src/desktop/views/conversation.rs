@@ -777,7 +777,7 @@ impl Redelivery {
         request: String,
         previously_unconfirmed: bool,
     ) -> (Self, Option<Box<stored::Entry>>) {
-        let refusal = match target.redeliver(entry, &request) {
+        let refusal = match target.redeliver(entry, &request, previously_unconfirmed) {
             stored::Outcome::Accepted(entry) => {
                 return (Self::Queued(std::time::Instant::now()), Some(entry));
             }

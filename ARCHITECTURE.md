@@ -1679,7 +1679,8 @@ column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
 top card until it is saved or discarded. Save and Done send grants by name,
 so `forget_forms` removes a name from both selections when the overview
-reports a missing or changed registration. A browser's limits are sent whole,
+reports a missing or changed registration, and from the new card's chips, as one
+chosen while it is missing would hold for whoever takes the name. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
@@ -6053,7 +6054,7 @@ whose agent it no longer lists under that name, so also that of a stopped agent 
 renamed. The exception is a `409 registration_changed` refusal. It keeps the
 registration for dismissal on the card and stays across roster reads until
 dismissed or replaced by another action on that name or the same registration
-under a new name.
+under a new name, which takes the place of every such line it is about.
 A restart's line keeps the number that Core answered with. While the pane
 tracks that number, including during the history lookup, Team hides both Restart
 choices for that agent and ignores a Restart from an earlier menu. A restart
@@ -6915,8 +6916,8 @@ generation pinning:
   (`Error::nothing_was_taken`), so a write that meets one is refused and never
   unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
   an earlier try of the same request: where a lost reply keeps a request ID,
-  such a refusal keeps it too. Shares, chat messages, Sheet feedback and
-  agent replacement use `Error::home_repeated` on that retry so the earlier
+  such a refusal keeps it too. Shares, chat messages and their redelivery, Sheet
+  feedback and agent replacement use `Error::home_repeated` on that retry so the earlier
   outcome remains explicitly unknown. A terminal asks again while the home moves and
   stops once the home has moved without its machine.
 - **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither

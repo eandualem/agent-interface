@@ -65,6 +65,7 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
             reply(2, 429, rate_limited.clone()),
             reply(2, 200, json!({"result": "already_pending"})),
             reply(1, 429, rate_limited),
+            reply(1, 409, json!({"detail": {"code": "home_moved"}})),
             reply(1, 409, json!({"detail": {"code": "request_conflict"}})),
             reply(1, 200, json!({"result": "already_pending"})),
         ],
@@ -100,6 +101,11 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     assert_eq!(attempt(&mut states, 1), original);
     assert!(
         matches!(&states[&1], Redelivery::Unconfirmed { refusal: Some(why), .. } if why == "Try again later.")
+    );
+    assert_eq!(attempt(&mut states, 1), original);
+    let moved = agent_interface_roster::profiles::Error::HomeMoved.home_repeated();
+    assert!(
+        matches!(&states[&1], Redelivery::Unconfirmed { refusal, .. } if refusal.as_deref() == moved)
     );
     assert_eq!(attempt(&mut states, 1), original);
     assert!(matches!(states[&1], Redelivery::Note(_)));

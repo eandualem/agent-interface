@@ -228,10 +228,12 @@ impl Notices {
 
     /// `action` was asked for.
     pub fn ask(&mut self, name: &str, registration: Option<String>, action: TeamAgentAction) {
-        let own = self.lines.iter().position(|line| {
+        let own = |line: &Notice| {
             line.is_of(name, registration.as_deref())
                 || (line.until == Until::RegistrationChanged && line.name == name)
-        });
+        };
+        let at = self.lines.iter().position(own).unwrap_or(self.lines.len());
+        self.lines.retain(|line| !own(line));
         let notice = Notice {
             name: name.to_owned(),
             registration,
@@ -239,11 +241,7 @@ impl Notices {
             until: Until::Closed,
             answered: None,
         };
-        let at = own.unwrap_or(self.lines.len());
-        match own {
-            Some(at) => self.lines[at] = notice,
-            None => self.lines.push(notice),
-        }
+        self.lines.insert(at, notice);
         self.scroll.scroll_to_item(at);
     }
 
