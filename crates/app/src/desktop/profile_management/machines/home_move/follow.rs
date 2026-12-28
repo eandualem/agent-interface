@@ -74,7 +74,8 @@ impl HomeMoveFlow {
         }
     }
 
-    /// The latest move and whether it goes on: what a note was said beside.
+    /// The latest move and whether it goes on: what a note was said beside, and
+    /// what an open check or question was asked beside.
     fn shown(&self) -> Option<(String, bool)> {
         match &self.latest {
             Some(HomeMoves::Latest(latest)) => Some((latest.move_id.clone(), latest.under_way())),
@@ -184,6 +185,7 @@ impl Section {
             }
             Err(ProfileError::HomeMoving { retry_after }) => {
                 self.home_move.following = true;
+                self.home_move.close_check();
                 cx.notify();
                 POLL.max(Duration::from_secs(retry_after))
             }
@@ -240,9 +242,9 @@ impl Section {
         self.home_move.latest = Some(moves);
         if self.home_move.shown() != before {
             self.home_move.note = None;
+            self.home_move.close_check();
         }
         if self.home_move.under_way().is_some() {
-            self.home_move.close_check();
             self.home_move.following = true;
         }
         cx.notify();

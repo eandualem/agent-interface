@@ -27,6 +27,13 @@ fn from_here(label: &str, mut reply: Value) -> Value {
     reply
 }
 
+/// `reply` for a move that ended just now, so the page still shows it.
+fn just_ended(mut reply: Value) -> Value {
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    reply["move"]["ended_at"] = json!(now.to_string());
+    reply
+}
+
 fn in_the_pause(server: &FakeCore) {
     let refused = FakeReply::json(503, fixture!("error-home-moving-pause"));
     server.route("GET", PROFILE, refused);
@@ -61,8 +68,7 @@ fn a_move_is_followed_until_the_page_knows_its_new_home(cx: &mut TestAppContext)
     assert_eq!(reads(), 2, "not before Core said");
 
     // The move is done before this machine's Core has restarted.
-    let mut done = from_here(label, fixture!("home-move-done"));
-    done["move"]["ended_at"] = json!(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    let done = just_ended(from_here(label, fixture!("home-move-done")));
     server.route("GET", MOVE, FakeReply::ok(done));
     after(3, vcx);
     let lists = sent(&server, "GET", MACHINES).len();
@@ -229,13 +235,15 @@ fn a_page_opened_in_the_pause_settles_a_start_by_what_it_reads(cx: &mut TestAppC
 }
 
 /// Begun by another client and ended before this page read again, so the page
-/// never saw it go on. The profile itself says that the home is elsewhere now.
+/// never saw it go on. The profile itself says that the home is elsewhere now,
+/// and a check that is still open was of before.
 #[gpui::test]
 fn a_move_this_page_never_saw_leaves_no_offer_on_the_old_home(cx: &mut TestAppContext) {
     let label = "unseen";
     let server = two_machines(label, &["home_moves_v1"]);
     let (section, cx) = page(&server, cx);
-    assert!(cx.debug_bounds("machine-move-home-1").is_some());
+    press("machine-move-home-1", cx);
+    assert!(cx.debug_bounds("home-move-start").is_some());
 
     let mut restarted = server.identity_json();
     restarted["instance_id"] = json!("instance-after");
@@ -246,7 +254,7 @@ fn a_move_this_page_never_saw_leaves_no_offer_on_the_old_home(cx: &mut TestAppCo
         {"id": DESKTOP, "name": "desktop", "home": true, "state": "online"}
     ]});
     server.route("GET", MACHINES, FakeReply::ok(machines));
-    let done = from_here(label, fixture!("home-move-done"));
+    let done = just_ended(from_here(label, fixture!("home-move-done")));
     server.route("GET", MOVE, FakeReply::ok(done));
     section.update(cx, |section, cx| section.reload(cx));
     drawn(cx);
@@ -255,6 +263,8 @@ fn a_move_this_page_never_saw_leaves_no_offer_on_the_old_home(cx: &mut TestAppCo
     });
     assert!(cx.debug_bounds("machine-move-home-0").is_none());
     assert!(cx.debug_bounds("machine-move-home-1").is_none());
+    assert!(cx.debug_bounds("home-move-start").is_none());
+    assert!(cx.debug_bounds("home-move-dismiss").is_some());
 }
 
 /// Core has one move at a time, so a new one to anywhere tells that the start

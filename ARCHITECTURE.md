@@ -6948,7 +6948,9 @@ generation pinning:
   repeat refused for any other reason, a moving home included, says nothing of the
   first try and settles nothing. Only the person's **Dismiss** drops it unsettled,
   which sends nothing and reads the move once more. `stale_check` and
-  `check_changed` lead to a new check, never to a new start.
+  `check_changed` lead to a new check, never to a new start. An open check, and an
+  open question about a copy, is closed once the latest move is another or stands
+  otherwise, or Core says `home_moving`: it was asked of the profile as it was.
   `machines/home_move/follow.rs` has the rest, on every machine's page. The move
   is read again three seconds after each answer, or when Core says so with
   `home_moving`, while one is under way, a request ID is kept or the page was

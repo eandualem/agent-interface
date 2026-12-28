@@ -117,13 +117,23 @@ fn copies_are_deleted_only_on_a_home_at_rest(cx: &mut TestAppContext) {
         json!([a_copy(FIRST, "set_aside")]),
     );
     let (section, vcx) = page(&server, cx);
-    assert!(vcx.debug_bounds("machine-copy-delete-1-0").is_some());
+    press("machine-copy-delete-1-0", vcx);
+    assert!(vcx.debug_bounds("copy-delete-confirm").is_some());
     // Closed for a pause that this page didn't see coming.
     let moving = FakeReply::json(503, fixture!("error-home-moving"));
     server.route("GET", MOVE, moving);
     section.update(vcx, |section, cx| section.read_home_move(cx));
     drawn(vcx);
     assert!(vcx.debug_bounds("machine-copy-delete-1-0").is_none());
+    // The question was of before that move, also once Delete is there again.
+    let mut failed = fixture!("home-move-failed");
+    failed["move"]["failure"]["home"]["id"] = json!(format!("machine-{label}"));
+    server.route("GET", MOVE, FakeReply::ok(failed));
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    drawn(vcx);
+    assert!(vcx.debug_bounds("machine-copy-delete-1-0").is_some());
+    assert!(vcx.debug_bounds("copy-delete-confirm").is_none());
     server.route("GET", MOVE, FakeReply::ok(json!({"move": null})));
 
     let mut joined = server.identity_json();
