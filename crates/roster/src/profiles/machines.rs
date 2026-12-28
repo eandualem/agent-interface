@@ -712,7 +712,7 @@ impl Connection {
         })
         .map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/profile/machines/{machine_id}/remove");
-        let response = self.profile_post(&path, body, Some(request_id), true)?;
+        let response = self.profile_post(&path, body, Some(request_id), true, LIFECYCLE_WAIT)?;
         if (200..300).contains(&response.status) {
             let reply: MachineRemoved =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Unknown)?;
@@ -744,7 +744,7 @@ impl Connection {
         }
         let body = serde_json::to_vec(request).map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/agents/{agent}/replace");
-        let response = self.profile_post(&path, body, Some(request_id), false)?;
+        let response = self.profile_post(&path, body, Some(request_id), false, LIFECYCLE_WAIT)?;
         if (200..300).contains(&response.status) {
             let reply: ReplaceReply =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Invalid)?;
@@ -787,7 +787,7 @@ impl Connection {
         }
         let body = serde_json::to_vec(request).map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/agents/{agent}/replace");
-        let response = self.profile_post(&path, body, Some(request_id), true)?;
+        let response = self.profile_post(&path, body, Some(request_id), true, LIFECYCLE_WAIT)?;
         if (200..300).contains(&response.status) {
             let reply: ReplaceReply =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Unknown)?;
@@ -823,8 +823,9 @@ impl Connection {
         body: Vec<u8>,
         request_id: Option<&str>,
         is_write: bool,
+        wait: Duration,
     ) -> Result<local::Response, ActionError> {
-        match self.write_within("POST", path, Some(body), request_id, LIFECYCLE_WAIT) {
+        match self.write_within("POST", path, Some(body), request_id, wait) {
             Ok(response) => Ok(response),
             Err(error) if error.nothing_was_taken() => Err(ActionError::Binding(error)),
             Err(_) => Err(if is_write {

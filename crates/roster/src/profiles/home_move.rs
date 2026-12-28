@@ -24,6 +24,10 @@ use crate::{Machine, RESPONSE_LIMIT, transport::local};
 
 const MOVE: &str = "/api/profile/home/move";
 
+/// How long Core may take to answer a check, a start or a deletion, for which it
+/// asks the other machine for up to five minutes, or a cancellation.
+const WAIT: Duration = Duration::from_secs(310);
+
 /// How long Core may take to say more of a refusal that it gave already.
 const ASK: Duration = Duration::from_secs(2);
 
@@ -466,7 +470,7 @@ impl Connection {
     /// on an I/O worker.
     pub fn check_home_move(&self, machine: &str) -> Result<HomeCheck, ActionError> {
         let body = json!({ "machine": machine }).to_string().into_bytes();
-        let response = self.profile_post("/api/profile/home/check", body, None, false)?;
+        let response = self.profile_post("/api/profile/home/check", body, None, false, WAIT)?;
         if response.status != 200 {
             return Err(classify_refusal(response.status, &response.body, false));
         }
@@ -563,7 +567,7 @@ impl Connection {
         if !crate::is_uuid(request_id) {
             return Err(ActionError::Invalid);
         }
-        self.profile_post(path, body.into_bytes(), Some(request_id), true)
+        self.profile_post(path, body.into_bytes(), Some(request_id), true, WAIT)
     }
 }
 
