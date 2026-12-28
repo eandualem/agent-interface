@@ -6052,7 +6052,8 @@ stale, no silence), that of a stop that worked once it knows the agent's state, 
 whose agent it no longer lists under that name, so also that of a stopped agent that was
 renamed. The exception is a `409 registration_changed` refusal. It keeps the
 registration for dismissal on the card and stays across roster reads until
-dismissed or replaced by another action on that name.
+dismissed or replaced by another action on that name or the same registration
+under a new name.
 A restart's line keeps the number that Core answered with. While the pane
 tracks that number, including during the history lookup, Team hides both Restart
 choices for that agent and ignores a Restart from an earlier menu. A restart

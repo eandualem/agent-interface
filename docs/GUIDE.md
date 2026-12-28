@@ -681,7 +681,8 @@ In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
 confirmed. If Core refuses because the registration changed, the reason
-stays until you close it or act on that name again. Other lines go when
+stays until you close it, act on that name again or act on the renamed agent.
+Other lines go when
 the agent is no longer registered under that name, including after a rename.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
