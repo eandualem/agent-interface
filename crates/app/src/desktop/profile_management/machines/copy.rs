@@ -101,24 +101,40 @@ pub(in crate::desktop::profile_management) fn check_error(
 /// Of a copy set aside: the move that made it failed.
 pub(super) const ONLY_COPY: &str = "It may be the only copy of the profile\u{2019}s records.";
 
-/// What a copy that a move left on `machine` goes by in a sentence.
-pub(super) fn copy_called(copy: &HomeCopy, machine: &str) -> String {
-    match copy.kind {
+/// What tells `copy` from another of its kind among the copies `held` by the same
+/// machine: the end of its move's ID, as these IDs begin with a time that can be
+/// equal. Empty for one that is alone.
+pub(super) fn told_apart(copy: &HomeCopy, held: &[HomeCopy]) -> String {
+    let id = &copy.move_id;
+    let twin = |other: &HomeCopy| other.kind == copy.kind && other.move_id != *id;
+    if !held.iter().any(twin) {
+        return String::new();
+    }
+    let start = id.char_indices().rev().nth(5).map_or(0, |(at, _)| at);
+    format!(" (move {})", &id[start..])
+}
+
+/// What a copy that a move left on `machine`, which holds the copies `held`, goes by
+/// in a sentence.
+pub(super) fn copy_called(copy: &HomeCopy, machine: &str, held: &[HomeCopy]) -> String {
+    let called = match copy.kind {
         CopyKind::SetAside => format!("the finished copy that an ended move left on {machine}"),
         CopyKind::BeforeMove => format!("what {machine} kept when the home moved"),
         CopyKind::Other(_) => format!("a copy that a move of the home left on {machine}"),
-    }
+    };
+    called + &told_apart(copy, held)
 }
 
-/// What leaving the profile on `machine` deletes beside the profile.
-pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str) -> String {
+/// What leaving the profile on `machine`, which holds the copies `held`, deletes
+/// beside the profile.
+pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str, held: &[HomeCopy]) -> String {
     let only = match copy.kind {
         CopyKind::SetAside => format!(" {ONLY_COPY}"),
         _ => String::new(),
     };
     format!(
         "Leaving also deletes {}, {}.{only} This can\u{2019}t be undone.",
-        copy_called(copy, machine),
+        copy_called(copy, machine, held),
         byte_size(copy.bytes)
     )
 }

@@ -6991,7 +6991,9 @@ generation pinning:
   connection then also starts what the page could not: its connections ID, its agents
   and Secrets (`Management::connected`); what is connected already is left alone. How a
   move ended is shown for seven days, or until it is dismissed in this run of the app.
-  `machines/home_move/copies.rs` lists what moves left on each machine.
+  `machines/home_move/copies.rs` lists what moves left on each machine. Where
+  one holds two of a kind, as after home and back, each is named with the end of its
+  move's ID, before a disconnect and leaving too (`copy::told_apart`).
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
   confirmed. Each press has a new request ID. Whatever the answer, the machines

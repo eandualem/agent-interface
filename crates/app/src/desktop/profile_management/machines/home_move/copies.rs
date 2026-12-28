@@ -106,11 +106,6 @@ impl Section {
         let offered = self.deletes_copies(cx);
         let mut lines: Vec<Div> = Vec::new();
         for (nth, copy) in copies.iter().enumerate() {
-            let what = match copy.kind {
-                CopyKind::BeforeMove => "Kept when the home moved",
-                CopyKind::SetAside => "Finished copy of a move that failed",
-                CopyKind::Other(_) => "Left by a move of the home",
-            };
             let delete = (offered && copy.deletion(machine).is_some()).then(|| {
                 let id = format!("machine-copy-delete-{index}-{nth}");
                 let (machine, copy) = (machine.clone(), copy.clone());
@@ -127,7 +122,7 @@ impl Section {
                     .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s4))
-                    .child(line(format!("{what}: {}", byte_size(copy.bytes))))
+                    .child(line(listed_as(copy, copies)))
                     .children(delete),
             );
         }
@@ -170,9 +165,12 @@ impl Section {
             && self.home_at_rest(cx)
         {
             let on = self.machine_called(machine);
+            let held = self.machine_entry(machine);
+            let held = held.and_then(|entry| entry.home_copies.as_deref());
+            let called = copy::copy_called(copy, &on, held.unwrap_or_default());
             return Some(
                 ui::info_card()
-                    .child(title(format!("Delete {}?", copy::copy_called(copy, &on))))
+                    .child(title(format!("Delete {called}?")))
                     .child(line(consequence(copy, &on), c.muted))
                     .child(
                         row()
@@ -233,7 +231,7 @@ impl Section {
         let offered = self.deletes_copies(cx);
         let mut lines = Vec::new();
         for copy in copies {
-            let what = copy::copy_called(copy, "it");
+            let what = copy::copy_called(copy, "it", copies);
             let mut line = format!("{name} still holds {what}, {}.", byte_size(copy.bytes));
             if copy.kind == CopyKind::SetAside {
                 line = format!("{line} {}", copy::ONLY_COPY);
@@ -254,6 +252,17 @@ impl Section {
         ));
         lines
     }
+}
+
+/// What the row of a machine that holds `copies` says of `copy`.
+fn listed_as(copy: &HomeCopy, copies: &[HomeCopy]) -> String {
+    let what = match copy.kind {
+        CopyKind::BeforeMove => "Kept when the home moved",
+        CopyKind::SetAside => "Finished copy of a move that failed",
+        CopyKind::Other(_) => "Left by a move of the home",
+    };
+    let apart = copy::told_apart(copy, copies);
+    format!("{what}{apart}: {}", byte_size(copy.bytes))
 }
 
 /// What deleting `copy` from the machine `on` means.

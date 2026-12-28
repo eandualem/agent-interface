@@ -182,6 +182,19 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
                 format!("They stay {again}"),
             ],
         ),
+        (
+            current,
+            &moved,
+            "online",
+            json!([before_move, a_copy(SECOND, "before_move")]),
+            vec![
+                "home moved (move e6f700), 4.9 GB. Delete it first if you don\u{2019}t need it."
+                    .to_owned(),
+                "home moved (move e6f704), 4.9 GB. Delete it first if you don\u{2019}t need it."
+                    .to_owned(),
+                format!("They stay {again}"),
+            ],
+        ),
         // Not to be deleted now, or never.
         (
             current,
@@ -245,4 +258,28 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
         let left = serde_json::from_value(copy).unwrap();
         assert!(consequence(&left, "desktop").ends_with(last));
     }
+}
+
+/// Home and back leaves two of one kind: each says by the end of its move's ID which
+/// it is, wherever it is named. One alone is named without.
+#[test]
+fn two_copies_of_a_kind_are_told_apart() {
+    let copies = json!([
+        a_copy(FIRST, "before_move"),
+        a_copy(SECOND, "before_move"),
+        a_copy("019a7e1f4c207b118a203c40d5e6f705", "set_aside"),
+    ]);
+    let copies: Vec<HomeCopy> = serde_json::from_value(copies).unwrap();
+    let row = |copy: usize| listed_as(&copies[copy], &copies);
+    assert_eq!(row(0), "Kept when the home moved (move e6f700): 4.9 GB");
+    assert_eq!(row(1), "Kept when the home moved (move e6f704): 4.9 GB");
+    assert_eq!(row(2), "Finished copy of a move that failed: 4.9 GB");
+    assert_eq!(
+        copy::copy_called(&copies[1], "desktop", &copies),
+        "what desktop kept when the home moved (move e6f704)"
+    );
+    assert_eq!(
+        copy::copy_called(&copies[1], "desktop", &copies[1..]),
+        "what desktop kept when the home moved"
+    );
 }

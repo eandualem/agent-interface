@@ -559,6 +559,10 @@ impl Section {
                 Some(n) => format!("Unsent or unconfirmed drafts in this profile: {n}."),
                 None => "Unsent or unconfirmed drafts in this profile could not be counted.".into(),
             };
+            let here = self.local_machine_record();
+            let held = here
+                .and_then(|entry| entry.home_copies.as_deref())
+                .unwrap_or_default();
             return Some(
                 ui::info_card()
                     .child(
@@ -575,7 +579,7 @@ impl Section {
                     .child(meta(drafts_line))
                     .children(preflight.set_aside.as_ref().map(|copy| {
                         ui::text(div().text_color(c.text), &t.text.meta)
-                            .child(copy::leaving_deletes(copy, machine_name))
+                            .child(copy::leaving_deletes(copy, machine_name, held))
                     }))
                     .child(meta(
                         match preflight.set_aside {
