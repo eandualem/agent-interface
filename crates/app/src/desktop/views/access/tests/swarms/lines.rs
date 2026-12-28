@@ -386,6 +386,7 @@ fn apply_again_sends_the_setting_as_it_is_and_stands_only_where_core_says_it_hel
     let mut later = newer(helps, 13);
     later["schema_version"] = json!(3);
     read(&mut h, &later);
+    h.read_list();
     assert_eq!((h.lines("old"), h.drawn(APPLY)), (1, false));
     h.finish();
 }
