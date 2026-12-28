@@ -623,7 +623,9 @@ Views follow five rules:
   tooltip, so a low pane cuts the button before the words.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
-  Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
+  Agent Interface Core returns, a refusal and its reason included. When a home
+  move interrupts a retry after a lost reply, the message says the earlier
+  outcome is still unknown. Pinning and archiving
   Documents, Sheets and Responses is kept on this computer and changes nothing
   in Agent Interface Core.
 - **Group, then list.** A list people browse is grouped: sections for what
@@ -646,6 +648,9 @@ Views follow five rules:
   without an answer the line says that the start goes on, as does the status
   row's for a start from the agent menu. The line goes away
   once the agent runs or shows Core's reason if the CLI exits first.
+  A refusal because the registration changed stays visible when the name
+  disappears or another agent takes it. An action on the renamed agent
+  replaces that same line.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):
@@ -811,7 +816,9 @@ share a row. An answer from before a change is dimmed and says so in place of
 its age. A card with no row to show is not drawn. The Browsers tab draws as the
 detail does: `group_card`s under uppercase headings (**NEEDS YOU**, then
 **BROWSERS** with this machine's name), each open card's parts labelled in the
-`access_label` column, and a quiet **New browser** after the cards. A card too
+`access_label` column, and a quiet **New browser** after the cards. The new
+browser card takes away an agent whose registration disappears or changes, chip
+and choice, and keeps the others. A card too
 narrow for `browser_lines` beside a label has them below it, and a line that is
 too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the

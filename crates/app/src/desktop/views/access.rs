@@ -1548,8 +1548,12 @@ impl Pane {
             self.reg_mismatch_reread = None;
         }
         self.add_drafts.retain(|(agent, _), _| other(agent));
-        // Done names agents, so another registered under the name is
-        // chosen again, not given the site.
+        // Save and Done grant by name. A replacement must be chosen again, and
+        // only from the agents listed: the chip of one that is gone goes too.
+        if let Some(new) = &mut self.browsing.new {
+            new.offered.retain(other);
+            new.chosen.retain(other);
+        }
         for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
         }

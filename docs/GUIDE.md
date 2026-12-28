@@ -680,8 +680,10 @@ the agent comes online, the message shows the reason Core reports.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
-confirmed. Any line goes when its agent is no longer registered under that name,
-so also when you rename a stopped agent.
+confirmed. If Core refuses because the registration changed, the reason
+stays until you close it, act on that name again or act on the renamed agent.
+Other lines go when
+the agent is no longer registered under that name, including after a rename.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -975,6 +977,10 @@ A workspace opened during the move says the same in place of its panes. You need
 not do anything: both go on by themselves once the profile is back. If the home
 moved where this computer can't follow by itself, the same place names the machine
 that is the home now.
+
+If you retry a share, chat message, its delivery, Sheet feedback or agent
+replacement after a lost reply, a home move can block the retry. The message tells you the earlier
+request may still have gone through.
 
 When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
@@ -2105,7 +2111,10 @@ What is said of an agent's request also stands in
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
-whether to keep them on its sites, and **Save browser**. **Discard** signs out
+whether to keep them on its sites, and **Save browser**. If Access sees a
+different agent take a selected name before you save, or no agent of that name
+any more, the name leaves the card. Choose the new agent with **another agent**
+if you want it to use the browser. **Discard** signs out
 and deletes that Chrome, unless it was saved in another window or on another
 computer meanwhile: then it only closes the card. A browser left signing in
 offers **Finish signing in** on its card later.

@@ -1677,7 +1677,10 @@ missing, `null` or unknown value is read as not known and never costs the
 record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
-top card until it is saved or discarded. A browser's limits are sent whole,
+top card until it is saved or discarded. Save and Done send grants by name,
+so `forget_forms` removes a name from both selections when the overview
+reports a missing or changed registration, and from the new card's chips, as one
+chosen while it is missing would hold for whoever takes the name. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
@@ -1820,7 +1823,8 @@ its answer is no longer wanted, which frees its reader. Chat also uses the profi
 retried writes. Read markers and worktree registration keep their receivers
 after chat closes so the writes can finish. An agent's start, stop, restart
 and removal run on a thread of their own (`views::apart`), as do reads of
-restarts on offline machines. Other manual actions and pin batches stay on
+restarts on offline machines, and the check, start and cancellation of a move of the
+home and the deletion of a copy it left (`machines/home_move.rs`, `request`). Other manual actions and pin batches stay on
 GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
@@ -6047,7 +6051,11 @@ to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was
-renamed. A restart's line keeps the number that Core answered with. While the pane
+renamed. The exception is a `409 registration_changed` refusal. It keeps the
+registration for dismissal on the card and stays across roster reads until
+dismissed or replaced by another action on that name or the same registration
+under a new name, which takes the place of every such line it is about.
+A restart's line keeps the number that Core answered with. While the pane
 tracks that number, including during the history lookup, Team hides both Restart
 choices for that agent and ignores a Restart from an earlier menu. A restart
 listed only in the roster leaves both choices available. The roster lists a
@@ -6908,7 +6916,9 @@ generation pinning:
   (`Error::nothing_was_taken`), so a write that meets one is refused and never
   unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
   an earlier try of the same request: where a lost reply keeps a request ID,
-  such a refusal keeps it too. A terminal asks again while the home moves and
+  such a refusal keeps it too. Shares, chat messages and their redelivery, Sheet
+  feedback and agent replacement use `Error::home_repeated` on that retry so the earlier
+  outcome remains explicitly unknown. A terminal asks again while the home moves and
   stops once the home has moved without its machine.
 - **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
   Core's sentence nor a name, so `HomeAway` holds those, with the move when Core
@@ -7009,9 +7019,11 @@ generation pinning:
   list has no `home_copies` of the move's other machine: Core has no report of it yet,
   so its copies are missing and it can still be listed as offline. After 40 such
   answers in a row, both together, it stops, as the home can change without a move and
-  that machine can be off; Refresh reads once more. Once their list shows another home
-  than before, this machine's offline status is read again too: the one known names the old home, or
-  was held against the old list. With no list before, as when it couldn't be read in
+  that machine can be off; Refresh reads once more. A page that opens beside a move
+  which ended within ten minutes of now, by whichever machine's clock, catches up in the
+  same way where its first list is behind; later it reads once, and Refresh reads again.
+  Once their list shows another home than before, this machine's offline status is read
+  again too: the one known names the old home, or was held against the old list. With no list before, as when it couldn't be read in
   the pause, that status is read again only if it disagrees with the new list.
   **Cancel the move** needs `can_cancel` and a move that began on this machine, and
   cancels only the very move that was shown. Its
@@ -7029,11 +7041,17 @@ generation pinning:
   `machines/home_move/copies.rs` lists what moves left on each machine. Where
   one holds two of a kind, as after home and back, each is named with the end of its
   move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
-  deletion that isn't known the note names it so too, as the other may be alone by then.
+  deletion that isn't known the note names it so too, and says by the present list
+  whether that very copy is still listed, as the other may be alone by then. That is
+  all it says: a copy that can't be read isn't listed either.
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
-  confirmed. Each press has a new request ID. Whatever the answer, the machines
-  are read again, and what is said of it stays until the next press or Refresh.
+  confirmed. Each press has a new request ID. `UnansweredMoves` keeps by profile the
+  machine whose copy is being deleted, and counts the answers, also when the page that
+  sent the deletion is closed. So every page of the profile holds back **Delete**
+  meanwhile. Whatever the answer, each reads the machines again, and nothing more is
+  deleted before that list is there. What is said of the deletion stays, on the page
+  that sent it, until the next press or Refresh.
 
 ### Approving join requests
 

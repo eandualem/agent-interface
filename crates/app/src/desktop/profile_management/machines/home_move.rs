@@ -14,7 +14,9 @@ use agent_interface_roster::profiles::{
     home_move::{Conflict, HomeAway, HomeCheck, HomeMove, HomeMoves, Paused, Phase},
     machines::ActionError,
 };
-use gpui::{App, Context, Div, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    App, BackgroundExecutor, Context, Div, SharedString, Stateful, Task, div, prelude::*, px,
+};
 
 use super::{Section, copy, ui};
 use crate::desktop::{
@@ -24,6 +26,11 @@ use crate::desktop::{
 
 mod copies;
 mod follow;
+
+#[cfg(not(test))]
+use crate::desktop::views::apart;
+#[cfg(test)]
+use tests::apart;
 
 /// What was sent and has no answer yet, exactly as it was asked for.
 #[derive(Clone)]
@@ -99,12 +106,14 @@ pub(super) enum Unconnected {
     Other,
 }
 
-/// What every page of a profile goes by while the app runs. IDs only.
+/// What every page of a profile goes by while the app runs. IDs and counts only.
 #[derive(Default)]
 pub(super) struct UnansweredMoves {
     /// By profile, as the cancellations.
     starts: HashMap<String, Sent<Start>>,
     cancels: HashMap<String, Sent<Cancel>>,
+    /// By profile too.
+    deletions: HashMap<String, copies::Deletions>,
     /// The ended moves that the person has seen.
     dismissed: HashSet<String>,
 }
@@ -209,12 +218,12 @@ impl Section {
         }
         let asked = self.home_move.asked;
         self.home_move.checking = Some(machine.clone());
-        let work = cx.background_executor().spawn(async move {
-            let found = connection.check_home_move(&machine);
-            (machine, found)
+        let checked = machine.clone();
+        let work = request(cx.background_executor(), move || {
+            connection.check_home_move(&checked)
         });
         cx.spawn(async move |this, cx| {
-            let (machine, found) = work.await;
+            let found = work.await;
             let _ = this.update(cx, |section, cx| {
                 if section.home_move.asked != asked {
                     return;
@@ -284,7 +293,7 @@ impl Section {
         keep(cx, |kept| &mut kept.starts, &profile, &start);
         cx.notify();
         let sent = start.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = request(cx.background_executor(), move || {
             let Start {
                 machine, check_id, ..
             } = &sent.asked;
@@ -476,6 +485,23 @@ impl Section {
             )))
         })
     }
+}
+
+/// Send a request that Core can take minutes to answer. It has a thread of its own,
+/// so GPUI's workers stay free also when the person gave it up.
+fn request<T: Send + 'static, E: From<ActionError> + Send + 'static>(
+    executor: &BackgroundExecutor,
+    send: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Task<Result<T, E>> {
+    let Some(answer) = apart("home-move", send) else {
+        // It never began, which says nothing of an earlier try.
+        let unsent = "The request couldn\u{2019}t be sent. Try again.";
+        return Task::ready(Err(ActionError::HomeUnreachable(unsent.into()).into()));
+    };
+    executor.spawn(async move {
+        let answer = answer.await;
+        answer.unwrap_or_else(|_| Err(ActionError::Unknown.into()))
+    })
 }
 
 fn button(

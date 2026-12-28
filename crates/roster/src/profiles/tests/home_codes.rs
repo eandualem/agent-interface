@@ -85,7 +85,7 @@ fn a_chat_message_and_its_image_are_not_sent() {
         }))
     });
     refused("redelivery", |connection| {
-        said(client(connection).redeliver(1, ID))
+        said(client(connection).redeliver(1, ID, false))
     });
     refused("image", |connection| {
         match client(connection).upload("image/png", b"PNG".to_vec(), ID) {

@@ -608,9 +608,10 @@ impl LiveTerminal {
             if agent.is_some() {
                 self.awaited = false;
             }
+            use agent_interface_roster::lifecycle::Outcome;
             let keep_refusal = matches!(
                 self.launch_result,
-                Some(agent_interface_roster::lifecycle::Outcome::Refused(_))
+                Some(Outcome::Refused(_) | Outcome::RegistrationChanged(_))
             ) && self
                 .launch_result_agent
                 .as_deref()
@@ -825,7 +826,10 @@ impl LiveTerminal {
                 if same || (remote && terminal.agent.is_none()) {
                     // A remote stream that opened meanwhile stays as it is.
                     let closed = !remote || terminal.error.is_some();
-                    let refused = matches!(result, Outcome::Refused(_));
+                    let refused = matches!(
+                        result,
+                        Outcome::Refused(_) | Outcome::RegistrationChanged(_)
+                    );
                     terminal.awaited = remote
                         && closed
                         && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
@@ -1258,7 +1262,7 @@ impl LiveTerminal {
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
-            Some(Outcome::Refused(_) | Outcome::Unknown)
+            Some(Outcome::Refused(_) | Outcome::RegistrationChanged(_) | Outcome::Unknown)
         ) {
             self.launch_result = None;
             self.launch_result_agent = None;
