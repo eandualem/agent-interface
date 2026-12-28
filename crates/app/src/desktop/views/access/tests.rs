@@ -2307,10 +2307,15 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
 #[gpui::test]
 fn the_menu_of_who_may_give_browsers_opens_with_held_agents(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-givers-held");
+    h.core
+        .route("GET", "/api/agents", FakeReply::raw(500, "{}"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
     h.settle();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.model.as_mut().unwrap().overview_fresh = false;
+            assert!(!pane.model.as_ref().unwrap().overview_fresh);
             pane.menu = Some(Menu::BrowserGiver);
             cx.notify();
         })

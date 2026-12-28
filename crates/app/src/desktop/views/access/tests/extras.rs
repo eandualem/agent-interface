@@ -77,6 +77,20 @@ fn serve_machine(h: &AccessHarness, state: Option<&str>) {
 }
 
 impl AccessHarness {
+    /// Publish both views of the record together when Core handles the PUT.
+    pub(super) fn put_record(&mut self, path: &str, record: &Value, reply: FakeReply) {
+        list_as(&mut self.agents_json["items"][0], record);
+        self.core.enqueue_with_gets(
+            "PUT",
+            path,
+            reply,
+            vec![
+                (RECORD, FakeReply::ok(record)),
+                ("/api/agents", FakeReply::ok(&self.agents_json)),
+            ],
+        );
+    }
+
     /// Wait until the pane has taken every event sent before this: it reads
     /// the reviewer's record for one sent after them.
     fn events_settled(&mut self) {
@@ -190,11 +204,7 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
     saved["restart_context"]["pending_changes"] =
         json!([{"kind": "runtime_extra", "category": "synced_skills"}]);
     saved["extras"]["synced_skills"]["enabled"] = json!(true);
-    h.core.enqueue("PUT", route, FakeReply::ok(&saved));
-    h.core.route("GET", RECORD, FakeReply::ok(&saved));
-    let mut agents = h.agents_json.clone();
-    list_as(&mut agents["items"][0], &saved);
-    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    h.put_record(route, &saved, FakeReply::ok(&saved));
     let cursor = h.core.request_cursor();
     h.click("access-extra-synced_skills");
     h.settle();
@@ -215,10 +225,7 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
     let mut off = default_record();
     off["revision"] = json!(7);
     off["restart_context"]["access_revision"] = json!(7);
-    h.core.enqueue("PUT", route, FakeReply::ok(&off));
-    h.core.route("GET", RECORD, FakeReply::ok(&off));
-    list_as(&mut agents["items"][0], &off);
-    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    h.put_record(route, &off, FakeReply::ok(&off));
     let cursor = h.core.request_cursor();
     h.click("access-extra-synced_skills");
     h.settle();
@@ -301,6 +308,15 @@ fn an_event_at_the_revision_shown_reads_what_runs_again(cx: &mut gpui::TestAppCo
     assert_eq!(h.lines(LACKS), 4);
     assert_eq!(h.reads_of_worker(cursor), 0);
 
+    // Count the event and row reads alone. A later roster reply can also
+    // trigger verification, covered separately by the overtake tests.
+    let held = h
+        .core
+        .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    held.wait_arrived();
     let mut running = record.clone();
     running["extras"]["plugin_tools"]["live"] = json!(true);
     h.core.route("GET", RECORD, FakeReply::ok(&running));
@@ -339,6 +355,7 @@ fn an_event_at_the_revision_shown_reads_what_runs_again(cx: &mut gpui::TestAppCo
     h.click("access-fold-CLI extras");
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 1);
+    held.release();
     h.finish();
 }
 

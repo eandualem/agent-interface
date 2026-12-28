@@ -36,11 +36,7 @@ fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHar
 }
 
 fn change(h: &mut AccessHarness, reply: &Value, enabled: bool) {
-    h.core.enqueue("PUT", PUT, FakeReply::ok(reply));
-    h.core.route("GET", RECORD, FakeReply::ok(reply));
-    list_as(&mut h.agents_json["items"][0], reply);
-    h.core
-        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.put_record(PUT, reply, FakeReply::ok(reply));
     let cursor = h.core.request_cursor();
     h.click(SWITCH);
     h.settle();
