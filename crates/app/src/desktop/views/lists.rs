@@ -28,6 +28,10 @@ struct News {
     _reader: Task<()>,
     #[cfg(test)]
     frames: usize,
+    #[cfg(test)]
+    attempts: usize,
+    #[cfg(test)]
+    reopening: bool,
 }
 
 impl EventEmitter<Option<ListChange>> for News {}
@@ -44,6 +48,11 @@ impl News {
         let live = cancel.clone();
         let reader = cx.spawn(async move |this, cx| {
             while live.is_live() {
+                #[cfg(test)]
+                let _ = this.update(cx, |news, _| {
+                    news.attempts += 1;
+                    news.reopening = false;
+                });
                 let (send, mut heard) = mpsc::unbounded();
                 let source = connection.clone();
                 let token = live.clone();
@@ -80,6 +89,8 @@ impl News {
                 {
                     return;
                 }
+                #[cfg(test)]
+                let _ = this.update(cx, |news, _| news.reopening = true);
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
@@ -89,6 +100,10 @@ impl News {
             _reader: reader,
             #[cfg(test)]
             frames: 0,
+            #[cfg(test)]
+            attempts: 0,
+            #[cfg(test)]
+            reopening: false,
         }
     }
 }
@@ -132,6 +147,22 @@ impl ViewPane {
     #[cfg(test)]
     pub(super) fn list_frames(&self, cx: &App) -> usize {
         self.lists.borrow().as_ref().unwrap().news.read(cx).frames
+    }
+
+    #[cfg(test)]
+    pub(super) fn list_reopening(&self, cx: &App) -> bool {
+        self.lists
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .news
+            .read(cx)
+            .reopening
+    }
+
+    #[cfg(test)]
+    pub(super) fn list_attempts(&self, cx: &App) -> usize {
+        self.lists.borrow().as_ref().unwrap().news.read(cx).attempts
     }
 
     /// Deliver a decoded frame before yielding to the test executor, whose

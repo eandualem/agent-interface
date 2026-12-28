@@ -684,6 +684,10 @@ impl Sheets {
         .detach();
     }
     #[cfg(test)]
+    pub(super) fn shelf_owner(&self) -> Option<&str> {
+        self.catalog.first().map(controls::who)
+    }
+    #[cfg(test)]
     pub(super) fn shelf_idle(&self) -> bool {
         !self.busy && !self.polling
     }

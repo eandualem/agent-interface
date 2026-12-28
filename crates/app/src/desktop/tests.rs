@@ -318,6 +318,7 @@ impl PeerFrame {
 #[derive(Default)]
 struct PeerStreams {
     frames: Vec<PeerFrame>,
+    closed_by_client: Vec<String>,
     stopped: bool,
 }
 
@@ -678,6 +679,26 @@ impl FakeCore {
     /// nothing from before.
     pub fn end_streams(&self, path: &str) {
         self.push_frame(Some(path), None);
+    }
+
+    /// Probe the held connection with SSE comments until a write observes
+    /// that the client closed its end. Never close it from the server.
+    pub fn wait_for_client_close(&self, path: &str) {
+        let until = std::time::Instant::now() + Self::WAIT_TIMEOUT;
+        loop {
+            let mut streams = self.peer_streams.0.lock().unwrap();
+            if streams.closed_by_client.iter().any(|p| p == path) {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "stream still open");
+            streams.frames.push(PeerFrame {
+                path: Some(path.into()),
+                text: Some(": probe\n\n".into()),
+            });
+            self.peer_streams.1.notify_all();
+            drop(streams);
+            std::thread::yield_now();
+        }
     }
 
     fn push_frame(&self, path: Option<&str>, text: Option<String>) {
@@ -1167,7 +1188,10 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                             let Some(text) = &frame.text else {
                                 return;
                             };
-                            let _ = stream.write_all(text.as_bytes());
+                            if stream.write_all(text.as_bytes()).is_err() {
+                                held.closed_by_client.push(path.clone());
+                                return;
+                            }
                         }
                         sent = held.frames.len();
                         held = streams.1.wait(held).expect("wait on fake core streams");

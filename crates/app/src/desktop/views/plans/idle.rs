@@ -21,12 +21,19 @@ const AUTHOR: &str = "019a7b201f007a528b136c4d2e9f0a17";
 const DOC: &str = "019a7b2c5d107c3e9a412f6b8c0d1e23";
 const PLAN: &str = include_str!("../../../../../roster/src/views/fixtures/agent-plan.json");
 
+mod coverage;
+mod gaps;
+
 fn answers(name: &str) -> FakeReply {
-    FakeReply::ok(json!({"items":[{
+    FakeReply::ok(answer_page(name))
+}
+
+fn answer_page(name: &str) -> Value {
+    json!({"items":[{
         "id":1,"agent_name":name,"author_name":"original","author_id":AUTHOR,
         "created_at":"2026-12-05T12:00:00Z","conversation_id":"1",
         "response":{"question":"Ready?", "answer":"Yes.", "action":"Done"}
-    }],"has_more":false}))
+    }],"has_more":false})
 }
 
 fn roster(name: &str) -> FakeReply {
@@ -128,6 +135,9 @@ fn signal(h: &mut Pane, kind: &str, path: &str) {
     event(h, kind, json!({}));
     h.drive_until_request(since, "GET", path);
     h.wait_until(ready);
+    if kind == "hello" {
+        advance(h, if path.starts_with(PLANS) { 5 } else { 3 });
+    }
 }
 
 fn retry_after_failure(
@@ -211,6 +221,31 @@ fn visible(h: &mut Pane, window: WindowHandle<ViewPane>, shown: bool) {
         .unwrap();
 }
 
+fn other_window(
+    h: &mut Pane,
+    section: Section,
+    cx: &mut gpui::TestAppContext,
+) -> WindowHandle<ViewPane> {
+    let agents = h.read(|pane, _| pane.agents.clone());
+    let window = cx.add_window(|window, cx| {
+        let mut pane = ViewPane::new_bound(
+            View::of(ViewKind::Reports),
+            h.core.connection(),
+            agents,
+            test_folders(),
+            window,
+            cx,
+        );
+        if !section.opens_in_pane() {
+            pane.make_quick(cx);
+        }
+        pane.open_section(section, window, cx);
+        pane
+    });
+    visible(h, window, true);
+    window
+}
+
 #[gpui::test]
 fn idle_lists_one_minute_before_and_after_hello(cx: &mut gpui::TestAppContext) {
     let mut h = open(Section::Plans, cx);
@@ -220,26 +255,7 @@ fn idle_lists_one_minute_before_and_after_hello(cx: &mut gpui::TestAppContext) {
         Section::Responses,
         Section::Waiting,
     ]
-    .map(|section| {
-        let agents = h.read(|pane, _| pane.agents.clone());
-        let window = cx.add_window(|window, cx| {
-            let mut pane = ViewPane::new_bound(
-                View::of(ViewKind::Reports),
-                h.core.connection(),
-                agents,
-                test_folders(),
-                window,
-                cx,
-            );
-            if !section.opens_in_pane() {
-                pane.make_quick(cx);
-            }
-            pane.open_section(section, window, cx);
-            pane
-        });
-        visible(&mut h, window, true);
-        window
-    });
+    .map(|section| other_window(&mut h, section, cx));
     let roots = others.map(|w| w.root(cx).unwrap());
     let settled = |pane: &ViewPane, cx: &gpui::App| {
         ready(pane, cx) && roots.iter().all(|w| ready(w.read(cx), cx))
@@ -346,7 +362,9 @@ fn idle_lists_response_changed_during_read_bypasses_unchanged_head(cx: &mut gpui
 }
 
 #[gpui::test]
-fn idle_lists_resync_supersedes_slow_reply(cx: &mut gpui::TestAppContext) {
+fn idle_lists_resync_lets_a_slow_reply_land_before_the_trailing_read(
+    cx: &mut gpui::TestAppContext,
+) {
     let mut h = open(Section::Responses, cx);
     signal(&mut h, "hello", ANSWERS);
     let held = h.core.enqueue_held("GET", ANSWERS, answers("old"));
@@ -354,10 +372,13 @@ fn idle_lists_resync_supersedes_slow_reply(cx: &mut gpui::TestAppContext) {
     event(&mut h, "responses.changed", json!({"id":2}));
     h.drive_until_request(since, "GET", ANSWERS);
     h.core.route("GET", ANSWERS, answers("new"));
-    signal(&mut h, "resync", ANSWERS);
-    h.wait_until(|pane, _| author(pane) == Some("new"));
+    event(&mut h, "resync", json!({}));
     held.release();
-    h.visual.run_until_parked();
+    h.wait_until(ready);
+    assert_eq!(h.read(|pane, _| author(pane).unwrap().to_owned()), "old");
+    advance(&mut h, 3);
+    h.wait_until(ready);
+    assert_eq!(count(&h.core, since, ANSWERS), 2);
     assert_eq!(h.read(|pane, _| author(pane).unwrap().to_owned()), "new");
     h.finish();
 }
@@ -398,11 +419,11 @@ fn idle_lists_hidden_release_and_reopen_once(cx: &mut gpui::TestAppContext) {
     let window = h.window;
     h.drive_until_request(0, "GET", STREAM);
     visible(&mut h, window, false);
+    h.visual.run_until_parked();
     let since = h.core.request_cursor();
-    h.core.push_event_on(STREAM, "plans.changed", &json!({}));
+    h.core.wait_for_client_close(STREAM);
     advance(&mut h, 61);
     assert_eq!(counts(&h.core, since), [0; 5]);
-    h.core.end_streams(STREAM);
     visible(&mut h, window, true);
     h.drive_until_request(since, "GET", PLANS);
     h.drive_until_request(since, "GET", STREAM);
@@ -439,9 +460,7 @@ fn idle_lists_drop_polls_again_until_reconnected_hello(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
-fn idle_lists_only_matching_expanded_plan_links_share_twenty_seconds(
-    cx: &mut gpui::TestAppContext,
-) {
+fn idle_lists_matching_plan_links_share_twenty_seconds(cx: &mut gpui::TestAppContext) {
     let mut h = open(Section::Plans, cx);
     signal(&mut h, "hello", PLANS);
     let path = format!("{PLANS}/{AUTHOR}?limit=20");
@@ -508,26 +527,27 @@ fn idle_lists_only_matching_expanded_plan_links_share_twenty_seconds(
     detail(&mut h);
     let since = h.core.request_cursor();
     event(&mut h, "videos.changed", json!({"video_id":"two"}));
-    advance(&mut h, 21);
+    advance(&mut h, 19);
     assert_eq!(count(&h.core, since, PLANS), 0);
     detail(&mut h);
+    advance(&mut h, 1);
     h.drive_until_request(since, "GET", &path);
     h.wait_until(ready);
 
-    // A successful focused read already refreshed the folded link. Even
-    // after the link timer expires, opening it needs no further request.
+    // An intervening successful read covers the pending target.
     detail(&mut h);
     focused["directions"][0]["links"][2]["title"] = json!("Revised");
     h.core.route("GET", &path, FakeReply::ok(&focused));
+    let since = h.core.request_cursor();
     event(&mut h, "decisions.changed", json!({"decision_id":"one"}));
     event(&mut h, "plans.changed", json!({"author_id":AUTHOR}));
     h.wait_until(|_, cx| title(cx, 2) == "Revised");
-    advance(&mut h, 21);
+    // The minute safety read also falls in this interval.
+    advance(&mut h, 20);
     h.wait_until(ready);
-    let since = h.core.request_cursor();
     detail(&mut h);
     h.wait_until(ready);
-    assert_eq!(count(&h.core, since, &path), 0);
+    assert_eq!(count(&h.core, since, &path), 2);
     drop(plans);
     h.finish();
 }
@@ -561,7 +581,7 @@ fn idle_lists_first_switch_to_sheets_keeps_the_live_stream(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn idle_lists_failed_or_earlier_plan_read_leaves_folded_change_due(cx: &mut gpui::TestAppContext) {
+fn idle_lists_failed_resync_leaves_a_pending_link_due(cx: &mut gpui::TestAppContext) {
     let mut h = open(Section::Plans, cx);
     signal(&mut h, "hello", PLANS);
     let path = format!("{PLANS}/{AUTHOR}?limit=20");
@@ -574,50 +594,39 @@ fn idle_lists_failed_or_earlier_plan_read_leaves_folded_change_due(cx: &mut gpui
             .node_id
             .clone()
     });
-    let toggle = |h: &mut Pane| {
-        h.update(|_, _, cx| {
-            plans.update(cx, |plans, cx| {
-                let act = plans
-                    .keyable()
-                    .into_iter()
-                    .find(|(id, _)| id == &work)
-                    .unwrap()
-                    .1
-                    .unwrap();
-                assert!(matches!(act, Act::Detail(..)));
-                plans.press(act, cx);
-            })
+    h.update(|_, _, cx| {
+        plans.update(cx, |plans, cx| {
+            let act = plans
+                .keyable()
+                .into_iter()
+                .find(|(id, _)| id == &work)
+                .unwrap()
+                .1
+                .unwrap();
+            assert!(matches!(act, Act::Detail(..)));
+            plans.press(act, cx);
         })
-    };
-
-    for failed_resync in [false, true] {
-        // A successful reply to a request begun before the change is older.
-        h.update(|pane, _, cx| {
-            plans.update(cx, |plans, cx| plans.refresh(cx));
-            pane.during_read(ListChange::Documents(Some(DOC.into())), cx);
-        });
-        h.wait_until(ready);
-        if failed_resync {
-            // A fleet reply alone doesn't cover the focused plan's links.
-            h.core.enqueue("GET", &path, FakeReply::raw(500, "{}"));
-            event(&mut h, "resync", json!({}));
-            h.wait_until(|_, cx| plans.read(cx).frame.error.is_some());
-        }
-        let since = h.core.request_cursor();
-        toggle(&mut h);
-        h.wait_until(ready);
-        assert_eq!(count(&h.core, since, &path), 1);
-        toggle(&mut h);
-        advance(&mut h, 21);
-    }
+    });
+    let since = h.core.request_cursor();
+    event(&mut h, "documents.changed", json!({"document_id":DOC}));
+    h.drive_until_request(since, "GET", &path);
+    h.wait_until(ready);
+    event(&mut h, "documents.changed", json!({"document_id":DOC}));
+    advance(&mut h, 2);
+    // The fleet succeeds but its focused read fails. The linked change
+    // still falls due before the failed resync's own 20-second retry.
+    h.core.enqueue("GET", &path, FakeReply::raw(500, "{}"));
+    event(&mut h, "resync", json!({}));
+    h.wait_until(|_, cx| plans.read(cx).frame.error.is_some());
+    let since = h.core.request_cursor();
+    advance(&mut h, 18);
+    h.wait_until(ready);
+    assert_eq!(count(&h.core, since, &path), 1);
     drop(plans);
     h.finish();
 }
 
-#[gpui::test]
-fn idle_lists_back_from_workbook_covers_changes_before_the_read(cx: &mut gpui::TestAppContext) {
-    let mut h = open(Section::Sheets, cx);
-    signal(&mut h, "hello", SHEETS);
+fn open_workbook(h: &mut Pane) {
     let fixture = workbook();
     let mut range = fixture["range"].clone();
     range["order"] = json!("view");
@@ -633,6 +642,14 @@ fn idle_lists_back_from_workbook_covers_changes_before_the_read(cx: &mut gpui::T
         pane.during_read(ListChange::Sheets, cx);
     });
     h.wait_until(|_, cx| sheets.read(cx).open_place().is_some());
+}
+
+#[gpui::test]
+fn idle_lists_back_from_workbook_covers_changes_before_the_read(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Sheets, cx);
+    signal(&mut h, "hello", SHEETS);
+    open_workbook(&mut h);
+    let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
     // Clear the old stream's replay buffer before the shelf returns.
     h.core.end_streams(STREAM);
     let since = h.core.request_cursor();

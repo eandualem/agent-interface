@@ -35,6 +35,8 @@ struct State {
     stopped: bool,
     #[cfg(test)]
     remaining: Option<Duration>,
+    #[cfg(test)]
+    simulated: bool,
     /// Whether the current explicit request (`Document`) has already completed
     /// a successful read, so hiding and revealing the pane keeps it without
     /// re-fetching the immutable body until an explicit `set_request`.
@@ -115,6 +117,8 @@ impl BoundContentSource {
                 stopped: false,
                 #[cfg(test)]
                 remaining: None,
+                #[cfg(test)]
+                simulated: false,
                 satisfied: false,
                 update: None,
             }),
@@ -203,7 +207,9 @@ impl BoundContentSource {
                     state.satisfied = satisfied;
                     #[cfg(test)]
                     {
-                        state.remaining = Some(every);
+                        // A newer invalidation already calls for a follow-up.
+                        state.remaining =
+                            (request_generation == state.request_generation).then_some(every);
                     }
                     state.update = Some(BoundContentUpdate { generation, read });
                     drop(state);
@@ -237,12 +243,21 @@ impl BoundContentSource {
                             let (waited, _) = changed
                                 .wait_timeout_while(state, every, |s| {
                                     #[cfg(test)]
-                                    if s.remaining == Some(Duration::ZERO) {
+                                    if s.simulated {
                                         return false;
                                     }
                                     current(s) && !s.streamed
                                 })
                                 .unwrap_or_else(|e| e.into_inner());
+                            #[cfg(test)]
+                            let waited = changed
+                                .wait_while(waited, |s| {
+                                    s.simulated
+                                        && current(s)
+                                        && !s.streamed
+                                        && s.remaining != Some(Duration::ZERO)
+                                })
+                                .unwrap();
                             if !waited.streamed {
                                 break;
                             }
@@ -262,6 +277,10 @@ impl BoundContentSource {
     #[cfg(test)]
     pub(crate) fn advance_poll(&self, by: Duration) -> bool {
         let mut state = self.state.0.lock().unwrap();
+        if !state.simulated {
+            state.simulated = true;
+            self.state.1.notify_one();
+        }
         if !state.active {
             return true;
         }
