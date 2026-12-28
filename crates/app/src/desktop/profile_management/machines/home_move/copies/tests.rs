@@ -2,7 +2,8 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use super::super::tests::{
-    DESKTOP, MOVE, drawn, fixture, page, press, request_id, sent, two_machines,
+    DESKTOP, MOVE, drawn, fixture, hold_requests, page, press, request_id, send_held, sent,
+    two_machines,
 };
 use super::*;
 use crate::desktop::tests::{FakeCore, FakeReply};
@@ -142,6 +143,63 @@ fn the_next_deletion_waits_for_a_list_read_after_the_last(cx: &mut TestAppContex
     drawn(cx);
     assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
     assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+}
+
+/// The page that sent a deletion can be closed before the answer, and others of the
+/// profile are open: all wait for it, and go by the list read after it.
+#[gpui::test]
+fn a_deletion_counts_on_every_page_of_the_profile(cx: &mut TestAppContext) {
+    let label = "copies-pages";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+    left(&server, label, true, "online", json!([first, second]));
+    let [mut one, mut two, mut three] = [(); 3].map(|()| cx.clone());
+    let (asking, vcx) = page(&server, &mut one);
+    let beside = page(&server, &mut two);
+    server.enqueue("POST", DELETE, FakeReply::ok(fixture!("home-copy-deleted")));
+    press("machine-copy-delete-1-1", vcx);
+    hold_requests();
+    press("copy-delete-confirm", vcx);
+    vcx.update(|window, _| window.remove_window());
+    drop(asking);
+    let mut pages = [beside, page(&server, &mut three)];
+    for (section, cx) in &mut pages {
+        drawn(cx);
+        assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+        assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+        // Only the page that sent it could say how it ended.
+        section.read_with(&**cx, |section, _| assert!(!section.saving()));
+    }
+
+    left(&server, label, true, "online", json!([first]));
+    send_held();
+    for (_, cx) in &mut pages {
+        drawn(cx);
+        assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+        assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+    }
+    assert_eq!(sent(&server, "POST", DELETE).len(), 1);
+}
+
+/// The first list of a page can be of before a deletion that is answered meanwhile,
+/// and there is no connection yet to read another with.
+#[gpui::test]
+fn a_deletion_answered_during_the_first_read_leads_to_another(cx: &mut TestAppContext) {
+    let label = "copies-first-read";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let left_over = json!([a_copy(FIRST, "before_move")]);
+    left(&server, label, true, "online", left_over);
+    let profile = server.profile();
+    let profile_id = profile.item().profile_id.clone();
+    let window = cx.add_window(|_, cx| Section::with_service(profile, None, cx));
+    let unread = window.read_with(cx, |section, _| section.connection.is_none());
+    assert!(unread.unwrap());
+    cx.update(|cx| deletion_answered(cx, &profile_id));
+
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(2000.)));
+    drawn(&mut cx);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
 }
 
 /// Of two copies one is listed after a deletion that isn't known: the note says
