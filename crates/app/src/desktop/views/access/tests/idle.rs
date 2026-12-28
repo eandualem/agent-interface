@@ -9,6 +9,29 @@ use crate::desktop::{
 };
 use agent_interface_model::{View, ViewKind};
 
+#[test]
+fn idle_roster_shares_a_large_agents_reply_with_team_and_access() {
+    let core = FakeCore::start("large-roster");
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    let worker = &agents["items"][0];
+    let items: Vec<_> = (0..512)
+        .map(|i| {
+            let mut agent = worker.clone();
+            agent["name"] = json!(format!("worker-{i}"));
+            agent["registration_id"] = json!(format!("{i:032x}"));
+            agent
+        })
+        .collect();
+    agents["items"] = Value::Array(items);
+    let body = agents.to_string();
+    assert!(body.len() > 1024 * 1024);
+    core.route("GET", "/api/agents", FakeReply::raw(200, body));
+    let (snapshot, views) = core.connection().roster_with_views().unwrap();
+    assert_eq!(snapshot.states.len(), 512);
+    assert_eq!(views.team.unwrap().members.len(), 512);
+    assert_eq!(views.access.unwrap().agents.len(), 512);
+}
+
 #[gpui::test]
 fn idle_roster_reopening_access_waits_for_the_list_after_a_role_change(
     cx: &mut gpui::TestAppContext,

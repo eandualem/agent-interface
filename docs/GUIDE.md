@@ -654,6 +654,7 @@ the preview can’t tell you, or the app doesn’t recognize the source.
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by lead (a card for each agent others answer to,
 with those agents beneath it), tag or (on multi-machine profiles) machine.
+Team, Access and the sidebar share one agent list of up to 4 MiB per profile.
 A swarm's agents come and go with its work, so they are not listed here: find
 them in the navigation panel under the agent that started the swarm, and in
 **Activity**. A row shows an agent's state, name and CLI; hover over its name for

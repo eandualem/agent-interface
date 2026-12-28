@@ -1979,7 +1979,9 @@ connection's roster worker. Each full response has a sequence assigned at
 request start, so a change in lead or role reaches Team even when sidebar
 status stays the same. Team uses the other bound views' reconnect message
 on a binding refusal and keeps the last rows. The worker decodes the Team and Access records
-separately from the sidebar and shares them across windows.
+separately from the sidebar and shares them across windows. Both the HTTP
+read of `/api/agents` and the sidebar decoder use Team's 4 MiB `VIEW_LIMIT`.
+The optional swarm and machine replies keep their own 1 MiB limits.
 Documents takes its writer choices from listed and pinned author IDs.
 Responses and its unread count read answer pages independently of the
 roster. The filter combines page authors with configured names from the

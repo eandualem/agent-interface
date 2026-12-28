@@ -47,7 +47,7 @@ pub use library::{
     amendment_text, tag_carriers,
 };
 
-const VIEW_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const VIEW_LIMIT: usize = 4 * 1024 * 1024;
 
 // Responses can fan out into multiple visible groups. Bound expanded rendering
 // work as well as wire bytes, before retaining or constructing those groups.
