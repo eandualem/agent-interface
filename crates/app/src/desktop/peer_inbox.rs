@@ -213,6 +213,8 @@ pub(super) struct Inbox {
     /// Whether `error` is a read or stream that could not be made, not a
     /// refusal.
     lost: bool,
+    /// Whether the update stream is open and the last overview read under it came.
+    current: bool,
     service: Connection,
     alive: agent_interface_roster::StreamCancel,
     online: Arc<AtomicBool>,
@@ -239,6 +241,12 @@ impl Inbox {
     /// its updates stopped, rather than because it refused.
     pub fn not_answering(&self) -> bool {
         self.lost && self.error.is_some()
+    }
+
+    /// Whether the summary is kept up to date. While the profile's home is away it
+    /// isn't, though no error says so.
+    pub fn is_current(&self) -> bool {
+        self.current
     }
 
     pub fn profile_id(&self) -> &str {
@@ -334,6 +342,7 @@ impl Inbox {
             error: worker.err().map(|e| e.to_string()),
             read_at: None,
             lost: false,
+            current: false,
             service,
             alive,
             online,
@@ -379,7 +388,8 @@ impl Inbox {
                 )
             };
             // Each failed attempt says the same; only a change redraws.
-            if self.error.as_deref() != error || self.lost != lost {
+            let was_current = std::mem::take(&mut self.current);
+            if was_current || self.error.as_deref() != error || self.lost != lost {
                 self.error = error.map(Into::into);
                 self.lost = lost;
                 cx.emit(Updated);
@@ -409,19 +419,21 @@ impl Inbox {
                 if inbox.online.load(Ordering::Acquire) {
                     match result {
                         Ok(summary) => {
-                            changed =
-                                inbox.summary.as_deref() != Some(&summary) || inbox.error.is_some();
+                            changed = inbox.summary.as_deref() != Some(&summary) || !inbox.current;
                             inbox.summary = Some(Arc::new(summary));
                             inbox.summary_read = inbox.read_started;
                             inbox.error = None;
                             inbox.lost = false;
+                            inbox.current = true;
                             inbox.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                             read = true;
                         }
                         Err(error) => {
                             let unreached = lost(error);
                             let error = overview_failure(error);
-                            changed = inbox.lost != unreached || inbox.error != error;
+                            changed = std::mem::take(&mut inbox.current)
+                                || inbox.lost != unreached
+                                || inbox.error != error;
                             inbox.lost = unreached;
                             inbox.error = error;
                         }

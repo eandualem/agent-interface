@@ -47,6 +47,9 @@ enum Held {
     Gone,
     /// Read, and not a picture this app can draw.
     Unshown,
+    /// The profile's home was away. Drawn as one still read, and read again
+    /// with [`answered`].
+    Away,
     /// Not read; another try may.
     Failed,
 }
@@ -356,6 +359,17 @@ pub(in crate::desktop::views) fn settle(
     }
 }
 
+/// Core gave the decisions, so the pictures it refused because the profile's
+/// home was away are read again when the pane is drawn next.
+pub(in crate::desktop::views) fn answered(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let held = &mut pane.reports.waiting.pictures.held;
+    let before = held.len();
+    held.retain(|_, held| !matches!(held, Held::Away));
+    if held.len() != before && pane.visible.get() {
+        cx.notify();
+    }
+}
+
 /// Run `read` on a thread of its own, as Videos reads: it blocks until Core
 /// answers or it is cancelled, and a Core that hangs must not keep the
 /// workers every view shares.
@@ -387,6 +401,7 @@ fn load(
         Err(Unread::Cancelled) => return None,
         Err(Unread::Gone) => Held::Gone,
         Err(Unread::TooLarge) => Held::Unshown,
+        Err(Unread::HomeAway) => Held::Away,
         Err(Unread::Failed) => Held::Failed,
     })
 }

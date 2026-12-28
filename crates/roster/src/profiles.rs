@@ -112,6 +112,13 @@ impl Error {
     /// Whether this answer to a write says that Core took nothing of it. Of an
     /// earlier try of the same request it says nothing: that one stays unknown.
     pub fn nothing_was_taken(self) -> bool {
+        self.refuses_any_request()
+    }
+
+    /// Whether any request can be refused so, whatever it asks for: it says
+    /// nothing of the one thing asked for, so a read made of several fails whole
+    /// and never takes that thing for missing.
+    pub(crate) fn refuses_any_request(self) -> bool {
         matches!(self, Self::BindingRequired | Self::BindingMismatch) || self.home_is_away()
     }
 
@@ -632,10 +639,11 @@ impl Connection {
         // read at once and within `OPTIONAL_WAIT`, so a slow one can't publish
         // them already out of date. One that fails is left out without failing
         // the roster, as from an older service without it. A refused binding is
-        // about the connection and is never hidden.
+        // about the connection and is never hidden, nor is a home that is away:
+        // the roster as last read stays then.
         let optional = |path| match self.response_within(path, None, RESPONSE_LIMIT, OPTIONAL_WAIT)
         {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+            Err(error) if error.refuses_any_request() => Err(error),
             Err(_) => Ok(None),
             Ok(response) => Ok(successful(&response).is_ok().then_some(response.body)),
         };
@@ -643,7 +651,7 @@ impl Connection {
             let swarms = scope.spawn(|| optional("/api/swarms"));
             let services = scope.spawn(|| optional("/api/status/services"));
             let presence = match self.presence() {
-                Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+                Err(error) if error.refuses_any_request() => Err(error),
                 Err(_) => Ok(None),
                 Ok(presence) => Ok(presence),
             };

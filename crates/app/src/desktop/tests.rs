@@ -174,6 +174,11 @@ impl FakeReply {
         }
     }
 
+    /// No answer: the connection closes, as when Core restarts.
+    pub fn none() -> Self {
+        Self::raw(0, "")
+    }
+
     pub fn bytes(body: Vec<u8>) -> Self {
         Self {
             status: 200,
@@ -191,6 +196,9 @@ impl FakeReply {
 
     fn write(&self, stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<()> {
         use agent_interface_test_support::unix_http;
+        if self.status == 0 {
+            return Ok(());
+        }
         let body = self.bytes.as_deref().unwrap_or(self.body.as_bytes());
         unix_http::write_bytes(stream, self.status, self.digest().as_deref(), body)
     }

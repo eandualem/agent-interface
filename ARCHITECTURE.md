@@ -6911,9 +6911,16 @@ generation pinning:
 - **What the views do meanwhile**: a read refused with either code changes
   nothing. A view asks `Error::home_is_away` where its read failed, keeps what it
   last read and shows no error, as the line says it; its next read is made as
-  always. `views::source::Source` does so for every feed, and a Document, which
-  is asked for once, is asked for again until the home is back. A refused write
-  always says so where it was made (`Error::home_refusal`), and so does what a
+  always. A read made of several fails whole with either, as with a refused
+  binding (`Error::refuses_any_request`), so no part is taken for missing: the
+  roster, the policies with their amendments, the history of states.
+  `views::source::Source` keeps every feed so, and a Document, which is asked
+  for once, is asked for again until the home is back, and while Core restarts
+  right after that. A decision's picture is read again with the next answer that
+  brings the decisions, a workbook a link chose opens with the shelf's next good
+  read (over Core's restart too), and Connections says when it was last read (`Inbox::is_current`) and
+  sends nothing. A refused write always says so where it was made
+  (`Error::home_refusal`), and so does what a
   person asks to see and nothing reads again (`Error::home_unread`). A repeat
   after a lost reply says that the earlier try isn't known
   (`Error::home_repeated`). A stream's refusal holds its status alone, so the

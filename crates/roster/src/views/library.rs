@@ -765,8 +765,9 @@ impl PolicyLibrary {
 
     /// Read the amendments into the library, after its catalog: each
     /// listed without its text, which is read when it is opened. A binding
-    /// refused while they are read discards the whole library, as for any
-    /// part of it; any other failure leaves the policies and says why.
+    /// refused while they are read, or a home that is away, discards the whole
+    /// library, as for any part of it; any other failure leaves the policies
+    /// and says why.
     pub(super) fn bind_amendments(
         &mut self,
         connection: &crate::profiles::Connection,
@@ -785,11 +786,9 @@ impl PolicyLibrary {
             .collect();
         let read = amendments(&api, &others);
         match api.error.get() {
-            Some(
-                error @ (Refused::BindingRequired
-                | Refused::BindingMismatch
-                | Refused::RegistrationChanged),
-            ) => return Err(super::content::Error::Connection(error)),
+            Some(error) if error.refuses_any_request() || error == Refused::RegistrationChanged => {
+                return Err(super::content::Error::Connection(error));
+            }
             Some(_) => {
                 (self.amendments, self.amendments_unread) =
                     (Vec::new(), Some(AMENDMENTS_UNAVAILABLE));
@@ -1061,19 +1060,25 @@ mod tests {
 
     #[test]
     fn a_refused_binding_while_amendments_are_read_discards_the_library() {
-        let refused = r#"{"detail":{"code":"binding_mismatch"}}"#;
-        let (_directory, connection, server) = served(vec![format!(
-            "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refused}",
-            refused.len()
-        )]);
-        let mut library = PolicyLibrary::default();
-        assert_eq!(
-            library.bind_amendments(&connection, &|| true),
-            Err(super::super::content::Error::Connection(
-                crate::profiles::Error::BindingMismatch
-            ))
-        );
-        server.join().unwrap();
+        use crate::profiles::Error as Refused;
+        // As does a home that is away, which says nothing of the amendments.
+        for (status, code, error) in [
+            (409, "binding_mismatch", Refused::BindingMismatch),
+            (503, "home_moving", Refused::HomeMoving { retry_after: 1 }),
+            (409, "home_moved", Refused::HomeMoved),
+        ] {
+            let refused = format!(r#"{{"detail":{{"code":"{code}"}}}}"#);
+            let (_directory, connection, server) = served(vec![format!(
+                "HTTP/1.1 {status} Refused\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refused}",
+                refused.len()
+            )]);
+            let mut library = PolicyLibrary::default();
+            assert_eq!(
+                library.bind_amendments(&connection, &|| true),
+                Err(super::super::content::Error::Connection(error))
+            );
+            server.join().unwrap();
+        }
     }
 
     fn agent(name: &str, tags: &[&str]) -> Member {

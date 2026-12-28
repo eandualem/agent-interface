@@ -126,6 +126,38 @@ fn what_the_person_asks_to_see_is_said_not_to_be_shown() {
     }
 }
 
+/// What the roster adds to the agents is left out when it fails, but a home that
+/// is away says nothing of it: read as none, it would take the place of what was
+/// read before.
+#[test]
+fn a_roster_whose_home_goes_away_while_it_is_read_is_not_read_in_part() {
+    for refused in ["/api/swarms", "/api/status/services", "/api/presence"] {
+        for (status, body, error) in codes() {
+            let (_dir, connection, listener) = served_connection();
+            let server = thread::spawn(move || {
+                for _ in 0..4 {
+                    let (mut stream, request) = next_request(&listener);
+                    let (status, body) = match request.split(' ').nth(1).unwrap() {
+                        path if path == refused => (status, body.to_owned()),
+                        "/api/agents" => (200, json!({"items": []}).to_string()),
+                        "/api/swarms" => (200, json!({"items": []}).to_string()),
+                        "/api/status/services" => (200, json!({"machines": []}).to_string()),
+                        _ => (200, json!({"state": "dnd", "set_at": null}).to_string()),
+                    };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            assert_eq!(connection.roster().err(), Some(error), "{refused}");
+            server.join().unwrap();
+        }
+    }
+}
+
 #[test]
 fn an_agent_is_not_started_stopped_or_restarted() {
     refused("start", |connection| {

@@ -389,18 +389,15 @@ fn drain_state_span_pages(
     Ok(all)
 }
 
-fn is_binding_refusal(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Connection(
-            crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch
-        )
-    )
+/// Whether the whole read fails with `error`, whichever part of it was refused:
+/// the binding was, or the profile's home is away.
+fn refuses_all(error: &Error) -> bool {
+    matches!(error, Error::Connection(error) if error.refuses_any_request())
 }
 
-fn binding_refusal<T>(result: &Result<T, Error>) -> Option<Error> {
+fn whole_refusal<T>(result: &Result<T, Error>) -> Option<Error> {
     match result {
-        Err(error) if is_binding_refusal(error) => Some(*error),
+        Err(error) if refuses_all(error) => Some(*error),
         _ => None,
     }
 }
@@ -410,7 +407,7 @@ fn classify_state_result(
 ) -> Result<(Option<StateSpanPage>, Option<Error>), Error> {
     match result {
         Ok(page) => Ok((Some(page), None)),
-        Err(error) if is_binding_refusal(&error) => Err(error),
+        Err(error) if refuses_all(&error) => Err(error),
         Err(error) => Ok((None, Some(error))),
     }
 }
@@ -451,9 +448,7 @@ fn read_first_page_using(
             let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
             (history_res, states_res)
         });
-        if let Some(refusal) =
-            binding_refusal(&history_res).or_else(|| binding_refusal(&states_res))
-        {
+        if let Some(refusal) = whole_refusal(&history_res).or_else(|| whole_refusal(&states_res)) {
             return Err(refusal);
         }
         if !live() {
@@ -501,7 +496,7 @@ fn read_first_page_using(
         let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
         ((summary_res, summary_at), states_res)
     });
-    if let Some(refusal) = binding_refusal(&summary_res).or_else(|| binding_refusal(&states_res)) {
+    if let Some(refusal) = whole_refusal(&summary_res).or_else(|| whole_refusal(&states_res)) {
         return Err(refusal);
     }
     if !live() {
@@ -567,7 +562,7 @@ fn continue_snapshot_using(
         let states_handle = scope.spawn(|| {
             states_page.map(|page| {
                 let res = drain_state_span_pages(client, &bounds, agent, page, &active);
-                if binding_refusal(&res).is_some() {
+                if whole_refusal(&res).is_some() {
                     refused.store(true, Ordering::Relaxed);
                 }
                 res
@@ -577,7 +572,7 @@ fn continue_snapshot_using(
             (Some(page), Some(agent)) => {
                 let res =
                     drain_history_pages(client, &bounds, agent, &summary_snapshot, page, &active);
-                if binding_refusal(&res).is_some() {
+                if whole_refusal(&res).is_some() {
                     refused.store(true, Ordering::Relaxed);
                 }
                 Some(res)
@@ -591,8 +586,8 @@ fn continue_snapshot_using(
     });
     if let Some(refusal) = history_res
         .as_ref()
-        .and_then(binding_refusal)
-        .or_else(|| states_res.as_ref().and_then(binding_refusal))
+        .and_then(whole_refusal)
+        .or_else(|| states_res.as_ref().and_then(whole_refusal))
     {
         return Err(refusal);
     }
@@ -666,7 +661,7 @@ fn detail_using(
             ) {
                 Ok(page) => page,
                 Err(error) => {
-                    if is_binding_refusal(&error) {
+                    if refuses_all(&error) {
                         refused.store(true, Ordering::Relaxed);
                     }
                     return Err(error);
@@ -702,7 +697,7 @@ fn detail_using(
             ) {
                 Ok(page) => page,
                 Err(error) => {
-                    if is_binding_refusal(&error) {
+                    if refuses_all(&error) {
                         refused.store(true, Ordering::Relaxed);
                     }
                     return Err(error);
@@ -725,9 +720,7 @@ fn detail_using(
             let events_res = events_handle.join().unwrap_or(Err(Error::Unavailable));
             (attempts_res, events_res)
         });
-        if let Some(refusal) =
-            binding_refusal(&attempts_res).or_else(|| binding_refusal(&events_res))
-        {
+        if let Some(refusal) = whole_refusal(&attempts_res).or_else(|| whole_refusal(&events_res)) {
             return Err(refusal);
         }
         item.attempts = attempts_res?;

@@ -128,3 +128,33 @@ fn a_revise_tried_again_while_the_home_moves_may_have_been_sent(cx: &mut gpui::T
     assert!(!said.contains("didn\u{2019}t go through"), "{said}");
     harness.finish();
 }
+
+/// The update stream closes in the pause, which is not said here: what was read
+/// stays as of its time, isn't called live, and nothing is sent.
+#[gpui::test]
+fn while_the_home_moves_the_records_are_as_last_read(cx: &mut gpui::TestAppContext) {
+    let mut harness = open_connections("conn-home-moves", |_| {}, cx);
+    let live = |pane: &crate::desktop::views::ViewPane, cx: &gpui::App| {
+        let c = pane.connections.as_ref().unwrap().read(cx);
+        (c.live.stream_ok, c.can_send_again(), c.live.status.clone())
+    };
+    harness.wait_until(|pane, cx| live(pane, cx) == (true, true, None));
+
+    harness.core.set_away(true);
+    // The app waits 3 s before it opens the stream again, which says why.
+    let limit = std::time::Duration::from_secs(15);
+    wait_until(&mut harness.visual, harness.window, limit, |pane, cx| {
+        live(pane, cx) == (false, false, None)
+    });
+    harness.draw();
+    assert!(harness.read(|pane, cx| {
+        let c = pane.connections.as_ref().unwrap().read(cx);
+        c.live.snapshot.is_some() && c.header_note().is_some()
+    }));
+
+    harness.core.set_away(false);
+    wait_until(&mut harness.visual, harness.window, limit, |pane, cx| {
+        live(pane, cx) == (true, true, None)
+    });
+    harness.finish();
+}

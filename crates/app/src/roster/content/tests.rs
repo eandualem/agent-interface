@@ -353,7 +353,8 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
 }
 
 /// A Document is asked for once, but a refusal because the home moves is no
-/// answer about it: it is asked for again until the home is back.
+/// answer about it: it is asked for again until the home is back, and while Core
+/// restarts right after that.
 #[test]
 fn a_document_refused_while_the_home_moves_is_read_once_it_is_back() {
     let moving = || Reply {
@@ -363,8 +364,13 @@ fn a_document_refused_while_the_home_moves_is_read_once_it_is_back() {
             json!({"detail":{"code":"home_moving","message":"The home is moving."}}),
         )
     };
+    let restarting = Reply {
+        drop_reply: true,
+        ..Reply::ok("/api/documents/7", Value::Null)
+    };
     let read = Reply::ok("/api/documents/7", document("moved"));
-    let (_dir, connection, server) = provider("moved", vec![moving(), moving(), read]);
+    let replies = vec![moving(), moving(), restarting, read];
+    let (_dir, connection, server) = provider("moved", replies);
     let (tx, rx) = mpsc::channel();
     let source = BoundContentSource::start(
         connection,
@@ -383,6 +389,34 @@ fn a_document_refused_while_the_home_moves_is_read_once_it_is_back() {
             .expect("read again by itself");
     }
     assert!(source.take_update().unwrap().read.result.is_ok());
+    drop(source);
+    server.join().unwrap();
+}
+
+/// Without a move before it, a Core that doesn't answer is not asked for a
+/// Document again by itself.
+#[test]
+fn a_document_core_did_not_answer_for_waits_for_the_person() {
+    let lost = Reply {
+        drop_reply: true,
+        ..Reply::ok("/api/documents/7", Value::Null)
+    };
+    let (_dir, connection, server) = provider("lost", vec![lost]);
+    let (tx, rx) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        Request::Document(7),
+        Duration::from_millis(20),
+        true,
+        None,
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(source.take_update().unwrap().read.result.is_err());
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
     drop(source);
     server.join().unwrap();
 }

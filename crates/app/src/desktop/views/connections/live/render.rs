@@ -945,18 +945,21 @@ impl Pane {
                 )),
             );
         } else if !self.live.stream_ok {
-            // Not the person's failure: the band stays quiet.
-            view = view.child(
-                band(
-                    "Agent Interface Core isn\u{2019}t sending updates. Reconnecting…".into(),
-                    true,
-                    true,
-                )
-                .child(
-                    ui::text(div().text_color(colors().muted), &tokens().text.meta)
-                        .child("Sending is paused until it answers."),
-                ),
-            );
+            // Not the person's failure: the band stays quiet. Without a reason the
+            // profile's home is away, which the profile's line says.
+            if self.live.status.is_some() {
+                view = view.child(
+                    band(
+                        "Agent Interface Core isn\u{2019}t sending updates. Reconnecting…".into(),
+                        true,
+                        true,
+                    )
+                    .child(
+                        ui::text(div().text_color(colors().muted), &tokens().text.meta)
+                            .child("Sending is paused until it answers."),
+                    ),
+                );
+            }
         } else if let Some(error) = &self.live.status {
             view = view.child(band(error.clone(), false, false).child(refresh(cx)));
         }

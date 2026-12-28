@@ -774,7 +774,7 @@ impl Live {
 impl Pane {
     fn inbox_updated(&mut self, cx: &mut Context<Self>) {
         let inbox = self.live.inbox.read(cx);
-        self.live.stream_ok = inbox.error.is_none() && inbox.summary.is_some();
+        self.live.stream_ok = inbox.is_current();
         if self.live.stream_ok {
             self.refresh_live(cx);
         } else {
@@ -863,7 +863,7 @@ impl Pane {
         // A previous history error can block submission, not this question.
         if self.live.sending
             || self.live.retry.is_some()
-            || inbox.error.is_some()
+            || !inbox.is_current()
             || !inbox.summary.as_ref().is_some_and(|s| {
                 s.overview
                     .connections
