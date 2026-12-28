@@ -2,7 +2,8 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use super::super::tests::{
-    DESKTOP, MOVE, drawn, fixture, page, press, request_id, sent, two_machines,
+    DESKTOP, MOVE, drawn, fixture, hold_requests, page, press, request_id, send_held, sent,
+    two_machines,
 };
 use super::*;
 use crate::desktop::tests::{FakeCore, FakeReply};
@@ -46,7 +47,7 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("machine-copies-elsewhere-1").is_none());
 
     let lists = || sent(&server, "GET", MACHINES).len();
-    let note = |section: &Section| section.home_move.copies.note.clone();
+    let note = Section::copy_note;
     let said = "desktop didn\u{2019}t say whether the copy is gone.";
     let unknown = json!({"detail": {"code": "outcome_unknown", "message": said}});
     let changed = fixture!("error-home-copy-changed");
@@ -55,8 +56,7 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     let broken = json!({"detail": {"code": "unavailable", "message": "input/output error"}});
     let ours = "Whether the copy on desktop was deleted isn\u{2019}t known. If it is still \
                 listed, you can delete it again.";
-    // Once it is gone the other one is alone, and could be taken for it.
-    let which = " It was the one of move e6f704: it is gone if desktop lists one copy fewer now.";
+    let which = " The copy of move e6f704 is still listed.";
     for (status, reply, ours) in [
         (504, unknown, None),
         (503, broken, Some(ours)),
@@ -117,6 +117,115 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     press("copy-delete-confirm", cx);
     section.read_with(cx, |section, _| assert_eq!(note(section), None));
     assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+}
+
+/// The list on its way when a deletion is answered can be of before it: nothing is
+/// deleted by it, only by the one read after.
+#[gpui::test]
+fn the_next_deletion_waits_for_a_list_read_after_the_last(cx: &mut TestAppContext) {
+    let label = "copies-outdated";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+    left(&server, label, true, "online", json!([first, second]));
+    let (section, cx) = page(&server, cx);
+    let before = section.update(cx, |section, _| {
+        section.reading = true;
+        section.machine_entries().to_vec()
+    });
+    server.enqueue("POST", DELETE, FakeReply::ok(fixture!("home-copy-deleted")));
+    left(&server, label, true, "online", json!([first]));
+    press("machine-copy-delete-1-1", cx);
+    press("copy-delete-confirm", cx);
+    assert_eq!(sent(&server, "POST", DELETE).len(), 1);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+
+    section.update(cx, |section, cx| section.finish_list(Ok(before), cx));
+    drawn(cx);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+    assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+}
+
+/// The page that sent a deletion can be closed before the answer, and others of the
+/// profile are open: all wait for it, and go by the list read after it.
+#[gpui::test]
+fn a_deletion_counts_on_every_page_of_the_profile(cx: &mut TestAppContext) {
+    let label = "copies-pages";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+    left(&server, label, true, "online", json!([first, second]));
+    let [mut one, mut two, mut three] = [(); 3].map(|()| cx.clone());
+    let (asking, vcx) = page(&server, &mut one);
+    let beside = page(&server, &mut two);
+    server.enqueue("POST", DELETE, FakeReply::ok(fixture!("home-copy-deleted")));
+    press("machine-copy-delete-1-1", vcx);
+    hold_requests();
+    press("copy-delete-confirm", vcx);
+    vcx.update(|window, _| window.remove_window());
+    drop(asking);
+    let mut pages = [beside, page(&server, &mut three)];
+    for (section, cx) in &mut pages {
+        drawn(cx);
+        assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+        assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+        // Only the page that sent it could say how it ended.
+        section.read_with(&**cx, |section, _| assert!(!section.saving()));
+    }
+
+    left(&server, label, true, "online", json!([first]));
+    send_held();
+    for (_, cx) in &mut pages {
+        drawn(cx);
+        assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+        assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+    }
+    assert_eq!(sent(&server, "POST", DELETE).len(), 1);
+}
+
+/// The first list of a page can be of before a deletion that is answered meanwhile,
+/// and there is no connection yet to read another with.
+#[gpui::test]
+fn a_deletion_answered_during_the_first_read_leads_to_another(cx: &mut TestAppContext) {
+    let label = "copies-first-read";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let left_over = json!([a_copy(FIRST, "before_move")]);
+    left(&server, label, true, "online", left_over);
+    let profile = server.profile();
+    let profile_id = profile.item().profile_id.clone();
+    let window = cx.add_window(|_, cx| Section::with_service(profile, None, cx));
+    let unread = window.read_with(cx, |section, _| section.connection.is_none());
+    assert!(unread.unwrap());
+    cx.update(|cx| deletion_answered(cx, &profile_id));
+
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(2000.)));
+    drawn(&mut cx);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+}
+
+/// Of two copies one is listed after a deletion that isn't known: the note says
+/// whether that is the one that was meant.
+#[gpui::test]
+fn a_note_names_the_copy_that_was_meant_by_what_is_listed(cx: &mut TestAppContext) {
+    let mut told = Vec::new();
+    for (label, listed) in [("meant-stays", FIRST), ("meant-gone", SECOND)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+        left(&server, label, true, "online", json!([first, second]));
+        let (section, cx) = page(&server, cx);
+        let unknown = json!({"detail": {"code": "outcome_unknown", "message": "Not known."}});
+        server.enqueue("POST", DELETE, FakeReply::json(504, unknown));
+        press("machine-copy-delete-1-0", cx);
+        let alone = json!([a_copy(listed, "before_move")]);
+        left(&server, label, true, "online", alone);
+        press("copy-delete-confirm", cx);
+        told.push(section.read_with(cx, |section, _| section.copy_note().unwrap()));
+        cx.update(|window, _| window.remove_window());
+    }
+    let expected = [
+        "Not known. The copy of move e6f700 is still listed.",
+        "Not known. The copy of move e6f700 isn\u{2019}t listed any more.",
+    ];
+    assert_eq!(told, expected);
 }
 
 #[gpui::test]

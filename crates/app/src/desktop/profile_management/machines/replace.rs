@@ -691,6 +691,12 @@ impl Section {
                     "replacing",
                 ));
             }
+            Err(ActionError::Binding(home))
+                if pending.prior_unknown
+                    && let Some(said) = home.home_repeated() =>
+            {
+                self.replace.note = Some(said.into());
+            }
             Err(
                 error @ (ActionError::HomeUnreachable(_)
                 | ActionError::Binding(_)

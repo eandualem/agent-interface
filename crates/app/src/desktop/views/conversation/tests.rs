@@ -65,6 +65,7 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
             reply(2, 429, rate_limited.clone()),
             reply(2, 200, json!({"result": "already_pending"})),
             reply(1, 429, rate_limited),
+            reply(1, 409, json!({"detail": {"code": "home_moved"}})),
             reply(1, 409, json!({"detail": {"code": "request_conflict"}})),
             reply(1, 200, json!({"result": "already_pending"})),
         ],
@@ -100,6 +101,11 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     assert_eq!(attempt(&mut states, 1), original);
     assert!(
         matches!(&states[&1], Redelivery::Unconfirmed { refusal: Some(why), .. } if why == "Try again later.")
+    );
+    assert_eq!(attempt(&mut states, 1), original);
+    let moved = agent_interface_roster::profiles::Error::HomeMoved.home_repeated();
+    assert!(
+        matches!(&states[&1], Redelivery::Unconfirmed { refusal, .. } if refusal.as_deref() == moved)
     );
     assert_eq!(attempt(&mut states, 1), original);
     assert!(matches!(states[&1], Redelivery::Note(_)));
@@ -1519,6 +1525,11 @@ mod view_tests {
                 core.enqueue(
                     "POST",
                     &msg_path,
+                    FakeReply::refused(409, "home_moved", "Moved."),
+                );
+                core.enqueue(
+                    "POST",
+                    &msg_path,
                     FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
                 );
             },
@@ -1545,6 +1556,24 @@ mod view_tests {
                 .first()
                 .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
         });
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            matches!(c.messages[0].delivery, Delivery::Unconfirmed(_))
+        });
+        harness
+            .window
+            .read_with(&harness.visual, |c, _| {
+                let moved = agent_interface_roster::profiles::Error::HomeMoved;
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::Unconfirmed(moved.home_repeated().unwrap().into())
+                );
+            })
+            .unwrap();
 
         // Simulate restart: close window, reload profile drafts from disk, reopen on same core.
         let profile_id = harness.core.profile_id().to_owned();

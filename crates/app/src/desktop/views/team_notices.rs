@@ -2,7 +2,7 @@
 //! restarts here too. A line that a start left also goes once
 //! the roster says that the agent runs, however it was started, that of a stop once
 //! it knows how the agent is, and that of a restart once Core says that it worked.
-//! Any line goes with an agent that the roster no longer lists.
+//! A refusal because the registration changed stays even when the agent is gone.
 
 use std::time::Instant;
 
@@ -24,6 +24,7 @@ pub(super) enum Went {
     Worked,
     AlreadyRunning,
     Refused,
+    RegistrationChanged,
     /// Core's answer does not say whether it took effect, or none came.
     Unconfirmed,
 }
@@ -43,6 +44,7 @@ impl From<lifecycle::Outcome> for Outcome {
             lifecycle::Outcome::Accepted(_) => Went::Worked,
             lifecycle::Outcome::AlreadyRunning => Went::AlreadyRunning,
             lifecycle::Outcome::Refused(_) => Went::Refused,
+            lifecycle::Outcome::RegistrationChanged(_) => Went::RegistrationChanged,
             lifecycle::Outcome::Unknown => Went::Unconfirmed,
         };
         let text = outcome.roster_message();
@@ -61,6 +63,7 @@ impl From<lifecycle::ActionOutcome> for Outcome {
                 Went::Worked
             }
             lifecycle::ActionOutcome::Refused(_) => Went::Refused,
+            lifecycle::ActionOutcome::RegistrationChanged(_) => Went::RegistrationChanged,
             lifecycle::ActionOutcome::Unknown => Went::Unconfirmed,
         };
         let restart = match &outcome {
@@ -82,7 +85,7 @@ fn words(action: TeamAgentAction, name: &str, went: Went, text: String) -> Strin
         Went::Worked if matches!(action, TeamAgentAction::Start { .. }) => action.pending(name),
         Went::Worked => text,
         Went::AlreadyRunning => format!("{name} is already running."),
-        Went::Refused | Went::Unconfirmed => named(name, text),
+        Went::Refused | Went::RegistrationChanged | Went::Unconfirmed => named(name, text),
     }
 }
 
@@ -105,8 +108,10 @@ enum Until {
     Known,
     /// Core says that the restart `id` worked. `asked` while the question is out.
     Restarted { id: i64, asked: bool },
-    /// Nothing does.
+    /// Stays while the registration is listed.
     Closed,
+    /// Only dismissal or another request for this name replaces the refusal.
+    RegistrationChanged,
 }
 
 /// What a read of the roster makes of a line.
@@ -146,6 +151,9 @@ impl Notice {
     /// What the roster makes of it. Only a read that began after the answer says
     /// anything.
     fn reading(&self, agents: &LiveAgents) -> Reading {
+        if self.until == Until::RegistrationChanged {
+            return Reading::Stays;
+        }
         let since = self.answered.zip(agents.asked_at());
         if since.is_none_or(|(answered, asked)| asked <= answered) {
             return Reading::Stays;
@@ -220,10 +228,12 @@ impl Notices {
 
     /// `action` was asked for.
     pub fn ask(&mut self, name: &str, registration: Option<String>, action: TeamAgentAction) {
-        let own = self
-            .lines
-            .iter()
-            .position(|line| line.is_of(name, registration.as_deref()));
+        let own = |line: &Notice| {
+            line.is_of(name, registration.as_deref())
+                || (line.until == Until::RegistrationChanged && line.name == name)
+        };
+        let at = self.lines.iter().position(own).unwrap_or(self.lines.len());
+        self.lines.retain(|line| !own(line));
         let notice = Notice {
             name: name.to_owned(),
             registration,
@@ -231,11 +241,7 @@ impl Notices {
             until: Until::Closed,
             answered: None,
         };
-        let at = own.unwrap_or(self.lines.len());
-        match own {
-            Some(at) => self.lines[at] = notice,
-            None => self.lines.push(notice),
-        }
+        self.lines.insert(at, notice);
         self.scroll.scroll_to_item(at);
     }
 
@@ -265,6 +271,7 @@ impl Notices {
         } = outcome;
         line.text = words(action, name, went, text);
         line.until = match action {
+            _ if went == Went::RegistrationChanged => Until::RegistrationChanged,
             TeamAgentAction::Start { .. } => Until::Runs,
             TeamAgentAction::Stop if went == Went::Worked => Until::Known,
             TeamAgentAction::Stop => Until::Closed,
@@ -861,6 +868,8 @@ pub(super) mod tests {
             read(&mut harness, Instant::now(), &coord(state));
             says(&harness, &[REFUSED], "a refusal");
         }
+        read_on(&mut harness, &[]);
+        says(&harness, &[], "no longer listed");
         harness.finish();
     }
 

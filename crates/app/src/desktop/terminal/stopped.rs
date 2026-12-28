@@ -215,14 +215,17 @@ impl LiveTerminal {
             // is wrong, with Open again for a remote one.
             (_, Some(launch)) if started && self.agent.is_some() => Some(Over::Starting(launch)),
             // While the pane offers a launch, or Open again.
-            (Some(result @ (Outcome::Refused(_) | Outcome::Unknown)), launch)
-                if ended.launch || reopens =>
-            {
-                Some(Over::Refused {
-                    resume: launch == Some(Launch::Resume),
-                    reason: result.message(),
-                })
-            }
+            (
+                Some(
+                    result @ (Outcome::Refused(_)
+                    | Outcome::RegistrationChanged(_)
+                    | Outcome::Unknown),
+                ),
+                launch,
+            ) if ended.launch || reopens => Some(Over::Refused {
+                resume: launch == Some(Launch::Resume),
+                reason: result.message(),
+            }),
             _ => ended.launch.then(|| Over::Stopped(ended.reason.clone())),
         }
     }
