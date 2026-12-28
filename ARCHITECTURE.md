@@ -7017,7 +7017,8 @@ generation pinning:
   one holds two of a kind, as after home and back, each is named with the end of its
   move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
   deletion that isn't known the note names it so too, and says by the present list
-  whether that very copy is still there, as the other may be alone by then.
+  whether that very copy is still listed, as the other may be alone by then. That is
+  all it says: a copy that can't be read isn't listed either.
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
   confirmed. Each press has a new request ID. `UnansweredMoves` keeps by profile the

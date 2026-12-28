@@ -223,7 +223,7 @@ fn a_note_names_the_copy_that_was_meant_by_what_is_listed(cx: &mut TestAppContex
     }
     let expected = [
         "Not known. The copy of move e6f700 is still listed.",
-        "Not known. The copy of move e6f700 isn\u{2019}t listed any more: it is gone.",
+        "Not known. The copy of move e6f700 isn\u{2019}t listed any more.",
     ];
     assert_eq!(told, expected);
 }

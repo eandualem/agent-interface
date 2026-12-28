@@ -127,7 +127,7 @@ impl Section {
             None => format!("It was the one of move {ending}."),
             Some(true) => format!("The copy of move {ending} is still listed."),
             Some(false) => {
-                format!("The copy of move {ending} isn\u{2019}t listed any more: it is gone.")
+                format!("The copy of move {ending} isn\u{2019}t listed any more.")
             }
         };
         Some(format!("{said} {which}"))
