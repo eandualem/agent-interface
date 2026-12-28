@@ -4183,11 +4183,10 @@ player and the keyboard from the press on, while its record is read
   enough of, which closes the pipe and ends its thread.
 - The page asks WebKitGTK for the metadata alone, before it names the file, and
   starts the video only once that is there. Otherwise WebKitGTK keeps the whole file
-  in shared memory. `assets/video/linux.js` tells two more things: that the system
-  has no decoder for H.264, and how long WebKitGTK takes the video to be. It
-  misreads some files, a fragmented MP4 for one, which then can't be moved through
-  and stop on the way. A length more than a second away from Core's is therefore
-  refused with a sentence.
+  in shared memory. `assets/video/linux.js` reports a missing H.264 decoder
+  and the duration WebKitGTK reads. Some files, including fragmented MP4s,
+  give WebKitGTK the wrong duration. Seeking then fails and playback stops
+  early. The player refuses a duration more than a second away from Core's.
 - The page is placed by `web_placing`, as a Document's is. While a page fills
   the screen, WebKit has its view in a window of its own. `Placing::away` tells
   that by the window the view is in, and until it is back nothing places, cuts,
@@ -4202,7 +4201,12 @@ player and the keyboard from the press on, while its record is read
   does closing its pane, also in another window of the library while its own is
   covered: a hidden window lets go of closed panes only at its next draw, so
   `Browser::end_closed_videos` looks for them when a layout arrives. On Linux
-  nothing tells a minimised window, and a video in one plays on.
+  the player cannot distinguish a minimised window from a covered one, so
+  a video in either plays on. The player's
+  Linux script reports `play`, `pause` and `ended` over that opening's channel.
+  From `play` through buffering, GTK keeps feeding the stream at the foreground
+  pace. A pause or end releases it. An error or close removes the page and
+  its playback state together. Documents have no such message.
 - On Linux the video doesn't fill the screen: WebKitGTK has that switched off, as in
   a Document. Until it is pressed, its page leaves every key to the app, as a
   Document's does; pressed, it hands on the app's shortcuts (`linux_shortcut`) and
@@ -5259,11 +5263,11 @@ Terminals and all navigation remain native GPUI rendering.
 GTK initializes on the main thread with the X11 backend. A foreground task
 services its events beside GPUI's loop, bounded to 64 iterations or 2 ms per
 turn. Each native page registers its window and shares its parking state with
-the loop. An unparked page in a visible window keeps the 16 ms step. With
-only parked pages or hidden windows the loop waits 250 ms. Showing a window,
-creating a page or returning to its tab interrupts that wait as soon as a page
-needs foreground dispatch. Minimizing keeps the native page and its controls
-in place.
+the loop. An unparked page keeps the 16 ms step while its window is visible
+or its video is playing. Otherwise the loop waits 250 ms. Showing a window,
+creating a page, returning to its tab or starting playback interrupts that
+wait as soon as a page needs foreground dispatch. Minimizing keeps the native
+page and its controls in place.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke

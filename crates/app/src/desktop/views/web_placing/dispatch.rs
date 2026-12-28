@@ -15,6 +15,7 @@ struct Page {
     window: WindowId,
     visible: bool,
     parked: Parked,
+    playing: bool,
 }
 
 thread_local! {
@@ -28,6 +29,7 @@ pub(in crate::desktop::views) fn register(window: WindowId, visible: bool, parke
             window,
             visible,
             parked,
+            playing: false,
         })
     });
     resume();
@@ -48,12 +50,31 @@ pub(in crate::desktop) fn window_shown(window: WindowId, visible: bool) {
     }
 }
 
-fn fast() -> bool {
-    PAGES.with_borrow(|pages| pages.iter().any(|page| page.visible && !page.parked.get()))
+/// Only the player's own channel reports playback. An error or close drops
+/// the native page and its entry together.
+pub(in crate::desktop::views) fn playback(parked: &Parked, active: bool) {
+    PAGES.with_borrow_mut(|pages| {
+        if let Some(page) = pages
+            .iter_mut()
+            .find(|page| Rc::ptr_eq(&page.parked, parked))
+        {
+            page.playing = active;
+        }
+    });
+    if active {
+        resume();
+    }
 }
 
-/// Only a slow wait needs interrupting. A new page, a restored window, or
-/// an unpark may be the first page needing foreground dispatch.
+fn fast() -> bool {
+    PAGES.with_borrow(|pages| {
+        pages
+            .iter()
+            .any(|page| (page.visible || page.playing) && !page.parked.get())
+    })
+}
+
+/// Interrupt a slow wait as soon as a page needs foreground dispatch.
 pub(super) fn resume() {
     if fast()
         && let Some(send) = RESUME.take()

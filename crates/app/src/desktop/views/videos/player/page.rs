@@ -65,6 +65,9 @@ pub(super) enum Word {
     Length(f64),
     /// WebKitGTK has no decoder for the video.
     Undecoded,
+    /// The stream needs GTK dispatch, including while it buffers.
+    #[cfg(target_os = "linux")]
+    Playback(bool),
 }
 
 impl Word {
@@ -76,6 +79,10 @@ impl Word {
             "inline" => Self::Inline,
             "failed" => Self::Failed,
             "undecoded" => Self::Undecoded,
+            #[cfg(target_os = "linux")]
+            "play" => Self::Playback(true),
+            #[cfg(target_os = "linux")]
+            "pause" | "ended" => Self::Playback(false),
             _ => Self::Length(word.strip_prefix("length ")?.parse().ok()?),
         })
     }
@@ -230,6 +237,7 @@ mod tests {
             .filter(|word| Word::parse(word).is_some())
             .collect();
         assert_eq!(said, ["full", "inline", "failed", "pressed", "escape"]);
+        #[cfg(target_os = "macos")]
         assert_eq!(Word::parse("play"), None);
     }
 }
