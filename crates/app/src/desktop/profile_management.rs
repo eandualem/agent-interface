@@ -436,33 +436,7 @@ impl Management {
                     return;
                 }
                 if let Ok(connection) = result {
-                    let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
-                    let mut id = None;
-                    show_peer_id(&mut id, inbox.read(cx).summary.as_deref());
-                    let observing = cx.observe(&inbox, |pane, inbox, cx| {
-                        if let Some(identity) = &mut pane.peer_identity
-                            && show_peer_id(&mut identity.id, inbox.read(cx).summary.as_deref())
-                        {
-                            cx.notify();
-                        }
-                    });
-                    pane.peer_identity = Some(PeerIdentity {
-                        profile_id: inbox.read(cx).profile_id().to_owned(),
-                        id,
-                        _inbox: inbox,
-                        _observing: observing,
-                    });
-                    pane.agents = agent_status::start_bound(connection, cx).map(|agents| {
-                        let (read, mut drawn) = (agents.clone(), agents.revision());
-                        let observing = cx.observe_global::<agent_status::Sources>(move |_, cx| {
-                            let now = read.revision();
-                            if std::mem::replace(&mut drawn, now) != now {
-                                cx.notify();
-                            }
-                        });
-                        (agents, observing)
-                    });
-                    cx.notify();
+                    pane.connected(connection, cx);
                 }
             });
         })
@@ -481,6 +455,7 @@ impl Management {
             if let Some(section) = &pane.terminals {
                 section.update(cx, |section, cx| section.reload(listed, cx));
             }
+            pane.connected(listed.connection.clone(), cx);
         })
         .detach();
         cx.subscribe(&terminals, |pane, _, folders: &terminals::Folders, cx| {
@@ -494,6 +469,49 @@ impl Management {
         // The gate reports a mode's missing credential on its secret, and
         // who agents act as is changed in Access.
         self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx).following_github()));
+    }
+
+    /// The profile answers on `connection`: start what the page has no connection
+    /// for yet. One opened while the profile's home moves could start nothing, and
+    /// Machines, which connects anew by itself, brings it afterwards.
+    fn connected(&mut self, connection: Connection, cx: &mut Context<Self>) {
+        let id = &connection.identity().profile_id;
+        if !matches!(&self.page, Page::Detail(p) if p.item().profile_id == *id) {
+            return;
+        }
+        if let Some(secrets) = &self.secrets {
+            secrets.update(cx, |section, cx| section.connected(&connection, cx));
+        }
+        if self.peer_identity.is_some() {
+            return;
+        }
+        let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
+        let mut id = None;
+        show_peer_id(&mut id, inbox.read(cx).summary.as_deref());
+        let observing = cx.observe(&inbox, |pane, inbox, cx| {
+            if let Some(identity) = &mut pane.peer_identity
+                && show_peer_id(&mut identity.id, inbox.read(cx).summary.as_deref())
+            {
+                cx.notify();
+            }
+        });
+        self.peer_identity = Some(PeerIdentity {
+            profile_id: inbox.read(cx).profile_id().to_owned(),
+            id,
+            _inbox: inbox,
+            _observing: observing,
+        });
+        self.agents = agent_status::start_bound(connection, cx).map(|agents| {
+            let (read, mut drawn) = (agents.clone(), agents.revision());
+            let observing = cx.observe_global::<agent_status::Sources>(move |_, cx| {
+                let now = read.revision();
+                if std::mem::replace(&mut drawn, now) != now {
+                    cx.notify();
+                }
+            });
+            (agents, observing)
+        });
+        cx.notify();
     }
 
     fn complete(&mut self, result: Result<Page, controller::Error>) {

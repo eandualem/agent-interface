@@ -6914,19 +6914,18 @@ generation pinning:
   always. A read made of several fails whole with either, as with a refused
   binding (`Error::refuses_any_request`), so no part is taken for missing: the
   roster, the policies with their amendments, the history of states.
-  `views::source::Source` keeps every feed so, and a Document, which is asked
-  for once, is asked for again until the home is back, and while Core restarts
-  right after that. A decision's picture is read again with the next answer that
-  brings the decisions, a workbook a link chose opens with the shelf's next good
-  read (over Core's restart too), and Connections says when it was last read (`Inbox::is_current`) and
-  sends nothing. A refused write always says so where it was made
-  (`Error::home_refusal`), and so does what a
-  person asks to see and nothing reads again (`Error::home_unread`). A repeat
-  after a lost reply says that the earlier try isn't known
-  (`Error::home_repeated`). A stream's refusal holds its status alone, so the
-  Connections inbox asks `GET /api/profile` whether the home is away.
-  What a view failed to read just before is hidden where it is drawn while
-  `LiveAgents::away` holds, and stays unread, never shown as empty.
+  `views::source::Source` keeps every feed so, and a Document, which is asked for
+  once, is asked for again until the home is back, and while Core restarts right
+  after that. A decision's picture is read again with the next answer that brings
+  the decisions, a workbook a link chose opens with the shelf's next good read
+  (over Core's restart too), and Connections says when it was last read
+  (`Inbox::is_current`) and sends nothing. A refused write always says so where it
+  was made (`Error::home_refusal`), and so does what a person asks to see and
+  nothing reads again (`Error::home_unread`). A repeat after a lost reply says
+  that the earlier try isn't known (`Error::home_repeated`). A stream's refusal
+  holds its status alone, so the Connections inbox asks `GET /api/profile` whether
+  the home is away. What a view failed to read just before is hidden where it is
+  drawn while `LiveAgents::away` holds, and stays unread, never shown as empty.
 - **Moving the home** (`profiles::home_move`):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers
@@ -6988,7 +6987,9 @@ generation pinning:
   reads go on meanwhile. A page opened in the pause has no connection: it reads and
   cancels through `Paused`, and connects anew once the move has left the pause. If
   Core restarts between the read of the profile's entry and the handshake, that is
-  tried again up to three times; an entry of another profile or machine never is. How a
+  tried again up to three times; an entry of another profile or machine never is. That
+  connection then also starts what the page could not: its connections ID, its agents
+  and Secrets (`Management::connected`); what is connected already is left alone. How a
   move ended is shown for seven days, or until it is dismissed in this run of the app.
   `machines/home_move/copies.rs` lists what moves left on each machine.
   **Delete** is there under the same condition as a new move (`home_at_rest`),

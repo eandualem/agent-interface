@@ -122,10 +122,7 @@ impl Section {
             |section, read, cx| match read {
                 Ok((connection, list)) => {
                     section.list = listed(list);
-                    if section.follows {
-                        section.following = Some(Following::start(connection.clone(), cx));
-                    }
-                    section.connection = Some(connection);
+                    section.hold(connection, cx);
                     // Asked for while opening: the first list may be older.
                     if std::mem::take(&mut section.again) {
                         section.refresh(cx);
@@ -151,6 +148,38 @@ impl Section {
             follows: false,
             following: None,
         }
+    }
+
+    fn hold(&mut self, connection: Connection, cx: &mut Context<Self>) {
+        if self.follows {
+            self.following = Some(Following::start(connection.clone(), cx));
+        }
+        self.connection = Some(connection);
+    }
+
+    /// The page reached the profile on `connection`: read the secrets there if this
+    /// section could not connect itself.
+    pub(super) fn connected(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        if self.connection.is_some() || self.list == List::Loading {
+            return;
+        }
+        self.hold(connection.clone(), cx);
+        self.reads += 1;
+        let read = self.reads;
+        let connection = connection.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.secrets() });
+        cx.spawn(async move |this, cx| {
+            let list = work.await;
+            let _ = this.update(cx, |section, cx| {
+                if read == section.reads {
+                    section.list = listed(list);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Read the list again, as after who agents act as on GitHub changed,
