@@ -209,7 +209,11 @@ enum Outcome {
 /// Only a direct press on the reviewed grant can write. Recovery always reads.
 fn perform(connection: &Connection, target: &Target, request: &Request, action: Action) -> Outcome {
     if action == Action::Grant {
-        match connection.grant_ssh(&target.agent, request) {
+        let chosen = super::super::Chosen {
+            name: target.agent.clone(),
+            registration_id: Some(target.registration.clone()),
+        };
+        match connection.grant_ssh(&chosen, request) {
             Ok(record) if target.accepts(&record) && recorded(&record, request) => {
                 return Outcome::Record(Box::new(record));
             }
@@ -462,7 +466,15 @@ impl Pane {
                     .as_ref()
                     .and_then(|m| m.agent(&target.agent))
                     .and_then(Target::of);
-                if current.as_ref() == Some(&target) {
+                if matches!(&outcome, Outcome::Refused(Failure::Refused {code, ..}) if code == "registration_changed") {
+                    if current.as_ref() == Some(&target) {
+                        pane.ssh.form = None;
+                    }
+                    pane.notice = Some(Notice {
+                        text: super::super::replacement(&[target.agent]),
+                        refused: true,
+                    });
+                } else if current.as_ref() == Some(&target) {
                     pane.settle_ssh(&target.agent, seq, started, request, outcome, cx);
                     pane.sync_restart_selected();
                 }

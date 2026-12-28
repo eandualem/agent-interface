@@ -75,7 +75,7 @@ impl Pane {
         let on = state.enabled;
         let switch = ui::switch(SWITCH, on).debug_selector(|| SWITCH.to_owned());
         let switch = if access.writable() && (state.available || on) {
-            let name = agent.name.clone();
+            let name = super::Chosen::from(agent);
             self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
                 pane.send(
                     SWITCH.into(),

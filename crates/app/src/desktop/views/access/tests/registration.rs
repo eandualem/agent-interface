@@ -5,15 +5,20 @@ const WORKER: &str = "1234567890abcdef1234567890abcdef";
 const REVIEWER: &str = "abcdef1234567890abcdef1234567890";
 const NEW: &str = "22222222222222222222222222222222";
 
-fn replaced(cx: &mut gpui::TestAppContext, name: &str) -> AccessHarness {
+fn open(cx: &mut gpui::TestAppContext) -> AccessHarness {
     let h = AccessHarness::open_with(cx, "access-replaced", r#"{"items":[]}"#, |list| {
         list["items"][0]["target_scope"]["agents"] = json!(["reviewer"]);
     });
     let mut home = h.core.identity_json();
+    home["machine"] = json!({"id":"elsewhere","name":"home"});
     home["capabilities"] = json!(["agent_access_registration_v1"]);
     h.core
         .route("GET", "/api/profile/home", FakeReply::ok(home));
 
+    h
+}
+
+fn replace_at_core(h: &AccessHarness, name: &str) {
     let mut list = h.agents_json.clone();
     let row = list["items"]
         .as_array_mut()
@@ -28,7 +33,15 @@ fn replaced(cx: &mut gpui::TestAppContext, name: &str) -> AccessHarness {
         &format!("/api/agents/{name}/access"),
         FakeReply::ok(agent_access_from_fixture(&list, name)),
     );
-    h
+}
+
+fn choose_bulk(pane: &mut Pane, window: &mut Window, cx: &mut Context<Pane>) {
+    pane.open_bulk(window, cx);
+    pane.select_agent("worker".into(), window, cx);
+    pane.select_agent("reviewer".into(), window, cx);
+    let bulk = pane.bulk.as_mut().unwrap();
+    bulk.edit = bulk::Edit::Capability;
+    bulk.capability = Capability::NamedBrowsers;
 }
 
 fn check_replacement(h: &mut AccessHarness, name: &str, bulk: bool) {
@@ -37,6 +50,17 @@ fn check_replacement(h: &mut AccessHarness, name: &str, bulk: bool) {
             let said = if bulk {
                 let results = &pane.bulk.as_ref().unwrap().results;
                 assert!(results[0].ok);
+                assert!(
+                    pane.agent_access("worker")
+                        .unwrap()
+                        .has(Capability::NamedBrowsers)
+                );
+                assert!(
+                    !pane
+                        .agent_access("reviewer")
+                        .unwrap()
+                        .has(Capability::NamedBrowsers)
+                );
                 assert!(!results[1].ok);
                 refused_words(results[1].error.clone().unwrap())
             } else {
@@ -65,7 +89,8 @@ fn check_replacement(h: &mut AccessHarness, name: &str, bulk: bool) {
 
 #[gpui::test]
 fn capability_stays_with_the_agent_shown(cx: &mut gpui::TestAppContext) {
-    let mut h = replaced(cx, "worker");
+    let mut h = open(cx);
+    replace_at_core(&h, "worker");
     let path = "/api/agents/worker/capabilities/docker";
     let guarded = format!("{path}?expected_registration_id={WORKER}");
     let mut granted = h.worker_access.clone();
@@ -81,7 +106,7 @@ fn capability_stays_with_the_agent_shown(cx: &mut gpui::TestAppContext) {
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("worker".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
                 cx,
             );
         })
@@ -100,7 +125,7 @@ fn capability_stays_with_the_agent_shown(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn scope_removal_checks_the_other_agent_too(cx: &mut gpui::TestAppContext) {
-    let mut h = replaced(cx, "reviewer");
+    let mut h = open(cx);
     let path = "/api/agents/worker/scope/agents/reviewer";
     let guarded = format!(
         "{path}?expected_registration_id={WORKER}&expected_target_registration_id={REVIEWER}"
@@ -110,15 +135,10 @@ fn scope_removal_checks_the_other_agent_too(cx: &mut gpui::TestAppContext) {
     h.core.route("DELETE", path, FakeReply::ok(removed));
     h.core
         .route("DELETE", &guarded, registration_changed("reviewer"));
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
-                "access-scope-agent-remove-reviewer".into(),
-                Change::ScopeAgent("worker".into(), "reviewer".into(), false),
-                cx,
-            );
-        })
-        .unwrap();
+    h.visual.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
+    h.open_fold(agents::Fold::Manages);
+    replace_at_core(&h, "reviewer");
+    h.click("access-scope-agent-reviewer-remove");
     h.settle();
     let sent = h
         .core
@@ -133,7 +153,7 @@ fn scope_removal_checks_the_other_agent_too(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn bulk_only_changes_the_agent_still_registered(cx: &mut gpui::TestAppContext) {
-    let mut h = replaced(cx, "reviewer");
+    let mut h = open(cx);
     let mut worker = h.worker_access.clone();
     worker["access_revision"] = json!(2);
     worker["capabilities"]["named_browsers"] = json!(true);
@@ -150,28 +170,153 @@ fn bulk_only_changes_the_agent_still_registered(cx: &mut gpui::TestAppContext) {
         };
         FakeReply::ok(json!({"results":[{"agent":"worker","ok":true,"access":worker},second]}))
     });
+    let (release, gate) = futures::channel::oneshot::channel();
     h.window
         .update(&mut h.visual, |pane, window, cx| {
-            pane.open_bulk(window, cx);
-            pane.select_agent("worker".into(), window, cx);
-            pane.select_agent("reviewer".into(), window, cx);
-            let bulk = pane.bulk.as_mut().unwrap();
-            bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::NamedBrowsers;
-            pane.apply_bulk(cx);
+            pane.change_gate = Some(gate);
+            choose_bulk(pane, window, cx);
         })
         .unwrap();
-    h.settle();
-    let sent = h
-        .core
-        .requests()
-        .into_iter()
-        .find(|r| r.path == "/api/access/bulk")
+    replace_at_core(&h, "reviewer");
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.apply_bulk(cx))
         .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        0,
+        "POST",
+        "/api/access/bulk",
+        TEST_TIMEOUT,
+    );
+    // The new agent is already listed when the old choice's refusal arrives.
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.chosen("reviewer").registration_id.as_deref() == Some(NEW)
+    });
+    release.send(()).unwrap();
+    h.settle();
     assert_eq!(
         sent.json()["expected_registration_ids"],
         json!({"worker":WORKER,"reviewer":REVIEWER})
     );
     check_replacement(&mut h, "reviewer", true);
+    h.finish();
+}
+
+#[gpui::test]
+fn one_missing_registration_withholds_the_whole_bulk_edit(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "missing-id", r#"{"items":[]}"#, |list| {
+        list["items"][1]["registration_id"] = Value::Null;
+    });
+    let mut home = h.core.identity_json();
+    home["capabilities"] = json!(["agent_access_registration_v1"]);
+    h.core
+        .route("GET", "/api/profile/home", FakeReply::ok(home));
+    h.window.update(&mut h.visual, choose_bulk).unwrap();
+    replace_at_core(&h, "reviewer");
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.apply_bulk(cx))
+        .unwrap();
+    h.settle();
+    assert!(
+        !h.core
+            .requests()
+            .iter()
+            .any(|r| r.path == "/api/access/bulk")
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let said = &pane.notice.as_ref().unwrap().text;
+            assert!(
+                said.contains("reviewer")
+                    && said.contains("Nothing was sent")
+                    && said.contains("Choose again")
+            );
+            assert_eq!(
+                pane.chosen("reviewer").registration_id.as_deref(),
+                Some(NEW)
+            );
+            let chosen = &pane.bulk.as_ref().unwrap().agents;
+            assert_eq!(chosen, &[pane.chosen("worker")]);
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
+fn only_an_older_home_or_an_absent_capability_allows_names(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start_listing("local", &["agent_access_registration_v1"]);
+    let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
+    let path = "/api/agents/worker/capabilities/docker";
+    h.core.route("PUT", path, FakeReply::ok(&h.worker_access));
+    let mut older = h.core.identity_json();
+    older["capabilities"] = json!([]);
+    for (reply, reason) in [
+        (FakeReply::ok(older), None),
+        (
+            FakeReply::refused(404, "not_found", "the API has no such route"),
+            None,
+        ),
+        (
+            FakeReply::refused(404, "not_found", "No such browser."),
+            Some("No such browser."),
+        ),
+        (
+            FakeReply::refused(503, "home_unreachable", "Home is unreachable."),
+            Some("unreachable"),
+        ),
+        (
+            FakeReply::refused(503, "home_moving", "Moving."),
+            Some("moving"),
+        ),
+        (
+            FakeReply::refused(409, "home_moved", "Moved."),
+            Some("another machine"),
+        ),
+        (
+            FakeReply::ok(json!({"profile_id":h.core.profile_id()})),
+            Some("capabilities"),
+        ),
+        (
+            FakeReply::ok(json!({"profile_id":"other","capabilities":[]})),
+            Some("another profile"),
+        ),
+        (FakeReply::none(), Some("Nothing was sent")),
+    ] {
+        h.core.enqueue("GET", "/api/profile/home", reply);
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.send(
+                    "access-capability-docker".into(),
+                    Change::Capability(pane.chosen("worker"), Capability::Docker, true),
+                    cx,
+                );
+            })
+            .unwrap();
+        h.settle();
+        let requests = h.core.requests();
+        let writes: Vec<_> = requests[cursor..]
+            .iter()
+            .filter(|r| r.method == "PUT")
+            .collect();
+        if let Some(reason) = reason {
+            assert!(writes.is_empty(), "{reason}");
+            h.window
+                .read_with(&h.visual, |pane, _| {
+                    let said = &pane.notice.as_ref().unwrap().text;
+                    assert!(said.contains(reason), "{said}");
+                    assert!(pane.agent_access("worker").unwrap().writable());
+                })
+                .unwrap();
+        } else {
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].path, path);
+            assert_eq!(writes[0].body.as_slice(), br#"{"enabled":true}"#);
+        }
+    }
     h.finish();
 }

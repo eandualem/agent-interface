@@ -180,11 +180,11 @@ fn command_grants_are_readable_but_cannot_be_given_to_another_agent() {
     for entry in grants {
         assert!(entry.grant.readable());
         assert_eq!(
-            c.grant("worker", &entry.grant),
+            c.grant(&chosen("worker"), &entry.grant),
             Err(AccessFailure::Connection(Error::Invalid))
         );
         let edit = BulkEdit {
-            agents: vec!["worker".into()],
+            agents: vec![chosen("worker")],
             add_grants: vec![entry.grant],
             ..Default::default()
         };

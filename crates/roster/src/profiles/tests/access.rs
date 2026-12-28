@@ -222,20 +222,20 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
 
     // Client-side validation rejects invalid names, unknown enums, empty revoke ID, and unreadable grants without hitting the wire.
     assert_eq!(
-        c.set_scope_kind("worker", ScopeKind::Unknown),
+        c.set_scope_kind(&chosen("worker"), ScopeKind::Unknown),
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
-        c.add_scope_agent("worker", "../bad"),
+        c.add_scope_agent(&chosen("worker"), &chosen("../bad")),
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
-        c.grant("worker", &Grant::Unknown),
+        c.grant(&chosen("worker"), &Grant::Unknown),
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
         c.bulk_edit(&BulkEdit {
-            agents: vec!["worker".into()],
+            agents: vec![chosen("worker")],
             add_grants: vec![Grant::Unknown],
             ..BulkEdit::default()
         }),
@@ -243,7 +243,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
     );
     assert_eq!(
         c.grant(
-            "worker",
+            &chosen("worker"),
             &Grant::Folder {
                 entry: Entry::Folder,
                 machine: None,
@@ -260,22 +260,24 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
-        c.set_mode("worker", Mode::Unknown),
+        c.set_mode(&chosen("worker"), Mode::Unknown),
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(c.role_defaults(Role::Unknown), Err(Error::Invalid));
     assert_eq!(
-        c.place("worker", Role::Unknown, None),
+        c.place(&chosen("worker"), Role::Unknown, None),
         Err(Failure::Connection(Error::Invalid))
     );
 
     // Every valid mutation sends the expected route/payload and decodes its reply.
-    c.set_capability("worker", Capability::Folders, true)
+    c.set_capability(&chosen("worker"), Capability::Folders, true)
         .unwrap();
-    c.set_scope_kind("worker", ScopeKind::Team).unwrap();
-    c.add_scope_agent("worker", "helper").unwrap();
+    c.set_scope_kind(&chosen("worker"), ScopeKind::Team)
+        .unwrap();
+    c.add_scope_agent(&chosen("worker"), &chosen("helper"))
+        .unwrap();
     c.grant(
-        "worker",
+        &chosen("worker"),
         &Grant::Repository {
             repo: "org/repo".into(),
             access: RepositoryAccess::Read,
@@ -289,12 +291,12 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
             .compatible
     );
     assert!(
-        c.set_mode("worker", Mode::Unsandboxed)
+        c.set_mode(&chosen("worker"), Mode::Unsandboxed)
             .unwrap()
             .native_session_resets
     );
     assert_eq!(
-        c.set_skip_prompts("worker", true)
+        c.set_skip_prompts(&chosen("worker"), true)
             .unwrap()
             .warning
             .as_deref(),
@@ -302,7 +304,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
     );
     let bulk = c
         .bulk_edit(&BulkEdit {
-            agents: vec!["worker".into()],
+            agents: vec![chosen("worker")],
             revoke: vec![BulkRevoke::All {
                 grant_kind: Some("docker".into()),
             }],
@@ -316,7 +318,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         ScopeKind::Team
     );
     assert_eq!(
-        c.place("worker", Role::Coordinator, Some("lead"))
+        c.place(&chosen("worker"), Role::Coordinator, Some(&chosen("lead")))
             .unwrap()
             .role,
         Role::Coordinator
@@ -324,7 +326,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
 
     // Refusal, stale_revision, and bare server error mapping.
     match c
-        .set_capability("worker", Capability::Machines, true)
+        .set_capability(&chosen("worker"), Capability::Machines, true)
         .unwrap_err()
     {
         Failure::Refused(refusal) => {
@@ -335,14 +337,14 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         other => panic!("expected refused, got {other:?}"),
     }
     match c
-        .set_capability("worker", Capability::Folders, false)
+        .set_capability(&chosen("worker"), Capability::Folders, false)
         .unwrap_err()
     {
         Failure::Stale(current) => assert_eq!(current.revision, 20),
         other => panic!("expected stale, got {other:?}"),
     }
     assert_eq!(
-        c.set_capability("worker", Capability::Folders, false)
+        c.set_capability(&chosen("worker"), Capability::Folders, false)
             .unwrap_err(),
         Failure::Connection(Error::Refused(500))
     );
@@ -956,12 +958,12 @@ fn changing_an_extra_puts_its_category_alone_and_keeps_the_refusal() {
     );
     let c = profile.connect().unwrap();
     let changed = c
-        .set_runtime_extra("builder", Extra::HostedConnectors, true)
+        .set_runtime_extra(&chosen("builder"), Extra::HostedConnectors, true)
         .unwrap();
     assert_eq!(changed.revision, 6);
     assert!(changed.extras[&Extra::HostedConnectors].enabled);
     match c
-        .set_runtime_extra("builder", Extra::PluginTools, true)
+        .set_runtime_extra(&chosen("builder"), Extra::PluginTools, true)
         .unwrap_err()
     {
         Failure::Refused(refusal) => {
@@ -1034,12 +1036,12 @@ fn development_access_changes_only_the_saved_choice_and_preserves_the_restart_gu
     let read_state = |name| c.agent_access(name).unwrap().development_access.unwrap();
     let saved = read_state("builder");
     assert!(!saved.enabled && saved.available && saved.live == Some(false));
-    let refusal = |name| match c.set_development_access(name, true).unwrap_err() {
+    let refusal = |name| match c.set_development_access(&chosen(name), true).unwrap_err() {
         Failure::Refused(reason) => reason.message,
         other => panic!("expected a refusal, got {other:?}"),
     };
     assert_eq!(refusal("builder"), owner["detail"]["message"]);
-    let changed = c.set_development_access("builder", true).unwrap();
+    let changed = c.set_development_access(&chosen("builder"), true).unwrap();
     let state = changed.development_access.as_ref().unwrap();
     assert!(state.enabled && state.live == Some(false));
     assert_eq!(state.read_only, saved.read_only);
@@ -1074,7 +1076,7 @@ fn an_older_service_receives_no_development_access_write() {
     let server = serve(listener, vec![(200, identity)]);
     let c = profile.connect().unwrap();
     assert!(matches!(
-        c.set_development_access("worker", true),
+        c.set_development_access(&chosen("worker"), true),
         Err(crate::profiles::access::Failure::Connection(
             Error::Unsupported
         ))

@@ -642,6 +642,7 @@ impl Pane {
                     .filter(choosable)
                     .map(|agent| {
                         let grant = browser_grant(browser);
+                        let chosen = super::super::Chosen::from(agent);
                         let name = agent.name.clone();
                         let browser_id = browser_id.clone();
                         ui::menu_item(
@@ -662,7 +663,7 @@ impl Pane {
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
                                 format!("access-browser-user-add-{name}"),
-                                Change::Grant(name.clone(), grant.clone()),
+                                Change::Grant(chosen.clone(), grant.clone()),
                                 cx,
                             );
                         }))
@@ -675,7 +676,7 @@ impl Pane {
             let retry = model
                 .agent(agent_name)
                 .is_some_and(|agent| agent.access.writable())
-                .then(|| Change::Grant(agent_name.clone(), browser_grant(browser)));
+                .then(|| Change::Grant(self.chosen(agent_name), browser_grant(browser)));
             lines =
                 lines.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
         }
@@ -748,7 +749,7 @@ impl Pane {
         for giver in &detail.givers {
             let key = format!("access-browser-giver-{}", giver.agent);
             let ready = self.sending.is_none();
-            let agent = giver.agent.clone();
+            let agent = self.chosen(&giver.agent);
             let trailing: AnyElement = match held(model.agent(&giver.agent)) {
                 Some(why) => meta(why.into()).into_any_element(),
                 None => self
@@ -809,6 +810,7 @@ impl Pane {
                     .listed()
                     .filter(|agent| !givers.contains(agent.name.as_str()))
                     .map(|agent| {
+                        let chosen = super::super::Chosen::from(agent);
                         let name = agent.name.clone();
                         if let Some(why) = held(Some(agent)) {
                             let id = format!("access-browser-may-give-{name}");
@@ -842,7 +844,7 @@ impl Pane {
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
                                 format!("access-browser-giver-add-{name}"),
-                                Change::Capability(name.clone(), Capability::NamedBrowsers, true),
+                                Change::Capability(chosen.clone(), Capability::NamedBrowsers, true),
                                 cx,
                             );
                         }))
@@ -852,9 +854,9 @@ impl Pane {
             cx,
         ));
         if let Some((agent_name, err)) = self.browsing.giver_add_error.get(&browser.id) {
-            let retry = held(model.agent(agent_name))
-                .is_none()
-                .then(|| Change::Capability(agent_name.clone(), Capability::NamedBrowsers, true));
+            let retry = held(model.agent(agent_name)).is_none().then(|| {
+                Change::Capability(self.chosen(agent_name), Capability::NamedBrowsers, true)
+            });
             lines =
                 lines.child(self.add_error(AddTo::Givers, &browser.id, agent_name, err, retry, cx));
         }

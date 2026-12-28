@@ -657,29 +657,22 @@ impl Connection {
     /// agents' registrations refuses it once one was replaced. Runs on an I/O
     /// worker.
     pub fn save_browser(&self, id: &str, save: &Save) -> Result<Detail, Failure> {
-        let body = self.for_registrations(json(save)?, &save.grants, &save.registrations);
+        let body = self.for_registrations(
+            json(save)?,
+            "browser_grants_registration_v1",
+            save.grants.iter().map(|name| {
+                (
+                    name.as_str(),
+                    save.registrations.get(name).map(String::as_str),
+                )
+            }),
+        )?;
         self.browser_change_within(
             "POST",
             browser_path(id, "/save")?,
             Some(body),
             SIGN_IN_FINISH,
         )
-    }
-
-    /// `body`, which names `agents`, with the registration each was chosen as,
-    /// for a Core that listed `browser_grants_registration_v1`. One before that
-    /// refuses the field or passes over it, and gives to whoever has the name.
-    fn for_registrations(
-        &self,
-        mut body: serde_json::Value,
-        agents: &[String],
-        registrations: &BTreeMap<String, String>,
-    ) -> serde_json::Value {
-        if !agents.is_empty() && self.answers.said().browser_grants_registration_listed {
-            // Core refuses a map that leaves one of them out.
-            body["expected_registration_ids"] = serde_json::json!(registrations);
-        }
-        body
     }
 
     /// Check the browser `id`'s sign-in now. Runs on an I/O worker.
@@ -795,8 +788,16 @@ impl Connection {
     /// [`Self::save_browser`] does. Runs on an I/O worker.
     pub fn complete_sign_in(&self, id: &str, complete: &Complete) -> Result<Detail, Failure> {
         let path = request_path("/api/browser-sign-ins", id)? + "/complete";
-        let body =
-            self.for_registrations(json(complete)?, &complete.agents, &complete.registrations);
+        let body = self.for_registrations(
+            json(complete)?,
+            "browser_grants_registration_v1",
+            complete.agents.iter().map(|name| {
+                (
+                    name.as_str(),
+                    complete.registrations.get(name).map(String::as_str),
+                )
+            }),
+        )?;
         self.browser_change_within("POST", path, Some(body), SIGN_IN_FINISH)
     }
 

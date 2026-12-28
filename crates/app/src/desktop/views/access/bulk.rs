@@ -3,7 +3,7 @@
 //! of a kind is revoked, or a capability is set, with each agent's result
 //! shown.
 use super::{
-    Change, Menu, Pane,
+    Change, Chosen, Menu, Pane,
     agents::{labelled, meta},
     line, model, section,
 };
@@ -38,7 +38,7 @@ pub(super) enum Kind {
 /// The bulk edit while it is open. It is kept, with what was typed, until
 /// it is closed; a failure leaves it as it was.
 pub(super) struct Bulk {
-    pub agents: Vec<String>,
+    pub agents: Vec<Chosen>,
     pub edit: Edit,
     pub kind: Kind,
     pub repository: RepositoryAccess,
@@ -96,15 +96,16 @@ impl Pane {
     /// Choose the agent `name` for the bulk edit, or leave it out again.
     /// Only an agent whose record this version writes can be chosen; any
     /// can be left out.
-    pub(super) fn toggle_bulk(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_bulk(&mut self, agent: Chosen, cx: &mut Context<Self>) {
+        let name = &agent.name;
         let writable = self.writable(name);
         let Some(bulk) = self.bulk.as_mut() else {
             return;
         };
-        if bulk.agents.iter().any(|chosen| chosen == name) {
-            bulk.agents.retain(|chosen| chosen != name);
+        if bulk.agents.iter().any(|chosen| &chosen.name == name) {
+            bulk.agents.retain(|chosen| &chosen.name != name);
         } else if writable {
-            bulk.agents.push(name.to_owned());
+            bulk.agents.push(agent);
         }
         cx.notify();
     }
@@ -135,7 +136,8 @@ impl Pane {
         }
         let mut agents = Vec::new();
         let mut skipped = Vec::new();
-        for name in &bulk.agents {
+        for chosen in &bulk.agents {
+            let name = &chosen.name;
             let agent = self
                 .model
                 .as_ref()
@@ -167,7 +169,7 @@ impl Pane {
             };
             match why {
                 Some(why) => skipped.push((name.clone(), why)),
-                None => agents.push(name.clone()),
+                None => agents.push(chosen.clone()),
             }
         }
         let grant = match bulk.kind {

@@ -1421,8 +1421,33 @@ sends the Access pane's changes on the same binding, each through its own
 route: a grant, a revocation by grant ID, a capability, one of the CLI's
 extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
-agents (`POST /api/access/bulk`, answered per agent). The
-target scope of a team names everyone in it (`agents`) and, from a Core that
+agents (`POST /api/access/bulk`, answered per agent).
+
+Access captures the name and registration on the control (`access::Chosen`),
+including each agent ticked for a bulk edit, the agent whose mode or role is
+being confirmed and the superior shown at confirmation. SSH uses the target
+of the reviewed sign-in. Before a write that can carry a registration, its
+worker asks `GET /api/profile/home` once on the same binding. Only
+`agent_access_registration_v1` and `browser_grants_registration_v1` come from
+that answer. A joined machine can list different capabilities in
+`GET /api/profile`. A missing capability or the exact missing-route reply
+(404, `not_found`, `the API has no such route`) keeps the name-only request.
+A failed read, unreadable list or wrong profile stops the write. So does a
+missing registration when the home checks it, even for one of a bulk edit's
+agents. These failures leave no write in doubt.
+
+With `agent_access_registration_v1`, the path agent's
+`expected_registration_id` goes in the query, also for grants and an agent's
+GitHub identity. Removing a scope member adds
+`expected_target_registration_id`. Adding one, placing an agent under another
+and bulk edits put exactly the other names in `expected_registration_ids` in
+the body. Revocation by grant ID needs no extra read. A
+`registration_changed` refusal names the replaced agents in `agents`, or
+means the path agent when absent. Access shows the refusal through the next
+list read, even when that read closes the original form. Bulk replies keep
+each refusal and each other agent's result separately.
+
+The target scope of a team names everyone in it (`agents`) and, from a Core that
 tells, those who are in because they stand below the agent (`placed`, swarm
 members too). Core refuses to take these out by hand, so the pane offers no way
 to; without the field nobody is in by place. Neither list is cut short. The

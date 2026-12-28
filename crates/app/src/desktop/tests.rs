@@ -335,7 +335,7 @@ impl PeerStreams {
 
 /// Route-table HTTP-over-Unix-socket fake Agent Interface Core server for desktop tests.
 ///
-/// Automatically serves `GET /health`, `GET /api/profile`, and default 404
+/// Automatically serves `GET /health`, `GET /api/profile`, the same home, and default 404
 /// `GET /api/stream*` unless explicitly routed, enqueued, or enabled via
 /// [`Self::enable_peer_stream`]. Default boilerplate replies are excluded from
 /// [`Self::requests`], whereas an enabled held peer stream and unmatched 404
@@ -1029,7 +1029,9 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             .map(|(_, _, r)| r.clone())
         {
             (Action::Reply(prefix_reply), false)
-        } else if key.method == "GET" && key.path == "/api/profile" {
+        } else if key.method == "GET"
+            && matches!(key.path.as_str(), "/api/profile" | "/api/profile/home")
+        {
             (Action::Reply(FakeReply::raw(200, identity_body)), true)
         } else if key.method == "GET" && key.path == "/health" {
             (Action::Reply(FakeReply::raw(200, health_body)), true)

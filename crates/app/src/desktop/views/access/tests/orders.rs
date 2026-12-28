@@ -190,7 +190,7 @@ fn only_the_browsers_of_one_machine_wait_for_each_other(cx: &mut gpui::TestAppCo
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("worker".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
                 cx,
             );
         })

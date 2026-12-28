@@ -8,7 +8,7 @@
 //! keeps the revision it was read at: the agents list raises an agent's
 //! revision without carrying the setting, and an old setting sent at a newer
 //! revision would undo somebody's change unseen.
-use super::{AgentAccess, Connection, Error, Failure, Grant, RepositoryAccess, agent_path};
+use super::{AgentAccess, Chosen, Connection, Error, Failure, Grant, RepositoryAccess};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -102,13 +102,12 @@ impl Connection {
     /// record changed since that read. Runs on an I/O worker.
     pub fn set_swarm_access(
         &self,
-        name: &str,
+        chosen: &Chosen,
         access: &SwarmAccess,
     ) -> Result<AgentAccess, Failure> {
         if !self.swarm_access_listed() {
             return Err(Error::Unsupported.into());
         }
-        let path = agent_path(name, "swarm-access")?;
-        self.change_access("PUT", path, Some(access.body()))
+        self.change_access(chosen, None, "PUT", "swarm-access", Some(access.body()))
     }
 }

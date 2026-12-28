@@ -499,7 +499,7 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("reviewer".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("reviewer"), Capability::Docker, true),
                 cx,
             );
         })
@@ -552,7 +552,7 @@ fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppCo
     h.core.route("GET", defaults, moving);
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
         })
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
@@ -588,7 +588,7 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
         })
         .unwrap();
     drive_until_request(
@@ -632,7 +632,7 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, None),
+                Change::Place(pane.chosen("reviewer"), Role::Coordinator, None),
                 cx,
             );
         })
@@ -697,7 +697,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
         })
         .unwrap();
     drive_until_request(
@@ -734,7 +734,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, None),
+                Change::Place(pane.chosen("reviewer"), Role::Coordinator, None),
                 cx,
             );
         })
@@ -791,7 +791,7 @@ fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppCont
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_switch("reviewer".into(), Mode::Unsandboxed, cx);
+            pane.start_switch(pane.chosen("reviewer"), Mode::Unsandboxed, cx);
         })
         .unwrap();
     drive_until_request(
@@ -838,7 +838,7 @@ fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppCont
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-mode".into(),
-                Change::Mode("reviewer".into(), Mode::Unsandboxed),
+                Change::Mode(pane.chosen("reviewer"), Mode::Unsandboxed),
                 cx,
             );
         })
@@ -923,7 +923,7 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-skip-prompts".into(),
-                Change::SkipPrompts("reviewer".into(), true),
+                Change::SkipPrompts(pane.chosen("reviewer"), true),
                 cx,
             );
         })
@@ -1632,7 +1632,7 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-scope-agent-remove-reviewer".into(),
-                Change::ScopeAgent("worker".into(), "reviewer".into(), false),
+                Change::ScopeAgent(pane.chosen("worker"), pane.chosen("reviewer"), false),
                 cx,
             );
         })
@@ -1726,7 +1726,7 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-github-default".into(),
-                Change::GitHub("worker".into(), None),
+                Change::GitHub(pane.chosen("worker"), None),
                 cx,
             );
             // Registered again under its name while the change is sent.
@@ -1798,7 +1798,7 @@ fn clearing_github_identity_override_sends_delete_restoring_default(cx: &mut gpu
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-github-default".into(),
-                Change::GitHub("worker".into(), None),
+                Change::GitHub(pane.chosen("worker"), None),
                 cx,
             );
         })
@@ -2411,7 +2411,7 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
             pane.browsing.pending_browser_user = Some(("youtube".into(), "reviewer".into()));
             pane.send(
                 "access-browser-user-add-reviewer".into(),
-                Change::Grant("reviewer".into(), grant),
+                Change::Grant(pane.chosen("reviewer"), grant),
                 cx,
             );
         })
@@ -3050,7 +3050,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
             assert!(writable(pane, "worker") && writable(pane, "reviewer"));
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("worker".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
                 cx,
             );
             // Nothing else is sent meanwhile, and every control shows it.
