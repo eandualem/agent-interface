@@ -262,14 +262,12 @@ impl Pane {
             BrowserChange::Decline(id) => self.request_ended(id),
             BrowserChange::Complete(sign_in, _) | BrowserChange::CancelSignIn(sign_in) => {
                 self.browsing.done.remove(&sign_in.id);
+                self.sign_in_ended(&sign_in.id);
                 if let Some(request) = &sign_in.request_id {
                     self.request_ended(request);
                 }
             }
             _ => {}
-        }
-        if let BrowserChange::CancelSignIn(sign_in) = change {
-            self.sign_in_cancelled(&sign_in.id);
         }
     }
 
@@ -283,7 +281,7 @@ impl Pane {
 
     /// Show the sign-in `id` as ended, as Core confirmed, even if the next
     /// read fails.
-    fn sign_in_cancelled(&mut self, id: &str) {
+    fn sign_in_ended(&mut self, id: &str) {
         let Some(detail) = &mut self.browsing.detail else {
             return;
         };
