@@ -1,3 +1,6 @@
+use std::cell::Cell;
+
+use futures::channel::oneshot;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
@@ -21,6 +24,41 @@ pub(super) const MOVE: &str = "/api/profile/home/move";
 pub(super) const CHECK: &str = "/api/profile/home/check";
 /// The machine that the fixtures move to.
 pub(super) const DESKTOP: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
+
+/// How [`request`] goes out in a test.
+#[derive(Clone, Copy)]
+enum Sending {
+    /// Answered before the page goes on, as nothing waits for a thread on the test clock.
+    AtOnce,
+    /// As in the app.
+    #[cfg(target_os = "linux")]
+    Apart,
+    /// The system has no thread for it.
+    Never,
+}
+
+thread_local! {
+    static SENDING: Cell<Sending> = const { Cell::new(Sending::AtOnce) };
+}
+
+pub(super) fn apart<T: Send + 'static>(
+    thread: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<oneshot::Receiver<T>> {
+    match SENDING.get() {
+        Sending::AtOnce => {
+            let (tell, told) = oneshot::channel();
+            let _ = tell.send(work());
+            Some(told)
+        }
+        #[cfg(target_os = "linux")]
+        Sending::Apart => crate::desktop::views::apart(thread, work),
+        Sending::Never => {
+            let _ = thread;
+            None
+        }
+    }
+}
 
 /// A profile on this computer, its home, and on `desktop`.
 pub(super) fn two_machines(label: &str, capabilities: &[&str]) -> FakeCore {
@@ -181,6 +219,82 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
     });
     assert!(cx.debug_bounds("home-move-start-again").is_none());
     assert_eq!(sent(&server, "POST", MOVE).len(), 3);
+}
+
+/// No request went out, so a first start is over, and one repeated is as unknown as
+/// its earlier try left it.
+#[gpui::test]
+fn a_start_that_could_not_be_sent_is_told_and_settles_no_earlier_one(cx: &mut TestAppContext) {
+    let server = two_machines("move-unsent", &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    let said = Some("The request couldn\u{2019}t be sent. Try again.");
+    press("machine-move-home-1", cx);
+    SENDING.set(Sending::Never);
+    press("home-move-start", cx);
+    section.read_with(cx, |section, cx| {
+        assert!(section.pending_start(cx).is_none());
+        assert_eq!(section.home_move.note.as_deref(), said);
+    });
+    assert!(sent(&server, "POST", MOVE).is_empty());
+
+    SENDING.set(Sending::AtOnce);
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.enqueue("POST", MOVE, lost);
+    press("machine-move-home-1", cx);
+    press("home-move-start", cx);
+    SENDING.set(Sending::Never);
+    press("home-move-start-again", cx);
+    section.read_with(cx, |section, cx| {
+        assert!(!section.pending_start(cx).unwrap().in_flight);
+        assert_eq!(section.home_move.note.as_deref(), said);
+    });
+    assert_eq!(sent(&server, "POST", MOVE).len(), 1);
+}
+
+/// Two slow answers must not hold up other work that waits for one of GPUI's workers,
+/// also on a machine with two processors.
+#[cfg(target_os = "linux")]
+#[test]
+fn slow_checks_and_starts_leave_linux_workers_available() {
+    use agent_interface_roster::profiles::Connection;
+    use futures::executor::block_on;
+    use std::{sync::mpsc, time::Duration};
+
+    SENDING.set(Sending::Apart);
+    let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
+    let executor = platform.background_executor();
+    let core = FakeCore::start("slow-moves");
+    let _parked = crate::desktop::profile_reads::tests::leave_two_workers(&executor);
+
+    type Ask = fn(&Connection) -> Result<(), ActionError>;
+    let check: Ask = |connection| connection.check_home_move(DESKTOP).map(|_| ());
+    let start: Ask = |connection| {
+        let id = "019a7e1f4c207b118a203c40d5e6f702";
+        connection.start_home_move(DESKTOP, id, id).map(|_| ())
+    };
+    let free = [(CHECK, check), (MOVE, start)].map(|(path, ask)| {
+        let asked = [0, 1].map(|_| {
+            let refused = FakeReply::refused(409, "conflict", "A move is under way.");
+            let held = core.enqueue_held("POST", path, refused);
+            let connection = core.connection();
+            let answer = request(&executor, move || ask(&connection));
+            held.wait_arrived();
+            (held, answer)
+        });
+        let (probe, ran) = mpsc::channel();
+        executor
+            .spawn(async move {
+                let _ = probe.send(());
+            })
+            .detach();
+        let free = ran.recv_timeout(Duration::from_secs(2)).is_ok();
+        for (held, answer) in asked {
+            held.release();
+            assert!(block_on(answer).is_err());
+        }
+        free
+    });
+    assert_eq!(free, [true, true], "checks, starts");
 }
 
 #[test]

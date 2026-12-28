@@ -11,7 +11,7 @@ use agent_interface_roster::profiles::{
 };
 use gpui::{App, Context, Div, div, prelude::*, px};
 
-use super::{Section, button, copy, says_home_moves, ui};
+use super::{Section, button, copy, request, says_home_moves, ui};
 use crate::desktop::{
     design::{colors, tokens},
     views::byte_size,
@@ -74,9 +74,9 @@ impl Section {
         }
         let request_id = uuid::Uuid::now_v7().simple().to_string();
         self.home_move.copies.deleting = Some(machine.clone());
-        let work = cx
-            .background_executor()
-            .spawn(async move { connection.delete_home_copy(&deletion, &request_id) });
+        let work = request(cx.background_executor(), move || {
+            connection.delete_home_copy(&deletion, &request_id)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             let _ = this.update(cx, |section, cx| {

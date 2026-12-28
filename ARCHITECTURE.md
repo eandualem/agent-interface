@@ -1820,7 +1820,8 @@ its answer is no longer wanted, which frees its reader. Chat also uses the profi
 retried writes. Read markers and worktree registration keep their receivers
 after chat closes so the writes can finish. An agent's start, stop, restart
 and removal run on a thread of their own (`views::apart`), as do reads of
-restarts on offline machines. Other manual actions and pin batches stay on
+restarts on offline machines, and the check, start and cancellation of a move of the
+home and the deletion of a copy it left (`machines/home_move.rs`, `request`). Other manual actions and pin batches stay on
 GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the

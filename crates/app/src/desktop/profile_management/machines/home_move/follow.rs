@@ -18,7 +18,8 @@ use agent_interface_roster::{
 use gpui::{App, Context, Div, div, prelude::*};
 
 use super::{
-    Cancel, HomeMoveFlow, Section, Sent, Unconnected, button, copy, forget, keep, settle, ui,
+    Cancel, HomeMoveFlow, Section, Sent, Unconnected, button, copy, forget, keep, request, settle,
+    ui,
 };
 use crate::desktop::{
     design::{colors, tokens},
@@ -478,9 +479,9 @@ impl Section {
         keep(cx, |kept| &mut kept.cancels, &profile, &cancel);
         cx.notify();
         let sent = cancel.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { reach.cancel(&sent.asked.move_id, &sent.request_id) });
+        let work = request(cx.background_executor(), move || {
+            reach.cancel(&sent.asked.move_id, &sent.request_id)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             // Whether or not the page is still open.
