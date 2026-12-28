@@ -16,7 +16,7 @@ mod tools;
 
 use super::browsers::BrowserChange;
 use super::*;
-use crate::desktop::tests::is_filled;
+use crate::desktop::tests::{HeldReply, is_filled};
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
@@ -238,6 +238,19 @@ impl AccessHarness {
                 && pane.records_reading.is_empty()
         });
         draw_window(&mut self.visual);
+    }
+
+    /// Hold the roster worker at its first request while counting requests
+    /// made by the pane. The fake server still answers other requests.
+    fn hold_roster(&self) -> HeldReply {
+        let held = self
+            .core
+            .enqueue_held("GET", "/api/agents", FakeReply::ok(&self.agents_json));
+        self.window
+            .read_with(&self.visual, |pane, _| pane.agents.read_now())
+            .unwrap();
+        held.wait_arrived();
+        held
     }
 
     /// Open the chosen agent's row `fold`, so its controls are drawn.
@@ -6082,8 +6095,10 @@ fn restart_choices_apply_next_ask_and_registration_changed_and_unknown_ask(
 ) {
     let detail = worker_access_with_restart_context();
     let mut harness = open_restart_harness(cx, "restart-ask", &detail);
+    harness.settle();
 
     // Choice 1: Apply on next restart sends zero requests.
+    let held = harness.hold_roster();
     let cursor = harness.core.request_cursor();
     harness
         .window
@@ -6092,6 +6107,7 @@ fn restart_choices_apply_next_ask_and_registration_changed_and_unknown_ask(
         })
         .unwrap();
     assert_eq!(harness.core.requests()[cursor..].len(), 0);
+    held.release();
     assert!(
         harness
             .window

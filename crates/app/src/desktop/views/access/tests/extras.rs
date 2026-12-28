@@ -310,13 +310,7 @@ fn an_event_at_the_revision_shown_reads_what_runs_again(cx: &mut gpui::TestAppCo
 
     // Count the event and row reads alone. A later roster reply can also
     // trigger verification, covered separately by the overtake tests.
-    let held = h
-        .core
-        .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
-    h.window
-        .read_with(&h.visual, |pane, _| pane.agents.read_now())
-        .unwrap();
-    held.wait_arrived();
+    let held = h.hold_roster();
     let mut running = record.clone();
     running["extras"]["plugin_tools"]["live"] = json!(true);
     h.core.route("GET", RECORD, FakeReply::ok(&running));
