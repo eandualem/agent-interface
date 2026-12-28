@@ -114,8 +114,14 @@ pub(super) struct HomeMoveFlow {
     /// A move was seen under way, and what this page knows of the profile is
     /// not of after it yet.
     following: bool,
+    /// How often in a row the move was read as ended while the page followed it.
+    ended_reads: u8,
+    /// The machines are being read again since the move was read as ended.
+    listing: bool,
     /// What still answers, for a page opened in the pause.
     paused: Option<Paused>,
+    /// How often since the pause another run of Core answered than the entry named.
+    restarts: u8,
     /// The home is where this machine can't follow it.
     moved: Option<HomeAway>,
     /// The machine being checked.

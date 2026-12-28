@@ -34,6 +34,14 @@ fn just_ended(mut reply: Value) -> Value {
     reply
 }
 
+/// The machines once the home moved from this computer to `desktop`.
+fn now_at_desktop(label: &str) -> FakeReply {
+    FakeReply::ok(json!({"machines": [
+        {"id": format!("machine-{label}"), "name": "laptop", "home": false, "state": "online"},
+        {"id": DESKTOP, "name": "desktop", "home": true, "state": "online"}
+    ]}))
+}
+
 fn in_the_pause(server: &FakeCore) {
     let refused = FakeReply::json(503, fixture!("error-home-moving-pause"));
     server.route("GET", PROFILE, refused);
@@ -81,6 +89,7 @@ fn a_move_is_followed_until_the_page_knows_its_new_home(cx: &mut TestAppContext)
     restarted["instance_id"] = json!("instance-after");
     restarted["home"] = json!(false);
     server.route("GET", PROFILE, FakeReply::ok(restarted));
+    server.route("GET", MACHINES, now_at_desktop(label));
     after(3, vcx);
     section.read_with(vcx, |section, _| {
         assert!(!section.connection.as_ref().unwrap().home());
@@ -376,6 +385,153 @@ fn an_ended_move_settles_a_start_not_known_only_if_the_home_left(cx: &mut TestAp
         }
         cx.update(|window, _| window.remove_window());
     }
+}
+
+/// The start's reply is lost, and so is every read until its move is done: the page
+/// never saw it go on, and still reads which machine is the home now.
+#[gpui::test]
+fn a_move_first_read_once_it_is_done_brings_the_new_home(cx: &mut TestAppContext) {
+    let label = "unseen-start";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    press("machine-move-home-1", cx);
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.route("POST", MOVE, lost.clone());
+    server.route("GET", MOVE, lost);
+    press("home-move-start", cx);
+    after(3, cx);
+
+    let mut restarted = server.identity_json();
+    restarted["instance_id"] = json!("instance-after");
+    restarted["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(restarted));
+    server.route("GET", MACHINES, now_at_desktop(label));
+    let done = just_ended(from_here(label, fixture!("home-move-done")));
+    server.route("GET", MOVE, FakeReply::ok(done));
+    after(3, cx);
+    section.read_with(cx, |section, cx| {
+        assert!(section.pending_start(cx).is_none());
+        assert_eq!(section.listed_home(), Some(DESKTOP));
+        assert!(!section.home_move.following);
+    });
+}
+
+/// This machine is the home neither before nor after, so its own answer tells
+/// nothing: the page asks until the list names the new home, but not for ever.
+#[gpui::test]
+fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
+    for (label, told) in [("member-told", true), ("member-untold", false)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let mut joined = server.identity_json();
+        joined["home"] = json!(false);
+        server.route("GET", PROFILE, FakeReply::ok(joined));
+        let going = fixture!("home-move");
+        let old = going["move"]["from"]["id"].clone();
+        let machines = |moved: bool| {
+            FakeReply::ok(json!({"machines": [
+                {"id": format!("machine-{label}"), "name": "tower", "home": false,
+                 "state": "online"},
+                {"id": old, "name": "laptop", "home": !moved, "state": "online"},
+                {"id": DESKTOP, "name": "desktop", "home": moved, "state": "online"}
+            ]}))
+        };
+        server.route("GET", MACHINES, machines(false));
+        server.route("GET", MOVE, FakeReply::ok(going));
+        let (section, cx) = page(&server, cx);
+        server.route("GET", MOVE, FakeReply::ok(fixture!("home-move-done")));
+        // Read before Core has restarted here: refused, then still of before.
+        let moving = FakeReply::json(503, fixture!("error-home-moving"));
+        server.enqueue("GET", MACHINES, moving);
+        after(3, cx);
+        after(3, cx);
+        section.read_with(cx, |section, _| {
+            assert!(section.home_move.following);
+            assert_eq!(section.listed_home(), old.as_str());
+        });
+        let reads = || sent(&server, "GET", MOVE).len();
+        if told {
+            server.route("GET", MACHINES, machines(true));
+            after(3, cx);
+            section.read_with(cx, |section, _| {
+                assert_eq!(section.listed_home(), Some(DESKTOP));
+            });
+        } else {
+            for _ in 0..40 {
+                after(3, cx);
+            }
+        }
+        section.read_with(cx, |section, _| assert!(!section.home_move.following));
+        let settled = reads();
+        after(60, cx);
+        assert_eq!(reads(), settled, "{label}");
+        // Refresh reads once more, and that is all.
+        section.update(cx, |section, cx| section.reload(cx));
+        drawn(cx);
+        after(60, cx);
+        assert_eq!(reads(), settled + 1, "{label}");
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// Core restarts between the read of the profile's entry and the handshake, so
+/// another run answers than the entry names. An entry of another machine is no
+/// such thing.
+#[gpui::test]
+fn after_the_pause_a_core_that_restarted_meanwhile_is_asked_again(cx: &mut TestAppContext) {
+    for (label, others) in [("raced", false), ("raced-other", true)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        in_the_pause(&server);
+        let pause = from_here(label, fixture!("home-move-pause"));
+        server.route("GET", MOVE, FakeReply::ok(pause));
+        let dir = tempfile::tempdir().unwrap();
+        let mut entry = serving_profile_json(&server, label);
+        let client = fake_show_cli(dir.path(), &entry);
+        let (section, cx) =
+            cx.add_window_view(|_, cx| Section::with_client(server.profile(), Some(client), cx));
+        drawn(cx);
+        let paused = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, _| section.home_move.paused.is_some())
+        };
+        assert!(paused(cx));
+
+        let cancelled = from_here(label, fixture!("home-move-cancelled"));
+        server.route("GET", MOVE, FakeReply::ok(cancelled));
+        let mut restarted = server.identity_json();
+        restarted["instance_id"] = json!("instance-after");
+        server.route("GET", PROFILE, FakeReply::ok(restarted));
+        let shown = dir.path().join("show.json");
+        if others {
+            entry["machine"]["id"] = json!("machine-of-another");
+            std::fs::write(&shown, entry.to_string()).unwrap();
+            after(10, cx);
+            assert!(!paused(cx), "final at once");
+        } else {
+            after(10, cx);
+            assert!(paused(cx), "asked again");
+            entry["instance_id"] = json!("instance-after");
+            std::fs::write(&shown, entry.to_string()).unwrap();
+            after(3, cx);
+            section.read_with(cx, |section, _| assert!(section.connection.is_some()));
+        }
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// The profile's own answer says that the home moves, and the read of the move
+/// after it fails: a question asked before that isn't left open.
+#[gpui::test]
+fn a_question_closes_when_only_the_profile_says_that_the_home_moves(cx: &mut TestAppContext) {
+    let server = two_machines("said-once", &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    press("machine-move-home-1", cx);
+    assert!(cx.debug_bounds("home-move-start").is_some());
+    in_the_pause(&server);
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.route("GET", MOVE, lost);
+    section.update(cx, |section, cx| section.read_home_move(cx));
+    drawn(cx);
+    assert!(cx.debug_bounds("home-move-start").is_none());
+    section.read_with(cx, |section, _| assert!(section.home_move.following));
 }
 
 /// Another client's move is read while the start is on its way: only the start's

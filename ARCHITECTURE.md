@@ -6974,8 +6974,11 @@ generation pinning:
   shown. A read made while no move is known to be under way asks
   `Connection::verify` too, as another client's move can begin and end between two
   reads. An ended move can be read before the service restarts, so a page that saw
-  it go on asks until `Connection::home` is as the move left it, and then reads the
-  machines again. Once their list shows another home than before, this
+  it go on, or first read it as ended, asks until it knows the new home: until
+  `Connection::home` is as the move left it and a list of the machines read after
+  that names it, which alone tells on a machine that is the home neither before
+  nor after. After 40 such answers in a row it stops, as the home can change
+  without a move; Refresh reads once more. Once their list shows another home than before, this
   machine's offline status is read again too: the one known names the old home, or
   was held against the old list. With no list before, as when it couldn't be read in
   the pause, that status is read again only if it disagrees with the new list.
@@ -6983,7 +6986,9 @@ generation pinning:
   ID is kept as the start's is, and is settled by its answer or by a read in which
   that move ended or another is the latest; Core can take minutes to answer, so the
   reads go on meanwhile. A page opened in the pause has no connection: it reads and
-  cancels through `Paused`, and connects anew once the move has left the pause. How a
+  cancels through `Paused`, and connects anew once the move has left the pause. If
+  Core restarts between the read of the profile's entry and the handshake, that is
+  tried again up to three times; an entry of another profile or machine never is. How a
   move ended is shown for seven days, or until it is dismissed in this run of the app.
   `machines/home_move/copies.rs` lists what moves left on each machine.
   **Delete** is there under the same condition as a new move (`home_at_rest`),

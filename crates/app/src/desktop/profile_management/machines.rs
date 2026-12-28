@@ -184,7 +184,7 @@ impl Section {
                     section.read_home_move(cx);
                     section.take_undelivered_replace(cx);
                 }
-                Err(error) => section.unconnected(error, cx),
+                Err(error) => section.unconnected(error, false, cx),
             },
             cx,
         );
@@ -293,7 +293,9 @@ impl Section {
             return;
         }
         let before = self.listed_home().map(str::to_owned);
+        let read = machines.is_ok();
         self.apply_machines_list(machines);
+        self.listed_after_move(read, cx);
         if self.offline_is_of_before(before.as_deref()) {
             self.read_offline(cx);
         }
@@ -343,9 +345,14 @@ impl Section {
         self.reading = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            let connection = super::connect_anew(&client, &profile_id, expected.as_ref())?;
+            let entry = super::entry_anew(&client, &profile_id, expected.as_ref())
+                .map_err(|error| (error, false))?;
+            // The entry is of this profile and machine: another run answered.
+            let connection = entry
+                .connect()
+                .map_err(|error| (error, error == Error::BindingMismatch))?;
             let machines = connection.machines_with_membership();
-            Ok::<_, Error>((connection, machines))
+            Ok::<_, (Error, bool)>((connection, machines))
         });
         cx.spawn(async move |this, cx| {
             let read = work.await;
@@ -358,9 +365,9 @@ impl Section {
                         section.read_upgrade(cx);
                         section.read_home_move(cx);
                     }
-                    Err(error) => {
+                    Err((error, restarted)) => {
                         section.reload_again = false;
-                        section.unconnected(error, cx);
+                        section.unconnected(error, restarted, cx);
                     }
                 }
                 cx.notify();

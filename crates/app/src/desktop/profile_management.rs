@@ -64,15 +64,24 @@ fn connect_and_load<V, T>(
     .detach();
 }
 
-/// Connect to the service of the profile `profile_id` as it runs now. Each start of
-/// it is another instance, which a connection has to name, so the profile's entry is
-/// read anew; it has to be of the `expected` profile and machine still. Blocks; call
-/// off the UI thread.
+/// Connect to the service of the profile `profile_id` as it runs now, by
+/// [`entry_anew`]. Blocks; call off the UI thread.
 fn connect_anew(
     client: &Client,
     profile_id: &str,
     expected: Option<&Identity>,
 ) -> Result<Connection, ProfileError> {
+    entry_anew(client, profile_id, expected)?.connect()
+}
+
+/// The entry of the profile `profile_id` as it runs now. Each start of its service
+/// is another instance, which a connection has to name, so it is read anew; it has
+/// to be of the `expected` profile and machine still. Blocks; call off the UI thread.
+fn entry_anew(
+    client: &Client,
+    profile_id: &str,
+    expected: Option<&Identity>,
+) -> Result<Profile, ProfileError> {
     let fresh = client
         .show(profile_id, &|| true)
         .map_err(|error| match error {
@@ -85,7 +94,7 @@ fn connect_anew(
     {
         return Err(ProfileError::BindingMismatch);
     }
-    fresh.connect()
+    Ok(fresh)
 }
 
 /// What each of a profile's machines goes by on its page, by ID: its name,

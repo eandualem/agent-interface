@@ -56,7 +56,17 @@ impl Reach {
     }
 }
 
+/// How many answers in a row may show a move as ended before the page knows its
+/// home: about two minutes. It may never be told, as when the home changed again
+/// without a move; Refresh is the way on then.
+const ENDED_READS: u8 = 40;
+
+/// How often the page connects again by itself when Core restarted just then.
+const RESTARTS: u8 = 3;
+
 struct Read {
+    /// How the move stands, or that the home is away where only the profile's own
+    /// answer said so.
     moves: Result<HomeMoves, ProfileError>,
     /// Whether the profile answered for itself right before; none where that
     /// wasn't asked.
@@ -90,11 +100,21 @@ impl HomeMoveFlow {
         self.reads += 1;
         self.latest = None;
         self.following = false;
+        self.listing = false;
         self.paused = None;
+        self.restarts = 0;
         self.moved = None;
         self.poll = None;
         self.note = None;
         self.copies.note = None;
+    }
+
+    /// Go on until the page knows the profile as the move leaves it.
+    fn follow(&mut self) {
+        if !self.following {
+            self.ended_reads = 0;
+        }
+        self.following = true;
     }
 
     /// Whether the page says that the home is where this machine can't follow.
@@ -113,6 +133,7 @@ impl Section {
     pub(in super::super) fn read_home_move(&mut self, cx: &mut Context<Self>) {
         if self.connection.is_some() {
             self.home_move.paused = None;
+            self.home_move.restarts = 0;
         }
         let Some(reach) = self.reach() else {
             return;
@@ -127,17 +148,22 @@ impl Section {
         let profile = self.profile.clone();
         let work = move || {
             let verified = match &reach {
-                Reach::Connection(connection) if verify => Some(connection.verify().is_ok()),
+                Reach::Connection(connection) if verify => Some(connection.verify()),
                 _ => None,
             };
-            let moves = reach.home_move();
+            let moves = match (reach.home_move(), verified) {
+                (Err(error), Some(Err(said))) if said.home_is_away() && !error.home_is_away() => {
+                    Err(said)
+                }
+                (moves, _) => moves,
+            };
             let away = match moves {
                 Err(error @ ProfileError::HomeMoved) => profile.home_away(error),
                 _ => None,
             };
             Read {
                 moves,
-                verified,
+                verified: verified.map(|said| said.is_ok()),
                 away,
             }
         };
@@ -172,19 +198,22 @@ impl Section {
                         return self.reload(cx);
                     }
                 } else if self.home_move.following && self.home_move.under_way().is_none() {
-                    match read.verified {
-                        None => return self.read_home_move(cx),
-                        Some(true) if self.home_is_as_moved() => {
-                            self.home_move.following = false;
-                            self.reload_machines_only(cx);
-                        }
-                        Some(_) => {}
+                    let Some(verified) = read.verified else {
+                        return self.read_home_move(cx);
+                    };
+                    self.home_move.ended_reads += 1;
+                    if self.home_move.ended_reads >= ENDED_READS {
+                        self.home_move.following = false;
+                        cx.notify();
+                    } else if verified && self.home_is_as_moved() {
+                        self.home_move.listing = true;
+                        self.reload_machines_only(cx);
                     }
                 }
                 POLL
             }
             Err(ProfileError::HomeMoving { retry_after }) => {
-                self.home_move.following = true;
+                self.home_move.follow();
                 self.home_move.close_check();
                 cx.notify();
                 POLL.max(Duration::from_secs(retry_after))
@@ -195,13 +224,16 @@ impl Section {
         self.poll_home_move(wait, cx);
     }
 
-    /// Read again after `wait`, while something is still to come.
-    fn poll_home_move(&mut self, wait: Duration, cx: &mut Context<Self>) {
-        let waits = self.home_move.following
+    fn still_to_come(&self, cx: &App) -> bool {
+        self.home_move.following
             || self.home_move.paused.is_some()
             || self.pending_start(cx).is_some()
-            || self.pending_cancel(cx).is_some();
-        self.home_move.poll = waits.then(|| {
+            || self.pending_cancel(cx).is_some()
+    }
+
+    /// Read again after `wait`, while something is still to come.
+    fn poll_home_move(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        self.home_move.poll = self.still_to_come(cx).then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |section, cx| section.read_home_move(cx));
@@ -221,8 +253,28 @@ impl Section {
         let (Some(connection), Some(ended)) = (&self.connection, self.home_move.ended()) else {
             return true;
         };
-        let home = ended.failure.as_ref().map_or(&ended.to, |why| &why.home);
-        connection.home() == (self.local_machine_id() == Some(home.id.as_str()))
+        connection.home() == (self.local_machine_id() == Some(home_after(ended)))
+    }
+
+    /// The machines were asked for, and `read` or not. The page knows the profile
+    /// as the move left it once a list read after its end names its home; one
+    /// without a word on the home, as of an older Core, can't.
+    pub(in super::super) fn listed_after_move(&mut self, read: bool, cx: &App) {
+        if !std::mem::take(&mut self.home_move.listing) || !read {
+            return;
+        }
+        let untold = || {
+            let mut entries = self.machine_entries().iter();
+            entries.all(|entry| entry.machine.home.is_none())
+        };
+        let agrees = (self.home_move.ended())
+            .is_none_or(|ended| self.listed_home() == Some(home_after(ended)) || untold());
+        if agrees && self.home_move.under_way().is_none() {
+            self.home_move.following = false;
+            if !self.still_to_come(cx) {
+                self.home_move.poll = None;
+            }
+        }
     }
 
     /// The one door for how a move stands, whoever brought it.
@@ -242,13 +294,20 @@ impl Section {
             forget(cx, |kept| &mut kept.cancels, profile, &cancel.request_id);
         }
         let before = self.home_move.shown();
+        let known = self.home_move.latest.is_some();
         self.home_move.latest = Some(moves);
-        if self.home_move.shown() != before {
+        let shown = self.home_move.shown();
+        if shown != before {
             self.home_move.note = None;
             self.home_move.close_check();
+            self.home_move.ended_reads = 0;
         }
-        if self.home_move.under_way().is_some() {
-            self.home_move.following = true;
+        // One that began and ended between two reads is followed too.
+        let unseen = shown.as_ref().map(|(id, _)| id) != before.as_ref().map(|(id, _)| id);
+        if self.home_move.under_way().is_some()
+            || (known && unseen && self.home_move.ended().is_some())
+        {
+            self.home_move.follow();
         }
         cx.notify();
     }
@@ -262,10 +321,24 @@ impl Section {
         cx.notify();
     }
 
-    /// Connecting failed with `error`. While the home moves the page follows
-    /// that and connects by itself afterwards; anything else waits for the person.
-    pub(in super::super) fn unconnected(&mut self, error: ProfileError, cx: &mut Context<Self>) {
+    /// Connecting failed with `error`, or, with `restarted`, because another run of
+    /// Core answered than the profile's entry named. While the home moves the page
+    /// follows that and connects by itself afterwards; anything else waits for the
+    /// person.
+    pub(in super::super) fn unconnected(
+        &mut self,
+        error: ProfileError,
+        restarted: bool,
+        cx: &mut Context<Self>,
+    ) {
         match error {
+            _ if restarted
+                && self.home_move.paused.is_some()
+                && self.home_move.restarts < RESTARTS =>
+            {
+                self.home_move.restarts += 1;
+                return self.poll_home_move(POLL, cx);
+            }
             ProfileError::HomeMoving { retry_after } if self.home_move.paused.is_some() => {
                 self.poll_home_move(POLL.max(Duration::from_secs(retry_after)), cx);
             }
@@ -481,6 +554,12 @@ impl Section {
                 ))),
         )
     }
+}
+
+/// The full ID of the machine that is the home since `ended`.
+fn home_after(ended: &HomeMove) -> &str {
+    let failed = ended.failure.as_ref();
+    &failed.map_or(&ended.to, |why| &why.home).id
 }
 
 /// What to say when a cancellation failed with `error`. The card itself says
