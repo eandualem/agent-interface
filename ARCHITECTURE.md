@@ -4132,6 +4132,10 @@ built for a very large number:
 - A Core without videos answers the first page with 404. The list says that
   videos need a newer Core. That page, or a first page that failed, is read
   again in the same way, once for each report.
+- A page refused because the profile's home is away (`videos::Error::HomeAway`)
+  leaves the list as it is, without an error: the profile's line says why. It is
+  asked for again once the pane's `LiveAgents` hear that the home is back, or the
+  stream reports a change. A video opened then says that it can't be shown.
 - `listing::long` lays out any number of cards under their headings. A card's
   height follows from its width, so the page knows its own height and what is
   in sight without building anything. It builds the cards in sight, those half

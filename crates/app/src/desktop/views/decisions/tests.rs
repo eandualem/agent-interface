@@ -487,6 +487,12 @@ mod view_tests {
             "/api/decisions/answers",
             FakeReply::json(500, json!({ "detail": { "message": "temporary outage" } })),
         );
+        // Of the first try this says nothing.
+        h.core.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::refused(503, "home_moving", "The home is moving."),
+        );
         h.core.enqueue(
             "POST",
             "/api/decisions/answers",
@@ -527,31 +533,33 @@ mod view_tests {
         h.core
             .route("GET", "/api/decisions", FakeReply::ok(&remaining));
 
-        let cursor = h.core.request_cursor();
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&submit_shortcut(), window, cx));
-            })
-            .unwrap();
-        let retry_post = drive_until_request(
-            &h.core,
-            &mut h.visual,
-            cursor,
-            "POST",
-            "/api/decisions/answers",
-            TEST_TIMEOUT,
-        );
-        assert_eq!(
-            retry_post.header("x-agent-interface-request-id"),
-            Some(first_request_id.as_str())
-        );
-        assert_eq!(retry_post.json(), first_post.json());
+        for settled in [false, true] {
+            let cursor = h.core.request_cursor();
+            h.window
+                .update(&mut h.visual, |pane, window, cx| {
+                    assert!(pane.key(&submit_shortcut(), window, cx));
+                })
+                .unwrap();
+            let retry_post = drive_until_request(
+                &h.core,
+                &mut h.visual,
+                cursor,
+                "POST",
+                "/api/decisions/answers",
+                TEST_TIMEOUT,
+            );
+            assert_eq!(
+                retry_post.header("x-agent-interface-request-id"),
+                Some(first_request_id.as_str())
+            );
+            assert_eq!(retry_post.json(), first_post.json());
 
-        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-            !pane.reports.waiting.sending
-                && pane.reports.waiting.unconfirmed.is_none()
-                && pane.reports.waiting.sent.is_some()
-        });
+            wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+                !pane.reports.waiting.sending
+                    && pane.reports.waiting.unconfirmed.is_none() == settled
+                    && pane.reports.waiting.sent.is_some() == settled
+            });
+        }
         draw_window(&mut h.visual);
 
         h.finish();

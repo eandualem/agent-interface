@@ -1509,6 +1509,7 @@ impl ViewPane {
         // An agent that is no longer running ends the question to stop it. A
         // hidden pane draws a changed roster when it shows.
         let mut drawn = pane.agents.revision();
+        let mut was_away = pane.agents.away().is_some();
         pane._search
             .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
                 if let Some(card) = &pane.bound_agent {
@@ -1533,6 +1534,13 @@ impl ViewPane {
                     if let Some(repos) = pane.code_repos.clone() {
                         let agents = pane.code_agents();
                         repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
+                    }
+                    let away = pane.agents.away().is_some();
+                    if std::mem::replace(&mut was_away, away)
+                        && !away
+                        && pane.shown == Shown::Videos
+                    {
+                        pane.list_videos(cx);
                     }
                     if pane.visible.get() {
                         cx.notify();

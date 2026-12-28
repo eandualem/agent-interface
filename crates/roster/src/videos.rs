@@ -216,6 +216,9 @@ pub enum Error {
     Unavailable,
     /// The original profile binding was refused.
     BindingRefused,
+    /// The profile's home moves or has moved
+    /// ([`crate::profiles::Error::home_is_away`]).
+    HomeAway(crate::profiles::Error),
     /// The answer broke the contract.
     Unreadable,
     /// Another refusal, with its status.
@@ -368,14 +371,11 @@ impl Client {
                 TransferError::Invalid => Error::Unreadable,
                 TransferError::Callback(error) => error,
                 TransferError::Http { head, body } => {
-                    if crate::profiles::binding_refusal_for(head.status, &body)
-                        .is_some_and(|error| error.home_refusal().is_none())
-                    {
-                        Error::BindingRefused
-                    } else if head.status == 404 {
-                        Error::Missing
-                    } else {
-                        Error::Refused(head.status)
+                    match crate::profiles::binding_refusal_for(head.status, &body) {
+                        Some(error) if error.home_is_away() => Error::HomeAway(error),
+                        Some(_) => Error::BindingRefused,
+                        None if head.status == 404 => Error::Missing,
+                        None => Error::Refused(head.status),
                     }
                 }
             })?;

@@ -8,7 +8,7 @@ use crate::desktop::{
     tests::HeldReply,
     views::{
         Section,
-        test_core::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeCore, FakeReply},
     },
 };
 
@@ -437,6 +437,69 @@ fn opens_as_a_card_does(label: &str, revision: Option<u64>, cx: &mut TestAppCont
     });
     drop(videos);
     pane.finish();
+}
+
+/// Neither its record nor its file can be read then: why is said, as only the
+/// person opens it again.
+#[gpui::test]
+fn a_video_opened_while_the_home_is_away_says_so(cx: &mut TestAppContext) {
+    use agent_interface_roster::profiles::Error as Profile;
+    let video = format!("/api/videos/{BOATS}");
+    let version = Record {
+        id: 7,
+        video_id: BOATS.into(),
+        sha256: "a".repeat(64),
+        ..(*record("boats", "video/mp4")).clone()
+    };
+    let version = FakeReply::ok(serde_json::to_value(version).unwrap());
+    let refused = |status, code| FakeReply::refused(status, code, "The home is away.");
+    for (label, why, status, code) in [
+        (
+            "moving",
+            Profile::HomeMoving { retry_after: 30 },
+            503,
+            "home_moving",
+        ),
+        ("moved", Profile::HomeMoved, 409, "home_moved"),
+    ] {
+        for found in [false, true] {
+            let setup = |core: &FakeCore| {
+                if found {
+                    core.route("GET", &video, version.clone());
+                    let file = format!("{video}/revisions/7/file");
+                    // Why is asked for with a second request, as HEAD can't say.
+                    core.route("HEAD", &file, refused(status, code));
+                    core.route("GET", &file, refused(status, code));
+                } else {
+                    core.route("GET", &video, refused(status, code));
+                }
+            };
+            let label = format!("videos-{label}-{found}");
+            let mut pane = BoundViewHarness::open_section(&label, Section::Documents, setup, cx);
+            let videos = pane.update(|pane, window, cx| {
+                pane.show_video(BOATS, None, window, cx);
+                let videos = pane.videos.clone().unwrap();
+                videos.update(cx, |videos, _| videos.lacks = None);
+                videos
+            });
+            let mut said = None;
+            for _ in 0..500 {
+                pane.draw();
+                pane.visual.run_until_parked();
+                said = pane.read(|_, cx| match &videos.read(cx).open.as_ref()?.state {
+                    State::Refused(why) => Some(why.clone()),
+                    _ => None,
+                });
+                if said.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(said.as_deref(), why.home_unread(), "{label}");
+            drop(videos);
+            pane.finish();
+        }
+    }
 }
 
 #[gpui::test]

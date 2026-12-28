@@ -645,6 +645,78 @@ fn a_video_published_while_its_list_is_on_screen_is_there_at_once(cx: &mut gpui:
     pane.finish();
 }
 
+/// Draw some times: nothing says that the list failed, and how often it was asked
+/// for meanwhile.
+fn waits(pane: &mut BoundViewHarness) -> usize {
+    let since = pane.core.request_cursor();
+    for _ in 0..10 {
+        pane.update(|_, _, cx| cx.notify());
+        pane.draw();
+        pane.visual.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+        pane.read(|pane, cx| {
+            let next = pane.videos.as_ref().unwrap().read(cx).next;
+            assert!(!matches!(next, Next::Failed(_)), "{next:?}");
+        });
+    }
+    let asked = pane.core.requests().split_off(since);
+    let lists = asked
+        .iter()
+        .filter(|one| one.path.starts_with("/api/videos?"));
+    lists.count()
+}
+
+/// This Core has no stream of videos, so the profile alone tells that its home is
+/// back.
+#[gpui::test]
+fn a_list_first_shown_while_the_home_moves_is_read_once_it_is_back(cx: &mut gpui::TestAppContext) {
+    let setup = |core: &FakeCore| core.route_prefix("GET", "/api/videos?", page_of(1));
+    let mut pane =
+        BoundViewHarness::open_section("videos-home-moves", Section::Documents, setup, cx);
+    pane.core.set_away(true);
+    pane.wait_until(|pane, _| pane.agents.away().is_some());
+    let since = pane.core.request_cursor();
+    pane.update(|pane, window, cx| pane.open_section(Section::Videos, window, cx));
+    pane.drive_until_request_prefix(since, "GET", "/api/videos?");
+    pane.wait_until(|pane, cx| pane.videos.as_ref().unwrap().read(cx).reading.is_none());
+    assert_eq!(waits(&mut pane), 0, "asked again at a draw");
+    pane.core.set_away(false);
+    listed(&mut pane, 1);
+    pane.finish();
+}
+
+/// What is held stays, and a word on the stream is enough to go on.
+#[gpui::test]
+fn a_page_refused_while_the_home_moves_leaves_the_list_as_it_is(cx: &mut gpui::TestAppContext) {
+    let part = |id: u64, next: Option<u64>| {
+        let mut page = page_of(id);
+        let mut json: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+        json["items"] = serde_json::json!([json["items"][0]]);
+        json["has_more"] = next.is_some().into();
+        json["next_before_id"] = next.into();
+        page.body = json.to_string();
+        page
+    };
+    let first = format!("/api/videos?limit={}", api::PAGE_LIMIT);
+    let second = format!("{first}&before_id=2");
+    let setup = |core: &FakeCore| {
+        core.enable_peer_stream();
+        core.route("GET", &first, part(2, Some(2)));
+        let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+        core.route("GET", &second, moving);
+    };
+    let mut pane = BoundViewHarness::open_section("videos-page-moves", Section::Videos, setup, cx);
+    pane.drive_until_request(0, "GET", &second);
+    pane.core.wait_for_request(0, "GET", NEWS);
+    waits(&mut pane);
+    listed(&mut pane, 1);
+    pane.core.route("GET", &second, part(1, None));
+    let news = serde_json::json!({ "video_id": format!("{:032x}", 2), "id": 2 });
+    pane.core.push_event_on(NEWS, "videos.changed", &news);
+    listed(&mut pane, 2);
+    pane.finish();
+}
+
 #[gpui::test]
 fn a_list_hears_of_videos_only_while_it_is_on_screen(cx: &mut gpui::TestAppContext) {
     let mut pane = listening("videos-news-on-screen", cx);
