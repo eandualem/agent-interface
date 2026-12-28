@@ -101,7 +101,7 @@ fn idle_lists_authors_show_before_the_roster_and_gain_choices_without_a_page_rea
     let core = FakeCore::start("late-roster");
     let configured = json!({"items":[
         {"name":"worker", "runtime":"codex", "registration_id":"b".repeat(32)},
-        {"name":"helper", "role":"swarm_member", "configured":null},
+        {"name":"helper", "role":"swarm_member", "tags":["swarm:example"], "configured":null},
         {"name":"session", "configured":false}
     ]});
     let held = core.enqueue_held("GET", "/api/agents", FakeReply::ok(&configured));

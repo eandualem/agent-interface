@@ -6492,7 +6492,9 @@ fn a_remove_is_confirmed_and_refused_under_the_row_it_was_asked_from(
 }
 
 #[gpui::test]
-fn idle_roster_accounts_notify_only_when_the_snapshot_changes(cx: &mut gpui::TestAppContext) {
+fn idle_roster_accounts_notify_on_changes_and_visible_refresh_completion(
+    cx: &mut gpui::TestAppContext,
+) {
     use super::super::test_core::{BoundViewHarness, FakeReply, notifications};
     use agent_interface_model::{View, ViewKind};
 
@@ -6523,5 +6525,24 @@ fn idle_roster_accounts_notify_only_when_the_snapshot_changes(cx: &mut gpui::Tes
         h.wait_until(|_, cx| !accounts.read(cx).shown().reading);
         assert_eq!(changes.replace(0), usize::from(changed));
     }
+    // Core reused its recent reading. Draw while the follow-up GET is
+    // in flight, so the toolbar shows “Refreshing…” until it completes.
+    h.core.route(
+        "POST",
+        "/api/runtime-accounts/refresh?machine=machine-idle-accounts",
+        FakeReply::ok(serde_json::json!({"revision": snapshot["revision"]})),
+    );
+    let pending = h.core.enqueue_held("GET", path, FakeReply::ok(snapshot));
+    h.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.refresh(cx)));
+    h.wait_until(|_, cx| {
+        let shown = accounts.read(cx).shown();
+        !shown.asking && shown.reading
+    });
+    pending.wait_arrived();
+    h.draw();
+    changes.set(0);
+    pending.release();
+    h.wait_until(|_, cx| !accounts.read(cx).shown().reading);
+    assert_eq!(changes.get(), 1, "clear Refreshing on an unchanged reply");
     h.finish();
 }
