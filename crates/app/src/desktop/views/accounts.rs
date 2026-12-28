@@ -373,6 +373,8 @@ pub(in crate::desktop) struct Pane {
     held: HashMap<String, Held>,
     /// The machine both tabs show, by ID.
     chosen: String,
+    /// The machine whose Refresh button last showed a read in progress.
+    refreshing_drawn: Option<String>,
     pub(in crate::desktop) tab: Tab,
     /// The account whose row opens on the Accounts tab, while `opened`.
     selected: Option<String>,
@@ -477,6 +479,7 @@ impl Pane {
             modelling: None,
             held: HashMap::new(),
             chosen,
+            refreshing_drawn: None,
             tab: Tab::Accounts,
             selected: None,
             menu: None,
@@ -2030,6 +2033,14 @@ impl Pane {
             let behind = this.update(cx, |pane, cx| {
                 let held = pane.held.entry(machine.clone()).or_default();
                 held.reading = false;
+                // Clear a painted indicator only when the last read ends.
+                // Most background reads start and finish between draws.
+                let finished_refresh = !held.again
+                    && !held.asking
+                    && pane
+                        .refreshing_drawn
+                        .take_if(|on| on.as_str() == machine)
+                        .is_some();
                 // Whether this read's bindings are the ones shown: only they
                 // can say a missing restart was read under the agent's name.
                 let fresh = read.as_ref().is_ok_and(|read| {
@@ -2069,7 +2080,7 @@ impl Pane {
                 }
                 pane.sync_dialog(&machine, fresh, cx);
                 pane.pin_next(cx);
-                if changed || before != status(pane) {
+                if changed || finished_refresh || before != status(pane) {
                     cx.notify();
                 }
                 let held = pane.held.entry(machine.clone()).or_default();

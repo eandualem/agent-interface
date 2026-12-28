@@ -735,7 +735,8 @@ names a new account after its CLI, and you can rename it at any time),
 **Renew login** or **Sign in again**, and **Remove**, which asks once more
 under the account's line before anything is deleted. **Refresh**, the arrows
 in the header, asks Core to check this machine's accounts with their
-providers. Core may reuse recent readings.
+providers. The arrows return to normal when the check finishes, even
+when Core reuses recent readings.
 Agent Interface Core doesn't take over a login a CLI already had on a
 machine. Where a CLI's agents have no account Core keeps yet, the CLI's
 accounts say **Sign in to … once** on that machine and whether its agents

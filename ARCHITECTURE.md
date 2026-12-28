@@ -6209,7 +6209,10 @@ name); `renew` is an object, with the `reason` it can't be done (such as
 machine can't isolate the sign-in), and any other shape fails the read.
 **Refresh** calls `POST /api/runtime-accounts/refresh` to ask Core to check
 the machine's accounts with their providers (reusing recent readings) and
-rereads the snapshot. Each account carries the `origin` it was first signed
+rereads the snapshot. If the Usage header showed a refresh in progress,
+the final read for that machine clears the indicator even when the snapshot
+is unchanged. A background read with no visible change skips the redraw.
+Each account carries the `origin` it was first signed
 in to from (`usage`, `terminal`, `pane` or `migrated`). An
 `account.changed` event may originate from Usage, a terminal or a pane
 (including a sign-in inside an agent's own CLI), and carries optional
