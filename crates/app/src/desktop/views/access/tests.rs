@@ -1198,6 +1198,9 @@ fn a_grant_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::T
     let mut h = AccessHarness::open_with(cx, "grant-registered-again", r#"{"items":[]}"#, |a| {
         registered(a, "reg-worker-1")
     });
+    // A list read that lands before the reply would undo the swap below.
+    let held = h.hold_roster();
+    h.visual.run_until_parked();
     // From now on the list names the new registration.
     let mut again = h.agents_json.clone();
     registered(&mut again, "reg-worker-2");
@@ -1264,6 +1267,7 @@ fn a_grant_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::T
             );
         })
         .unwrap();
+    held.release();
     h.finish();
 }
 
@@ -1697,6 +1701,9 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
         agents["items"][0]["github"]["source"] = json!("override");
     });
     h.open_fold(agents::Fold::GitHub);
+    // A list read that lands before the reply would undo the swap below.
+    let held = h.hold_roster();
+    h.visual.run_until_parked();
     h.core.enqueue(
         "DELETE",
         "/api/agents/worker/github-identity",
@@ -1744,6 +1751,7 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
             );
         })
         .unwrap();
+    held.release();
     h.finish();
 }
 
