@@ -9,6 +9,8 @@ mod native;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use native::NativeView;
 pub(super) use native::Parked;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use native::simulate_page;
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) use native::window_of_focused_page;
 #[cfg(target_os = "linux")]

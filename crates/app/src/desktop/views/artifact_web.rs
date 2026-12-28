@@ -371,6 +371,8 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
+    #[cfg(test)]
+    pub figure_calls: Option<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<String>>>>,
     /// Its view and where that stands.
     pub placing: Placing,
     /// The page zoom, including any difference between GPUI and GTK display scale.
@@ -388,6 +390,14 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    pub fn figures_live(&self) -> bool {
+        #[cfg(test)]
+        if self.figure_calls.is_some() {
+            return self.placing.shown();
+        }
+        self.placing.has_live_view()
+    }
+
     /// The current WebView page generation, incremented on every creation and
     /// [`Self::clear`].
     pub fn page_generation(&self) -> u64 {
@@ -403,8 +413,14 @@ impl Surface {
     ) -> Option<futures::channel::oneshot::Receiver<String>> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            if !self.placing.has_live_view() || self.page_generation != expected_generation {
+            if !self.figures_live() || self.page_generation != expected_generation {
                 return None;
+            }
+            #[cfg(test)]
+            if let Some(calls) = &self.figure_calls {
+                let (send, receive) = futures::channel::oneshot::channel();
+                calls.borrow_mut().push(send);
+                return Some(receive);
             }
             let view = self.placing.view()?;
             let (send, receive) = futures::channel::oneshot::channel();
@@ -902,6 +918,11 @@ pub(in crate::desktop) fn initialize_linux() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
+    pump_with(cx, dispatch_linux).detach();
+}
+
+#[cfg(target_os = "linux")]
+fn pump_with(cx: &mut gpui::App, dispatch: impl Fn() + 'static) -> gpui::Task<()> {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |_| {
         loop {
@@ -909,21 +930,23 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
             executor
                 .timer(std::time::Duration::from_millis(delay))
                 .await;
-            // Bound each dispatch so a busy page cannot starve GPUI. Dispatch
-            // outside App::update: focus notifications may update a GPUI entity.
-            let _trap = LinuxXErrorTrap::new("document_dispatch_x_error");
-            let started = std::time::Instant::now();
-            for _ in 0..64 {
-                if !gtk::events_pending()
-                    || started.elapsed() >= std::time::Duration::from_millis(2)
-                {
-                    break;
-                }
-                gtk::main_iteration_do(false);
-            }
+            dispatch();
         }
     })
-    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn dispatch_linux() {
+    // Bound each dispatch so a busy page cannot starve GPUI. Dispatch
+    // outside App::update: focus notifications may update a GPUI entity.
+    let _trap = LinuxXErrorTrap::new("document_dispatch_x_error");
+    let started = std::time::Instant::now();
+    for _ in 0..64 {
+        if !gtk::events_pending() || started.elapsed() >= std::time::Duration::from_millis(2) {
+            break;
+        }
+        gtk::main_iteration_do(false);
+    }
 }
 
 /// Why no page can be shown here, when WebKit's sandbox does not work.
@@ -1309,6 +1332,46 @@ fn probe_linux_sandbox() -> Result<(), String> {
 mod tests {
     use super::*;
     use gpui::{Context, IntoElement, Render, div};
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn idle_web_hidden_window_slows_dispatch_and_show_interrupts_wait(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::BrowserHarness;
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        let (h, mut visual) = BrowserHarness::start(None, true, Default::default(), cx);
+        let wakes = Rc::new(Cell::new(0));
+        let counter = wakes.clone();
+        let task = h
+            .window
+            .update(&mut visual, |browser, window, cx| {
+                super::super::web_placing::simulate_page(true);
+                browser.window_shown(gpui::WindowVisibility::Hidden, window, cx);
+                pump_with(cx, move || counter.set(counter.get() + 1))
+            })
+            .unwrap();
+        visual.run_until_parked();
+        for _ in 0..100 {
+            visual.executor().advance_clock(Duration::from_millis(10));
+            visual.run_until_parked();
+        }
+        assert_eq!(wakes.get(), 4, "one second with a retained page");
+        h.window
+            .update(&mut visual, |browser, window, cx| {
+                browser.window_shown(gpui::WindowVisibility::Visible, window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(wakes.get(), 5, "resume without advancing the clock");
+        visual.executor().advance_clock(Duration::from_millis(16));
+        visual.run_until_parked();
+        assert_eq!(wakes.get(), 6);
+        drop(task);
+        super::super::web_placing::simulate_page(false);
+        h.close(&mut visual);
+    }
 
     struct TestView;
     impl Render for TestView {

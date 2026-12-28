@@ -16,6 +16,11 @@ pub(in crate::desktop::views) fn any_live() -> bool {
     LIVE_VIEWS.with(|count| count.get() != 0)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::desktop::views) fn simulate_page(live: bool) {
+    LIVE_VIEWS.with(|count| count.set(usize::from(live)));
+}
+
 /// A page's view, and whether it is parked: a parked view is not live.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) struct NativeView(Option<wry::WebView>, Parked);

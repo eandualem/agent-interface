@@ -737,7 +737,7 @@ fn gate_figures(pane: &ViewPane, expected_generation: u64) -> GenerationGate {
     if !figures.has_unresolved() {
         return GenerationGate::Done;
     }
-    let live = pane.documents.surface.borrow().placing.has_live_view();
+    let live = pane.documents.surface.borrow().figures_live();
     if !pane.visible.get() || !live {
         return GenerationGate::Hidden;
     }
@@ -793,7 +793,7 @@ fn on_page_revealed(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewP
 fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     let (surface_gen, live) = {
         let surface = pane.documents.surface.borrow();
-        (surface.page_generation(), surface.placing.has_live_view())
+        (surface.page_generation(), surface.figures_live())
     };
     let visible = pane.visible.get();
     let Some((generation, poll_script, count)) = pane.documents.figures.as_ref().and_then(|f| {
@@ -3123,6 +3123,41 @@ mod tests {
             );
 
             harness.finish();
+        }
+
+        #[gpui::test]
+        fn idle_web_empty_near_set_stops_figure_requests(cx: &mut gpui::TestAppContext) {
+            let mut h =
+                BoundViewHarness::open_section("idle-figures", Section::Documents, |_| {}, cx);
+            let surface = h.update(|pane, _, cx| {
+                let html = r#"<pre data-agent-interface-json="1">[1]</pre>"#;
+                let until =
+                    crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+                let prepared = crate::code_figures::prepare(html, false, &until).unwrap();
+                let surface = pane.documents.surface.clone();
+                surface.borrow_mut().figure_calls = Some(RefCell::default());
+                let mut figures = Figures::new(Arc::new(prepared), Vec::new(), None);
+                figures.bind_generation(surface.borrow().page_generation());
+                pane.documents.figures = Some(figures);
+                arm_figures(pane, cx);
+                surface
+            });
+            h.visual.run_until_parked();
+            let page = surface.borrow();
+            let calls = page.figure_calls.as_ref().unwrap();
+            assert_eq!(calls.borrow().len(), 1);
+            calls
+                .borrow_mut()
+                .pop()
+                .unwrap()
+                .send(r#""""#.into())
+                .unwrap();
+            h.visual.run_until_parked();
+            h.visual.executor().advance_clock(Duration::from_secs(1));
+            h.visual.run_until_parked();
+            assert_eq!(calls.borrow().len(), 0, "nothing came near");
+            drop(page);
+            h.finish();
         }
 
         #[gpui::test]
