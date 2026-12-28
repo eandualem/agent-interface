@@ -45,6 +45,13 @@ fn idle_lists_short_streams_back_off(cx: &mut gpui::TestAppContext) {
         advance(&mut h, 1);
         h.drive_until_request(since, "GET", STREAM);
     }
+    // A stable connection restores the initial delay.
+    event(&mut h, "hello", json!({}));
+    advance(&mut h, 30);
+    disconnect(&mut h);
+    let since = h.core.request_cursor();
+    advance(&mut h, 2);
+    h.drive_until_request(since, "GET", STREAM);
     h.finish();
 }
 

@@ -2003,17 +2003,22 @@ Visible Documents, Sheets, Responses, Decisions (including history) and Plans
 share one `/api/stream` subscription per verified connection across windows
 (`desktop/views/lists.rs`). Hiding the last list stops it. Before `hello`
 and on disconnect, the lists poll every three seconds, Plans every twenty.
-Showing a list, `hello` on each connection and `resync` ask for a full read.
+Short-lived connections reopen after two seconds, doubling the wait up to
+thirty seconds. Thirty seconds connected restores the initial delay.
+Showing a list asks for a full read. When a read began before the pane
+joined a live stream, a catch-up read covers any change missed in between.
+The first change reads immediately. Further changes, including `hello`,
+`resync` and catch-up requests, share one read per three seconds (five
+for Plans). A running read can still land before the trailing refresh.
 While connected the safety read runs every minute. After a failed read,
 including a failure to load the focused plan or its finished direction,
 the same timer retries at the polling interval until a read succeeds.
-The next safety read is a minute after recovery. A list's own change
-starts a full read immediately, then at most once every three seconds
-(five for Plans). A change during a read leaves another read due. Even
+The next safety read is a minute after recovery. Even
 at the same revision a dependency, name or delivery can have changed.
 Each pane compares names by registration between successful shared roster
-reads and rereads a list naming a changed or missing registration. The
-first good read sets the baseline. Badge reads and the open Document's
+reads and rereads a list naming a changed or missing registration, including
+lists still waiting for their first rows. The first good read sets the
+baseline. Badge reads and the open Document's
 revision check keep their own schedules.
 
 The connection knows whether the Core that runs now lists `document_streams_v1`
@@ -2593,8 +2598,8 @@ Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
 response side by side, read as up to ten pages of 50 from `/api/responses`
 (each page capped at 32 MiB, which 50 of the longest answers fit), so the
 list holds the newest 500 answers and **Older responses** reads on from
-`before_id`; a later page refused, too large or too slow ends the read
-there without failing it, and Older responses tries it again. Fallback polling
+`before_id`. If a later page is refused, too large or too slow, the rows
+already read stay visible and the list retries in three seconds. Fallback polling
 checks only the newest answer first. While it is the one the
 last full read began with, that read is kept, since every answer and every
 correction is a new newest answer. The pane's polling worker keeps that
@@ -5152,11 +5157,12 @@ takes its answers for the versions they were made with.
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
 same authenticated local transport as Sheets. Any `plans.changed` can
-change a dependency in another plan. Expanded links follow Document,
+change a dependency in another plan. Links in the focused plan follow Document,
 Decision and Video IDs and any `responses.changed`, since a correction
-names the new answer. Those changes share one read per twenty seconds.
-A changed link in folded detail is checked on expansion unless a successful
-read of that node began after the change. The worker reads
+names the new answer. A Sheet's title is fixed at creation. Linked changes
+share one read per twenty seconds, including links in folded detail or
+steps still missing from the first read. A complete focused read covers
+only changes received before it began. The worker reads
 `/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,

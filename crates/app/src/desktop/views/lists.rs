@@ -47,6 +47,7 @@ impl News {
         let cancel = StreamCancel::new();
         let live = cancel.clone();
         let reader = cx.spawn(async move |this, cx| {
+            let mut delay = 2;
             while live.is_live() {
                 #[cfg(test)]
                 let _ = this.update(cx, |news, _| {
@@ -63,7 +64,11 @@ impl News {
                 }) else {
                     return;
                 };
+                let mut opened = None;
                 while let Some(change) = heard.next().await {
+                    if matches!(change, ListChange::Hello) {
+                        opened.get_or_insert_with(|| cx.background_executor().now());
+                    }
                     if this
                         .update(cx, |news, cx| {
                             #[cfg(test)]
@@ -89,9 +94,19 @@ impl News {
                 {
                     return;
                 }
+                // A hello immediately followed by EOF is still a failed
+                // connection. Reset only after thirty seconds of service.
+                if opened.is_some_and(|at| {
+                    cx.background_executor().now().duration_since(at) >= Duration::from_secs(30)
+                }) {
+                    delay = 2;
+                }
                 #[cfg(test)]
                 let _ = this.update(cx, |news, _| news.reopening = true);
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+                delay = (delay * 2).min(30);
             }
         });
         Self {
@@ -172,7 +187,9 @@ impl ViewPane {
         self.list_change(&Some(change), cx);
     }
 
-    pub(super) fn follow_list(&mut self, cx: &mut Context<Self>) {
+    /// A read started before subscribing can have missed a change. Section
+    /// switches and reads about to start already cover the current stream.
+    pub(super) fn follow_list(&mut self, catch_up: bool, cx: &mut Context<Self>) {
         let section = self.list(cx);
         if self.lists.get_mut().as_ref().map(|watch| watch.section) == section {
             return;
@@ -190,6 +207,7 @@ impl ViewPane {
             cx,
         );
         let subscription = cx.subscribe(&news, |pane, _, change, cx| pane.list_change(change, cx));
+        let joined = catch_up && previous.is_none() && news.read(cx).connected;
         *self.lists.get_mut() = Some(Watch {
             section,
             news,
@@ -202,6 +220,9 @@ impl ViewPane {
         // Hold the stream across a direct switch between lists.
         drop(previous);
         self.list_timer(cx);
+        if joined {
+            self.throttle(false, cx);
+        }
     }
 
     pub(super) fn list_result(&mut self, shown: Shown, success: bool, cx: &mut Context<Self>) {
@@ -241,7 +262,7 @@ impl ViewPane {
                     .timer(Duration::from_secs(seconds))
                     .await;
                 if pane
-                    .update(cx, |pane, cx| pane.read_list(live, false, cx))
+                    .update(cx, |pane, cx| pane.read_list(live, cx))
                     .is_err()
                     // The result of a retry sets the next deadline.
                     || retry
@@ -261,28 +282,23 @@ impl ViewPane {
         };
         match (watch.section, change) {
             (_, ListChange::Hello | ListChange::Resync) => {
-                watch.events = Gate::default();
                 watch.retry = false;
                 self.list_timer(cx);
-                self.read_list(true, true, cx);
+                self.throttle(false, cx);
             }
             (Section::Plans, ListChange::Plans)
             | (Section::Documents, ListChange::Documents(_))
             | (Section::Responses, ListChange::Responses)
             | (Section::Waiting, ListChange::Decisions(_))
             | (Section::Sheets, ListChange::Sheets) => self.throttle(false, cx),
-            (Section::Plans, _) => self.check_links(Some(change), cx),
+            (Section::Plans, _)
+                if self.plans.as_ref().is_some_and(|plans| {
+                    plans.update(cx, |plans, _| plans.changed_links(change))
+                }) =>
+            {
+                self.throttle(true, cx)
+            }
             _ => {}
-        }
-    }
-
-    pub(super) fn check_links(&mut self, change: Option<&ListChange>, cx: &mut Context<Self>) {
-        if let Some(watch) = self.lists.get_mut()
-            && watch.section == Section::Plans
-            && let Some(plans) = &self.plans
-            && plans.update(cx, |plans, _| plans.check_links(change))
-        {
-            self.throttle(true, cx);
         }
     }
 
@@ -310,7 +326,7 @@ impl ViewPane {
         if gate.pending.take().is_some()
             && linked
             && let Some(plans) = &self.plans
-            && plans.read(cx).dirty_link().is_none()
+            && plans.read(cx).link_change.is_none()
         {
             return;
         }
@@ -323,10 +339,10 @@ impl ViewPane {
                 3
             }),
         );
-        self.read_list(true, false, cx);
+        self.read_list(true, cx);
     }
 
-    fn read_list(&mut self, whole: bool, replace: bool, cx: &mut Context<Self>) {
+    fn read_list(&mut self, whole: bool, cx: &mut Context<Self>) {
         match self.list(cx) {
             Some(Section::Plans) => {
                 if let Some(plans) = &self.plans {
@@ -340,11 +356,7 @@ impl ViewPane {
             }
             Some(_) => {
                 if let Some(source) = &self.source {
-                    if replace {
-                        source.set_request(self.request());
-                    } else {
-                        source.invalidate();
-                    }
+                    source.invalidate();
                 }
             }
             None => {}
@@ -390,10 +402,12 @@ impl ViewPane {
                     || (section == Section::Documents
                         && self.reports.pinned.iter().any(|d| named(&d.author_id)))
             }
+            // The first reply may already contain the previous name.
+            (Some(_), None) => true,
             _ => false,
         };
         if affected {
-            self.read_list(true, false, cx);
+            self.read_list(true, cx);
         }
     }
 }

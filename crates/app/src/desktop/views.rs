@@ -1096,7 +1096,7 @@ impl ViewPane {
             return;
         }
         cx.notify();
-        self.follow_list(cx);
+        self.follow_list(self.shown == Shown::Records, cx);
         self.follow_listing(cx);
         // Its chat may have been opened or closed in another pane meanwhile.
         let mut conversation_refreshed = false;
@@ -1772,7 +1772,7 @@ impl ViewPane {
                         if read.request != pane.request() {
                             return;
                         }
-                        pane.list_result(Shown::Records, read.result.is_ok(), cx);
+                        pane.list_result(Shown::Records, read.complete(), cx);
                         let Some((request, update)) = Source::display(read) else {
                             return;
                         };
@@ -2150,7 +2150,7 @@ impl ViewPane {
 
     /// Read the view source only while the pane can be seen and draws it.
     fn pace(&mut self, cx: &mut Context<Self>) {
-        self.follow_list(cx);
+        self.follow_list(true, cx);
         if let Some(source) = &self.source {
             source.set_active(self.visible.get() && self.feeds_drawn());
         }
@@ -2249,10 +2249,8 @@ impl ViewPane {
                     .push(cx.subscribe(&plans, |pane, _, read: &lists::ListRead, cx| {
                         pane.list_result(Shown::Plans, read.0, cx);
                     }));
-                self._search.push(cx.observe(&plans, |pane, _, cx| {
-                    pane.check_links(None, cx);
-                    cx.notify();
-                }));
+                self._search
+                    .push(cx.observe(&plans, |_, _, cx| cx.notify()));
                 self.plans = Some(plans);
             }
         }
@@ -2297,7 +2295,7 @@ impl ViewPane {
             );
             // An opened workbook trades the section bar for its own.
             self._search.push(cx.observe(&sheets, |pane, _, cx| {
-                pane.follow_list(cx);
+                pane.follow_list(true, cx);
                 cx.notify();
             }));
             self._search
@@ -2631,7 +2629,7 @@ impl ViewPane {
                 self.documents.pending_reveal_validation = false;
             }
         }
-        self.follow_list(cx);
+        self.follow_list(false, cx);
         if let Some(source) = &self.source {
             source.set_request(self.request());
         }
