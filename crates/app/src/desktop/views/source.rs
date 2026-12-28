@@ -84,13 +84,20 @@ impl Source {
     /// The latest read. One refused because the profile's home is away changes
     /// nothing: the profile's line says it.
     pub fn take_update(&self) -> Option<ViewUpdate> {
+        self.take_read().and_then(Self::display)
+    }
+
+    pub(super) fn take_read(&self) -> Option<content::Read> {
         let update = self.worker.take_update()?;
-        if !accepts(&self.identity, self.generation.get(), &update) || update.read.home_is_away() {
+        accepts(&self.identity, self.generation.get(), &update).then_some(update.read)
+    }
+
+    pub(super) fn display(read: content::Read) -> Option<ViewUpdate> {
+        if read.home_is_away() {
             return None;
         }
-        let wanted = update.read.request;
-        let result = update
-            .read
+        let wanted = read.request;
+        let result = read
             .result
             .map(|data| match data {
                 content::Data::Team(team) => views::Data::Team(team),

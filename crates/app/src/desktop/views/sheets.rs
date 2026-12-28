@@ -647,6 +647,7 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                cx.emit(super::lists::ListRead(result.is_ok()));
                 match result {
                     Ok((client, records)) => {
                         s.covered = changes;
@@ -855,6 +856,7 @@ impl Sheets {
             let failed = |s: &mut Self, error: api::Error, cx: &mut Context<Self>| {
                 s.polling = false;
                 if current(s) {
+                    cx.emit(super::lists::ListRead(false));
                     s.keep_link_over(&error);
                 }
                 // Another message showing stays; a later check says this again.
@@ -905,6 +907,7 @@ impl Sheets {
                 if !current(s) {
                     return s.follow_changes(changes, cx);
                 }
+                cx.emit(super::lists::ListRead(true));
                 s.client.get_or_insert(client);
                 // A failed shelf read says so until a read of it succeeds.
                 let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();

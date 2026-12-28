@@ -2004,7 +2004,10 @@ share one `/api/stream` subscription per verified connection across windows
 (`desktop/views/lists.rs`). Hiding the last list stops it. Before `hello`
 and on disconnect, the lists poll every three seconds, Plans every twenty.
 Showing a list, `hello` on each connection and `resync` ask for a full read.
-While connected the safety read runs every minute. A list's own change
+While connected the safety read runs every minute. After a failed read,
+including a failure to load the focused plan or its finished direction,
+the same timer retries at the polling interval until a read succeeds.
+The next safety read is a minute after recovery. A list's own change
 starts a full read immediately, then at most once every three seconds
 (five for Plans). A change during a read leaves another read due. Even
 at the same revision a dependency, name or delivery can have changed.

@@ -155,7 +155,7 @@ impl Source {
             if Error::refused(&error) {
                 return Err(Error::Refused);
             }
-            partial = Some(Error::of(error)).filter(|error| *error != Error::Away);
+            partial = Some(Error::of(error));
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
@@ -458,12 +458,13 @@ impl Frame {
             }),
             _ => None,
         };
+        let error = read.partial.filter(|error| *error != Error::Away);
         let changed = !self.read
             || *self.fleet != read.fleet
             || self.plan.as_deref() != plan.as_ref()
-            || self.error != read.partial;
+            || self.error != error;
         self.read = true;
-        self.error = read.partial;
+        self.error = error;
         self.fleet = Arc::new(read.fleet);
         self.plan = plan.map(Arc::new);
         self.keep_focus();
@@ -881,9 +882,11 @@ impl Plans {
             return;
         }
         self.applied = number;
+        let mut complete = false;
         // An unchanged read must not redraw the window.
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
+                complete = read.partial.is_none();
                 self.away = false;
                 self.cover_links(number, &read);
                 let asked = read.closed.clone();
@@ -956,6 +959,7 @@ impl Plans {
                 self.fail(error)
             }
         };
+        cx.emit(super::lists::ListRead(complete));
         if self.again && self.shown && self.visible.get() {
             self.refresh(cx);
         }

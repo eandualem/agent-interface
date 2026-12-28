@@ -17,6 +17,11 @@ use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
 use super::{Data, Request, Section, Shown, ViewPane, apart};
 use crate::desktop::connections::shared_entity;
 
+/// Whether the current read succeeded, even if no redraw is needed.
+pub(super) struct ListRead(pub bool);
+impl EventEmitter<ListRead> for super::plans::Plans {}
+impl EventEmitter<ListRead> for super::sheets::Sheets {}
+
 struct News {
     connected: bool,
     cancel: StreamCancel,
@@ -101,6 +106,7 @@ pub(super) struct Watch {
     news: Entity<News>,
     _subscription: Subscription,
     poll: Option<Task<()>>,
+    retry: bool,
     events: Gate,
     links: Gate,
 }
@@ -158,12 +164,24 @@ impl ViewPane {
             news,
             _subscription: subscription,
             poll: None,
+            retry: false,
             events: Gate::default(),
             links: Gate::default(),
         });
         // Hold the stream across a direct switch between lists.
         drop(previous);
         self.list_timer(cx);
+    }
+
+    pub(super) fn list_result(&mut self, shown: Shown, success: bool, cx: &mut Context<Self>) {
+        if self.shown == shown
+            && let Some(watch) = self.lists.get_mut()
+            && watch.news.read(cx).connected
+            && (watch.retry || !success)
+        {
+            watch.retry = !success;
+            self.list_timer(cx);
+        }
     }
 
     fn list_timer(&mut self, cx: &mut Context<Self>) {
@@ -177,11 +195,14 @@ impl ViewPane {
         }
         // The feed worker already polls after each reply when disconnected.
         watch.poll = None;
-        let seconds = match (live, watch.section) {
+        if !live && feeds {
+            return;
+        }
+        let retry = live && watch.retry;
+        let seconds = match (live && !retry, watch.section) {
             (true, _) => 60,
             (false, Section::Plans) => 20,
-            (false, Section::Sheets) => 3,
-            _ => return,
+            (false, _) => 3,
         };
         watch.poll = Some(cx.spawn(async move |pane, cx| {
             loop {
@@ -191,6 +212,8 @@ impl ViewPane {
                 if pane
                     .update(cx, |pane, cx| pane.read_list(live, false, cx))
                     .is_err()
+                    // The result of a retry sets the next deadline.
+                    || retry
                 {
                     return;
                 }
@@ -208,6 +231,7 @@ impl ViewPane {
         match (watch.section, change) {
             (_, ListChange::Hello | ListChange::Resync) => {
                 watch.events = Gate::default();
+                watch.retry = false;
                 self.list_timer(cx);
                 self.read_list(true, true, cx);
             }

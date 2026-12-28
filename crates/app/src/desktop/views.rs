@@ -1760,18 +1760,22 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    let update = pane.source.as_ref().and_then(Source::take_update);
+                    let read = pane.source.as_ref().and_then(Source::take_read);
                     // An error from before the home went away goes: the
                     // profile's line says what holds now.
                     if pane.agents.away().is_some() && pane.error.take().is_some() {
                         cx.notify();
                     }
-                    if let Some((request, update)) = update {
+                    if let Some(read) = read {
                         // A read for an earlier request must not be shown
                         // under the new one.
-                        if request != pane.request() {
+                        if read.request != pane.request() {
                             return;
                         }
+                        pane.list_result(Shown::Records, read.result.is_ok(), cx);
+                        let Some((request, update)) = Source::display(read) else {
+                            return;
+                        };
                         let landed = update.is_ok() && pane.activity.landed();
                         let mut served = false;
                         let mut update = update;
@@ -2241,6 +2245,10 @@ impl ViewPane {
                 let visible = self.visible.clone();
                 let agents = self.agents.clone();
                 let plans = cx.new(|cx| plans::Plans::new(source, agents, visible, cx));
+                self._search
+                    .push(cx.subscribe(&plans, |pane, _, read: &lists::ListRead, cx| {
+                        pane.list_result(Shown::Plans, read.0, cx);
+                    }));
                 self._search.push(cx.observe(&plans, |pane, _, cx| {
                     pane.check_links(None, cx);
                     cx.notify();
@@ -2282,6 +2290,11 @@ impl ViewPane {
             let visible = self.visible.clone();
             let agents = self.agents.clone();
             let sheets = cx.new(|cx| sheets::Sheets::new(source, agents, visible, window, cx));
+            self._search.push(
+                cx.subscribe(&sheets, |pane, _, read: &lists::ListRead, cx| {
+                    pane.list_result(Shown::Sheets, read.0, cx);
+                }),
+            );
             // An opened workbook trades the section bar for its own.
             self._search.push(cx.observe(&sheets, |pane, _, cx| {
                 pane.follow_list(cx);
