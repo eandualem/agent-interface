@@ -1,5 +1,8 @@
 //! Read authored answers and documents in the same native pane as other views.
 
+#[cfg(test)]
+mod idle;
+
 use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{
     ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,

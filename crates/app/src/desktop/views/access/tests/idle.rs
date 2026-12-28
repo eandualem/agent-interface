@@ -3,7 +3,7 @@ use super::*;
 use crate::desktop::{
     agent_status::start_bound,
     views::{
-        Data, Section, ViewPane,
+        Data, Section, ViewPane, document_list,
         test_core::{BoundViewHarness, notifications, test_folders},
     },
 };
@@ -76,12 +76,10 @@ fn idle_roster_three_windows_share_one_agents_read(cx: &mut gpui::TestAppContext
     wait_until(&mut team_cx, team, TEST_TIMEOUT, |pane, _| {
         reports_to(pane, "lead")
     });
-    wait_until(
-        &mut docs_cx,
-        docs,
-        TEST_TIMEOUT,
-        |pane, _| matches!(&pane.data, Some(Data::Reports(page)) if page.agents == ["builder", "reviewer", "worker"]),
-    );
+    wait_until(&mut docs_cx, docs, TEST_TIMEOUT, |pane, _| {
+        matches!(&document_list::list_for_test(pane).1.writers[..], [(writer, _)]
+            if writer.name == "builder" && writer.id == doc["author_id"])
+    });
     wait_until(&mut access_cx, access, TEST_TIMEOUT, |pane, cx| {
         pane.access_agent("worker", cx)
             .is_some_and(|record| !record.consequences.is_empty())
