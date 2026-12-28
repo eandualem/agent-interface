@@ -1857,7 +1857,12 @@ impl ViewPane {
         }
         self.listing_seq = listing.seq;
         if self.view.kind == ViewKind::Reports {
-            let authors = listing.views.ok().map(|views| views.authors.clone());
+            let authors = match listing.views {
+                Ok(views) => Some(views.authors.clone()),
+                // A move pauses the feed and its roster together.
+                Err(error) if error.home_is_away() => return,
+                Err(_) => None,
+            };
             if self.reports.authors != authors {
                 self.reports.authors = authors;
                 if matches!(self.reports.query, views::ReportQuery::Responses(_)) {
@@ -1878,9 +1883,8 @@ impl ViewPane {
             result => {
                 let update = result
                     .map_err(|error| match error {
-                        agent_interface_roster::profiles::Error::Unavailable => NOT_ANSWERING,
                         agent_interface_roster::profiles::Error::Invalid => views::UNREADABLE,
-                        _ => views::UNAVAILABLE,
+                        error => source::message(views::content::Error::Connection(error)),
                     })
                     .and_then(|views| views.team.clone().map(Data::Team));
                 apply_read(

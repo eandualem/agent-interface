@@ -1969,7 +1969,8 @@ Team, Policies, Skills and Activity requests to `roster::views::bound`.
 The Team pane takes its standing members directly from the verified
 connection's roster worker. Each full response has a sequence assigned at
 request start, so a change in lead or role reaches Team even when sidebar
-status stays the same. The worker decodes the Team and Access records
+status stays the same. Team uses the other bound views' reconnect message
+on a binding refusal and keeps the last rows. The worker decodes the Team and Access records
 separately from the sidebar and shares them across windows.
 Documents takes its writer choices from listed and pinned author IDs.
 Responses and its unread count read answer pages independently of the
@@ -2544,7 +2545,8 @@ it and reading at once when you return to it. Pagination follows each feed's cur
 at the newest page. An optional agent filter is sent to the feed and retained
 across view changes and pagination; choosing another agent restarts at the
 newest page. The picker reads configured agents, with page authors as a
-fallback when the roster is unavailable. An open record keeps its contents
+fallback when the roster is unavailable. A home move pauses both reads,
+preserving the last filter choices and matched CLI badges. An open record keeps its contents
 through background refreshes. A Response open in the record reader, as from a
 link, is polled by ID so its correction metadata stays current even after newer
 publications move it off its former list page.
