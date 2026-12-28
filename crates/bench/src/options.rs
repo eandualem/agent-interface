@@ -15,7 +15,7 @@ impl Options {
             let name = name
                 .strip_prefix("--")
                 .ok_or_else(|| format!("unexpected argument {name}"))?;
-            let value = if matches!(name, "plain-images" | "show-agents") {
+            let value = if matches!(name, "freeze" | "plain-images" | "show-agents") {
                 match args.peek().map(|arg| arg.as_str()) {
                     Some("true" | "false") => args.next().unwrap().clone(),
                     _ => "true".to_owned(),

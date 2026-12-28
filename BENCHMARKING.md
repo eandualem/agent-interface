@@ -264,6 +264,20 @@ The profile speaks Agent Interface Core protocol 2 by default; `--protocol 1` se
 builds from before protocol 2. Such a build is older than the shell registry's
 move under `TMUX_TMPDIR`, so the limits under [Isolation](#isolation) apply to it.
 
+For a quiet baseline use `--freeze --mix shell --agents 10 --show-agents`.
+`--freeze` holds the roster idle on one online machine, with no queued or
+background work. Omit `--runs` and `--swarms` for an empty run list and no
+swarms. Streams send a hello and then only a heartbeat comment every 15
+seconds. The profile advertises conversation change events. Without
+`--freeze` the generated workload still changes on each poll.
+
+In this mode `requests.jsonl` records each stream request as it opens,
+including the hello size. Later frames have a `stream` field and no
+`method`. Count only rows with a `method` as requests. A `closed` row
+records when the fixture detected a disconnect. Other responses include
+the SHA-256 of the body. Count `bytes` for successful writes as payload
+bytes sent by the fixture, excluding HTTP headers.
+
 The directory's path must be short enough for the sockets inside it (about 60
 characters). `stress run` writes these files there:
 

@@ -3051,21 +3051,28 @@ disabled (`script-src 'none'`).
   removes the marker attributes after recording node handles, and defines a
   frozen, non-writable, non-configurable reader property gated by a closed-over
   per-page random token. After `Notice::Loaded(generation)`, `documents.rs`
-  runs a serial pipeline: poll via `evaluate_script_with_callback`, sleeping
-  120 ms on idle polls only (unmeasured cadence keeping scroll reveals
-  responsive within the 600 px margin without per-frame evaluation), accept up
+  reads the near set via `evaluate_script_with_callback`. An empty set
+  arms the observer and stops the driver. The next entry wakes it once.
+  The script captures the native message handler and its method at document
+  start. A fresh random word for this WebView, separate from the reader and
+  video token, is checked before dispatch. The notice carries no figure ID.
+  Repeated crossings are coalesced until the next read and limited to one
+  notice per 120 ms. Load and reveal still read immediately. A wake racing
+  an empty reply causes one more read. Loading, failed evaluations and the
+  fallback for unavailable observation retain the 120 ms retry.
+  The serial pipeline accepts up
   to 16 in-range deduplicated IDs from one JSON string reply (rejected before
   parsing past 338 bytes, derived from 16 decimal `usize` IDs plus quotes),
-  resolve one figure off-thread on a lazily spawned single serial worker
+  resolves one figure off-thread on a lazily spawned single serial worker
   (`code_figures::Resolver`, no additional Git concurrency) with its own
-  8-second per-figure deadline (unmeasured), then dispatch that single figure
-  via `evaluate_script_with_callback` and await its callback or a 2-second
+  8-second per-figure deadline (unmeasured), then dispatches that single figure
+  via `evaluate_script_with_callback` and awaits its callback or a 2-second
   timeout (unmeasured). A normal callback (`true` or `false`) retires that ID
   once and immediately continues draining the batch. A timeout or dropped
   callback retires the dispatched ID, clears the remaining unattempted batch
   queue, sleeps 120 ms, and requires a fresh successful lightweight poll before
   resolving another payload so queued figures cannot pile up behind a stalled
-  WebView. On idle polls under `IntersectionObserver`, the script also sweeps
+  WebView. On empty reads under `IntersectionObserver`, the script also sweeps
   at most 16 entries per poll (with no layout reads) to prune offscreen nodes
   detached after attachment while keeping connected offscreen nodes eligible. A
   terminal `null` poll reply (zero observable marked nodes left, such as
@@ -3074,8 +3081,8 @@ disabled (`script-src 'none'`).
   WebView `page_generation` so stale callbacks never stop or mutate a
   replacement generation, then on both `pane.visible` and
   `surface.has_live_view()`. External wakes (`documents::wake` or reveal) are
-  pure no-ops while already driving or occluded so in-flight worker reads are
-  never dropped. Only the active driver pauses itself on hide, park, or
+  ignored while occluded and coalesced while driving so in-flight worker
+  reads are never dropped. Only the active driver pauses itself on hide, park, or
   occlusion after preserving a single already-resolved ready slot or retiring
   dispatched work, keeping the single serial worker and unattempted queued IDs
   so reveal resumes cleanly without repeating Git work or spawning overlapping
@@ -4186,7 +4193,7 @@ player and the keyboard from the press on, while its record is read
   enough of, which closes the pipe and ends its thread.
 - The page asks WebKitGTK for the metadata alone, before it names the file, and
   starts the video only once that is there. Otherwise WebKitGTK keeps the whole file
-  in shared memory. `assets/video/linux.js` tells two more things: that the system
+  in shared memory. `assets/video/linux.js` also tells the app that the system
   has no decoder for H.264, and how long WebKitGTK takes the video to be. It
   misreads some files, a fragmented MP4 for one, which then can't be moved through
   and stop on the way. A length more than a second away from Core's is therefore
@@ -4205,7 +4212,12 @@ player and the keyboard from the press on, while its record is read
   does closing its pane, also in another window of the library while its own is
   covered: a hidden window lets go of closed panes only at its next draw, so
   `Browser::end_closed_videos` looks for them when a layout arrives. On Linux
-  nothing tells a minimised window, and a video in one plays on.
+  the player cannot distinguish a minimised window from a covered one, so
+  a video in either plays on. The player's
+  Linux script reports `play`, `pause` and `ended` over that opening's channel.
+  From `play` through buffering, GTK keeps feeding the stream at the foreground
+  pace. A pause or end releases it. An error or close removes the page and
+  its playback state together. Documents have no such message.
 - On Linux the video doesn't fill the screen: WebKitGTK has that switched off, as in
   a Document. Until it is pressed, its page leaves every key to the app, as a
   Document's does; pressed, it hands on the app's shortcuts (`linux_shortcut`) and
@@ -5261,8 +5273,12 @@ Terminals and all navigation remain native GPUI rendering.
 
 GTK initializes on the main thread with the X11 backend. A foreground task
 services its events beside GPUI's loop, bounded to 64 iterations or 2 ms per
-turn. It wakes every 16 ms with shown document views, otherwise every 250 ms;
-a view parked with its hidden pane does not count.
+turn. Each native page registers its window and shares its parking state with
+the loop. An unparked page keeps the 16 ms step while its window is visible
+or its video is playing. Otherwise the loop waits 250 ms. Showing a window,
+creating a page, returning to its tab or starting playback interrupts that
+wait as soon as a page needs foreground dispatch. Minimizing keeps the native
+page and its controls in place.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
