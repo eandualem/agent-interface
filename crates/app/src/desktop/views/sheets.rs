@@ -383,7 +383,7 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         self.shown = shown;
-        if returning && self.shelf_shown() {
+        if returning && self.visible.get() && !self.is_open() {
             self.reread(true, cx);
         }
         if !shown {
