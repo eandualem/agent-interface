@@ -6973,7 +6973,7 @@ generation pinning:
   which sends nothing and reads the move once more. `stale_check` and
   `check_changed` lead to a new check, never to a new start. An open check, and an
   open question about a copy, is closed once the latest move is another or stands
-  otherwise, or Core says `home_moving`: it was asked of the profile as it was.
+  otherwise, or Core says that the home moves: it was asked of the profile as it was.
   `machines/home_move/follow.rs` has the rest, on every machine's page. The move
   is read again three seconds after each answer, or when Core says so with
   `home_moving`, while one is under way, a request ID is kept or the page was
@@ -6989,9 +6989,12 @@ generation pinning:
   it go on, or first read it as ended, asks until it knows the new home: until
   `Connection::home` is as the move left it and a list of the machines read after
   that names it, which alone tells on a machine that is the home neither before
-  nor after. After 40 such answers in a row it stops, as the home can change
-  without a move; Refresh reads once more. Once their list shows another home than before, this
-  machine's offline status is read again too: the one known names the old home, or
+  nor after. The page then offers again what it does at rest, and asks on while that
+  list has no `home_copies` of the move's other machine: Core has no report of it yet,
+  so its copies are missing and it can still be listed as offline. After 40 such
+  answers in a row, both together, it stops, as the home can change without a move and
+  that machine can be off; Refresh reads once more. Once their list shows another home
+  than before, this machine's offline status is read again too: the one known names the old home, or
   was held against the old list. With no list before, as when it couldn't be read in
   the pause, that status is read again only if it disagrees with the new list.
   **Cancel the move** needs `can_cancel` and a move that began on this machine, and

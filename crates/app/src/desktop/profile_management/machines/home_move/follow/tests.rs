@@ -1,3 +1,4 @@
+use agent_interface_roster::MachineState;
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
@@ -31,6 +32,12 @@ fn from_here(label: &str, mut reply: Value) -> Value {
     reply
 }
 
+/// `reply` for a move that goes to this computer.
+fn to_here(label: &str, mut reply: Value) -> Value {
+    reply["move"]["to"]["id"] = json!(format!("machine-{label}"));
+    reply
+}
+
 /// `reply` for a move that ended just now, so the page still shows it.
 fn just_ended(mut reply: Value) -> Value {
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
@@ -41,7 +48,8 @@ fn just_ended(mut reply: Value) -> Value {
 /// The machines once the home moved from this computer to `desktop`.
 fn now_at_desktop(label: &str) -> FakeReply {
     FakeReply::ok(json!({"machines": [
-        {"id": format!("machine-{label}"), "name": "laptop", "home": false, "state": "online"},
+        {"id": format!("machine-{label}"), "name": "laptop", "home": false, "state": "online",
+         "home_copies": []},
         {"id": DESKTOP, "name": "desktop", "home": true, "state": "online"}
     ]}))
 }
@@ -435,7 +443,8 @@ fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
             FakeReply::ok(json!({"machines": [
                 {"id": format!("machine-{label}"), "name": "tower", "home": false,
                  "state": "online"},
-                {"id": old, "name": "laptop", "home": !moved, "state": "online"},
+                {"id": old, "name": "laptop", "home": !moved, "state": "online",
+                 "home_copies": []},
                 {"id": DESKTOP, "name": "desktop", "home": moved, "state": "online"}
             ]}))
         };
@@ -475,6 +484,104 @@ fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
         assert_eq!(reads(), settled + 1, "{label}");
         cx.update(|window, _| window.remove_window());
     }
+}
+
+/// Core says nothing of the copies on the old home until that machine has reported.
+/// The new home offers the rest meanwhile and asks on by itself, but not for ever.
+#[gpui::test]
+fn the_new_home_asks_until_the_old_one_has_reported_its_copies(cx: &mut TestAppContext) {
+    for (label, reports) in [("copy-late", true), ("copy-never", false)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let mut joined = server.identity_json();
+        joined["home"] = json!(false);
+        server.route("GET", PROFILE, FakeReply::ok(joined));
+        let going = to_here(label, fixture!("home-move"));
+        let old = going["move"]["from"]["id"].clone();
+        let machines = |moved: bool, copies: Option<Value>| {
+            let mut laptop =
+                json!({"id": old, "name": "laptop", "home": !moved, "state": "online"});
+            if let Some(copies) = copies {
+                laptop["home_copies"] = copies;
+            }
+            FakeReply::ok(json!({"machines": [
+                {"id": format!("machine-{label}"), "name": "desktop", "home": moved,
+                 "state": "online"},
+                laptop
+            ]}))
+        };
+        server.route("GET", MACHINES, machines(false, None));
+        server.route("GET", MOVE, FakeReply::ok(going));
+        let (section, cx) = page(&server, cx);
+
+        let mut restarted = server.identity_json();
+        restarted["instance_id"] = json!("instance-after");
+        server.route("GET", PROFILE, FakeReply::ok(restarted));
+        server.route("GET", MACHINES, machines(true, None));
+        let done = to_here(label, fixture!("home-move-done"));
+        let copy = json!({"move_id": done["move"]["move_id"], "kind": "before_move", "bytes": 5});
+        server.route("GET", MOVE, FakeReply::ok(done));
+        after(3, cx);
+        section.read_with(cx, |section, _| assert!(!section.home_move.following));
+        assert!(cx.debug_bounds("machine-move-home-1").is_some(), "{label}");
+        assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+
+        if reports {
+            server.route("GET", MACHINES, machines(true, Some(json!([copy]))));
+            after(3, cx);
+            assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+        } else {
+            for _ in 0..ENDED_READS {
+                after(3, cx);
+            }
+        }
+        let settled = sent(&server, "GET", MOVE).len();
+        after(60, cx);
+        assert_eq!(sent(&server, "GET", MOVE).len(), settled, "{label}");
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// The home lists the machine that a failed move was going to as offline until that
+/// one has reported again, on its own page too.
+#[gpui::test]
+fn a_failed_move_leaves_no_machine_listed_as_offline(cx: &mut TestAppContext) {
+    let label = "failed-here";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let mut joined = server.identity_json();
+    joined["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(joined));
+    let going = to_here(label, fixture!("home-move"));
+    let home = going["move"]["from"]["id"].clone();
+    let machines = |reported: bool| {
+        let mut here = json!({"id": format!("machine-{label}"), "name": "desktop",
+                              "home": false, "state": "offline"});
+        if reported {
+            here["state"] = json!("online");
+            here["home_copies"] = json!([]);
+        }
+        FakeReply::ok(json!({"machines": [
+            {"id": home, "name": "laptop", "home": true, "state": "online", "home_copies": []},
+            here
+        ]}))
+    };
+    server.route("GET", MACHINES, machines(true));
+    server.route("GET", MOVE, FakeReply::ok(going));
+    let (section, cx) = page(&server, cx);
+    let state = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |section, _| section.machine_entries()[1].machine.state)
+    };
+
+    server.route("GET", MACHINES, machines(false));
+    let failed = to_here(label, fixture!("home-move-failed"));
+    server.route("GET", MOVE, FakeReply::ok(failed));
+    after(3, cx);
+    assert_eq!(state(cx), MachineState::Offline);
+    server.route("GET", MACHINES, machines(true));
+    after(3, cx);
+    assert_eq!(state(cx), MachineState::Online);
+    let settled = sent(&server, "GET", MOVE).len();
+    after(60, cx);
+    assert_eq!(sent(&server, "GET", MOVE).len(), settled);
 }
 
 /// The first read of the move that comes shows it ended already. The page knows from
@@ -675,7 +782,7 @@ fn seen_from_a_third(label: &str, moved: bool) -> FakeReply {
     let old = fixture!("home-move")["move"]["from"]["id"].clone();
     FakeReply::ok(json!({"machines": [
         {"id": format!("machine-{label}"), "name": "tower", "home": false, "state": "online"},
-        {"id": old, "name": "laptop", "home": !moved, "state": "online"},
+        {"id": old, "name": "laptop", "home": !moved, "state": "online", "home_copies": []},
         {"id": DESKTOP, "name": "desktop", "home": moved, "state": "online"}
     ]}))
 }
@@ -890,6 +997,20 @@ fn a_question_closes_when_only_the_profile_says_that_the_home_moves(cx: &mut Tes
     drawn(cx);
     assert!(cx.debug_bounds("home-move-start").is_none());
     section.read_with(cx, |section, _| assert!(section.home_move.following));
+}
+
+/// The profile's agents say that the home moves, and the read right after that fails.
+#[gpui::test]
+fn a_question_closes_when_only_the_agents_say_that_the_home_moves(cx: &mut TestAppContext) {
+    let server = two_machines("said-by-agents", &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    press("machine-move-home-1", cx);
+    assert!(cx.debug_bounds("home-move-start").is_some());
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.route("GET", MOVE, lost);
+    section.update(cx, |section, cx| section.home_moves(cx));
+    drawn(cx);
+    assert!(cx.debug_bounds("home-move-start").is_none());
 }
 
 /// Another client's move is read while the start is on its way: only the start's

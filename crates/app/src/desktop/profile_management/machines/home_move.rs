@@ -124,6 +124,9 @@ pub(super) struct HomeMoveFlow {
     /// A move was seen under way, and what this page knows of the profile is
     /// not of after it yet.
     following: bool,
+    /// The home is known as the move left it, but Core has no report yet of the
+    /// move's other machine, nor of the copies there.
+    unreported: bool,
     /// How often in a row the move was read as ended while the page followed it.
     ended_reads: u8,
     /// The machines are being read again since the move was read as ended.

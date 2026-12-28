@@ -59,8 +59,9 @@ impl Reach {
 }
 
 /// How many answers in a row may show a move as ended before the page knows its
-/// home: about two minutes. It may never be told, as when the home changed again
-/// without a move; Refresh is the way on then.
+/// home and has a report of its other machine: about two minutes. It may never be
+/// told, as when the home changed again without a move or that machine is off;
+/// Refresh is the way on then.
 const ENDED_READS: u8 = 40;
 
 /// How often the page connects again by itself when Core restarted just then.
@@ -102,6 +103,7 @@ impl HomeMoveFlow {
         self.reads += 1;
         self.latest = None;
         self.following = false;
+        self.unreported = false;
         self.listing = false;
         self.paused = None;
         self.restarts = 0;
@@ -191,12 +193,13 @@ impl Section {
     }
 
     /// Core said that the home moves, whatever it was asked for. That alone is
-    /// followed, as the read right after it can still fail. A page without a
-    /// connection follows already.
+    /// followed, and closes a question of before, as the read right after it can
+    /// still fail. A page without a connection follows already.
     pub(in crate::desktop::profile_management) fn home_moves(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection.as_ref();
         if connection.is_some_and(Connection::home_moves_listed) {
             self.home_move.follow();
+            self.home_move.close_check();
             self.read_home_move(cx);
             cx.notify();
         }
@@ -211,13 +214,16 @@ impl Section {
                     if self.out_of_pause() {
                         return self.reload(cx);
                     }
-                } else if self.home_move.following && self.home_move.under_way().is_none() {
+                } else if (self.home_move.following || self.home_move.unreported)
+                    && self.home_move.under_way().is_none()
+                {
                     let Some(verified) = read.verified else {
                         return self.read_home_move(cx);
                     };
                     self.home_move.ended_reads += 1;
                     if self.home_move.ended_reads >= ENDED_READS {
                         self.home_move.following = false;
+                        self.home_move.unreported = false;
                         cx.notify();
                     } else if verified && self.home_is_as_moved() {
                         // One asked for since the end can take longer than this read
@@ -247,6 +253,7 @@ impl Section {
 
     fn still_to_come(&self, cx: &App) -> bool {
         self.home_move.following
+            || self.home_move.unreported
             || self.home_move.paused.is_some()
             || self.pending_start(cx).is_some()
             || self.pending_cancel(cx).is_some()
@@ -279,7 +286,8 @@ impl Section {
 
     /// The machines were asked for, and `read` or not. The page knows the profile
     /// as the move left it once a list read after its end names its home; one
-    /// without a word on the home, as of an older Core, can't.
+    /// without a word on the home, as of an older Core, can't. The reads go on
+    /// while that list has no report of the move's other machine.
     pub(in super::super) fn listed_after_move(&mut self, read: bool, cx: &App) {
         if !std::mem::take(&mut self.home_move.listing) || !read {
             return;
@@ -288,14 +296,27 @@ impl Section {
             let mut entries = self.machine_entries().iter();
             entries.all(|entry| entry.machine.home.is_none())
         };
-        let agrees = (self.home_move.ended())
-            .is_none_or(|ended| self.listed_home() == Some(home_after(ended)) || untold());
+        let ended = self.home_move.ended();
+        let named = ended.filter(|ended| self.listed_home() == Some(home_after(ended)));
+        let agrees = ended.is_none() || named.is_some() || untold();
+        self.home_move.unreported = named.is_some_and(|ended| self.other_is_unreported(ended));
         if agrees && self.home_move.under_way().is_none() {
             self.home_move.following = false;
             if !self.still_to_come(cx) {
                 self.home_move.poll = None;
             }
         }
+    }
+
+    /// Whether the list has the machine of `ended` that isn't the home, without a
+    /// word on its copies.
+    fn other_is_unreported(&self, ended: &HomeMove) -> bool {
+        let home = home_after(ended);
+        let mut machines = [&ended.from, &ended.to].into_iter();
+        let other = machines.find(|machine| machine.id != home);
+        other
+            .and_then(|other| self.machine_entry(&other.id))
+            .is_some_and(|entry| entry.home_copies.is_none())
     }
 
     /// The one door for how a move stands, whoever brought it.
@@ -322,6 +343,7 @@ impl Section {
             self.home_move.note = None;
             self.home_move.close_check();
             self.home_move.ended_reads = 0;
+            self.home_move.unreported = false;
             self.home_move.listing = false;
         }
         // One that began and ended between two reads is followed too.
