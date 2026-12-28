@@ -130,6 +130,77 @@ fn signal(h: &mut Pane, kind: &str, path: &str) {
     h.wait_until(ready);
 }
 
+fn retry_after_failure(
+    cx: &mut gpui::TestAppContext,
+    section: Section,
+    path: &str,
+    kind: &str,
+    cadence: u64,
+) {
+    let mut h = open(section, cx);
+    if let Some(plans) = h.read(|pane, _| pane.plans.clone()) {
+        let focused = format!("{PLANS}/{AUTHOR}?limit=20");
+        h.core.route("GET", &focused, FakeReply::raw(200, PLAN));
+        h.update(|_, _, cx| plans.update(cx, |plans, cx| plans.open(AUTHOR.into(), cx)));
+        h.wait_until(|_, cx| plans.read(cx).frame.plan.is_some());
+    }
+    // Advance the feed worker and the GPUI list clock together. Wait for
+    // each read to land before measuring the next interval.
+    let next = |h: &mut Pane| {
+        let since = h.core.request_cursor();
+        for seconds in 1..=60 {
+            h.read(|pane, _| {
+                pane.source
+                    .as_ref()
+                    .unwrap()
+                    .advance_poll(Duration::from_secs(1))
+            });
+            advance(h, 1);
+            h.wait_until(ready);
+            let requests = count(&h.core, since, path);
+            if requests != 0 {
+                assert_eq!(requests, 1);
+                return seconds;
+            }
+        }
+        panic!("no request for {path} within a minute");
+    };
+
+    // Before hello the original polling cadence supplies the failed read.
+    // Each one-shot error gives way to the normal successful route.
+    h.core.enqueue("GET", path, FakeReply::raw(500, "{}"));
+    assert_eq!(next(&mut h), cadence);
+    let fallback = next(&mut h);
+    signal(&mut h, "hello", path);
+    h.core.enqueue("GET", path, FakeReply::raw(500, "{}"));
+    signal(&mut h, kind, path);
+    let connected = next(&mut h);
+    let recovered = next(&mut h);
+    assert_eq!((fallback, connected, recovered), (cadence, cadence, 60));
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_lists_retry_documents(cx: &mut gpui::TestAppContext) {
+    retry_after_failure(cx, Section::Documents, DOCS, "documents.changed", 3);
+}
+
+#[gpui::test]
+fn idle_lists_retry_sheets(cx: &mut gpui::TestAppContext) {
+    retry_after_failure(cx, Section::Sheets, SHEETS, "sheets.changed", 3);
+}
+
+#[gpui::test]
+fn idle_lists_retry_plans(cx: &mut gpui::TestAppContext) {
+    retry_after_failure(cx, Section::Plans, PLANS, "plans.changed", 20);
+}
+
+#[gpui::test]
+fn idle_lists_retry_focused_plan(cx: &mut gpui::TestAppContext) {
+    let path = format!("{PLANS}/{AUTHOR}?limit=20");
+    retry_after_failure(cx, Section::Plans, &path, "plans.changed", 20);
+}
+
 fn visible(h: &mut Pane, window: WindowHandle<ViewPane>, shown: bool) {
     window
         .update(&mut h.visual, |pane, _, cx| {
