@@ -101,17 +101,19 @@ pub(in crate::desktop::profile_management) fn check_error(
 /// Of a copy set aside: the move that made it failed.
 pub(super) const ONLY_COPY: &str = "It may be the only copy of the profile\u{2019}s records.";
 
-/// What tells `copy` from another of its kind among the copies `held` by the same
-/// machine: the end of its move's ID, as these IDs begin with a time that can be
-/// equal. Empty for one that is alone.
-pub(super) fn told_apart(copy: &HomeCopy, held: &[HomeCopy]) -> String {
+/// The end of the ID of the move that left `copy`, where its machine holds another of
+/// its kind among `held`: these IDs begin with a time that can be equal. None for one
+/// that is alone.
+pub(super) fn move_ending<'a>(copy: &'a HomeCopy, held: &[HomeCopy]) -> Option<&'a str> {
     let id = &copy.move_id;
     let twin = |other: &HomeCopy| other.kind == copy.kind && other.move_id != *id;
-    if !held.iter().any(twin) {
-        return String::new();
-    }
     let start = id.char_indices().rev().nth(5).map_or(0, |(at, _)| at);
-    format!(" (move {})", &id[start..])
+    held.iter().any(twin).then(|| &id[start..])
+}
+
+/// What tells `copy` from another of its kind among those `held`, to follow its name.
+pub(super) fn told_apart(copy: &HomeCopy, held: &[HomeCopy]) -> String {
+    move_ending(copy, held).map_or_else(String::new, |ending| format!(" (move {ending})"))
 }
 
 /// What a copy that a move left on `machine`, which holds the copies `held`, goes by

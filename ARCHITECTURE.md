@@ -6993,7 +6993,8 @@ generation pinning:
   move ended is shown for seven days, or until it is dismissed in this run of the app.
   `machines/home_move/copies.rs` lists what moves left on each machine. Where
   one holds two of a kind, as after home and back, each is named with the end of its
-  move's ID, before a disconnect and leaving too (`copy::told_apart`).
+  move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
+  deletion that isn't known the note names it so too, as the other may be alone by then.
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
   confirmed. Each press has a new request ID. Whatever the answer, the machines

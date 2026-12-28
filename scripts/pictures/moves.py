@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Shoot a profile's home moving to another of its machines. On its page in Settings:
-the offer, the check, one that rules the move out, a start without an answer, the move
-while the profile is open and while it is closed, its cancellation, and both ends. Then
-the copies that moves left: listed, one in question, one not surely deleted, before a
-disconnect, and on a machine that isn't the home. In a workspace: the line above the
+the offer, the check, one that rules the move out, a start without an answer, also beside
+a move that failed since, the move while the profile is open and while it is closed, its
+cancellation, and both ends. Then the copies that moves left: listed, one in question, one
+not surely deleted, before a disconnect, two of one kind, and on a machine that isn't the
+home. In a workspace: the line above the
 panes in a narrow window, an app opened in the pause, and one where the home moved
 without this computer.
 
@@ -164,6 +165,8 @@ def on_its_page(ui, core):
     says["POST " + MOVE] = (500, dict(detail=dict(code="internal", message="")))
     below(ui, "restarts")
     shot("4-start-not-known", "twice")
+    says[MOVE] = (200, example("home-move-failed"))
+    shot("18-start-beside-a-failed-move", "lost")
     says[MOVE] = (200, example("home-move"))
     shot("5-open", "open")
     core["away"] = (503, example("error-home-moving-pause"))
@@ -209,6 +212,15 @@ def copies_at_home(ui, core):
     shot("16-disconnect", "holds")
 
 
+def copies_of_one_kind(ui, core):
+    first, second = left_on(core, 1)[1]["home_copies"]
+    second["kind"] = first["kind"]
+    shot = open_page(ui, "Kept")
+    shot("19-two-of-a-kind", "Kept")
+    need(ui.click("Delete", settle=3), "Delete")
+    shot("20-one-of-two-in-question", "undone")
+
+
 def copies_elsewhere(ui, core):
     for machine in left_on(core, 0):
         machine["home"] = not machine["home"]
@@ -241,6 +253,7 @@ if __name__ == "__main__":
         with window_manager(env, OUT):
             with_core(on_its_page, workspace=False)
             with_core(copies_at_home, workspace=False)
+            with_core(copies_of_one_kind, workspace=False)
             with_core(copies_elsewhere, workspace=False)
             with_core(above_the_panes, workspace=True)
             with_core(opened_in_the_pause, workspace=True, away=(503, example("error-home-moving-pause")))

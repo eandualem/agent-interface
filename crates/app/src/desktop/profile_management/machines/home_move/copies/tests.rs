@@ -55,6 +55,8 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     let broken = json!({"detail": {"code": "unavailable", "message": "input/output error"}});
     let ours = "Whether the copy on desktop was deleted isn\u{2019}t known. If it is still \
                 listed, you can delete it again.";
+    // Once it is gone the other one is alone, and could be taken for it.
+    let which = " It was the one of move e6f704: it is gone if desktop lists one copy fewer now.";
     for (status, reply, ours) in [
         (504, unknown, None),
         (503, broken, Some(ours)),
@@ -67,7 +69,10 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
         press("machine-copy-delete-1-1", cx);
         press("copy-delete-confirm", cx);
         assert_eq!(lists(), before + 1);
-        let expected = ours.map_or(theirs, str::to_owned);
+        let mut expected = ours.map_or(theirs, str::to_owned);
+        if status != 409 {
+            expected.push_str(which);
+        }
         section.read_with(cx, |section, _| assert_eq!(note(section), Some(expected)));
     }
     let asked = sent(&server, "POST", DELETE);
@@ -96,6 +101,15 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     press("copy-delete-confirm", cx);
     assert_eq!(sent(&server, "POST", DELETE).len(), 4);
     section.read_with(cx, |section, _| assert!(note(section).is_some()));
+
+    // One that is alone can't be taken for another.
+    let unknown = json!({"detail": {"code": "outcome_unknown", "message": said}});
+    server.enqueue("POST", DELETE, FakeReply::json(504, unknown));
+    press("machine-copy-delete-1-0", cx);
+    press("copy-delete-confirm", cx);
+    section.read_with(cx, |section, _| {
+        assert_eq!(note(section).as_deref(), Some(said))
+    });
 
     server.enqueue("POST", DELETE, FakeReply::ok(fixture!("home-copy-deleted")));
     press("machine-copy-delete-1-0", cx);

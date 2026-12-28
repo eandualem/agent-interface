@@ -58,7 +58,16 @@ impl Section {
             return;
         };
         let held = self.machine_entry(&machine);
-        if !held.is_some_and(|entry| entry.home_copies.iter().flatten().any(|held| *held == copy)) {
+        let held = held.and_then(|entry| entry.home_copies.as_deref());
+        let held = held.unwrap_or_default();
+        // The other of two is alone once this one is gone, and could be taken for it.
+        let which = copy::move_ending(&copy, held).map(|ending| {
+            let on = self.machine_called(&machine);
+            format!(
+                " It was the one of move {ending}: it is gone if {on} lists one copy fewer now."
+            )
+        });
+        if !held.contains(&copy) {
             self.home_move.copies.note =
                 Some("That copy isn\u{2019}t listed as it was, so nothing was deleted.".into());
             return;
@@ -74,12 +83,18 @@ impl Section {
                 section.home_move.copies.deleting = None;
                 section.home_move.copies.note = match &outcome {
                     Ok(()) => None,
-                    Err(Undeleted::Unknown(said)) if !said.trim().is_empty() => Some(said.clone()),
-                    Err(Undeleted::Unknown(_)) => Some(format!(
-                        "Whether the copy on {} was deleted isn\u{2019}t known. If it is still \
-                         listed, you can delete it again.",
-                        section.machine_called(&machine)
-                    )),
+                    Err(Undeleted::Unknown(said)) => {
+                        let said = if said.trim().is_empty() {
+                            format!(
+                                "Whether the copy on {} was deleted isn\u{2019}t known. If it is \
+                                 still listed, you can delete it again.",
+                                section.machine_called(&machine)
+                            )
+                        } else {
+                            said.clone()
+                        };
+                        Some(said + which.as_deref().unwrap_or_default())
+                    }
                     Err(Undeleted::Refused(error)) => {
                         Some(copy::action_error(error, "deleting the copy"))
                     }
