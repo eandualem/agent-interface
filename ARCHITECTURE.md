@@ -1820,7 +1820,8 @@ its answer is no longer wanted, which frees its reader. Chat also uses the profi
 retried writes. Read markers and worktree registration keep their receivers
 after chat closes so the writes can finish. An agent's start, stop, restart
 and removal run on a thread of their own (`views::apart`), as do reads of
-restarts on offline machines. Other manual actions and pin batches stay on
+restarts on offline machines, and the check, start and cancellation of a move of the
+home and the deletion of a copy it left (`machines/home_move.rs`, `request`). Other manual actions and pin batches stay on
 GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
@@ -7009,9 +7010,11 @@ generation pinning:
   list has no `home_copies` of the move's other machine: Core has no report of it yet,
   so its copies are missing and it can still be listed as offline. After 40 such
   answers in a row, both together, it stops, as the home can change without a move and
-  that machine can be off; Refresh reads once more. Once their list shows another home
-  than before, this machine's offline status is read again too: the one known names the old home, or
-  was held against the old list. With no list before, as when it couldn't be read in
+  that machine can be off; Refresh reads once more. A page that opens beside a move
+  which ended within ten minutes of now, by whichever machine's clock, catches up in the
+  same way where its first list is behind; later it reads once, and Refresh reads again.
+  Once their list shows another home than before, this machine's offline status is read
+  again too: the one known names the old home, or was held against the old list. With no list before, as when it couldn't be read in
   the pause, that status is read again only if it disagrees with the new list.
   **Cancel the move** needs `can_cancel` and a move that began on this machine, and
   cancels only the very move that was shown. Its
@@ -7029,11 +7032,13 @@ generation pinning:
   `machines/home_move/copies.rs` lists what moves left on each machine. Where
   one holds two of a kind, as after home and back, each is named with the end of its
   move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
-  deletion that isn't known the note names it so too, as the other may be alone by then.
+  deletion that isn't known the note names it so too, and says by the present list
+  whether that very copy is still there, as the other may be alone by then.
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
   confirmed. Each press has a new request ID. Whatever the answer, the machines
-  are read again, and what is said of it stays until the next press or Refresh.
+  are read again, and nothing more is deleted before that list is there. What is said of the
+  deletion stays until the next press or Refresh.
 
 ### Approving join requests
 

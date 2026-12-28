@@ -11,7 +11,7 @@ use agent_interface_roster::profiles::{
 };
 use gpui::{App, Context, Div, div, prelude::*, px};
 
-use super::{Section, button, copy, says_home_moves, ui};
+use super::{Section, button, copy, request, says_home_moves, ui};
 use crate::desktop::{
     design::{colors, tokens},
     views::byte_size,
@@ -23,7 +23,24 @@ pub(super) struct CopiesFlow {
     pub(super) asked: Option<(String, HomeCopy)>,
     /// The machine whose copy is being deleted.
     deleting: Option<String>,
-    pub(super) note: Option<String>,
+    /// A deletion was answered, and the machines shown were read before that.
+    outdated: bool,
+    pub(super) note: Option<Note>,
+}
+
+/// What is said of a deletion.
+pub(super) struct Note {
+    said: String,
+    /// The copy meant, where its machine held another of its kind: once one of them
+    /// is gone, the other could be taken for it.
+    meant: Option<Meant>,
+}
+
+struct Meant {
+    machine: String,
+    copy: HomeCopy,
+    /// What told it from the other.
+    ending: String,
 }
 
 impl Section {
@@ -37,7 +54,37 @@ impl Section {
     }
 
     fn deletes_copies(&self, cx: &App) -> bool {
-        self.home_at_rest(cx) && !self.deleting_copy()
+        self.home_at_rest(cx) && !self.deleting_copy() && !self.home_move.copies.outdated
+    }
+
+    /// The machines were read, and nothing was deleted since that read began.
+    pub(in super::super) fn copies_listed(&mut self) {
+        self.home_move.copies.outdated = false;
+    }
+
+    /// What is said of a deletion, with what the list says now of the copy meant.
+    fn copy_note(&self) -> Option<String> {
+        let flow = &self.home_move.copies;
+        let Note { said, meant } = flow.note.as_ref()?;
+        let Some(Meant {
+            machine,
+            copy,
+            ending,
+        }) = meant
+        else {
+            return Some(said.clone());
+        };
+        let held = self.machine_entry(machine).filter(|_| !flow.outdated);
+        let held = held.and_then(|entry| entry.home_copies.as_deref());
+        let same = |other: &HomeCopy| other.kind == copy.kind && other.move_id == copy.move_id;
+        let which = match held.map(|held| held.iter().any(same)) {
+            None => format!("It was the one of move {ending}."),
+            Some(true) => format!("The copy of move {ending} is still listed."),
+            Some(false) => {
+                format!("The copy of move {ending} isn\u{2019}t listed any more: it is gone.")
+            }
+        };
+        Some(format!("{said} {which}"))
     }
 
     fn ask_to_delete(&mut self, machine: String, copy: HomeCopy) {
@@ -60,27 +107,28 @@ impl Section {
         let held = self.machine_entry(&machine);
         let held = held.and_then(|entry| entry.home_copies.as_deref());
         let held = held.unwrap_or_default();
-        // The other of two is alone once this one is gone, and could be taken for it.
-        let which = copy::move_ending(&copy, held).map(|ending| {
-            let on = self.machine_called(&machine);
-            format!(
-                " It was the one of move {ending}: it is gone if {on} lists one copy fewer now."
-            )
-        });
         if !held.contains(&copy) {
-            self.home_move.copies.note =
-                Some("That copy isn\u{2019}t listed as it was, so nothing was deleted.".into());
+            self.home_move.copies.note = Some(Note {
+                said: "That copy isn\u{2019}t listed as it was, so nothing was deleted.".into(),
+                meant: None,
+            });
             return;
         }
+        let meant = copy::move_ending(&copy, held).map(|ending| Meant {
+            machine: machine.clone(),
+            ending: ending.to_owned(),
+            copy: copy.clone(),
+        });
         let request_id = uuid::Uuid::now_v7().simple().to_string();
         self.home_move.copies.deleting = Some(machine.clone());
-        let work = cx
-            .background_executor()
-            .spawn(async move { connection.delete_home_copy(&deletion, &request_id) });
+        let work = request(cx.background_executor(), move || {
+            connection.delete_home_copy(&deletion, &request_id)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.home_move.copies.deleting = None;
+                section.home_move.copies.outdated = true;
                 section.home_move.copies.note = match &outcome {
                     Ok(()) => None,
                     Err(Undeleted::Unknown(said)) => {
@@ -93,11 +141,12 @@ impl Section {
                         } else {
                             said.clone()
                         };
-                        Some(said + which.as_deref().unwrap_or_default())
+                        Some(Note { said, meant })
                     }
-                    Err(Undeleted::Refused(error)) => {
-                        Some(copy::action_error(error, "deleting the copy"))
-                    }
+                    Err(Undeleted::Refused(error)) => Some(Note {
+                        said: copy::action_error(error, "deleting the copy"),
+                        meant: None,
+                    }),
                 };
                 if matches!(&outcome, Err(Undeleted::Refused(error)) if says_home_moves(error)) {
                     section.home_moves(cx);
@@ -209,7 +258,7 @@ impl Section {
                     ),
             );
         }
-        let note = flow.note.clone()?;
+        let note = self.copy_note()?;
         Some(
             ui::info_card()
                 .child(line(note, c.attention_text))

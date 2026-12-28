@@ -295,6 +295,9 @@ impl Section {
         let before = self.listed_home().map(str::to_owned);
         let read = machines.is_ok();
         self.apply_machines_list(machines);
+        if read {
+            self.copies_listed();
+        }
         self.listed_after_move(read, cx);
         if self.offline_is_of_before(before.as_deref()) {
             self.read_offline(cx);

@@ -46,7 +46,7 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("machine-copies-elsewhere-1").is_none());
 
     let lists = || sent(&server, "GET", MACHINES).len();
-    let note = |section: &Section| section.home_move.copies.note.clone();
+    let note = Section::copy_note;
     let said = "desktop didn\u{2019}t say whether the copy is gone.";
     let unknown = json!({"detail": {"code": "outcome_unknown", "message": said}});
     let changed = fixture!("error-home-copy-changed");
@@ -55,8 +55,7 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     let broken = json!({"detail": {"code": "unavailable", "message": "input/output error"}});
     let ours = "Whether the copy on desktop was deleted isn\u{2019}t known. If it is still \
                 listed, you can delete it again.";
-    // Once it is gone the other one is alone, and could be taken for it.
-    let which = " It was the one of move e6f704: it is gone if desktop lists one copy fewer now.";
+    let which = " The copy of move e6f704 is still listed.";
     for (status, reply, ours) in [
         (504, unknown, None),
         (503, broken, Some(ours)),
@@ -117,6 +116,58 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     press("copy-delete-confirm", cx);
     section.read_with(cx, |section, _| assert_eq!(note(section), None));
     assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+}
+
+/// The list on its way when a deletion is answered can be of before it: nothing is
+/// deleted by it, only by the one read after.
+#[gpui::test]
+fn the_next_deletion_waits_for_a_list_read_after_the_last(cx: &mut TestAppContext) {
+    let label = "copies-outdated";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+    left(&server, label, true, "online", json!([first, second]));
+    let (section, cx) = page(&server, cx);
+    let before = section.update(cx, |section, _| {
+        section.reading = true;
+        section.machine_entries().to_vec()
+    });
+    server.enqueue("POST", DELETE, FakeReply::ok(fixture!("home-copy-deleted")));
+    left(&server, label, true, "online", json!([first]));
+    press("machine-copy-delete-1-1", cx);
+    press("copy-delete-confirm", cx);
+    assert_eq!(sent(&server, "POST", DELETE).len(), 1);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+
+    section.update(cx, |section, cx| section.finish_list(Ok(before), cx));
+    drawn(cx);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+    assert!(cx.debug_bounds("machine-copy-delete-1-1").is_none());
+}
+
+/// Of two copies one is listed after a deletion that isn't known: the note says
+/// whether that is the one that was meant.
+#[gpui::test]
+fn a_note_names_the_copy_that_was_meant_by_what_is_listed(cx: &mut TestAppContext) {
+    let mut told = Vec::new();
+    for (label, listed) in [("meant-stays", FIRST), ("meant-gone", SECOND)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+        left(&server, label, true, "online", json!([first, second]));
+        let (section, cx) = page(&server, cx);
+        let unknown = json!({"detail": {"code": "outcome_unknown", "message": "Not known."}});
+        server.enqueue("POST", DELETE, FakeReply::json(504, unknown));
+        press("machine-copy-delete-1-0", cx);
+        let alone = json!([a_copy(listed, "before_move")]);
+        left(&server, label, true, "online", alone);
+        press("copy-delete-confirm", cx);
+        told.push(section.read_with(cx, |section, _| section.copy_note().unwrap()));
+        cx.update(|window, _| window.remove_window());
+    }
+    let expected = [
+        "Not known. The copy of move e6f700 is still listed.",
+        "Not known. The copy of move e6f700 isn\u{2019}t listed any more: it is gone.",
+    ];
+    assert_eq!(told, expected);
 }
 
 #[gpui::test]
