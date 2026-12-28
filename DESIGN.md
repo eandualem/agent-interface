@@ -815,7 +815,9 @@ share a row. An answer from before a change is dimmed and says so in place of
 its age. A card with no row to show is not drawn. The Browsers tab draws as the
 detail does: `group_card`s under uppercase headings (**NEEDS YOU**, then
 **BROWSERS** with this machine's name), each open card's parts labelled in the
-`access_label` column, and a quiet **New browser** after the cards. A card too
+`access_label` column, and a quiet **New browser** after the cards. The new
+browser card clears a selected agent whose registration disappears or changes
+and keeps the other selections. A card too
 narrow for `browser_lines` beside a label has them below it, and a line that is
 too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the

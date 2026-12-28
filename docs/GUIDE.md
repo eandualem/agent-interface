@@ -2110,7 +2110,9 @@ What is said of an agent's request also stands in
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
-whether to keep them on its sites, and **Save browser**. **Discard** signs out
+whether to keep them on its sites, and **Save browser**. If Access sees a
+different agent take a selected name before you save, it clears that choice.
+Select the new agent if you want it to use the browser. **Discard** signs out
 and deletes that Chrome, unless it was saved in another window or on another
 computer meanwhile: then it only closes the card. A browser left signing in
 offers **Finish signing in** on its card later.

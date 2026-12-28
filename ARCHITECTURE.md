@@ -1677,7 +1677,9 @@ missing, `null` or unknown value is read as not known and never costs the
 record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
-top card until it is saved or discarded. A browser's limits are sent whole,
+top card until it is saved or discarded. Save and Done send grants by name,
+so `forget_forms` removes a name from both selections when the overview
+reports a missing or changed registration. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,

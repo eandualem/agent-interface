@@ -2171,7 +2171,9 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
                 .as_mut()
                 .expect("sheet open")
                 .chosen
-                .push("worker".into());
+                .extend(["worker".into(), "reviewer".into()]);
+            // The overview now lists a different registration under this name.
+            pane.forget_forms("reviewer");
             pane.save_new(window, cx);
         })
         .unwrap();
