@@ -218,14 +218,15 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         // Every change settled, made or not, outdates reads started before
-        // it.
-        self.wrote();
+        // it. The orders outdate the shared list, with or without a pane.
+        self.settled_here();
         let pressed = self.browsing.pressed.remove(&settled.number);
         match &settled.result {
             Ok(detail) => {
                 self.carried_out(&settled.change, pressed, cx);
                 if let Some(detail) = detail {
-                    self.browsed(&settled.change, pressed, (**detail).clone(), cx);
+                    let detail = (**detail).clone();
+                    self.browsed(&settled.change, settled.asked, pressed, detail, cx);
                 }
             }
             Err(failure) => self.refused(settled, failure, pressed, cx),
@@ -440,11 +441,17 @@ impl Pane {
     pub(in crate::desktop::views::access) fn browsed(
         &mut self,
         change: &BrowserChange,
+        asked: u64,
         pressed: Option<Pressed>,
         mut detail: Detail,
         cx: &mut Context<Self>,
     ) {
         let id = detail.browser.id.clone();
+        // An agent replaced since the order was sent has none of what the
+        // reply says of its name.
+        let doubted = self.model.as_ref().is_some_and(|model| {
+            model::leave_out(&mut detail, |name| model.replaced_since(name, asked))
+        });
         // Only a read gives the DevTools endpoint, so a change's reply keeps
         // the one read before it, unless it names a holder and that is not the
         // hold it was read in: an endpoint is its hold's alone. Saving closes
@@ -463,7 +470,9 @@ impl Pane {
             model.apply_browser(detail.browser.clone());
             // Who may use its sites now, as Core confirmed, for the agents'
             // rows, even if the next read fails.
-            if model::site_by_site(&detail.browser) {
+            if doubted {
+                model.sites.remove(&id);
+            } else if model::site_by_site(&detail.browser) {
                 model
                     .sites
                     .insert(id.clone(), (detail.sites_revision, detail.sites.clone()));
@@ -500,7 +509,7 @@ impl Pane {
                     new.id = Some(id.clone());
                     new.renaming = false;
                     new.error = None;
-                    self.browsing.choose(Some(id));
+                    self.browsing.choose(Some(id.clone()));
                 }
                 (BrowserChange::Show(_), Some(new)) => {
                     new.error = None;
@@ -509,7 +518,7 @@ impl Pane {
                     self.browsing.new = None;
                     self.name_field.update(cx, |field, cx| field.clear(cx));
                     self.opens_field.update(cx, |field, cx| field.clear(cx));
-                    self.browsing.choose(Some(id));
+                    self.browsing.choose(Some(id.clone()));
                     // The saved browser's card opens, even one closed before.
                     self.browsing.closed = false;
                 }
@@ -517,6 +526,9 @@ impl Pane {
             }
         }
         self.browsing.read(Some(detail));
+        if doubted {
+            self.browsing.forget_detail(&id);
+        }
     }
 
     /// Leave out the browser `id`, which was deleted, with the new browser

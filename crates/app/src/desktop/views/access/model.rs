@@ -10,7 +10,7 @@ use agent_interface_roster::{
             RepositoryAccess, Role, ScopeKind, Source,
             swarm_states::{Known, SwarmStates},
         },
-        browsers::{Browser, Browsers, Request, Session, Site},
+        browsers::{Browser, Browsers, Detail, Request, Session, Site},
         github_identity::AgentGitHub,
     },
 };
@@ -51,6 +51,27 @@ pub(super) struct Model {
     /// still held an obsolete one; keeps that obsolete registration read-only
     /// until overview delivers a different registration.
     mismatched_registrations: std::collections::HashMap<String, String>,
+    /// When a list last showed that a name's agent was removed or registered
+    /// again, in the order of the reads.
+    replaced: std::collections::HashMap<String, u64>,
+}
+
+/// Leave the agents that are `gone` out of what `detail` says of who may use or
+/// give the browser: it names them by name alone, which another can have since.
+/// Says whether there were any.
+pub(super) fn leave_out(detail: &mut Detail, gone: impl Fn(&str) -> bool) -> bool {
+    let mut any = false;
+    let mut kept = |name: &str| {
+        let gone = gone(name);
+        any |= gone;
+        !gone
+    };
+    detail.grants.retain(|given| kept(&given.agent));
+    detail.givers.retain(|giver| kept(&giver.agent));
+    for site in &mut detail.sites {
+        site.agents.retain(|agent| kept(agent));
+    }
+    any
 }
 
 /// A browser's sites as read, with the sites revision they were read at.
@@ -1046,7 +1067,7 @@ impl Model {
     /// request order only if that exact list is still the one shown. Never
     /// promote the older detail on its own. Two complete replies that agree
     /// also restore an incomplete record, as a slow detail may never arrive
-    /// before the next list, but not one of a registration known to be gone.
+    /// before the next list, but only if the detail names the registration too.
     pub fn replay_overview(&self, detail: &mut AgentAccess, list: &Overview, seq: u64) -> bool {
         let Some(shown) = self.agent(&detail.name) else {
             return false;
@@ -1063,6 +1084,12 @@ impl Model {
             || !listed.access.writable()
             || self.mismatched_registrations.contains_key(&detail.name)
             || !detail.writable()
+            || (!shown.access.writable()
+                && detail
+                    .restart_context
+                    .as_deref()
+                    .map(|ctx| &ctx.registration_id)
+                    != shown.registration_id.as_ref())
         {
             return false;
         }
@@ -1226,9 +1253,17 @@ impl Model {
             }
             agent.access = access;
         }
+        let now = crate::roster::next_read_seq();
+        self.replaced
+            .extend(anew.iter().map(|name| (name.clone(), now)));
         let changed = self.overview != overview;
         self.overview = overview;
         (changed, anew, verify)
+    }
+
+    /// Whether the agent `name` was removed or registered again after `asked`.
+    pub fn replaced_since(&self, name: &str, asked: u64) -> bool {
+        self.replaced.get(name).is_some_and(|at| *at > asked)
     }
 
     /// Show a browser as Core returned it, in its place or after the

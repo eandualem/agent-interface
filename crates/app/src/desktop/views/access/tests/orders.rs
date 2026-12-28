@@ -781,3 +781,31 @@ fn cut(h: &mut AccessHarness, cards: &[(&'static str, &[&'static str])]) -> Vec<
     }
     cut
 }
+
+/// Saving a browser gives it to agents, and the list says so.
+#[gpui::test]
+fn an_order_outdates_the_list_of_agents_without_access(cx: &mut gpui::TestAppContext) {
+    let mut h = open_in_use(cx, "order-outlives-access");
+    let (live, orders, connection) = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            (
+                pane.agents.clone(),
+                pane.orders.clone(),
+                pane.connection.clone(),
+            )
+        })
+        .unwrap();
+    h.visible.set(false);
+    close_window(&mut h.visual, h.window);
+    let before = live.listing_cutoff();
+    let change = BrowserChange::Check("instagram".into());
+    let sent = cx.update(|cx| {
+        orders.update(cx, |orders, cx| {
+            orders.order(connection, "here".into(), "Instagram".into(), change, cx)
+        })
+    });
+    assert!(sent.is_some());
+    cx.run_until_parked();
+    assert!(live.listing_cutoff() > before);
+}

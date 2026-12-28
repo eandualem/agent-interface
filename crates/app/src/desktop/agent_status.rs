@@ -1001,13 +1001,20 @@ impl LiveAgents {
             .cloned()
     }
 
-    /// Drop every list asked for before now, in every pane, and read again.
-    /// The first sequence that counts. A write can outlive its pane.
-    pub fn outdate_listings(&self) -> u64 {
-        let seq = crate::roster::next_read_seq();
-        self.0.current.borrow_mut().min_listing_seq = seq;
+    /// Drop every list asked for before now and read again. Each pane hears of
+    /// it, so one that shows an older list says so. Called where Core's answer
+    /// to a change arrives, as that can outlive the pane it was made in.
+    pub fn outdate_listings(&self, cx: &mut App) {
+        self.0.current.borrow_mut().min_listing_seq = crate::roster::next_read_seq();
         self.read_now();
-        seq
+        if cx.has_global::<Sources>() {
+            cx.update_global::<Sources, _>(|_, _| {});
+        }
+    }
+
+    /// The first request whose list still counts.
+    pub fn listing_cutoff(&self) -> u64 {
+        self.0.current.borrow().min_listing_seq
     }
 
     /// Ask for one read of the roster now, not only when the next is due.
@@ -1504,6 +1511,23 @@ impl Sources {
             self.0
                 .insert((origin.clone(), key.clone()), Rc::downgrade(&agents.0));
         }
+    }
+}
+
+/// [`LiveAgents::outdate_listings`] for a change that outlives the view and the
+/// connection it was sent from.
+pub(super) fn outdate_listings(identity: &Identity, cx: &mut App) {
+    let Some(sources) = cx.try_global::<Sources>() else {
+        return;
+    };
+    let live: Vec<_> = sources
+        .0
+        .iter()
+        .filter(|((origin, _), _)| origin == identity)
+        .filter_map(|(_, source)| source.upgrade())
+        .collect();
+    for source in live {
+        LiveAgents(source).outdate_listings(cx);
     }
 }
 

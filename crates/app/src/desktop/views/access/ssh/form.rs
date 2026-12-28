@@ -450,12 +450,12 @@ impl Pane {
             let (target, request, outcome) = sent.await;
             // As for any other change that outlives its pane.
             if this.upgrade().is_none() {
-                agents.outdate_listings();
+                cx.update(|cx| agents.outdate_listings(cx));
                 return;
             }
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
-                pane.wrote();
+                pane.wrote(cx);
                 pane.sync_ssh();
                 let current = pane
                     .model

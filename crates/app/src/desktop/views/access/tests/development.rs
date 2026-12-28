@@ -161,6 +161,11 @@ fn repeated_lists_cannot_keep_an_incomplete_record_read_only(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn a_record_that_names_no_registration_restores_no_incomplete_one(cx: &mut gpui::TestAppContext) {
+    repeated_lists(cx, DuringVerification::NamesNoRegistration);
+}
+
+#[gpui::test]
 fn a_grant_becoming_unknown_during_verification_refreshes_launch_settings(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -175,6 +180,7 @@ fn a_grant_returning_during_verification_refreshes_launch_settings(cx: &mut gpui
 enum DuringVerification {
     Unchanged,
     RestoresIncomplete,
+    NamesNoRegistration,
     ProtectGrants,
     BecomesUnknown,
     Returns,
@@ -192,9 +198,15 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
     h.settle();
     let on = own_record(fixture!("agent-access-development-on.json"));
     h.worker_access["development_access"] = on["development_access"].clone();
+    if matches!(change, RestoresIncomplete) {
+        let mut context = on["restart_context"].clone();
+        context["registration_id"] = h.worker_access["registration_id"].clone();
+        context["access_revision"] = h.worker_access["access_revision"].clone();
+        h.worker_access["restart_context"] = context;
+    }
     h.core.route("GET", RECORD, FakeReply::ok(&h.worker_access));
 
-    let incomplete = matches!(change, RestoresIncomplete);
+    let incomplete = matches!(change, RestoresIncomplete | NamesNoRegistration);
     // For the launch change let the fresh detail arrive last. For the
     // starvation cases overtake even the third reply and park any fourth.
     let launch_changed = matches!(change, BecomesUnknown | Returns);
@@ -230,7 +242,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
             break;
         }
         assert_eq!(h.reads_of_worker(cursor), index + 1);
-        if index == 1 && !matches!(change, Unchanged | RestoresIncomplete) {
+        if index == 1 && !incomplete && !matches!(change, Unchanged) {
             let grants = &mut h.agents_json["items"][0]["execution_access"]["grants"];
             if launch_changed {
                 let status = if matches!(change, Returns) {
@@ -278,14 +290,16 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         h.lines("Saved on. Off in the running session."),
     );
     let reads = h.reads_of_worker(cursor);
-    assert!(
-        h.window
-            .read_with(&h.visual, |pane, _| pane
-                .agent_access("worker")
-                .unwrap()
-                .writable())
-            .unwrap()
-    );
+    let writable = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            pane.agent_access("worker").unwrap().writable()
+        })
+        .unwrap();
+    assert_eq!(writable, !matches!(change, NamesNoRegistration));
+    if !writable {
+        return h.finish();
+    }
     if matches!(change, ProtectGrants) {
         h.window
             .read_with(&h.visual, |pane, _| {

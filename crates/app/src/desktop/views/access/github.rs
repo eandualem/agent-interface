@@ -464,11 +464,15 @@ impl GitHub {
         self.form_error = None;
         self.writes += 1;
         let connection = self.connection.clone();
+        let agents = self.agents.clone();
         let task = cx
             .background_executor()
             .spawn(async move { work(connection) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // The list says whom each agent acts as. After a restart of the
+            // service the shared worker can also still report its failure.
+            cx.update(|cx| agents.outdate_listings(cx));
             let _ = this.update(cx, |view, cx| {
                 view.sending = false;
                 view.writes += 1;

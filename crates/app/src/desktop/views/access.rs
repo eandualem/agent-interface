@@ -1723,6 +1723,7 @@ impl Pane {
             Change::SwarmAccess(_, to) => Some(to.clone()),
             _ => None,
         };
+        let placing = matches!(&change, Change::Place(..));
         let ssh_revoke = matches!(&change, Change::Revoke(name, id)
             if self.model.as_ref().and_then(|model| model.agent(name)).is_some_and(|agent|
                 model::grants(agent).iter().any(|entry| entry.id == *id && matches!(entry.grant, Grant::SshDestination(_)))));
@@ -1795,10 +1796,10 @@ impl Pane {
             if let Some(gate) = gate {
                 let _ = gate.await;
             }
-            // Access may have closed meanwhile. One opened since must not take
+            // Access may have closed meanwhile. One opened since must not go by
             // a list from before the change.
             if this.upgrade().is_none() {
-                agents.outdate_listings();
+                cx.update(|cx| agents.outdate_listings(cx));
                 return;
             }
             let _ = this.update(cx, |pane, cx| {
@@ -1811,7 +1812,20 @@ impl Pane {
                 }
                 // Every change settled, made or not, outdates reads started
                 // before it.
-                pane.wrote();
+                pane.wrote(cx);
+                // A placement Core may have made: the role and the superior
+                // shown are sent together no more until a list has them.
+                let unsure = match &result {
+                    Err(Failure::Connection(_)) => true,
+                    Err(Failure::Refused(refused)) => model::outcome_unknown(refused),
+                    _ => false,
+                };
+                if placing
+                    && unsure
+                    && let Some(model) = pane.model.as_mut()
+                {
+                    model.overview_fresh = false;
+                }
                 let one = record_for.first().cloned();
                 // A reply's records count only for agents it was sent to that
                 // are still the registration they were: another registered

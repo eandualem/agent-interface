@@ -561,7 +561,7 @@ impl Pane {
     /// completes for this exact agent. Bumps `self.writes` and `self.fetch_seq`
     /// so no pre-POST detail read can coalesce with or release the hold.
     fn invalidate_and_reread(&mut self, bound: Bound, cx: &mut Context<Self>) {
-        self.wrote();
+        self.wrote(cx);
         let min_seq = self.next_fetch_seq();
         if let Some(model) = self.model.as_mut() {
             model.clear_restart_context(&bound.agent, min_seq);

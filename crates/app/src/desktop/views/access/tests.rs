@@ -2555,7 +2555,8 @@ fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppCo
         let detail = serde_json::from_value(reply.clone()).unwrap();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
-                pane.browsed(&BrowserChange::Check("youtube".into()), None, detail, cx);
+                let change = BrowserChange::Check("youtube".into());
+                pane.browsed(&change, crate::roster::next_read_seq(), None, detail, cx);
             })
             .unwrap();
     };
@@ -3352,6 +3353,33 @@ fn github_says_what_is_wrong_with_the_app() {
         github::problem_words(&unknown).as_deref(),
         Some("GitHub is rate limiting. Try later.")
     );
+}
+
+/// The list says whom each agent acts as, so one opened later must not be of
+/// before the change.
+#[gpui::test]
+fn choosing_who_agents_act_as_outdates_the_list_without_its_pane(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_identity::Choice;
+    let mut h = AccessHarness::open_github(cx, "github-outlives", FakeReply::raw(404, ""));
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    for method in ["GET", "PUT"] {
+        let reply = FakeReply::raw(200, personal);
+        h.core.route(method, "/api/github/identity", reply);
+    }
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
+    let live = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.agents.clone())
+        .unwrap();
+    let before = live.listing_cutoff();
+    h.github(|github, cx| github.choose(Choice::Personal, cx));
+    h.visible.set(false);
+    close_window(&mut h.visual, h.window);
+    h.visual.run_until_parked();
+    assert!(live.listing_cutoff() > before);
 }
 
 #[gpui::test]
@@ -7855,7 +7883,7 @@ fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestA
             pane.watch_browser("instagram", &since, cx);
             pane.pushed(pushed, cx);
             let change = BrowserChange::Check("instagram".into());
-            pane.browsed(&change, None, older, cx);
+            pane.browsed(&change, crate::roster::next_read_seq(), None, older, cx);
             assert!(holds(pane));
         })
         .unwrap();
