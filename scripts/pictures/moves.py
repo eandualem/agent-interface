@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Shoot a profile's home moving to another of its machines. On its page in Settings:
 the offer, the check, one that rules the move out, a start without an answer, the move
-while the profile is open and while it is closed, its cancellation, and both ends. In a
-workspace: the line above the panes in a narrow window, an app opened in the pause, and
-one where the home moved without this computer.
+while the profile is open and while it is closed, its cancellation, and both ends. Then
+the copies that moves left: listed, one in question, one not surely deleted, before a
+disconnect, and on a machine that isn't the home. In a workspace: the line above the
+panes in a narrow window, an app opened in the pause, and one where the home moved
+without this computer.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 moves.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -134,18 +136,24 @@ def below(ui, word):
     ui.click_at(W // 2 - 155, ui.middle(need(ui.wait(word), word))[1] + 35, settle=4)
 
 
-def on_its_page(ui, core):
-    says = core["replies"]
+def open_page(ui, word):
+    """The profile's page in Settings, at its machines, where `word` stands. Gives what
+    shoots it under a name once a word shows."""
+    ui.key("ctrl+comma", settle=3)
+    need(ui.click("Profiles", tries=30), "Profiles")
+    need(ui.click("Work", tries=20), "the profile's page")
+    into_view(ui, word)
+    ui.scroll(W // 2, H // 2, times=3)
 
     def shot(name, word):
         need(ui.wait(word, tries=20), word)
         ui.shot(name)
+    return shot
 
-    ui.key("ctrl+comma", settle=3)
-    need(ui.click("Profiles", tries=30), "Profiles")
-    need(ui.click("Work", tries=20), "the profile's page")
-    into_view(ui, "here")
-    ui.scroll(W // 2, H // 2, times=3)
+
+def on_its_page(ui, core):
+    says = core["replies"]
+    shot = open_page(ui, "here")
     shot("1-offered", "here")
     says["/api/profile/home/check"] = (200, example("home-check-blocked"))
     need(ui.click("here", settle=3), "Move home here")
@@ -178,6 +186,37 @@ def on_its_page(ui, core):
     shot("9-done", "moved")
 
 
+def left_on(core, which):
+    """Two copies on one of the two machines, as Core's example lists them."""
+    machines = core["replies"]["/api/profile/machines"][1]["machines"]
+    listed = json.loads((EXAMPLES / "machines-home-copies.json").read_text())["machines"]
+    machines[which]["home_copies"] = listed[1]["home_copies"]
+    core["replies"][MOVE] = (200, example("home-move-done", ended_at="2026-11-10T12:07:00Z"))
+    return machines
+
+
+def copies_at_home(ui, core):
+    left_on(core, 1)
+    said = dict(code="outcome_unknown", message="desktop didn't say whether the copy was deleted.")
+    core["replies"]["/api/profile/home/copies/delete"] = (504, dict(detail=said))
+    shot = open_page(ui, "Kept")
+    shot("13-copies", "Finished")
+    need(ui.click("Delete", settle=3), "Delete")
+    shot("14-copy-in-question", "undone")
+    below(ui, "stays")
+    shot("15-copy-not-known", "whether")
+    need(ui.click("Disconnect", settle=3), "Disconnect")
+    shot("16-disconnect", "holds")
+
+
+def copies_elsewhere(ui, core):
+    for machine in left_on(core, 0):
+        machine["home"] = not machine["home"]
+    core["replies"]["/api/profile"][1].update(home=False)
+    shot = open_page(ui, "Kept")
+    shot("17-copies-elsewhere", "Finished")
+
+
 def above_the_panes(ui, core):
     need(ui.wait("Sample", tries=60), "the workspace")
     core["away"] = (503, example("error-home-moving-pause", LONG))
@@ -201,6 +240,8 @@ if __name__ == "__main__":
         env, *_ = prepare_profile_env(Path(d))
         with window_manager(env, OUT):
             with_core(on_its_page, workspace=False)
+            with_core(copies_at_home, workspace=False)
+            with_core(copies_elsewhere, workspace=False)
             with_core(above_the_panes, workspace=True)
             with_core(opened_in_the_pause, workspace=True, away=(503, example("error-home-moving-pause")))
             with_core(moved_without_it, workspace=True, away=(409, example("error-home-moved")))
