@@ -193,6 +193,8 @@ pub(super) struct Sheets {
     polling: bool,
     /// Counts explicit shelf reads, so a check that began before one is dropped.
     shelf_reads: u64,
+    #[cfg(test)]
+    pub(super) catalog_gate: Option<futures::channel::oneshot::Receiver<()>>,
     /// Full reads cover only changes known when they started.
     changes: u64,
     covered: u64,
@@ -340,6 +342,8 @@ impl Sheets {
             busy: false,
             polling: false,
             shelf_reads: 0,
+            #[cfg(test)]
+            catalog_gate: None,
             changes: 0,
             covered: 0,
             shelf_whole_at: None,
@@ -643,8 +647,14 @@ impl Sheets {
             let records = client.list_all()?;
             Ok::<_, api::Error>((client, records))
         });
+        #[cfg(test)]
+        let gate = self.catalog_gate.take();
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 cx.emit(super::lists::ListRead(result.is_ok()));
