@@ -849,9 +849,11 @@ and no word of ours says what is wrong. Where Core says that a restart is all
 that is next, the line has **Restart the service** beside it, below it in a
 narrow pane. While agents run here, or may, a question under the lines takes the
 buttons' place: **Restart now** or **Not now**. The button says Restarting the
-service…, then Checking this computer… until Core was asked again. A restart that
-failed gives the command for a terminal, with Copy, also where no line is left
-because the service is down.
+service…, then Checking this computer… until Core was asked again. After a
+successful restart, Access ignores late roster failures from the restart
+and shows the outage band if the new read fails. If the restart fails,
+the card gives the command for a terminal, with Copy, even when the
+service is down and no tool is listed.
 
 ## Independent reviews
 
