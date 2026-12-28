@@ -37,7 +37,8 @@ const POLL: Duration = Duration::from_secs(3);
 const SHOWN: f64 = 7. * 24. * 60. * 60.;
 
 /// How long after its end a page that opens takes a move for one that the machines
-/// can still be behind. The clocks of two machines differ.
+/// can still be behind. Its end is told by another machine's clock, so one as far
+/// ahead counts too.
 const JUST_ENDED: f64 = 10. * 60.;
 
 /// What the page can ask about the move.
@@ -711,7 +712,7 @@ fn recent(ended: &HomeMove, now: f64) -> bool {
 /// read isn't taken for that.
 fn just_ended(ended: &HomeMove, now: f64) -> bool {
     let at = ended.ended_at.as_deref().and_then(epoch_seconds);
-    at.is_some_and(|at| now - at < JUST_ENDED)
+    at.is_some_and(|at| (now - at).abs() < JUST_ENDED)
 }
 
 #[cfg(test)]

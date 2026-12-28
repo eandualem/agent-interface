@@ -555,9 +555,13 @@ fn the_new_home_asks_until_the_old_one_has_reported_its_copies(cx: &mut TestAppC
 #[gpui::test]
 fn a_page_opened_just_after_a_move_catches_up_by_itself(cx: &mut TestAppContext) {
     let mut caught_up = Vec::new();
-    for (label, moved) in [("opened-unreported", true), ("opened-behind", false)] {
+    for (label, moved, minutes) in [
+        ("opened-unreported", true, 0),
+        ("opened-behind", false, 0),
+        ("opened-ahead", true, -1),
+    ] {
         let server = two_machines(label, &["home_moves_v1"]);
-        let done = just_ended(to_here(label, fixture!("home-move-done")));
+        let done = ended_before(minutes, to_here(label, fixture!("home-move-done")));
         let copy = json!({"move_id": done["move"]["move_id"], "kind": "before_move", "bytes": 5});
         server.route("GET", MOVE, FakeReply::ok(done));
         let first = seen_from_the_new_home(label, moved, None);
@@ -570,7 +574,7 @@ fn a_page_opened_just_after_a_move_catches_up_by_itself(cx: &mut TestAppContext)
         caught_up.push((label, cx.debug_bounds("machine-copy-delete-1-0").is_some()));
         cx.update(|window, _| window.remove_window());
     }
-    let expected = ["opened-unreported", "opened-behind"];
+    let expected = ["opened-unreported", "opened-behind", "opened-ahead"];
     assert_eq!(caught_up, expected.map(|label| (label, true)));
 }
 
