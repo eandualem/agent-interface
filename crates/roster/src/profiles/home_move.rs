@@ -3,9 +3,12 @@
 //! start, cancellation and deletion of a copy left behind, which Core takes
 //! from the owner on the home's own machine only.
 //!
-//! Start, cancel and delete each go out once, under a request ID that the
-//! caller made and keeps. After [`ActionError::Unknown`] the same call with the
-//! same ID brings the first result and does nothing twice.
+//! Each of them goes out once, under a request ID that the caller made. That of
+//! a start and a cancellation is kept: after [`ActionError::Unknown`] the same
+//! call with the same ID brings the first result and does nothing twice. A
+//! deletion names one very copy, so after [`Undeleted::Unknown`] the machines are
+//! read again, and a copy still there is deleted under a new ID: the same one
+//! can bring the same answer again.
 
 use std::time::Duration;
 
@@ -320,17 +323,38 @@ pub struct CopyDeletion {
     move_id: String,
 }
 
-/// The copies in a machine's `home_copies`, without those that can't be read.
-pub(super) fn copies<'de, D>(deserializer: D) -> Result<Vec<HomeCopy>, D::Error>
+/// Why a copy was not deleted, or may not have been.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undeleted {
+    /// It was not.
+    Refused(ActionError),
+    /// Nobody knows, in Core's sentence; empty when it gave none.
+    Unknown(String),
+}
+
+impl From<ActionError> for Undeleted {
+    fn from(error: ActionError) -> Self {
+        match error {
+            ActionError::Unknown => Self::Unknown(String::new()),
+            error => Self::Refused(error),
+        }
+    }
+}
+
+/// The copies in a machine's `home_copies`, without those that can't be read;
+/// none when that is no list.
+pub(super) fn copies<'de, D>(deserializer: D) -> Result<Option<Vec<HomeCopy>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let raw = <Box<RawValue> as Deserialize>::deserialize(deserializer)?;
-    let listed: Vec<&RawValue> = serde_json::from_str(raw.get()).unwrap_or_default();
-    Ok(listed
-        .into_iter()
-        .filter_map(|copy| crate::object(copy.get()))
-        .collect())
+    let listed: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).ok();
+    Ok(listed.map(|listed| {
+        let copies = listed.into_iter();
+        copies
+            .filter_map(|copy| crate::object(copy.get()))
+            .collect()
+    }))
 }
 
 /// Why Core refused a start, a cancellation, a deletion, or to leave the
@@ -481,24 +505,36 @@ impl Connection {
 
     /// Delete one copy that a move left behind. One that is gone already, with
     /// no other of its kind there, counts as deleted. Runs on an I/O worker.
-    pub fn delete_home_copy(
-        &self,
-        copy: &CopyDeletion,
-        request_id: &str,
-    ) -> Result<(), ActionError> {
+    pub fn delete_home_copy(&self, copy: &CopyDeletion, request_id: &str) -> Result<(), Undeleted> {
         #[derive(Deserialize)]
         struct Deleted {
             machine: String,
             kind: CopyKind,
         }
+        #[derive(Deserialize)]
+        struct Detail {
+            code: String,
+            message: String,
+        }
         let body = serde_json::to_string(copy).map_err(|_| ActionError::Invalid)?;
         let path = "/api/profile/home/copies/delete";
-        let response = self.home_write(path, body, request_id, 200)?;
+        let response = self.home_post(path, body, request_id)?;
+        if response.status != 200 {
+            return Err(match unwritten(&response) {
+                ActionError::Unknown => {
+                    let said = serde_json::from_slice::<crate::DetailBody<Detail>>(&response.body);
+                    let said = said.ok().map(|said| said.detail);
+                    let said = said.filter(|said| said.code == "outcome_unknown");
+                    Undeleted::Unknown(said.map(|said| said.message).unwrap_or_default())
+                }
+                error => Undeleted::Refused(error),
+            });
+        }
         serde_json::from_slice::<Deleted>(&response.body)
             .ok()
             .filter(|deleted| deleted.machine == copy.machine && deleted.kind == copy.kind)
             .map(|_| ())
-            .ok_or(ActionError::Unknown)
+            .ok_or_else(|| ActionError::Unknown.into())
     }
 
     /// Send `body` once under `request_id`, for a reply of `status`.
@@ -509,15 +545,25 @@ impl Connection {
         request_id: &str,
         status: u16,
     ) -> Result<local::Response, ActionError> {
-        if !crate::is_uuid(request_id) {
-            return Err(ActionError::Invalid);
-        }
-        let response = self.profile_post(path, body.into_bytes(), Some(request_id), true)?;
+        let response = self.home_post(path, body, request_id)?;
         if response.status == status {
             Ok(response)
         } else {
             Err(unwritten(&response))
         }
+    }
+
+    /// Send `body` once under `request_id`, for whatever Core replies.
+    fn home_post(
+        &self,
+        path: &str,
+        body: String,
+        request_id: &str,
+    ) -> Result<local::Response, ActionError> {
+        if !crate::is_uuid(request_id) {
+            return Err(ActionError::Invalid);
+        }
+        self.profile_post(path, body.into_bytes(), Some(request_id), true)
     }
 }
 

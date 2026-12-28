@@ -44,9 +44,9 @@ pub struct MachineEntry {
     pub machine: ProfileMachine,
     /// Core's token for this membership; `None` when missing or malformed.
     pub membership_generation: Option<String>,
-    /// What moves of the profile's home left on it. Empty too from a home
-    /// older than moves.
-    pub home_copies: Vec<HomeCopy>,
+    /// What moves of the profile's home left on it. `None` when Core didn't say,
+    /// as of a machine that is offline: not the same as no copy.
+    pub home_copies: Option<Vec<HomeCopy>>,
 }
 
 /// Decode `GET /api/profile/machines` using the existing [`ProfileMachine`]
@@ -61,7 +61,7 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
     let document: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
     let raw_machines: Vec<&RawValue> =
         serde_json::from_str(document.get("machines")?.get()).ok()?;
-    let mut extras: BTreeMap<String, (Option<String>, Vec<HomeCopy>)> = BTreeMap::new();
+    let mut extras: BTreeMap<String, (Option<String>, Option<Vec<HomeCopy>>)> = BTreeMap::new();
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct RawExtras {
@@ -69,7 +69,7 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
         #[serde(deserialize_with = "crate::lenient")]
         membership_generation: Option<String>,
         #[serde(deserialize_with = "home_move::copies")]
-        home_copies: Vec<HomeCopy>,
+        home_copies: Option<Vec<HomeCopy>>,
     }
     for entry in raw_machines {
         let Some(raw) = crate::object::<RawExtras>(entry.get()) else {

@@ -6924,15 +6924,18 @@ generation pinning:
   changes nothing and takes no request ID. Start (`home/move`, `202`), cancel
   (`home/move/cancel`) and the deletion of a copy (`home/copies/delete`) each go
   out once under the caller's request ID, which the caller sends again unchanged
-  after an unknown outcome. A lost reply, one that can't be read or is about
-  another move, machine or kind, and any `5xx` but `home_unreachable` are such
-  outcomes. `ActionError::home_move_conflict` tells refusals apart by
+  after an unknown outcome. Only a deletion is not repeated so, as it names one
+  very copy: `Undeleted::Unknown` has Core's sentence, the machines are read
+  again, and another try has a new ID. A lost reply, one that can't be read or
+  is about another move, machine or kind, and any `5xx` but `home_unreachable`
+  are such outcomes. `ActionError::home_move_conflict` tells refusals apart by
   `detail.reason`; a reason, finding, failure or copy kind this version does not
   know keeps Core's text, and an unknown phase counts as moving. Only a
   finding's `blocking` rules a move out, and an estimate or total that Core
-  gives as `null` stays absent. `HomeCopy::deletion` alone makes what the
-  delete call takes, and makes none for an unknown kind; a copy in
-  `home_copies` that can't be read is left out without losing its machine.
+  gives as `null` stays absent. `HomeCopy::deletion` alone makes what the delete
+  call takes, and makes none for an unknown kind; a copy in `home_copies` that
+  can't be read is left out without losing its machine, and a machine without
+  that list is one Core said nothing of, not one without copies.
 - **The move on its page** (`machines/home_move.rs`): **Move home here** is on a
   member's row only where this machine is the home, the state of the last move
   was read and none is under way or being started. It runs the check, whose

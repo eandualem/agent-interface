@@ -35,11 +35,12 @@ fn latest(moves: Result<HomeMoves, Error>) -> HomeMove {
     }
 }
 
-/// The copies left on the second machine of a list.
-fn left(machines: &Json) -> Vec<HomeCopy> {
+/// The copies left on the second machine of a list, whose first says nothing
+/// of any.
+fn left(machines: &Json) -> Option<Vec<HomeCopy>> {
     let mut listed = decode_machines_with_membership(machines.to_string().as_bytes()).unwrap();
     assert_eq!(listed.len(), 2);
-    assert!(listed[0].home_copies.is_empty());
+    assert_eq!(listed[0].home_copies, None);
     listed.remove(1).home_copies
 }
 
@@ -198,7 +199,7 @@ fn a_write_without_a_readable_reply_is_unknown_and_goes_again_as_it_was() {
 
 #[test]
 fn cancel_and_delete_name_what_they_are_for_and_take_only_its_reply() {
-    let listed = left(&fixture!("machines-home-copies"));
+    let listed = left(&fixture!("machines-home-copies")).unwrap();
     let copy = listed[0].deletion(DESKTOP).unwrap();
     let mut other_copy = fixture!("home-copy-deleted");
     other_copy["kind"] = json!("set_aside");
@@ -207,6 +208,11 @@ fn cancel_and_delete_name_what_they_are_for_and_take_only_its_reply() {
         (200, fixture!("home-move-cancelled")),
         (200, fixture!("home-copy-deleted")),
         (200, other_copy),
+        (
+            504,
+            json!({"detail": {"code": "outcome_unknown", "message": "desktop didn't answer."}}),
+        ),
+        (409, fixture!("error-home-copy-offline")),
     ]);
     let cancelled = connection.cancel_home_move(MOVE_ID, REQUEST).unwrap();
     assert_eq!(cancelled.failure.unwrap().code, "cancelled");
@@ -215,10 +221,15 @@ fn cancel_and_delete_name_what_they_are_for_and_take_only_its_reply() {
         Err(ActionError::Unknown)
     );
     assert_eq!(connection.delete_home_copy(&copy, REQUEST), Ok(()));
+    let unknown = |said: &str| Err(Undeleted::Unknown(said.into()));
+    assert_eq!(connection.delete_home_copy(&copy, REQUEST), unknown(""));
     assert_eq!(
         connection.delete_home_copy(&copy, REQUEST),
-        Err(ActionError::Unknown)
+        unknown("desktop didn't answer.")
     );
+    let refused = connection.delete_home_copy(&copy, REQUEST);
+    assert!(matches!(refused, Err(Undeleted::Refused(error))
+        if error.home_move_conflict() == Some(Conflict::MachineOffline)));
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("POST /api/profile/home/move/cancel HTTP/1.1\r\n"));
     assert_eq!(
@@ -286,7 +297,7 @@ fn a_refusal_is_told_by_its_reason_and_keeps_cores_sentence() {
 #[test]
 fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alone() {
     let mut machines = fixture!("machines-home-copies");
-    let copies = left(&machines);
+    let copies = left(&machines).unwrap();
     assert_eq!(copies.len(), 2);
     assert_eq!(copies[1].kind, CopyKind::SetAside);
     assert_eq!(copies[1].bytes, 5_680_000_000);
@@ -294,23 +305,26 @@ fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alon
     let listed = &mut machines["machines"][1]["home_copies"];
     listed[0]["bytes"] = json!("much");
     listed[1]["kind"] = json!("snapshot");
-    let copies = left(&machines);
+    let copies = left(&machines).unwrap();
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].kind, CopyKind::Other("snapshot".into()));
     assert_eq!(copies[0].deletion(DESKTOP), None);
 
+    // No copy, and not told of any.
+    machines["machines"][1]["home_copies"] = json!([]);
+    assert_eq!(left(&machines), Some(Vec::new()));
     machines["machines"][1]["home_copies"] = json!("none");
-    assert!(left(&machines).is_empty());
+    assert_eq!(left(&machines), None);
 }
 
 #[test]
-fn an_older_core_lists_no_moves_and_its_machines_hold_no_copies() {
+fn an_older_core_lists_no_moves_and_says_nothing_of_copies() {
     let (_dir, older, _server) = connect("terminal_registration_v1", Vec::new());
     assert!(!older.home_moves_listed());
     let (_dir, current, _server) = connect("home_moves_v1", Vec::new());
     assert!(current.home_moves_listed());
     let machines = include_str!("../machines/fixtures/machines.json");
-    assert!(left(&serde_json::from_str(machines).unwrap()).is_empty());
+    assert_eq!(left(&serde_json::from_str(machines).unwrap()), None);
 }
 
 #[test]

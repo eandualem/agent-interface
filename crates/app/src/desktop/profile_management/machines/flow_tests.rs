@@ -156,7 +156,7 @@ fn destination_generation_validation_and_upgrade_attempt_tracking() {
             version: Some("0.1.0".into()),
         },
         membership_generation: None,
-        home_copies: Vec::new(),
+        home_copies: None,
     };
     let member = MachineEntry {
         machine: ProfileMachine {
@@ -169,7 +169,7 @@ fn destination_generation_validation_and_upgrade_attempt_tracking() {
             version: Some("0.1.0".into()),
         },
         membership_generation: Some(GEN_4.into()),
-        home_copies: Vec::new(),
+        home_copies: None,
     };
     let mut unknown = member.clone();
     unknown.machine.home = None;
