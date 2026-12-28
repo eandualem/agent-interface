@@ -25,8 +25,25 @@ fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHar
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
     h.core.route("GET", RECORD, FakeReply::ok(record));
     h.settle();
+    // Let an unchanged roster overtake the detail requested by the row.
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.record_gates.push_back(gate);
+        })
+        .unwrap();
     let cursor = h.core.request_cursor();
     h.click(ROW);
+    drive_until_request(&h.core, &mut h.visual, cursor, "GET", RECORD, TEST_TIMEOUT);
+    assert_eq!(h.reads_of_worker(cursor), 1);
+    let after = crate::roster::next_read_seq();
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > after && pane.model.as_ref().unwrap().applied_after("worker", after)
+    });
+    release.send(()).unwrap();
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 1);
     h
