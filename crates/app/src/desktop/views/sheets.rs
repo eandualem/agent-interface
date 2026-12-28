@@ -810,10 +810,6 @@ impl Sheets {
         .detach();
     }
 
-    pub(super) fn names(&self, named: &impl Fn(&str) -> bool) -> bool {
-        self.shelf_whole_at.is_none() || self.catalog.iter().any(|s| named(&s.author_id))
-    }
-
     pub(super) fn reread(&mut self, whole: bool, cx: &mut Context<Self>) {
         self.changes += u64::from(whole);
         self.poll(cx);

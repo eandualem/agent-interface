@@ -1994,7 +1994,7 @@ Responses and its unread count read answer pages independently of the
 roster. The filter combines page authors with configured names from the
 shared roster, including swarm members. Responses takes the current listing
 on construction because a visible quick view can open without a wake.
-A late roster updates the choices and CLI badges without a page request.
+The first roster updates the choices and CLI badges without a page request.
 Responses keeps the last successful author list across roster read failures.
 Only a registered author's matching registration ID can supply a badge,
 since a name can be reused.
@@ -2015,11 +2015,12 @@ including a failure to load the focused plan or its finished direction,
 the same timer retries at the polling interval until a read succeeds.
 The next safety read is a minute after recovery. Even
 at the same revision a dependency, name or delivery can have changed.
-Each pane compares names by registration between successful shared roster
-reads and rereads a list naming a changed or missing registration, including
-lists still waiting for their first rows. The first good read sets the
-baseline. Badge reads and the open Document's
-revision check keep their own schedules.
+Each pane compares names by registration ID between successful shared
+roster reads. The first good read sets the baseline. If any existing
+registration changes name or disappears, each visible list refreshes
+once. A pending reply can introduce an author absent from the displayed
+rows. New registrations alone trigger no refresh. Badge reads and the
+open Document's revision check keep their own schedules.
 
 The connection knows whether the Core that runs now lists `document_streams_v1`
 in `/api/profile`. Without it, and for any peer-shared revision (`origin`
@@ -5161,10 +5162,10 @@ change a dependency in another plan. Links in the focused plan follow Document,
 Decision and Video IDs and any `responses.changed`, since a correction
 names the new answer. A Sheet's title is fixed at creation. Linked changes
 share one read per twenty seconds, including links in folded detail.
-Until the focused plan and the selected finished direction's work have
-loaded, a changed name or link may match an item still missing from the
-screen. A complete focused read covers only changes received before it
-began. The worker reads
+While a focused read is running or the selected finished direction's work
+is missing, the displayed plan cannot rule out a newly added link. Target
+changes during that time use the same twenty-second limit. A complete
+focused read covers only changes received before it began. The worker reads
 `/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,

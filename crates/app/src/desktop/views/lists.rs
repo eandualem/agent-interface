@@ -1,20 +1,17 @@
 //! One connection stream, leased by the lists that are on screen. Events
 //! invalidate a read, never the selection or the contents already drawn.
 
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use agent_interface_roster::{
     StreamCancel,
     profiles::{Error, ListChange, ResponseAuthors},
-    views::{ReportQuery, decisions::Event},
+    views::ReportQuery,
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
 
-use super::{Data, Request, Section, Shown, ViewPane, apart};
+use super::{Request, Section, Shown, ViewPane, apart};
 use crate::desktop::connections::shared_entity;
 
 /// Whether the current read succeeded, even if no redraw is needed.
@@ -368,45 +365,12 @@ impl ViewPane {
         let Some(previous) = &self.reports.authors else {
             return;
         };
-        let changed: HashSet<_> = previous
+        // The next reply can introduce an author absent from the displayed rows.
+        if previous
             .registrations
             .iter()
-            .filter(|(id, name)| authors.registrations.get(*id) != Some(*name))
-            .map(|(id, _)| id.as_str())
-            .collect();
-        if changed.is_empty() {
-            return;
-        }
-        let named = |id: &str| changed.contains(id);
-        let affected = match (self.list(cx), &self.data) {
-            (Some(Section::Plans), _) => self
-                .plans
-                .as_ref()
-                .is_some_and(|p| p.read(cx).names(&named)),
-            (Some(Section::Sheets), _) => self
-                .sheets
-                .as_ref()
-                .is_some_and(|s| s.read(cx).names(&named)),
-            (Some(Section::Waiting), Some(Data::Decisions(page))) => page.items.iter().any(|d| {
-                named(&d.asked_by.author_id)
-                    || named(&d.concerns.author_id)
-                    || d.deliver_to.iter().any(|a| named(&a.author_id))
-                    || d.timeline.iter().any(
-                        |e| matches!(&e.event, Event::Delivered { to } if named(&to.author_id)),
-                    )
-            }),
-            (Some(section), Some(Data::Reports(page))) => {
-                page.items
-                    .iter()
-                    .any(|item| item.author_id.as_deref().is_some_and(named))
-                    || (section == Section::Documents
-                        && self.reports.pinned.iter().any(|d| named(&d.author_id)))
-            }
-            // The first reply may already contain the previous name.
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if affected {
+            .any(|(id, name)| authors.registrations.get(id) != Some(name))
+        {
             self.read_list(true, cx);
         }
     }

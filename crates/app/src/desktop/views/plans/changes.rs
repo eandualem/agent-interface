@@ -1,9 +1,6 @@
-//! A plan resolves names and the titles of linked records at read time.
+//! A plan resolves the titles of linked records at read time.
 use super::{Node, Plan, Plans};
-use agent_interface_roster::{
-    profiles::ListChange,
-    views::{agent_plans::On, decisions::Target},
-};
+use agent_interface_roster::{profiles::ListChange, views::decisions::Target};
 
 fn nodes(plan: &Plan) -> impl Iterator<Item = &Node> {
     plan.directions
@@ -19,28 +16,13 @@ fn nodes(plan: &Plan) -> impl Iterator<Item = &Node> {
 }
 
 impl Plans {
-    // The fleet omits steps, and a finished direction comes without its
-    // work. Either missing part can still reveal a matching name or link.
+    // Only a settled plan can rule out a new link. A finished direction's
+    // work arrives in a separate reply.
     fn loaded_focus(&self) -> Option<&Plan> {
         self.frame
             .plan
             .as_deref()
-            .filter(|_| self.frame.unread_detail().is_none())
-    }
-
-    pub(in crate::desktop::views) fn names(&self, named: &impl Fn(&str) -> bool) -> bool {
-        let focus = self.loaded_focus();
-        if !self.frame.read || (self.frame.focus.is_some() && focus.is_none()) {
-            return true;
-        }
-        self.frame.fleet.plans.iter().chain(focus).any(|plan| {
-            named(&plan.author_id)
-                || nodes(plan).any(|node| {
-                    node.waits_on.iter().chain(&node.unblocks).any(
-                        |d| matches!(&d.on, On::PlanNode { author_id, .. } if named(author_id)),
-                    )
-                })
-        })
+            .filter(|_| !self.reading && self.frame.unread_detail().is_none())
     }
 
     pub(in crate::desktop::views) fn changed_links(&mut self, change: &ListChange) -> bool {
