@@ -100,13 +100,15 @@ impl Attempt {
         let live = || self.live.load(Ordering::Acquire);
         let mut reason = None;
         let mut away = None;
+        let mut locked = false;
         let result = self
             .client
             .show(&self.profile_id, &live)
             .and_then(|profile| {
                 reason.clone_from(&profile.item().reason);
                 // Agent Interface Core serves no profile locked without Pro: say so.
-                if profile.item().state == State::Locked {
+                locked = profile.item().state == State::Locked;
+                if locked {
                     reason = Some(Feature::InactiveProfile.needs_pro().to_owned());
                 }
                 if !live() {
@@ -130,6 +132,7 @@ impl Attempt {
             result,
             reason,
             away,
+            locked,
         }
     }
 }
@@ -142,9 +145,16 @@ pub struct Completion {
     result: Result<Selected, Error>,
     reason: Option<String>,
     away: Option<HomeAway>,
+    locked: bool,
 }
 
 impl Completion {
+    /// Whether Core serves the profile no more for want of Pro, which no waiting
+    /// changes, unlike one listed as failed.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
     /// What Core said of the profile's home, when the attempt failed because it
     /// moves or has moved.
     pub fn away(&self) -> Option<&HomeAway> {

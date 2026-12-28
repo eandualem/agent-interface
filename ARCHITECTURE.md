@@ -6909,7 +6909,9 @@ generation pinning:
   it up again when Core said so. No other failure is looked up again without the
   person, `home_moved` included. Core's service restarts at the end of a move, so
   no answer within 30 seconds of the first one missed counts as part of it, for
-  both; after that it is an outage as any other.
+  both; after that it is an outage as any other. Core can also list the profile as
+  failed meanwhile, until its start has settled the move, which counts the same. One
+  locked for want of Pro is said at once, and the profile's page asks for it no more.
 - **What the views do meanwhile**: a read refused with either code changes
   nothing. A view asks `Error::home_is_away` where its read failed, keeps what it
   last read and shows no error, as the line says it; its next read is made as

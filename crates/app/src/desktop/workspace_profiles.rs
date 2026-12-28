@@ -85,10 +85,12 @@ impl Entry {
         result: Result<Connection, Error>,
         reason: Option<String>,
         away: Option<HomeAway>,
+        locked: bool,
         now: Instant,
     ) {
         self.again = false;
-        if self.moving().is_some() && result.as_ref().is_err_and(restarting) {
+        let starting = !locked && result.as_ref().is_err_and(restarting);
+        if self.moving().is_some() && starting {
             let since = *self.unanswered.get_or_insert(now);
             if now.duration_since(since) < RESTART {
                 return;
@@ -101,14 +103,19 @@ impl Entry {
     }
 }
 
-/// Whether a lookup can fail so only because Core's service stops or starts.
+/// Whether a lookup can fail so only because Core's service stops or starts. For a
+/// while after a move it can list the profile as failed, and tries again itself.
 fn restarting(error: &Error) -> bool {
     matches!(
         error,
         Error::NotRunning
             | Error::CommandFailed
             | Error::TimedOut
-            | Error::Profile(roster::Error::Unavailable | roster::Error::BindingMismatch)
+            | Error::Profile(
+                roster::Error::Unavailable
+                    | roster::Error::BindingMismatch
+                    | roster::Error::NotReady
+            )
     )
 }
 
@@ -282,6 +289,7 @@ impl Registry {
         };
         let reason = finished.completion.reason().map(str::to_owned);
         let away = finished.completion.away().cloned();
+        let locked = finished.completion.locked();
         let Some(result) = entry.selection.accept(finished.completion) else {
             return false;
         };
@@ -302,7 +310,7 @@ impl Registry {
                     || (entry.result.is_none() || entry.moving().is_some())
                         && entry.selection.pending().is_none())
             {
-                entry.settle(result.clone(), reason.clone(), away.clone(), now);
+                entry.settle(result.clone(), reason.clone(), away.clone(), locked, now);
             }
         }
         self.revision = self.revision.wrapping_add(1);
@@ -2198,7 +2206,7 @@ mod tests {
         assert_eq!(work.workspace, opened);
         let refused = Error::Profile(roster::Error::HomeMoving { retry_after: 10 });
         let entry = registry.entries.get_mut(&moving).unwrap();
-        entry.settle(Err(refused), None, None, Instant::now());
+        entry.settle(Err(refused), None, None, false, Instant::now());
         // Its time comes while the other is under way, which it waits for.
         registry.ask_again("profile-a");
         assert!(registry.reconcile(&layout, Some(&client)).is_empty());
@@ -2214,6 +2222,77 @@ mod tests {
             registry.ask_again_in(&opened),
             Some(("profile-a".into(), RESTARTING))
         );
+    }
+
+    /// After a move Core can list the profile as failed until its start has settled the
+    /// move, and tries again itself, so the workspace waits, though not for ever: then
+    /// Core's reason stands. One without Pro is locked, which is said at once.
+    #[test]
+    fn a_profile_that_failed_to_start_after_a_move_is_waited_for_and_a_locked_one_is_not() {
+        let server = crate::desktop::tests::FakeCore::start("starting");
+        let id = server.profile_id();
+        let serving = serde_json::json!({
+            "state": "serving",
+            "protocol_version": 2,
+            "core_version": roster::MINIMUM_CORE.to_string(),
+            "profile_id": id,
+            "display_name": "Work",
+            "instance_id": "instance-starting",
+            "machine": {"id": "machine-starting", "name": "laptop"},
+            "home": true,
+            "socket": server.socket_path(),
+            "tmux_socket": server.connection().tmux_socket(),
+            "credential_reference": {"type": "socket"},
+        });
+        let failed = serde_json::json!({
+            "state": "failed", "profile_id": id, "display_name": "Work",
+            "reason": "The database does not answer yet.",
+        });
+        let locked = serde_json::json!({
+            "state": "inactive", "profile_id": id, "display_name": "Work",
+            "code": "pro_required", "reason": "Needs Pro",
+        });
+        let root = tempfile::tempdir().unwrap();
+        let shown = root.path().join("show.json");
+        let script = format!("#!/bin/sh\n/bin/cat '{}'\n", shown.display());
+        let bin = crate::desktop::tests::write_test_script(root.path(), "provider", &script);
+        let client = Client::new(bin, "/usr/bin:/bin".into()).unwrap();
+        let mut layout = Layout::initial("/work".into());
+        layout.workspaces[0].profile_id = Some(id.into());
+        let space = layout.workspaces[0].clone();
+        for (listed, late, waits) in [
+            (&failed, false, true),
+            (&failed, true, false),
+            (&locked, false, false),
+        ] {
+            let mut registry = Registry::default();
+            let work = registry.reconcile(&layout, Some(&client)).remove(0);
+            let moving = Error::Profile(roster::Error::HomeMoving { retry_after: 1 });
+            let entry = registry.entries.get_mut(&space.id).unwrap();
+            entry.result = Some(Err(moving));
+            if late {
+                entry.unanswered = Instant::now().checked_sub(RESTART);
+            }
+            std::fs::write(&shown, listed.to_string()).unwrap();
+            assert!(registry.accept(work.run()));
+            let asks = registry.ask_again_in(&space.id);
+            assert_eq!(asks.is_some(), waits, "{listed}");
+            if !waits {
+                assert!(matches!(
+                    registry.failure(&space),
+                    Some(Error::Profile(roster::Error::NotReady))
+                ));
+                if late {
+                    assert_eq!(registry.reason(&space), listed["reason"].as_str());
+                }
+                continue;
+            }
+            std::fs::write(&shown, serving.to_string()).unwrap();
+            registry.ask_again(id);
+            let work = registry.reconcile(&layout, Some(&client)).remove(0);
+            assert!(registry.accept(work.run()));
+            assert!(matches!(registry.route(&space), Route::Bound(_)));
+        }
     }
 
     #[test]

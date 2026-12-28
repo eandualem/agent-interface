@@ -142,27 +142,46 @@ fn a_home_that_moved_away_is_named_and_not_asked_again(cx: &mut TestAppContext) 
     close_browser(window, &mut vcx);
 }
 
-/// Core did not start what answers in the pause: its reason stands, as today.
+/// Listed as failed while Core settles the move, a profile is asked for again, and the
+/// page goes on saying that its home moves. One locked for want of Pro is said at once
+/// and asked for no more.
 #[gpui::test]
-fn a_profile_that_failed_in_the_pause_says_why_and_is_not_asked_again(cx: &mut TestAppContext) {
+fn a_profile_listed_as_failed_in_the_pause_is_waited_for_and_a_locked_one_is_not(
+    cx: &mut TestAppContext,
+) {
     let machine = Machine::fresh();
     machine.lists(&[machine.team(Some(true))]);
     answer(&machine, 503, &moving());
     let (_library, window, mut vcx) = open(&machine, cx);
-    machine.lists(&[json!({
-        "state": "failed", "profile_id": machine.team.profile_id(),
-        "display_name": "team", "reason": "The profile could not be paused.",
-    })]);
+    let not_served = |state: &str, code: Option<&str>| {
+        let mut entry = json!({
+            "state": state, "profile_id": machine.team.profile_id(),
+            "display_name": "team", "reason": "The profile could not be started.",
+        });
+        if let Some(code) = code {
+            entry["code"] = json!(code);
+        }
+        machine.lists(&[entry]);
+    };
+    not_served("failed", None);
     later(11, &mut vcx);
+    later(2, &mut vcx);
+    assert_eq!(lookups(&machine), 3);
+    assert_eq!(
+        said(window, &mut vcx).0,
+        "This profile\u{2019}s home is moving to desktop."
+    );
+
+    not_served("inactive", Some("pro_required"));
+    later(2, &mut vcx);
     window
         .read_with(&vcx, |browser, _| {
-            let reason = browser.profile_reason();
-            assert_eq!(reason.as_deref(), Some("The profile could not be paused."));
+            let needs = agent_interface_roster::pro::Feature::InactiveProfile.needs_pro();
+            assert_eq!(browser.profile_reason().as_deref(), Some(needs));
         })
         .unwrap();
-    assert!(shows("retry-profile", &mut vcx));
     later(120, &mut vcx);
-    assert_eq!(lookups(&machine), 2);
+    assert_eq!(lookups(&machine), 4);
     close_browser(window, &mut vcx);
 }
 

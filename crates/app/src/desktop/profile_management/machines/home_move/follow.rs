@@ -17,7 +17,9 @@ use agent_interface_roster::{
 };
 use gpui::{App, Context, Div, div, prelude::*};
 
-use super::{Cancel, HomeMoveFlow, Section, Sent, button, copy, forget, keep, settle, ui};
+use super::{
+    Cancel, HomeMoveFlow, Section, Sent, Unconnected, button, copy, forget, keep, settle, ui,
+};
 use crate::desktop::{
     design::{colors, tokens},
     home_away,
@@ -325,18 +327,17 @@ impl Section {
         cx.notify();
     }
 
-    /// Connecting failed with `error`, or, with `restarted`, because another run of
-    /// Core answered than the profile's entry named. While the home moves the page
-    /// follows that and connects by itself afterwards; anything else waits for the
-    /// person.
+    /// Connecting failed with `error`, of which `why` says more. While the home moves
+    /// the page follows that and connects by itself afterwards; anything else waits
+    /// for the person.
     pub(in super::super) fn unconnected(
         &mut self,
         error: ProfileError,
-        restarted: bool,
+        why: Unconnected,
         cx: &mut Context<Self>,
     ) {
         match error {
-            _ if restarted
+            _ if why == Unconnected::Restarted
                 && self.home_move.paused.is_some()
                 && self.home_move.restarts < RESTARTS =>
             {
@@ -354,9 +355,10 @@ impl Section {
                 self.home_move.paused = self.profile.paused(error);
                 self.read_home_move(cx);
             }
-            // Core restarts at the end of the pause.
+            // Core restarts at the end of the pause, and can list the profile as failed
+            // for a while.
             ProfileError::Unavailable | ProfileError::NotReady
-                if self.home_move.paused.is_some() =>
+                if self.home_move.paused.is_some() && why != Unconnected::Locked =>
             {
                 return self.poll_home_move(POLL, cx);
             }

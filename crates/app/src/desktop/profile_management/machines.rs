@@ -184,7 +184,7 @@ impl Section {
                     section.read_home_move(cx);
                     section.take_undelivered_replace(cx);
                 }
-                Err(error) => section.unconnected(error, false, cx),
+                Err(error) => section.unconnected(error, home_move::Unconnected::Other, cx),
             },
             cx,
         );
@@ -345,14 +345,22 @@ impl Section {
         self.reading = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            let entry = super::entry_anew(&client, &profile_id, expected.as_ref())
-                .map_err(|error| (error, false))?;
+            let entry =
+                super::entry_anew(&client, &profile_id, expected.as_ref()).map_err(|unread| {
+                    let why = if unread.locked {
+                        home_move::Unconnected::Locked
+                    } else {
+                        home_move::Unconnected::Other
+                    };
+                    (unread.error, why)
+                })?;
             // The entry is of this profile and machine: another run answered.
-            let connection = entry
-                .connect()
-                .map_err(|error| (error, error == Error::BindingMismatch))?;
+            let connection = entry.connect().map_err(|error| match error {
+                Error::BindingMismatch => (error, home_move::Unconnected::Restarted),
+                _ => (error, home_move::Unconnected::Other),
+            })?;
             let machines = connection.machines_with_membership();
-            Ok::<_, (Error, bool)>((connection, machines))
+            Ok::<_, (Error, home_move::Unconnected)>((connection, machines))
         });
         cx.spawn(async move |this, cx| {
             let read = work.await;
@@ -365,9 +373,9 @@ impl Section {
                         section.read_upgrade(cx);
                         section.read_home_move(cx);
                     }
-                    Err((error, restarted)) => {
+                    Err((error, why)) => {
                         section.reload_again = false;
-                        section.unconnected(error, restarted, cx);
+                        section.unconnected(error, why, cx);
                     }
                 }
                 cx.notify();

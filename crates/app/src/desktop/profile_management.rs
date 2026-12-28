@@ -71,7 +71,22 @@ fn connect_anew(
     profile_id: &str,
     expected: Option<&Identity>,
 ) -> Result<Connection, ProfileError> {
-    entry_anew(client, profile_id, expected)?.connect()
+    let entry = entry_anew(client, profile_id, expected).map_err(|unread| unread.error)?;
+    entry.connect()
+}
+
+/// Why the entry of a profile is none to connect to.
+struct NoEntry {
+    error: ProfileError,
+    /// Core serves the profile no more for want of Pro.
+    locked: bool,
+}
+
+impl From<ProfileError> for NoEntry {
+    fn from(error: ProfileError) -> Self {
+        let locked = false;
+        Self { error, locked }
+    }
 }
 
 /// The entry of the profile `profile_id` as it runs now. Each start of its service
@@ -81,7 +96,7 @@ fn entry_anew(
     client: &Client,
     profile_id: &str,
     expected: Option<&Identity>,
-) -> Result<Profile, ProfileError> {
+) -> Result<Profile, NoEntry> {
     let fresh = client
         .show(profile_id, &|| true)
         .map_err(|error| match error {
@@ -89,10 +104,14 @@ fn entry_anew(
             _ => ProfileError::Unavailable,
         })?;
     // One that isn't served now has no identity to compare: it is not ready.
+    let locked = fresh.item().state == State::Locked;
     if let Some(expected) = expected
-        && fresh.expected_identity()? != *expected
+        && fresh
+            .expected_identity()
+            .map_err(|error| NoEntry { error, locked })?
+            != *expected
     {
-        return Err(ProfileError::BindingMismatch);
+        return Err(ProfileError::BindingMismatch.into());
     }
     Ok(fresh)
 }

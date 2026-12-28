@@ -89,6 +89,16 @@ impl Cancel {
     }
 }
 
+/// What is known of a connection that failed, beside its error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unconnected {
+    /// Another run of Core answered than the profile's entry named.
+    Restarted,
+    /// Core serves the profile no more for want of Pro, which no waiting changes.
+    Locked,
+    Other,
+}
+
 /// What every page of a profile goes by while the app runs. IDs only.
 #[derive(Default)]
 pub(super) struct UnansweredMoves {

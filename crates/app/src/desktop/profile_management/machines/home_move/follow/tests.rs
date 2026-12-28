@@ -586,6 +586,39 @@ fn after_the_pause_a_core_that_restarted_meanwhile_is_asked_again(cx: &mut TestA
     }
 }
 
+/// After the pause Core can list the profile as failed for a while, and the page goes
+/// on asking. One locked for want of Pro is asked for no more.
+#[gpui::test]
+fn a_profile_locked_after_the_pause_is_not_waited_for(cx: &mut TestAppContext) {
+    let label = "pause-locked";
+    let server = two_machines(label, &["home_moves_v1"]);
+    in_the_pause(&server);
+    let pause = from_here(label, fixture!("home-move-pause"));
+    server.route("GET", MOVE, FakeReply::ok(pause));
+    let dir = tempfile::tempdir().unwrap();
+    let mut entry = serving_profile_json(&server, label);
+    let client = fake_show_cli(dir.path(), &entry);
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_client(server.profile(), Some(client), cx));
+    drawn(cx);
+    let cancelled = from_here(label, fixture!("home-move-cancelled"));
+    server.route("GET", MOVE, FakeReply::ok(cancelled));
+    let shown = dir.path().join("show.json");
+    for (state, waits) in [("failed", true), ("inactive", false)] {
+        entry["state"] = json!(state);
+        if !waits {
+            entry["code"] = json!("pro_required");
+        }
+        entry["reason"] = json!("It is not served.");
+        std::fs::write(&shown, entry.to_string()).unwrap();
+        after(10, cx);
+        section.read_with(cx, |section, _| {
+            assert_eq!(section.home_move.paused.is_some(), waits, "{state}");
+            assert_eq!(section.home_move.poll.is_some(), waits, "{state}");
+        });
+    }
+}
+
 /// The profile's own answer says that the home moves, and the read of the move
 /// after it fails: a question asked before that isn't left open.
 #[gpui::test]
