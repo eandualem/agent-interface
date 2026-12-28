@@ -2935,9 +2935,7 @@ Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
 
 The reader renders tagged JSON blocks lazily as you scroll near them, opening
 the first two levels and showing item counts, with no per-page block count
-limit. While the blocks are out of range, the reader waits for the page’s
-visibility observer. It checks again as soon as you return to the page.
-Select a summary to expand or collapse it. Other HTML viewers display
+limit. Select a summary to expand or collapse it. Other HTML viewers display
 the plain JSON. Keep each block within 1 MiB and use text only. Invalid blocks
 stay as authored, and blocks that hit a per-figure size or time guard keep
 their original text with a short inline note explaining why.

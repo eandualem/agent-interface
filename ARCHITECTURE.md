@@ -4183,10 +4183,11 @@ player and the keyboard from the press on, while its record is read
   enough of, which closes the pipe and ends its thread.
 - The page asks WebKitGTK for the metadata alone, before it names the file, and
   starts the video only once that is there. Otherwise WebKitGTK keeps the whole file
-  in shared memory. `assets/video/linux.js` reports a missing H.264 decoder
-  and the duration WebKitGTK reads. Some files, including fragmented MP4s,
-  give WebKitGTK the wrong duration. Seeking then fails and playback stops
-  early. The player refuses a duration more than a second away from Core's.
+  in shared memory. `assets/video/linux.js` also tells the app that the system
+  has no decoder for H.264, and how long WebKitGTK takes the video to be. It
+  misreads some files, a fragmented MP4 for one, which then can't be moved through
+  and stop on the way. A length more than a second away from Core's is therefore
+  refused with a sentence.
 - The page is placed by `web_placing`, as a Document's is. While a page fills
   the screen, WebKit has its view in a window of its own. `Placing::away` tells
   that by the window the view is in, and until it is back nothing places, cuts,
