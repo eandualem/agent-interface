@@ -6994,7 +6994,9 @@ generation pinning:
   list has no `home_copies` of the move's other machine: Core has no report of it yet,
   so its copies are missing and it can still be listed as offline. After 40 such
   answers in a row, both together, it stops, as the home can change without a move and
-  that machine can be off; Refresh reads once more. Once their list shows another home
+  that machine can be off; Refresh reads once more. A page that opens beside a move
+  which ended in the last ten minutes catches up in the same way where its first list is
+  behind; an older end leaves it at rest. Once their list shows another home
   than before, this machine's offline status is read again too: the one known names the old home, or
   was held against the old list. With no list before, as when it couldn't be read in
   the pause, that status is read again only if it disagrees with the new list.

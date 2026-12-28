@@ -39,9 +39,14 @@ fn to_here(label: &str, mut reply: Value) -> Value {
 }
 
 /// `reply` for a move that ended just now, so the page still shows it.
-fn just_ended(mut reply: Value) -> Value {
-    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
-    reply["move"]["ended_at"] = json!(now.to_string());
+fn just_ended(reply: Value) -> Value {
+    ended_before(0, reply)
+}
+
+/// `reply` for a move that ended `minutes` ago.
+fn ended_before(minutes: i64, mut reply: Value) -> Value {
+    let at = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+    reply["move"]["ended_at"] = json!(at.format("%Y-%m-%dT%H:%M:%SZ").to_string());
     reply
 }
 
@@ -368,7 +373,8 @@ fn an_ended_move_settles_a_start_not_known_only_if_the_home_left(cx: &mut TestAp
             }
             _ => from_here(label, fixture!("home-move-done")),
         };
-        let ended = FakeReply::ok(just_ended(ended));
+        let minutes = if name == "before" { 60 } else { 0 };
+        let ended = FakeReply::ok(ended_before(minutes, ended));
         if name == "before" {
             server.route("GET", MOVE, ended.clone());
         }
@@ -486,6 +492,20 @@ fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
     }
 }
 
+/// The machines on the page of this computer, to which the home moves from the one
+/// that the fixtures move from. That one has `copies` as far as Core says.
+fn seen_from_the_new_home(label: &str, moved: bool, copies: Option<Value>) -> FakeReply {
+    let old = fixture!("home-move")["move"]["from"]["id"].clone();
+    let mut laptop = json!({"id": old, "name": "laptop", "home": !moved, "state": "online"});
+    if let Some(copies) = copies {
+        laptop["home_copies"] = copies;
+    }
+    FakeReply::ok(json!({"machines": [
+        {"id": format!("machine-{label}"), "name": "desktop", "home": moved, "state": "online"},
+        laptop
+    ]}))
+}
+
 /// Core says nothing of the copies on the old home until that machine has reported.
 /// The new home offers the rest meanwhile and asks on by itself, but not for ever.
 #[gpui::test]
@@ -496,19 +516,7 @@ fn the_new_home_asks_until_the_old_one_has_reported_its_copies(cx: &mut TestAppC
         joined["home"] = json!(false);
         server.route("GET", PROFILE, FakeReply::ok(joined));
         let going = to_here(label, fixture!("home-move"));
-        let old = going["move"]["from"]["id"].clone();
-        let machines = |moved: bool, copies: Option<Value>| {
-            let mut laptop =
-                json!({"id": old, "name": "laptop", "home": !moved, "state": "online"});
-            if let Some(copies) = copies {
-                laptop["home_copies"] = copies;
-            }
-            FakeReply::ok(json!({"machines": [
-                {"id": format!("machine-{label}"), "name": "desktop", "home": moved,
-                 "state": "online"},
-                laptop
-            ]}))
-        };
+        let machines = |moved, copies| seen_from_the_new_home(label, moved, copies);
         server.route("GET", MACHINES, machines(false, None));
         server.route("GET", MOVE, FakeReply::ok(going));
         let (section, cx) = page(&server, cx);
@@ -537,6 +545,52 @@ fn the_new_home_asks_until_the_old_one_has_reported_its_copies(cx: &mut TestAppC
         let settled = sent(&server, "GET", MOVE).len();
         after(60, cx);
         assert_eq!(sent(&server, "GET", MOVE).len(), settled, "{label}");
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// Opened after the move, the page never saw it go on, and the machines it first
+/// lists can be of before it or without a report of the old home. Nobody presses
+/// Refresh.
+#[gpui::test]
+fn a_page_opened_just_after_a_move_catches_up_by_itself(cx: &mut TestAppContext) {
+    let mut caught_up = Vec::new();
+    for (label, moved) in [("opened-unreported", true), ("opened-behind", false)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let done = just_ended(to_here(label, fixture!("home-move-done")));
+        let copy = json!({"move_id": done["move"]["move_id"], "kind": "before_move", "bytes": 5});
+        server.route("GET", MOVE, FakeReply::ok(done));
+        let first = seen_from_the_new_home(label, moved, None);
+        server.route("GET", MACHINES, first);
+        let (_section, cx) = page(&server, cx);
+        assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+        let then = seen_from_the_new_home(label, true, Some(json!([copy])));
+        server.route("GET", MACHINES, then);
+        after(3, cx);
+        caught_up.push((label, cx.debug_bounds("machine-copy-delete-1-0").is_some()));
+        cx.update(|window, _| window.remove_window());
+    }
+    let expected = ["opened-unreported", "opened-behind"];
+    assert_eq!(caught_up, expected.map(|label| (label, true)));
+}
+
+/// The other machine has reported, or is switched off long after the move: then the
+/// page reads the move once as it opens.
+#[gpui::test]
+fn a_page_opened_after_a_move_with_nothing_to_come_is_at_rest(cx: &mut TestAppContext) {
+    for (label, minutes, copies) in [
+        ("opened-reported", 0, Some(json!([]))),
+        ("opened-later", 60, None),
+    ] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let done = to_here(label, fixture!("home-move-done"));
+        server.route("GET", MOVE, FakeReply::ok(ended_before(minutes, done)));
+        let machines = seen_from_the_new_home(label, true, copies);
+        server.route("GET", MACHINES, machines);
+        let (_section, cx) = page(&server, cx);
+        after(60, cx);
+        assert_eq!(sent(&server, "GET", MOVE).len(), 1, "{label}");
+        assert!(cx.debug_bounds("machine-move-home-1").is_some(), "{label}");
         cx.update(|window, _| window.remove_window());
     }
 }
