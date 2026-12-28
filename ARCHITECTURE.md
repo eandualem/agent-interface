@@ -1647,7 +1647,8 @@ leaves the last rows visible and marks the overview stale. While visible,
 the pane polls every three seconds for browsers and open browser requests,
 plus the selected browser's detail when the Browsers tab is open. Hiding
 Access closes its browser stream. Showing it again opens a new stream,
-takes the latest overview and refreshes browsers. It skips a timer poll
+takes the latest overview and refreshes browsers. As after any gap in the
+stream, a read begun earlier is dropped, and Discard waits for the new one. It skips a timer poll
 while an agent's own record is still being read. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open

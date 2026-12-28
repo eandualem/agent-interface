@@ -918,9 +918,12 @@ impl Sheets {
                     return s.follow_changes(changes, cx);
                 }
                 cx.emit(super::lists::ListRead(true));
+                // Until its first read succeeds an empty shelf says that it is read.
+                let first = s.client.is_none();
                 s.client.get_or_insert(client);
                 // A failed shelf read says so until a read of it succeeds.
-                let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
+                let mut changed =
+                    std::mem::take(&mut s.shelf_failed) && s.error.take().is_some() || first;
                 if let Some(records) = records {
                     s.covered = changes;
                     s.shelf_whole_at = Some(std::time::Instant::now());
