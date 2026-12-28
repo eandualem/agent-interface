@@ -1582,6 +1582,7 @@ mod tests {
             reason: None,
             capability: None,
             reasons: Vec::new(),
+            agents: Box::default(),
         };
         assert!(outcome_unknown(&refusal("outcome_unknown")));
         assert!(outcome_unknown(&refusal("internal")));
