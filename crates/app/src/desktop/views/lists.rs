@@ -129,6 +129,13 @@ impl ViewPane {
         self.lists.borrow().as_ref().unwrap().news.read(cx).frames
     }
 
+    /// Deliver a decoded frame before yielding to the test executor, whose
+    /// background jobs run synchronously once polled.
+    #[cfg(test)]
+    pub(super) fn during_read(&mut self, change: ListChange, cx: &mut Context<Self>) {
+        self.list_change(&Some(change), cx);
+    }
+
     pub(super) fn follow_list(&mut self, cx: &mut Context<Self>) {
         let section = self.list(cx);
         if self.lists.get_mut().as_ref().map(|watch| watch.section) == section {
