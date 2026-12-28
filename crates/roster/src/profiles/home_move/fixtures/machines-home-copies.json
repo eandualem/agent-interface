@@ -11,7 +11,8 @@
       "state": "online",
       "joined_at": "2026-11-01T09:00:00Z",
       "last_seen": null,
-      "version": "0.1.0"
+      "version": "0.1.0",
+      "home_copies": []
     },
     {
       "id": "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a",
@@ -20,10 +21,10 @@
       "addresses": [
         "192.168.1.31:7480"
       ],
-      "state": "offline",
+      "state": "online",
       "joined_at": "2026-11-10T12:01:30Z",
       "last_seen": "2026-11-10T13:40:12Z",
-      "version": null,
+      "version": "0.1.0",
       "membership_generation": "019a7e1f4c207b118a203c40d5e6f701",
       "home_copies": [
         {

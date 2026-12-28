@@ -35,13 +35,10 @@ fn latest(moves: Result<HomeMoves, Error>) -> HomeMove {
     }
 }
 
-/// The copies left on the second machine of a list, whose first says nothing
-/// of any.
-fn left(machines: &Json) -> Option<Vec<HomeCopy>> {
-    let mut listed = decode_machines_with_membership(machines.to_string().as_bytes()).unwrap();
-    assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].home_copies, None);
-    listed.remove(1).home_copies
+/// The copies left on each machine of a list, as far as it says.
+fn left(machines: &Json) -> Vec<Option<Vec<HomeCopy>>> {
+    let listed = decode_machines_with_membership(machines.to_string().as_bytes()).unwrap();
+    listed.into_iter().map(|entry| entry.home_copies).collect()
 }
 
 #[test]
@@ -199,7 +196,7 @@ fn a_write_without_a_readable_reply_is_unknown_and_goes_again_as_it_was() {
 
 #[test]
 fn cancel_and_delete_name_what_they_are_for_and_take_only_its_reply() {
-    let listed = left(&fixture!("machines-home-copies")).unwrap();
+    let listed = left(&fixture!("machines-home-copies")).remove(1).unwrap();
     let copy = listed[0].deletion(DESKTOP).unwrap();
     let mut other_copy = fixture!("home-copy-deleted");
     other_copy["kind"] = json!("set_aside");
@@ -297,7 +294,9 @@ fn a_refusal_is_told_by_its_reason_and_keeps_cores_sentence() {
 #[test]
 fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alone() {
     let mut machines = fixture!("machines-home-copies");
-    let copies = left(&machines).unwrap();
+    // The home was asked and has none.
+    assert_eq!(left(&machines)[0], Some(Vec::new()));
+    let copies = left(&machines).remove(1).unwrap();
     assert_eq!(copies.len(), 2);
     assert_eq!(copies[1].kind, CopyKind::SetAside);
     assert_eq!(copies[1].bytes, 5_680_000_000);
@@ -305,16 +304,19 @@ fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alon
     let listed = &mut machines["machines"][1]["home_copies"];
     listed[0]["bytes"] = json!("much");
     listed[1]["kind"] = json!("snapshot");
-    let copies = left(&machines).unwrap();
+    let copies = left(&machines).remove(1).unwrap();
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].kind, CopyKind::Other("snapshot".into()));
     assert_eq!(copies[0].deletion(DESKTOP), None);
 
     // No copy, and not told of any.
     machines["machines"][1]["home_copies"] = json!([]);
-    assert_eq!(left(&machines), Some(Vec::new()));
+    assert_eq!(left(&machines)[1], Some(Vec::new()));
     machines["machines"][1]["home_copies"] = json!("none");
-    assert_eq!(left(&machines), None);
+    assert_eq!(left(&machines)[1], None);
+    let machine = machines["machines"][1].as_object_mut().unwrap();
+    assert!(machine.remove("home_copies").is_some());
+    assert_eq!(left(&machines), [Some(Vec::new()), None]);
 }
 
 #[test]
@@ -324,7 +326,7 @@ fn an_older_core_lists_no_moves_and_says_nothing_of_copies() {
     let (_dir, current, _server) = connect("home_moves_v1", Vec::new());
     assert!(current.home_moves_listed());
     let machines = include_str!("../machines/fixtures/machines.json");
-    assert_eq!(left(&serde_json::from_str(machines).unwrap()), None);
+    assert_eq!(left(&serde_json::from_str(machines).unwrap()), [None, None]);
 }
 
 #[test]
