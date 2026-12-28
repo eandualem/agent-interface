@@ -99,6 +99,7 @@ impl Client {
             text,
             None,
             None,
+            false,
             |_, _| Ok(()),
         )
     }
@@ -106,7 +107,9 @@ impl Client {
     /// Validate author and submit with caller-supplied `request_id` (32
     /// lowercase hex digits) through the same author checks as [`Self::send`].
     /// When `expected_target` is set (retrying an uncertain send), refuses if
-    /// the verified author's registered agent name changed. `before_post` runs
+    /// the verified author's registered agent name changed. `uncertain` says that
+    /// an earlier attempt with this ID may have arrived, which a refusal because
+    /// the home moves doesn't settle. `before_post` runs
     /// after author verification and before `POST /api/messages`; returning
     /// `Err` aborts dispatch without sending.
     pub fn send_with_request_id(
@@ -114,6 +117,7 @@ impl Client {
         text: &str,
         request_id: &str,
         expected_target: Option<&str>,
+        uncertain: bool,
         before_post: impl FnOnce(&str, &str) -> Result<(), String>,
     ) -> Outcome {
         if request_id.len() != 32 || !crate::is_uuid(request_id) {
@@ -125,6 +129,7 @@ impl Client {
             text,
             Some(request_id),
             expected_target,
+            uncertain,
             before_post,
         )
     }
@@ -155,6 +160,7 @@ fn send_using(
     text: &str,
     request_id: Option<&str>,
     expected_target: Option<&str>,
+    uncertain: bool,
     before_post: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> Outcome {
     const UNAVAILABLE: &str =
@@ -197,7 +203,7 @@ fn send_using(
         Ok(body) => body,
         Err(Error::Refused(404)) => return refused(UNAVAILABLE),
         Err(error) if error.nothing_was_taken() => {
-            return refused(error.home_refusal().unwrap_or(
+            return refused(home_away(error, uncertain).unwrap_or(
                 "The Agent Interface Core profile binding was refused. Your feedback has not been sent.",
             ));
         }
@@ -252,7 +258,9 @@ fn send_using(
     if let Err(reason) = before_post(&target, &message) {
         return Outcome::Refused(reason);
     }
-    deliver(connection, &target, &message, "feedback", request_id)
+    deliver(
+        connection, &target, &message, "feedback", request_id, uncertain,
+    )
 }
 
 /// Send `text` to `agent` of `connection`'s profile, as this app: a note
@@ -264,7 +272,7 @@ pub fn tell(connection: &Connection, agent: &str, text: &str) -> Outcome {
     if !valid_agent(agent) {
         return Outcome::Refused(format!("{agent} is not an agent's name."));
     }
-    deliver(connection, agent, text, "note", None)
+    deliver(connection, agent, text, "note", None, false)
 }
 
 /// Send `text` to `agent` only while its durable registration is still
@@ -403,6 +411,16 @@ fn sanitize_detail(raw: &str) -> String {
     raw.chars().filter(|ch| !ch.is_control()).collect()
 }
 
+/// What to say when the home moves or has moved: of a repeat, that the earlier try
+/// isn't known.
+fn home_away(error: Error, uncertain: bool) -> Option<&'static str> {
+    if uncertain {
+        error.home_repeated()
+    } else {
+        error.home_refusal()
+    }
+}
+
 /// Post `message` to `target` once; `what` names it in a refusal.
 fn deliver(
     connection: &Connection,
@@ -410,6 +428,7 @@ fn deliver(
     message: &str,
     what: &str,
     request_id: Option<&str>,
+    uncertain: bool,
 ) -> Outcome {
     let refused = |text: String| Outcome::Refused(text);
     let body = serde_json::to_vec(&serde_json::json!({
@@ -455,7 +474,7 @@ fn deliver(
             ));
         }
         Err(error) if error.nothing_was_taken() => {
-            return refused(error.home_refusal().map_or_else(
+            return refused(home_away(error, uncertain).map_or_else(
                 || format!(
                     "The Agent Interface Core profile binding was refused. Your {what} has not been sent."
                 ),
@@ -1188,7 +1207,7 @@ mod tests {
         .unwrap();
 
         let mut hooked = None;
-        let ok = client.send_with_request_id("Hello", req_id, None, |target, msg| {
+        let ok = client.send_with_request_id("Hello", req_id, None, false, |target, msg| {
             hooked = Some((target.to_owned(), msg.to_owned()));
             Ok(())
         });
@@ -1196,11 +1215,12 @@ mod tests {
         assert_eq!(hooked.as_ref().map(|(t, _)| t.as_str()), Some("worker"));
 
         // Target rename blocks replay before POST /api/messages.
-        let renamed = client.send_with_request_id("Hello", req_id, Some("worker"), |_, _| Ok(()));
+        let renamed =
+            client.send_with_request_id("Hello", req_id, Some("worker"), true, |_, _| Ok(()));
         assert!(matches!(renamed, Outcome::Refused(msg) if msg.contains("author name changed")));
 
         // before_post Err aborts before POST /api/messages.
-        let aborted = client.send_with_request_id("Hello", req_id, Some("worker"), |_, _| {
+        let aborted = client.send_with_request_id("Hello", req_id, Some("worker"), true, |_, _| {
             Err("Could not persist request".into())
         });
         assert_eq!(
@@ -1230,6 +1250,29 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("x-agent-interface-request-id:")
         );
+    }
+
+    /// Core can refuse at the author's record or at the message. A first try didn't
+    /// go through then; whether the one before a repeat did isn't known.
+    #[test]
+    fn a_repeat_while_the_home_moves_leaves_the_earlier_feedback_unknown() {
+        let moved = || (409, r#"{"detail":{"code":"home_moved"}}"#.to_owned());
+        let author = || (200, valid_author_body(42, Some("worker")));
+        let (_dir, connection, listener) = served_connection();
+        let replies = vec![moved(), author(), moved(), moved(), author(), moved()];
+        let server = serve_requests(listener, replies);
+        let origin = connection.identity().clone();
+        let item = response_item(42, Some(AUTHOR_UUID));
+        let client = Client::new(connection, &origin, item).unwrap();
+        let id = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+        let mut said = Vec::new();
+        for uncertain in [false, false, true, true] {
+            said.push(client.send_with_request_id("Hello", id, None, uncertain, |_, _| Ok(())));
+        }
+        server.join().unwrap();
+        let first = Outcome::Refused(Error::HomeMoved.home_refusal().unwrap().into());
+        let repeat = Outcome::Refused(Error::HomeMoved.home_repeated().unwrap().into());
+        assert_eq!(said, [first.clone(), first, repeat.clone(), repeat]);
     }
 
     #[test]

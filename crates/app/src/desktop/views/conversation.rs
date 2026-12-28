@@ -4561,6 +4561,7 @@ impl Conversation {
                         &text,
                         &request_id,
                         expected_target.as_deref(),
+                        uncertain,
                         |verified_target, exact_message| {
                             if expected_body
                                 .as_deref()
