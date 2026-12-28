@@ -2172,8 +2172,10 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
             // The overview lists no agent, or another one, under this name. Its
             // chip could be chosen again before a replacement is listed.
             pane.forget_forms("reviewer");
-            let new = pane.browsing.new.as_ref().expect("sheet open");
+            let new = pane.browsing.new.as_mut().expect("sheet open");
             assert!(!new.offered.contains(&"reviewer".into()));
+            // A press that began on the chip can end after it has gone.
+            new.toggle("reviewer");
             pane.save_new(window, cx);
         })
         .unwrap();

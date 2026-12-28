@@ -1415,12 +1415,7 @@ impl Pane {
                         return;
                     }
                     if let Some(new) = &mut pane.browsing.new {
-                        if new.chosen.contains(&name) {
-                            new.chosen.retain(|chosen| chosen != &name);
-                        } else {
-                            new.chosen.push(name.clone());
-                        }
-                        new.error = None;
+                        new.toggle(&name);
                     }
                     cx.notify();
                 }))
@@ -1460,6 +1455,7 @@ impl Pane {
                         .filter(other)
                         .map(|agent| {
                             let name = agent.name.clone();
+                            let registration = agent.registration_id.clone();
                             ui::menu_item(
                                 SharedString::from(format!("access-browser-another-{name}")),
                                 None,
@@ -1470,7 +1466,11 @@ impl Pane {
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
                                     pane.menu = None;
-                                    if pane.is_saving(cx) {
+                                    // The menu can be of before the last read.
+                                    let listed = pane.model.as_ref().and_then(|m| m.agent(&name));
+                                    let same =
+                                        listed.is_some_and(|a| a.registration_id == registration);
+                                    if pane.is_saving(cx) || !same {
                                         cx.notify();
                                         return;
                                     }
