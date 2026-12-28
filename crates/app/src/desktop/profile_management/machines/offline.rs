@@ -80,6 +80,26 @@ impl Section {
         true
     }
 
+    /// Whether the status known is of another home than the one listed now, or was
+    /// held against the list that showed `before` as the home. Without such a list
+    /// only what the status itself says can tell.
+    pub(super) fn offline_is_of_before(&self, before: Option<&str>) -> bool {
+        let Some(home) = self.listed_home() else {
+            return false;
+        };
+        match (before, &self.offline.status) {
+            (Some(before), _) => before != home,
+            (None, Some(status)) => {
+                !self.offline_matches_local(status)
+                    || status
+                        .home_machine_id
+                        .as_deref()
+                        .is_some_and(|id| id != home)
+            }
+            (None, None) => false,
+        }
+    }
+
     /// Read `GET /api/profiles/{id}/offline` directly on `service.sock`,
     /// independent of Home's machine list.
     pub(super) fn read_offline(&mut self, cx: &mut Context<Self>) {

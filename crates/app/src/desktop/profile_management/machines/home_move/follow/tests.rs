@@ -143,6 +143,62 @@ fn after_a_move_the_open_page_of_the_old_home_can_still_replace(cx: &mut TestApp
     });
 }
 
+/// The role of this machine stays the same, but its status names the home. It
+/// is read again too where the machines couldn't be listed in the pause.
+#[gpui::test]
+fn a_member_names_the_new_home_after_a_move_between_two_others(cx: &mut TestAppContext) {
+    for (label, listed) in [("watching", true), ("watching-unlisted", false)] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let mut joined = server.identity_json();
+        joined["home"] = json!(false);
+        server.route("GET", PROFILE, FakeReply::ok(joined));
+        let here = format!("machine-{label}");
+        let going = fixture!("home-move");
+        let old = going["move"]["from"]["id"].clone();
+        let machines = |moved: bool| {
+            FakeReply::ok(json!({"machines": [
+                {"id": here, "name": "tower", "home": false, "state": "online",
+                 "membership_generation": GEN_1},
+                {"id": old, "name": "laptop", "home": !moved, "state": "online"},
+                {"id": DESKTOP, "name": "desktop", "home": moved, "state": "online"}
+            ]}))
+        };
+        if listed {
+            server.route("GET", MACHINES, machines(false));
+            server.route("GET", MOVE, FakeReply::ok(going));
+        } else {
+            let moving = || FakeReply::json(503, fixture!("error-home-moving"));
+            server.route("GET", MACHINES, moving());
+            server.route("GET", MOVE, moving());
+        }
+        let mut before: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/machines/fixtures/profile-offline-connected.json"
+        )))
+        .unwrap();
+        before["profile_id"] = json!(server.profile_id());
+        before["machine_id"] = json!(here);
+        let mut moved = before.clone();
+        moved["home_name"] = json!("desktop");
+        moved["home_machine_id"] = json!(DESKTOP);
+        let (_dir, service, _served) = serve_local_service(vec![(200, before), (200, moved)]);
+        let (section, cx) =
+            cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+        drawn(cx);
+        let home = |cx: &mut VisualTestContext| {
+            section.read_with(cx, |section, _| {
+                section.offline.status.as_ref()?.home_name.clone()
+            })
+        };
+        assert_eq!(home(cx).as_deref(), Some("laptop"), "{label}");
+
+        server.route("GET", MACHINES, machines(true));
+        server.route("GET", MOVE, FakeReply::ok(fixture!("home-move-done")));
+        after(30, cx);
+        assert_eq!(home(cx).as_deref(), Some("desktop"), "{label}");
+    }
+}
+
 /// The page has no connection: it cancels through what still answers, and has a
 /// true connection once the profile is back.
 #[gpui::test]

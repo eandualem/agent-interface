@@ -292,11 +292,9 @@ impl Section {
             self.reload_machines_only(cx);
             return;
         }
-        let home = |section: &Self| Some(section.local_machine_record()?.machine.home);
-        let before = home(self);
+        let before = self.listed_home().map(str::to_owned);
         self.apply_machines_list(machines);
-        // The offline status known is of before, or was held against that list.
-        if before.is_some() && home(self).is_some_and(|now| Some(now) != before) {
+        if self.offline_is_of_before(before.as_deref()) {
             self.read_offline(cx);
         }
         if let (List::Shown(entries), Some(connection)) = (&self.list, &self.connection) {
@@ -376,6 +374,13 @@ impl Section {
             List::Shown(entries) => entries.as_slice(),
             List::Loading | List::Unavailable(_) => &[],
         }
+    }
+
+    /// The machine that the list shows as the home.
+    fn listed_home(&self) -> Option<&str> {
+        let mut entries = self.machine_entries().iter();
+        let home = entries.find(|entry| entry.machine.home == Some(true))?;
+        Some(&home.machine.id)
     }
 
     pub(super) fn machine_entry(&self, machine_id: &str) -> Option<&MachineEntry> {
