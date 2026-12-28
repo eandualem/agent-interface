@@ -196,13 +196,6 @@ fn document(label: &str) -> Value {
         "html":html,"supersedes_id":null,"superseded_by":null})
 }
 
-fn roster(label: &str) -> Reply {
-    Reply::ok(
-        "/api/agents",
-        json!({"items":[{"name":"worker","runtime":format!("sentinel-{label}")}]}),
-    )
-}
-
 #[test]
 fn a_documents_page_that_repeats_its_cursor_is_refused() {
     let (_dir, connection, server) = provider(
@@ -246,17 +239,17 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
         let mut replies = Vec::new();
         for (query, path, cursor) in &feeds {
             let documents = matches!(query, ReportQuery::Documents(..));
-            let item = if documents {
+            let mut item = if documents {
                 document(label)
             } else {
                 record(label)
             };
+            item["author_id"] = json!(label.repeat(32));
             replies.push(Reply::ok(
                 &format!("{path}&agent=worker"),
                 json!({"items":[item],"has_more":true,"next_before_id":7}),
             ));
-            // Both lists read on through their pages before the roster. The
-            // next page holds an older revision, as a real one does.
+            // The next page holds an older revision, as a real one does.
             let mut older = item.clone();
             if documents {
                 older["id"] = json!(6);
@@ -266,7 +259,6 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                 &format!("{path}{cursor}&agent=worker"),
                 json!({"items":[older],"has_more":false}),
             ));
-            replies.push(roster(label));
         }
         replies.extend([
             Reply::ok("/api/responses/7", record(label)),
@@ -285,10 +277,12 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
             let content::Data::Reports(page) = first.result.unwrap() else {
                 panic!()
             };
-            assert_eq!(
-                page.runtimes.get("worker").map(String::as_str),
-                (!matches!(query, ReportQuery::Documents(..)))
-                    .then_some(format!("sentinel-{label}").as_str())
+            assert_eq!(page.agents, ["worker"]);
+            let author_id = label.repeat(32);
+            assert!(
+                page.items
+                    .iter()
+                    .all(|item| item.author_id.as_ref() == Some(&author_id))
             );
             assert!(format!("{:?}", page.items).contains(&format!("sentinel-{label}")));
             // Both pages, read as one list.
@@ -307,20 +301,20 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
 }
 
 #[test]
-fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
+fn replacement_refusals_survive_pagination_and_document_fetch() {
     let (_dir, connection, server) = provider(
         "a",
         vec![
             Reply::ok(
                 "/api/responses?limit=50",
-                json!({"items":[],"has_more":false}),
+                json!({"items":[record("a")],"has_more":true,"next_before_id":7}),
             ),
-            Reply::refusal("/api/agents", "binding_mismatch"),
+            Reply::refusal("/api/responses?limit=50&before_id=7", "binding_mismatch"),
             Reply::ok(
                 "/api/documents?limit=100",
-                json!({"items":[],"has_more":false}),
+                json!({"items":[document("a")],"has_more":true,"next_before_id":7}),
             ),
-            Reply::refusal("/api/agents", "binding_required"),
+            Reply::refusal("/api/documents?limit=100&before_id=7", "binding_required"),
             Reply::refusal("/api/documents/7", "binding_mismatch"),
             Reply {
                 status: 404,
@@ -430,7 +424,6 @@ fn set_active_reopen_reuses_kept_responses_via_head_probe() {
                 "/api/responses?limit=50",
                 json!({"items":[record("reopen")],"has_more":false}),
             ),
-            roster("reopen"),
             // After hiding and revealing the quick view, BoundContentSource
             // should probe only limit=1 instead of redownloading all pages.
             Reply::ok(
