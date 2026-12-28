@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use futures::channel::oneshot;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -35,10 +35,24 @@ enum Sending {
     Apart,
     /// The system has no thread for it.
     Never,
+    /// Not before [`send_held`].
+    Held,
 }
 
 thread_local! {
     static SENDING: Cell<Sending> = const { Cell::new(Sending::AtOnce) };
+    static HELD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Keep the next request until [`send_held`].
+pub(super) fn hold_requests() {
+    SENDING.set(Sending::Held);
+}
+
+/// Send the request that was kept, and have its answer.
+pub(super) fn send_held() {
+    let send = HELD.take().expect("a request is held");
+    send();
 }
 
 pub(super) fn apart<T: Send + 'static>(
@@ -56,6 +70,13 @@ pub(super) fn apart<T: Send + 'static>(
         Sending::Never => {
             let _ = thread;
             None
+        }
+        Sending::Held => {
+            let (tell, told) = oneshot::channel();
+            HELD.set(Some(Box::new(move || {
+                let _ = tell.send(work());
+            })));
+            Some(told)
         }
     }
 }

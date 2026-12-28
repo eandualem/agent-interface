@@ -106,12 +106,14 @@ pub(super) enum Unconnected {
     Other,
 }
 
-/// What every page of a profile goes by while the app runs. IDs only.
+/// What every page of a profile goes by while the app runs. IDs and counts only.
 #[derive(Default)]
 pub(super) struct UnansweredMoves {
     /// By profile, as the cancellations.
     starts: HashMap<String, Sent<Start>>,
     cancels: HashMap<String, Sent<Cancel>>,
+    /// By profile too.
+    deletions: HashMap<String, copies::Deletions>,
     /// The ended moves that the person has seen.
     dismissed: HashSet<String>,
 }

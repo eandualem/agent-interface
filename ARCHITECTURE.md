@@ -7033,12 +7033,16 @@ generation pinning:
   one holds two of a kind, as after home and back, each is named with the end of its
   move's ID, before a disconnect and leaving too (`copy::told_apart`). After a
   deletion that isn't known the note names it so too, and says by the present list
-  whether that very copy is still there, as the other may be alone by then.
+  whether that very copy is still listed, as the other may be alone by then. That is
+  all it says: a copy that can't be read isn't listed either.
   **Delete** is there under the same condition as a new move (`home_at_rest`),
   for one copy at a time, and only for the very copy still listed when it is
-  confirmed. Each press has a new request ID. Whatever the answer, the machines
-  are read again, and nothing more is deleted before that list is there. What is said of the
-  deletion stays until the next press or Refresh.
+  confirmed. Each press has a new request ID. `UnansweredMoves` keeps by profile the
+  machine whose copy is being deleted, and counts the answers, also when the page that
+  sent the deletion is closed. So every page of the profile holds back **Delete**
+  meanwhile. Whatever the answer, each reads the machines again, and nothing more is
+  deleted before that list is there. What is said of the deletion stays, on the page
+  that sent it, until the next press or Refresh.
 
 ### Approving join requests
 
