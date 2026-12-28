@@ -649,7 +649,8 @@ Views follow five rules:
   row's for a start from the agent menu. The line goes away
   once the agent runs or shows Core's reason if the CLI exits first.
   A refusal because the registration changed stays visible when the name
-  disappears or another agent takes it.
+  disappears or another agent takes it. An action on the renamed agent
+  replaces that same line.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):

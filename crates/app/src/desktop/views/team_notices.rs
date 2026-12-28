@@ -229,11 +229,8 @@ impl Notices {
     /// `action` was asked for.
     pub fn ask(&mut self, name: &str, registration: Option<String>, action: TeamAgentAction) {
         let own = self.lines.iter().position(|line| {
-            if line.until == Until::RegistrationChanged {
-                line.name == name
-            } else {
-                line.is_of(name, registration.as_deref())
-            }
+            line.is_of(name, registration.as_deref())
+                || (line.until == Until::RegistrationChanged && line.name == name)
         });
         let notice = Notice {
             name: name.to_owned(),

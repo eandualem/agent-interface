@@ -23,8 +23,9 @@ fn a_changed_registration_stays_until_the_next_action_or_dismissal(cx: &mut gpui
         says(&harness, &[&why], "replaced");
     }
     harness.update(|pane, _, _| {
-        let key = pane.team_notices.iter().next().unwrap().key().to_owned();
-        pane.team_notices.dismiss(&key);
+        pane.team_notices.ask("worker2", Some(COORD.into()), START);
+        assert_eq!(lines(pane), ["Starting worker2…"]);
+        pane.team_notices.dismiss(COORD);
     });
     says(&harness, &[], "dismissed");
     harness.finish();
