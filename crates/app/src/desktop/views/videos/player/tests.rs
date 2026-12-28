@@ -502,6 +502,35 @@ fn a_video_opened_while_the_home_is_away_says_so(cx: &mut TestAppContext) {
     }
 }
 
+/// Why can be longer than the pane is wide: all of it can be read.
+#[gpui::test]
+fn why_a_video_is_not_shown_wraps_in_a_slim_pane(cx: &mut TestAppContext) {
+    let video = format!("/api/videos/{BOATS}");
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let setup = |core: &FakeCore| core.route("GET", &video, moving);
+    let mut pane = BoundViewHarness::open_section("videos-slim", Section::Documents, setup, cx);
+    let width = gpui::px(240.);
+    let slim = gpui::size(width, gpui::px(600.));
+    pane.visual.simulate_resize(slim);
+    let videos = pane.update(|pane, window, cx| {
+        pane.show_video(BOATS, None, window, cx);
+        pane.videos.clone().unwrap()
+    });
+    pane.wait_until(|_, cx| {
+        let open = videos.read(cx).open.as_ref();
+        open.is_some_and(|open| matches!(open.state, State::Refused(_)))
+    });
+    pane.draw();
+    let line = pane.visual.debug_bounds("list-nothing").unwrap();
+    assert!(
+        line.left() >= gpui::px(0.) && line.right() <= width,
+        "{line:?}"
+    );
+    assert!(line.size.height > gpui::px(30.), "one row: {line:?}");
+    drop(videos);
+    pane.finish();
+}
+
 #[gpui::test]
 fn a_version_found_while_its_pane_is_away_waits_and_stands_there_paused(cx: &mut TestAppContext) {
     let (mut pane, videos, answer, _file) = asked_for_a_version("videos-version-away", Some(7), cx);
