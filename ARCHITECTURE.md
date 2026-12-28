@@ -1994,9 +1994,10 @@ Responses and its unread count read answer pages independently of the
 roster. The filter combines page authors with configured names from the
 shared roster, including swarm members. Responses takes the current listing
 on construction because a visible quick view can open without a wake.
-A late roster updates the choices
-and CLI badges without a page request. Only a registered author's matching
-registration ID can supply a badge, since a name can be reused.
+A late roster updates the choices and CLI badges without a page request.
+Responses keeps the last successful author list across roster read failures.
+Only a registered author's matching registration ID can supply a badge,
+since a name can be reused.
 The connection knows whether the Core that runs now lists `document_streams_v1`
 in `/api/profile`. Without it, and for any peer-shared revision (`origin`
 present), Document reads use the single-JSON route with its wire limit and

@@ -2649,7 +2649,8 @@ left, the answer you chose open beside it, each scrolling on its own.
 **All agents** lets you filter by the authors on the page and the agents
 in the profile. If the agent list is ready, you see those choices and the
 authors' CLI badges as soon as you open Responses. You can read answers
-while the list of agents loads.
+while the list of agents loads. If a refresh fails, the filter and badges
+keep using the last list of agents.
 **Unread** lists the answers you have not read, pinned ones first, and keeps
 those you open until you leave; **All** lists every answer not archived,
 newest first; **Archived** lists the ones you archived. A corrected answer is
