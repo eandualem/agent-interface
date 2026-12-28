@@ -27,7 +27,12 @@ pub enum Error {
     /// The provider refused the original profile binding.
     BindingRefused,
     /// The profile's home moves or has moved, and nothing was taken: what to say.
-    HomeRefused(&'static str),
+    HomeRefused {
+        /// Explanation for the original read or write.
+        message: &'static str,
+        /// The cause also identifies what to say after an earlier lost reply.
+        home: crate::profiles::Error,
+    },
     /// A read did not complete: Core could not be reached, or the
     /// transport refused its reply.
     Unavailable,
@@ -61,7 +66,7 @@ impl Error {
             Self::BindingRefused => {
                 "The original profile binding was refused. Keep the draft and reconnect to that profile."
             }
-            Self::HomeRefused(said) => said,
+            Self::HomeRefused { message, .. } => message,
             Self::Unavailable => "Agent Interface Core did not complete this Sheets read.",
             Self::Invalid => {
                 "This request is invalid or exceeds the supported size. The draft is unchanged."
@@ -142,7 +147,10 @@ impl Client {
             crate::profiles::Error::home_unread
         };
         let result = result.map_err(|error| match error {
-            _ if let Some(said) = home(error) => Error::HomeRefused(said),
+            _ if let Some(said) = home(error) => Error::HomeRefused {
+                message: said,
+                home: error,
+            },
             crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch => {
                 Error::BindingRefused
             }

@@ -1,6 +1,36 @@
 use super::*;
 
 #[gpui::test]
+fn a_changed_registration_stays_until_the_next_action_or_dismissal(cx: &mut gpui::TestAppContext) {
+    let mut harness = open_still("team-changed", |_| {}, cx);
+    for (action, verb, replacement) in [
+        (START, "start", HELPER),
+        (TeamAgentAction::Stop, "stop", COORD),
+        (RESTART, "restart", WORKER),
+    ] {
+        let why = format!("worker changed before {verb}.");
+        let path = format!("/api/agents/worker/{verb}");
+        harness.core.enqueue(
+            "POST",
+            &path,
+            FakeReply::refused(409, "registration_changed", &why),
+        );
+        ask(&mut harness, "worker", action);
+        answered(&mut harness, "worker");
+        read_on(&mut harness, &[]);
+        says(&harness, &[&why], "gone");
+        read_on(&mut harness, &[listed("worker", replacement, "idle")]);
+        says(&harness, &[&why], "replaced");
+    }
+    harness.update(|pane, _, _| {
+        let key = pane.team_notices.iter().next().unwrap().key().to_owned();
+        pane.team_notices.dismiss(&key);
+    });
+    says(&harness, &[], "dismissed");
+    harness.finish();
+}
+
+#[gpui::test]
 fn team_shows_why_the_cli_exited_before_coming_online(cx: &mut gpui::TestAppContext) {
     const WHY: &str = "The CLI exited with status 17.";
     let mut harness = open_still(

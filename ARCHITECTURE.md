@@ -1677,7 +1677,9 @@ missing, `null` or unknown value is read as not known and never costs the
 record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
-top card until it is saved or discarded. A browser's limits are sent whole,
+top card until it is saved or discarded. Save and Done send grants by name,
+so `forget_forms` removes a name from both selections when the overview
+reports a missing or changed registration. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
@@ -6048,7 +6050,10 @@ to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was
-renamed. A restart's line keeps the number that Core answered with. While the pane
+renamed. The exception is a `409 registration_changed` refusal. It keeps the
+registration for dismissal on the card and stays across roster reads until
+dismissed or replaced by another action on that name.
+A restart's line keeps the number that Core answered with. While the pane
 tracks that number, including during the history lookup, Team hides both Restart
 choices for that agent and ignores a Restart from an earlier menu. A restart
 listed only in the roster leaves both choices available. The roster lists a
@@ -6909,7 +6914,9 @@ generation pinning:
   (`Error::nothing_was_taken`), so a write that meets one is refused and never
   unknown, and `Error::home_refusal` is the sentence for it. It says nothing of
   an earlier try of the same request: where a lost reply keeps a request ID,
-  such a refusal keeps it too. A terminal asks again while the home moves and
+  such a refusal keeps it too. Shares, chat messages, Sheet feedback and
+  agent replacement use `Error::home_repeated` on that retry so the earlier
+  outcome remains explicitly unknown. A terminal asks again while the home moves and
   stops once the home has moved without its machine.
 - **What a window says of it** (`desktop/home_away.rs`): `Error` keeps neither
   Core's sentence nor a name, so `HomeAway` holds those, with the move when Core

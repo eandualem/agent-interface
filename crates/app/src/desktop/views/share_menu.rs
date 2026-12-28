@@ -196,11 +196,10 @@ fn outcome(result: Result<(), AddError>, unsure: bool) -> Outcome {
         Err(AddError::Connection(Error::Refused(404))) => Outcome::Refused(
             "this Agent Interface Core can\u{2019}t share Documents or Sheets yet".into(),
         ),
-        Err(AddError::Connection(error))
-            if lost(&error) || (unsure && error.home_refusal().is_some()) =>
-        {
-            Outcome::Unknown(failure(error))
+        Err(AddError::Connection(error)) if unsure && let Some(said) = error.home_repeated() => {
+            Outcome::Unknown(said.into())
         }
+        Err(AddError::Connection(error)) if lost(&error) => Outcome::Unknown(failure(error)),
         Err(AddError::Connection(error)) => Outcome::Refused(failure(error)),
     }
 }
@@ -928,8 +927,15 @@ mod tests {
     /// whose reply was lost.
     #[test]
     fn a_moving_home_leaves_an_unknown_share_unknown() {
-        let moving = || Err(Error::HomeMoving { retry_after: 30 }.into());
-        assert!(matches!(outcome(moving(), false), Outcome::Refused(_)));
-        assert!(matches!(outcome(moving(), true), Outcome::Unknown(_)));
+        for error in [Error::HomeMoving { retry_after: 30 }, Error::HomeMoved] {
+            assert_eq!(
+                outcome(Err(error.into()), false),
+                Outcome::Refused(error.home_refusal().unwrap().into())
+            );
+            assert_eq!(
+                outcome(Err(error.into()), true),
+                Outcome::Unknown(error.home_repeated().unwrap().into())
+            );
+        }
     }
 }

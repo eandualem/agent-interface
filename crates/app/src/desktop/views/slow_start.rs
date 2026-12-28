@@ -31,7 +31,7 @@ pub(in crate::desktop) fn when_slow<V: 'static>(
 pub(in crate::desktop) fn record(asked: &'static str, since: Instant, outcome: &Outcome) {
     let went = match outcome {
         Outcome::Accepted(_) | Outcome::AlreadyRunning => return,
-        Outcome::Refused(_) => "refused",
+        Outcome::Refused(_) | Outcome::RegistrationChanged(_) => "refused",
         Outcome::Unknown => "unconfirmed",
     };
     let seconds = since.elapsed().as_secs();
