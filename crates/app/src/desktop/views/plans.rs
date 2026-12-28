@@ -199,6 +199,8 @@ pub(super) struct Plans {
     pub(super) link_change: Option<u64>,
     /// A read is in flight; another waits for it rather than pile up.
     reading: bool,
+    #[cfg(test)]
+    reply_gate: Option<futures::channel::oneshot::Receiver<()>>,
     /// Held for the read under way; another in its place ends it.
     wanted: Arc<()>,
     /// Whether this section is selected and its pane visible; it reads only then.
@@ -493,6 +495,8 @@ impl Plans {
             applied: 0,
             link_change: None,
             reading: false,
+            #[cfg(test)]
+            reply_gate: None,
             wanted: Arc::default(),
             shown: true,
             reveal: None,
@@ -1009,8 +1013,15 @@ impl Plans {
                 &|| going.strong_count() > 0,
             )
         });
+        #[cfg(test)]
+        let gate = self.reply_gate.take();
         cx.spawn(async move |this, cx| {
             let read = read.await.unwrap_or(Err(Error::Unreachable));
+            // Hold delivery without blocking the simulated executor's stream reader.
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
         })
         .detach();

@@ -388,11 +388,19 @@ fn idle_lists_failed_roster_then_rename_and_disappearance(cx: &mut gpui::TestApp
     let mut h = open(Section::Responses, cx);
     h.wait_until(|pane, _| pane.agents.freshly_registered("builder"));
     let since = h.core.request_cursor();
-    for (reply, label, failed) in [
-        (FakeReply::raw(500, "{}"), None, true),
-        (roster("renamed"), Some("renamed"), false),
-        (FakeReply::ok(json!({"items":[]})), Some("original"), false),
-        (FakeReply::ok(json!({"items":[]})), None, false),
+    let empty = || FakeReply::ok(json!({"items":[]}));
+    let other = |name: &str| {
+        FakeReply::ok(json!({"items":[{"name":name,"registration_id":DOC,"runtime":"codex"}]}))
+    };
+    for (reply, label, failed, reads) in [
+        (FakeReply::raw(500, "{}"), None, true, 0),
+        (roster("renamed"), Some("renamed"), false, 1),
+        (empty(), Some("original"), false, 2),
+        (empty(), None, false, 2),
+        // No row names this registration. Only its addition is ignored.
+        (other("second"), None, false, 2),
+        (other("third"), None, false, 3),
+        (empty(), None, false, 4),
     ] {
         h.core.route("GET", "/api/agents", reply);
         let seq = crate::roster::next_read_seq();
@@ -408,8 +416,9 @@ fn idle_lists_failed_roster_then_rename_and_disappearance(cx: &mut gpui::TestApp
                 })
                 && label.is_none_or(|name| author(pane) == Some(name))
         });
+        h.wait_until(ready);
+        assert_eq!(count(&h.core, since, ANSWERS), reads);
     }
-    assert_eq!(count(&h.core, since, ANSWERS), 2);
     h.finish();
 }
 

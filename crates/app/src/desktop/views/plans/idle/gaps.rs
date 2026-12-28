@@ -152,6 +152,41 @@ fn idle_lists_change_during_first_whole_plan_read(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn idle_lists_video_changes_while_a_plan_adds_its_link(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Plans, cx);
+    signal(&mut h, "hello", PLANS);
+    let path = format!("{PLANS}/{AUTHOR}?limit=20");
+    h.core.route("GET", &path, FakeReply::raw(200, PLAN));
+    let plans = h.read(|pane, _| pane.plans.clone().unwrap());
+    h.update(|_, _, cx| plans.update(cx, |p, cx| p.open(AUTHOR.into(), cx)));
+    h.wait_until(|_, cx| plans.read(cx).frame.plan.is_some());
+
+    let mut plan: Value = serde_json::from_str(PLAN).unwrap();
+    plan["directions"][0]["links"] = json!([{"kind":"video","video_id":"two","title":"Before"}]);
+    h.core.enqueue("GET", &path, FakeReply::ok(&plan));
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.update(|_, _, cx| plans.update(cx, |p, _| p.reply_gate = Some(gate)));
+    let since = h.core.request_cursor();
+    event(&mut h, "plans.changed", json!({"author_id":AUTHOR}));
+    h.drive_until_request(since, "GET", &path);
+    plan["directions"][0]["links"][0]["title"] = json!("After");
+    h.core.route("GET", &path, FakeReply::ok(plan));
+    event(&mut h, "videos.changed", json!({"video_id":"two"}));
+    release.send(()).unwrap();
+    h.wait_until(ready);
+    advance(&mut h, 20);
+    h.wait_until(ready);
+    let title = h.read(|_, cx| {
+        plans.read(cx).frame.plan.as_ref().unwrap().directions[0].links[0]
+            .title
+            .clone()
+    });
+    assert_eq!((count(&h.core, since, &path), title.as_str()), (2, "After"));
+    drop(plans);
+    h.finish();
+}
+
+#[gpui::test]
 fn idle_lists_change_during_first_finished_direction_read(cx: &mut gpui::TestAppContext) {
     let mut h = open(Section::Plans, cx);
     signal(&mut h, "hello", PLANS);
@@ -208,6 +243,18 @@ fn idle_lists_rename_before_first_rows(cx: &mut gpui::TestAppContext) {
         pane.agents.freshly_registered("builder") && pane.reports.authors.is_some()
     });
     assert!(h.read(|pane, _| pane.data.is_none()));
+    rename_builder(&mut h);
+    held.release();
+    h.wait_until(ready);
+    assert_eq!(count(&h.core, 0, ANSWERS), 2);
+    assert_eq!(
+        h.read(|pane, _| author(pane).unwrap().to_owned()),
+        "renamed"
+    );
+    h.finish();
+}
+
+fn rename_builder(h: &mut Pane) {
     h.core.route("GET", "/api/agents", roster("renamed"));
     h.core.route("GET", ANSWERS, answers("renamed"));
     h.read(|pane, _| pane.agents.read_now());
@@ -217,12 +264,40 @@ fn idle_lists_rename_before_first_rows(cx: &mut gpui::TestAppContext) {
             .as_ref()
             .is_some_and(|a| a.registrations.get(AUTHOR).is_some_and(|n| n == "renamed"))
     });
+}
+
+#[gpui::test]
+fn idle_lists_rename_while_an_author_joins_the_feed(cx: &mut gpui::TestAppContext) {
+    let mut h = Pane::open_section(
+        "new-author",
+        Section::Responses,
+        |core| {
+            setup(core);
+            core.route(
+                "GET",
+                ANSWERS,
+                FakeReply::ok(json!({"items":[],"has_more":false})),
+            );
+        },
+        cx,
+    );
+    h.wait_until(ready);
+    signal(&mut h, "hello", ANSWERS);
+    h.wait_until(|pane, _| {
+        pane.agents.freshly_registered("builder") && pane.reports.authors.is_some()
+    });
+    assert_eq!(h.read(|pane, _| pane.shown_reports_count()), 0);
+    let held = h.core.enqueue_held("GET", ANSWERS, answers("builder"));
+    let since = h.core.request_cursor();
+    event(&mut h, "responses.changed", json!({"id":1}));
+    h.drive_until_request(since, "GET", ANSWERS);
+    rename_builder(&mut h);
     held.release();
     h.wait_until(ready);
-    assert_eq!(count(&h.core, 0, ANSWERS), 2);
+    let shown = h.read(|pane, _| author(pane).unwrap().to_owned());
     assert_eq!(
-        h.read(|pane, _| author(pane).unwrap().to_owned()),
-        "renamed"
+        (count(&h.core, since, ANSWERS), shown.as_str()),
+        (2, "renamed")
     );
     h.finish();
 }
