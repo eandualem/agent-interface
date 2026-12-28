@@ -151,6 +151,85 @@ fn scope_removal_checks_the_other_agent_too(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
+fn assert_listed(h: &AccessHarness, name: &str, registration: &str) {
+    let shown = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.chosen(name).registration_id)
+        .unwrap();
+    assert_eq!(shown.as_deref(), Some(registration));
+}
+
+fn press_remove_across_replacement(cx: &mut gpui::TestAppContext, name: &str, original: &str) {
+    const REMOVE: &str = "access-scope-agent-reviewer-remove";
+    let mut h = open(cx);
+    h.visual.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
+    h.open_fold(agents::Fold::Manages);
+    assert_listed(&h, name, original);
+    let at = h.visual.debug_bounds(REMOVE).unwrap().center();
+    let left = gpui::MouseButton::Left;
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+    replace_at_core(&h, name);
+    h.read_list();
+    assert_listed(&h, name, NEW);
+    let now = h.visual.debug_bounds(REMOVE).expect("Remove stays visible");
+    assert!(now.contains(&at), "{now:?} is not where the press began");
+    h.visual
+        .simulate_mouse_up(at, left, gpui::Modifiers::none());
+    h.settle();
+    for request in h.core.requests() {
+        assert_ne!(request.method, "DELETE", "{}", request.path);
+    }
+    h.finish();
+}
+
+#[gpui::test]
+fn scope_removal_cancels_a_press_when_the_member_changes(cx: &mut gpui::TestAppContext) {
+    press_remove_across_replacement(cx, "reviewer", REVIEWER);
+}
+
+#[gpui::test]
+fn scope_removal_cancels_a_press_when_the_owner_changes(cx: &mut gpui::TestAppContext) {
+    press_remove_across_replacement(cx, "worker", WORKER);
+}
+
+#[gpui::test]
+fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "role-superior", r#"{"items":[]}"#, |list| {
+        list["items"][0]["role"] = json!("main");
+        list["items"][0]["superior"] = json!("reviewer");
+    });
+    h.core.route(
+        "GET",
+        "/api/roles/coordinator/defaults",
+        FakeReply::ok(coordinator_defaults_json()),
+    );
+    h.open_fold(agents::Fold::Role);
+    assert_listed(&h, "reviewer", REVIEWER);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place(pane.chosen("worker"), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.placing
+            .as_ref()
+            .is_some_and(|p| matches!(p.defaults, Some(Ok(_))))
+    });
+    draw_window(&mut h.visual);
+    replace_at_core(&h, "reviewer");
+    h.read_list();
+    assert_listed(&h, "reviewer", NEW);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert_eq!(worker.superior.as_deref(), Some("reviewer"));
+            assert!(pane.placing.is_none(), "the old role confirmation survived");
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn bulk_only_changes_the_agent_still_registered(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
