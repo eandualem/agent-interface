@@ -127,7 +127,14 @@ fn idle_web_hidden_video_keeps_fast_dispatch_only_during_playback(cx: &mut TestA
     use crate::desktop::views::{artifact_web::pump_with, web_placing::dispatch};
 
     let files = Arc::new(Files::default());
-    let here = window(cx, &files, true);
+    let source = files.clone();
+    let here = cx.add_window(|window, cx| {
+        let mut videos = Videos::new(source, window, cx);
+        // The first paint must not start list and author reads on real threads.
+        videos.next = super::super::Next::End;
+        videos.lacks = None;
+        videos
+    });
     open(cx, here, "boats");
     let wakes = Rc::new(Cell::new(0));
     let counter = wakes.clone();
@@ -165,6 +172,9 @@ fn idle_web_hidden_video_keeps_fast_dispatch_only_during_playback(cx: &mut TestA
     parked.set(true);
     after("waiting", 1);
     dispatch::forget(&parked);
+    here.update(cx, |videos, _, cx| videos.end(None, cx))
+        .unwrap();
+    cx.run_until_parked();
     files.let_go.lock().unwrap().insert("boats".into());
 }
 
