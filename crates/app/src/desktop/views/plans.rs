@@ -4,7 +4,7 @@
 //! only reads them.
 
 use crate::desktop::components::Scrolling as _;
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use agent_interface_roster::{
     profiles::{Connection, Identity},
@@ -13,7 +13,7 @@ use agent_interface_roster::{
         content,
     },
 };
-use gpui::{AnyElement, Context, Entity, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Window, div, prelude::*, px};
 
 use super::{
     ViewPane, listing,
@@ -25,9 +25,6 @@ use crate::desktop::{
     components as ui,
     design::{colors, tokens},
 };
-
-/// How often the shown plans are read again.
-const REFRESH: Duration = Duration::from_secs(20);
 
 /// The profile whose plans a pane reads.
 #[derive(Clone)]
@@ -158,7 +155,7 @@ impl Source {
             if Error::refused(&error) {
                 return Err(Error::Refused);
             }
-            partial = Some(Error::of(error)).filter(|error| *error != Error::Away);
+            partial = Some(Error::of(error));
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
@@ -198,8 +195,12 @@ pub(super) struct Plans {
     /// Reads are numbered; a result older than one applied is dropped.
     asked: u64,
     applied: u64,
+    /// Last read already started when a link in the focused plan changed.
+    pub(super) link_change: Option<u64>,
     /// A read is in flight; another waits for it rather than pile up.
     reading: bool,
+    #[cfg(test)]
+    reply_gate: Option<futures::channel::oneshot::Receiver<()>>,
     /// Held for the read under way; another in its place ends it.
     wanted: Arc<()>,
     /// Whether this section is selected and its pane visible; it reads only then.
@@ -221,7 +222,7 @@ pub(super) struct Plans {
     /// a change of focus, and dropped with the section, it stops the last.
     search: Arc<()>,
     visible: Rc<Cell<bool>>,
-    _poll: Task<()>,
+    again: bool,
 }
 
 /// What the section shows, copied for each frame it draws.
@@ -456,12 +457,13 @@ impl Frame {
             }),
             _ => None,
         };
+        let error = read.partial.filter(|error| *error != Error::Away);
         let changed = !self.read
             || *self.fleet != read.fleet
             || self.plan.as_deref() != plan.as_ref()
-            || self.error != read.partial;
+            || self.error != error;
         self.read = true;
-        self.error = read.partial;
+        self.error = error;
         self.fleet = Arc::new(read.fleet);
         self.plan = plan.map(Arc::new);
         self.keep_focus();
@@ -476,28 +478,25 @@ impl Plans {
         visible: Rc<Cell<bool>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                if this
-                    .update(cx, |plans, cx| {
-                        if plans.shown && plans.visible.get() {
-                            plans.refresh(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
+        // The section can be opened in a pane that is already visible.
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |plans, cx| {
+                if plans.asked == 0 && plans.shown && plans.visible.get() {
+                    plans.refresh(cx);
                 }
-                cx.background_executor().timer(REFRESH).await;
-            }
-        });
+            });
+        })
+        .detach();
         Self {
             source,
             agents,
             frame: Frame::default(),
             asked: 0,
             applied: 0,
+            link_change: None,
             reading: false,
+            #[cfg(test)]
+            reply_gate: None,
             wanted: Arc::default(),
             shown: true,
             reveal: None,
@@ -508,7 +507,7 @@ impl Plans {
             moves: 0,
             search: Arc::new(()),
             visible,
-            _poll: poll,
+            again: false,
         }
     }
 
@@ -525,8 +524,8 @@ impl Plans {
             self.frame.lost = None;
             self.search = Arc::new(());
         }
-        if returning {
-            self.refresh(cx);
+        if returning && self.visible.get() {
+            self.reread(true, cx);
         }
     }
 
@@ -542,6 +541,7 @@ impl Plans {
         let shown = |frame: &Frame| frame.direction().map(|d| d.node_id.clone());
         let before = shown(&self.frame);
         if other {
+            self.link_change = None;
             self.frame.plan = None;
             self.frame.older = None;
             self.frame.unfolded = Unfolded::default();
@@ -881,10 +881,20 @@ impl Plans {
             return;
         }
         self.applied = number;
+        let mut complete = false;
         // An unchanged read must not redraw the window.
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
+                complete = read.partial.is_none();
                 self.away = false;
+                if complete
+                    && read.plan.is_some()
+                    && read.author.as_ref() == self.frame.focus.as_ref().map(|f| &f.author)
+                    && (read.closed.is_none() || read.detail.is_some())
+                    && self.link_change.is_some_and(|at| number > at)
+                {
+                    self.link_change = None;
+                }
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
                 let partly = self.frame.plan.is_none();
@@ -955,6 +965,10 @@ impl Plans {
                 self.fail(error)
             }
         };
+        cx.emit(super::lists::ListRead(complete));
+        if self.again && self.shown && self.visible.get() {
+            self.refresh(cx);
+        }
         // A read landing while the plans are not shown is kept; showing
         // them draws it.
         if changed && self.shown && self.visible.get() {
@@ -968,11 +982,17 @@ impl Plans {
         std::mem::replace(&mut self.frame.error, error) != error
     }
 
+    pub(super) fn reread(&mut self, invalidated: bool, cx: &mut Context<Self>) {
+        self.again |= invalidated && self.reading;
+        self.refresh(cx);
+    }
+
     /// Read the plans now, as well as on the regular refresh.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             return;
         }
+        self.again = false;
         self.reading = true;
         self.asked += 1;
         let number = self.asked;
@@ -993,8 +1013,15 @@ impl Plans {
                 &|| going.strong_count() > 0,
             )
         });
+        #[cfg(test)]
+        let gate = self.reply_gate.take();
         cx.spawn(async move |this, cx| {
             let read = read.await.unwrap_or(Err(Error::Unreachable));
+            // Hold delivery without blocking the simulated executor's stream reader.
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
         })
         .detach();
@@ -1318,6 +1345,11 @@ pub(super) fn body(
     )
 }
 
+mod changes;
+
+#[cfg(test)]
+mod idle;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1336,6 +1368,7 @@ mod tests {
     use agent_interface_roster::Snapshot;
     use gpui::{Keystroke, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
+    use std::time::Duration;
 
     const AGENT_PLANS_FIXTURE: &str =
         include_str!("../../../../roster/src/views/fixtures/agent-plans.json");

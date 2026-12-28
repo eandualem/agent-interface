@@ -54,6 +54,16 @@ impl Error {
 }
 
 impl Read {
+    /// Whether the requested read succeeded in full, including later response pages.
+    pub fn complete(&self) -> bool {
+        match (&self.request, &self.result) {
+            (Request::Reports(super::ReportQuery::Responses(_), _), Ok(Data::Reports(page))) => {
+                page.responses_complete()
+            }
+            (_, result) => result.is_ok(),
+        }
+    }
+
     /// Whether it was refused because the profile's home is away.
     pub fn home_is_away(&self) -> bool {
         matches!(self.result, Err(error) if error.home_is_away())

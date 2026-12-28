@@ -23,6 +23,7 @@ pub mod operations;
 use serde::Deserialize;
 
 pub mod join_requests;
+mod lists;
 pub mod machine_settings;
 pub mod machines;
 pub mod peers;
@@ -46,6 +47,7 @@ pub mod unused;
 mod videos;
 pub mod workspace;
 
+pub use lists::ListChange;
 pub use stream::Change;
 
 use crate::{RESPONSE_LIMIT, Snapshot, transport::local};
@@ -461,6 +463,8 @@ pub struct RosterViews {
 pub struct ResponseAuthors {
     /// Registered names in display order.
     pub names: Vec<String>,
+    /// Current names by registration, including swarm members.
+    pub registrations: std::collections::BTreeMap<String, String>,
     /// CLI by durable registration ID.
     pub runtimes: std::collections::BTreeMap<String, String>,
 }
@@ -657,6 +661,7 @@ impl Connection {
                     .as_ref()
                     .filter(|id| crate::is_uuid(id))
                 {
+                    authors.registrations.insert(id.clone(), agent.name.clone());
                     authors.runtimes.insert(id.clone(), agent.runtime.clone());
                 }
             }

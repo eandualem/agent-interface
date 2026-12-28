@@ -1111,7 +1111,7 @@ pub(super) fn open_link(
     let chosen = waiting.links;
     if let Some(url) = web_target(&link.target) {
         if std::mem::take(&mut pane.reports.waiting.linking) {
-            pane.pace();
+            pane.pace(cx);
         }
         cx.open_url(&url);
         return;
@@ -1128,7 +1128,7 @@ pub(super) fn open_link(
     };
     if pane.quick && !home {
         if std::mem::take(&mut pane.reports.waiting.linking) {
-            pane.pace();
+            pane.pace(cx);
         }
         cx.emit(super::ViewEvent::OpenLinkBeside(link.clone()));
         return;
@@ -1144,13 +1144,13 @@ pub(super) fn open_link(
     match link.target.clone() {
         Target::PlanNode { author_id, node_id } => {
             if std::mem::take(&mut pane.reports.waiting.linking) {
-                pane.pace();
+                pane.pace(cx);
             }
             pane.show_plan_of(author_id, Some(node_id), cx);
         }
         Target::Sheet { sheet_id } => {
             if std::mem::take(&mut pane.reports.waiting.linking) {
-                pane.pace();
+                pane.pace(cx);
             }
             pane.show_sheets(window, cx);
             if pane.shown == super::Shown::Sheets
@@ -1164,13 +1164,13 @@ pub(super) fn open_link(
             revision_id,
         } => {
             if std::mem::take(&mut pane.reports.waiting.linking) {
-                pane.pace();
+                pane.pace(cx);
             }
             pane.show_video(&video_id, revision_id, window, cx);
         }
         Target::Response { conversation_id } => {
             if std::mem::take(&mut pane.reports.waiting.linking) {
-                pane.pace();
+                pane.pace(cx);
             }
             if pane.reports.opening.take().is_some() {
                 pane.refetch(false, cx);
@@ -1208,12 +1208,12 @@ pub(super) fn open_link(
         Target::Document { document_id } => {
             let Some(connection) = pane.connection.clone() else {
                 if std::mem::take(&mut pane.reports.waiting.linking) {
-                    pane.pace();
+                    pane.pace(cx);
                 }
                 return;
             };
             pane.reports.waiting.linking = true;
-            pane.pace();
+            pane.pace(cx);
             let title = link.title.clone();
             // Only the newest revision's number is read here; the reader
             // reads the document itself, once.
@@ -1227,7 +1227,7 @@ pub(super) fn open_link(
                         pane.reports.waiting.linking = false;
                     }
                     if !still_waiting(pane, &origin) {
-                        pane.pace();
+                        pane.pace(cx);
                         return;
                     }
                     match result {
@@ -1235,17 +1235,17 @@ pub(super) fn open_link(
                             pane.select_records(views::ReportQuery::Documents(None, None), cx);
                             super::documents::open(pane, metadata, cx);
                             pane.keep_feed(cx);
-                            pane.pace();
+                            pane.pace(cx);
                         }
                         Ok(None) => {
                             pane.reports.waiting.link_failure =
                                 Some("That document is no longer in Agent Interface Core.".into());
-                            pane.pace();
+                            pane.pace(cx);
                         }
                         Err(_) => {
                             pane.reports.waiting.link_failure =
                                 Some("That document could not be opened.".into());
-                            pane.pace();
+                            pane.pace(cx);
                         }
                     }
                     cx.notify();
@@ -1255,7 +1255,7 @@ pub(super) fn open_link(
         }
         _ => {
             if std::mem::take(&mut pane.reports.waiting.linking) {
-                pane.pace();
+                pane.pace(cx);
             }
         }
     }

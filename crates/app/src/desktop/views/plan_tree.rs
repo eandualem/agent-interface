@@ -467,7 +467,7 @@ fn decide(
 pub(super) fn refresh(cx: &mut Context<ViewPane>) -> Stateful<Div> {
     ui::icon_button("plans-refresh", "refresh-cw").on_click(cx.listener(|pane, _, _, cx| {
         if let Some(plans) = &pane.plans {
-            plans.update(cx, |plans, cx| plans.refresh(cx));
+            plans.update(cx, |plans, cx| plans.reread(true, cx));
         }
     }))
 }
