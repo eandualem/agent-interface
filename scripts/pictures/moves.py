@@ -161,7 +161,7 @@ def on_its_page(ui, core):
     core["away"] = (503, example("error-home-moving-pause"))
     says[MOVE] = (200, example("home-move-pause"))
     shot("6-closed", "closed")
-    below(ui, "closed")
+    below(ui, "meanwhile")
     # Only the button changes.
     ui.wait("Cancelling")
     ui.shot("7-cancelling")
