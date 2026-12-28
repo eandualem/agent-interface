@@ -163,9 +163,10 @@ impl Pane {
         }
         let (name, member) = (super::Chosen::from(agent), self.chosen(member));
         let id = format!("{key}-remove");
+        let remove = super::choice_id("access-scope-remove", &member);
         line.child(
             self.busy(
-                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
+                ui::icon_button_if(self.sending.is_none(), remove, "x")
                     .debug_selector(move || id)
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(
@@ -215,7 +216,7 @@ impl Pane {
                             let name = name.clone();
                             let target = self.chosen(&choice);
                             ui::menu_item(
-                                SharedString::from(format!("access-scope-add-{choice}")),
+                                super::choice_id("access-scope-add", &target),
                                 None,
                                 choice.clone(),
                                 None,

@@ -1,6 +1,7 @@
 //! How the Browsers screen draws: one column of cards, a card per browser,
 //! the chosen one open in place, and the new browser as the top card.
 
+use super::super::choice_id;
 use super::*;
 use crate::desktop::components::Scrolling as _;
 
@@ -605,7 +606,7 @@ impl Pane {
                         let remove = format!("{key}-remove");
                         let ready = self.sending.is_none();
                         self.busy(
-                            ui::icon_button_if(ready, SharedString::from(remove.clone()), "x")
+                            ui::icon_button_if(ready, format!("{remove}-{id}"), "x")
                                 .ml_auto()
                                 .debug_selector(move || remove)
                                 .on_click(cx.listener({
@@ -646,7 +647,7 @@ impl Pane {
                         let name = agent.name.clone();
                         let browser_id = browser_id.clone();
                         ui::menu_item(
-                            SharedString::from(format!("access-browser-give-{name}")),
+                            choice_id("access-browser-give", &chosen),
                             None,
                             name.clone(),
                             None,
@@ -708,9 +709,10 @@ impl Pane {
             .py(px(t.space.s8))
             .child(super::super::inline_error(format!("{agent_name}: {err}")).flex_1())
             .when_some(retry, |el, change| {
+                let id = choice_id(&format!("{prefix}retry"), &self.chosen(agent_name));
                 el.child(
                     self.busy(
-                        ui::text_action_if(ready, format!("{prefix}retry"), "Retry")
+                        ui::text_action_if(ready, id, "Retry")
                             .text_color(c.accent_text)
                             .on_click(cx.listener(move |pane, _, _, cx| {
                                 if pane.sending.is_some() {
@@ -750,11 +752,12 @@ impl Pane {
             let key = format!("access-browser-giver-{}", giver.agent);
             let ready = self.sending.is_none();
             let agent = self.chosen(&giver.agent);
+            let remove_giver_id = choice_id("access-browser-giver-remove", &agent);
             let trailing: AnyElement = match held(model.agent(&giver.agent)) {
                 Some(why) => meta(why.into()).into_any_element(),
                 None => self
                     .busy(
-                        ui::icon_button_if(ready, SharedString::from(format!("{key}-remove")), "x")
+                        ui::icon_button_if(ready, remove_giver_id, "x")
                             .ml_auto()
                             .on_click(cx.listener({
                                 let key = key.clone();
@@ -827,7 +830,7 @@ impl Pane {
                         }
                         let browser_id = browser_id.clone();
                         ui::menu_item(
-                            SharedString::from(format!("access-browser-may-give-{name}")),
+                            choice_id("access-browser-may-give", &chosen),
                             None,
                             name.clone(),
                             agent.role.map(|role| model::role_label(role).to_owned()),
@@ -1385,7 +1388,7 @@ impl Pane {
                     } else {
                         small(ui::button_if(
                             free,
-                            "access-browser-save",
+                            format!("access-browser-save-{}", self.choices_changed),
                             "Save browser",
                             Button::Primary,
                         ))
@@ -1405,7 +1408,7 @@ impl Pane {
             let on = new.chosen.contains(agent);
             let name = agent.clone();
             let chip = agent_chip(
-                SharedString::from(format!("access-browser-choose-{agent}")),
+                choice_id("access-browser-choose", &self.chosen(agent)),
                 agent,
                 on,
             );

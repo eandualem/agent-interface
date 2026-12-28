@@ -199,6 +199,7 @@ impl Pane {
             orders.order(connection, machine, name, change, cx)
         });
         let Some(number) = number else { return };
+        self.cancelled_choices.clear();
         // A Watch being read would close Access over the change, and its
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;

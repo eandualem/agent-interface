@@ -1,5 +1,6 @@
 //! A name changes hands at Core while Access still shows the original agent.
 use super::*;
+use crate::desktop::views::test_core::drive_until_request_prefix;
 
 const WORKER: &str = "1234567890abcdef1234567890abcdef";
 const REVIEWER: &str = "abcdef1234567890abcdef1234567890";
@@ -33,6 +34,13 @@ fn replace_at_core(h: &AccessHarness, name: &str) {
         &format!("/api/agents/{name}/access"),
         FakeReply::ok(agent_access_from_fixture(&list, name)),
     );
+}
+
+// Keep a background poll from revealing the replacement before submission.
+fn replace_unseen(h: &mut AccessHarness, name: &str) -> HeldReply {
+    let held = h.hold_roster();
+    replace_at_core(h, name);
+    held
 }
 
 fn choose_bulk(pane: &mut Pane, window: &mut Window, cx: &mut Context<Pane>) {
@@ -90,7 +98,7 @@ fn check_replacement(h: &mut AccessHarness, name: &str, bulk: bool) {
 #[gpui::test]
 fn capability_stays_with_the_agent_shown(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
-    replace_at_core(&h, "worker");
+    let held = replace_unseen(&mut h, "worker");
     let path = "/api/agents/worker/capabilities/docker";
     let guarded = format!("{path}?expected_registration_id={WORKER}");
     let mut granted = h.worker_access.clone();
@@ -111,13 +119,9 @@ fn capability_stays_with_the_agent_shown(cx: &mut gpui::TestAppContext) {
             );
         })
         .unwrap();
+    let sent = drive_until_request_prefix(&h.core, &mut h.visual, 0, "PUT", path, TEST_TIMEOUT);
+    held.release();
     h.settle();
-    let sent = h
-        .core
-        .requests()
-        .into_iter()
-        .find(|r| r.method == "PUT")
-        .unwrap();
     assert_eq!(sent.path, guarded);
     check_replacement(&mut h, "worker", false);
     h.finish();
@@ -137,15 +141,11 @@ fn scope_removal_checks_the_other_agent_too(cx: &mut gpui::TestAppContext) {
         .route("DELETE", &guarded, registration_changed("reviewer"));
     h.visual.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
     h.open_fold(agents::Fold::Manages);
-    replace_at_core(&h, "reviewer");
+    let held = replace_unseen(&mut h, "reviewer");
     h.click("access-scope-agent-reviewer-remove");
+    let sent = drive_until_request_prefix(&h.core, &mut h.visual, 0, "DELETE", path, TEST_TIMEOUT);
+    held.release();
     h.settle();
-    let sent = h
-        .core
-        .requests()
-        .into_iter()
-        .find(|r| r.method == "DELETE")
-        .unwrap();
     assert_eq!(sent.path, guarded);
     check_replacement(&mut h, "reviewer", false);
     h.finish();
@@ -208,6 +208,10 @@ fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppCo
     assert_listed(&h, "reviewer", REVIEWER);
     h.window
         .update(&mut h.visual, |pane, _, cx| {
+            pane.notice = Some(Notice {
+                text: "The previous change was refused.".into(),
+                refused: true,
+            });
             pane.start_place(pane.chosen("worker"), Role::Coordinator, cx);
         })
         .unwrap();
@@ -227,6 +231,42 @@ fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppCo
             assert!(pane.placing.is_none(), "the old role confirmation survived");
         })
         .unwrap();
+    assert_eq!(h.lines("The previous change was refused."), 1);
+    assert_eq!(h.lines("reviewer was replaced. Choose again."), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn a_held_apply_never_sends_a_reduced_selection(cx: &mut gpui::TestAppContext) {
+    const APPLY: &str = "access-bulk-apply";
+    let mut h = open(cx);
+    h.visual.simulate_resize(gpui::size(px(1400.0), px(1400.0)));
+    h.window.update(&mut h.visual, choose_bulk).unwrap();
+    draw_window(&mut h.visual);
+    let at = h.visual.debug_bounds(APPLY).unwrap().center();
+    let left = gpui::MouseButton::Left;
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+    replace_at_core(&h, "reviewer");
+    h.read_list();
+    assert_listed(&h, "reviewer", NEW);
+    // The notice can move the button. Release over Apply again.
+    let now = h.visual.debug_bounds(APPLY).unwrap().center();
+    h.visual
+        .simulate_mouse_up(now, left, gpui::Modifiers::none());
+    h.settle();
+    assert!(
+        !h.core
+            .requests()
+            .iter()
+            .any(|r| r.path == "/api/access/bulk")
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.bulk.as_ref().unwrap().agents, [pane.chosen("worker")]);
+        })
+        .unwrap();
+    assert_eq!(h.lines("reviewer was replaced. Choose again."), 1);
     h.finish();
 }
 
@@ -256,7 +296,7 @@ fn bulk_only_changes_the_agent_still_registered(cx: &mut gpui::TestAppContext) {
             choose_bulk(pane, window, cx);
         })
         .unwrap();
-    replace_at_core(&h, "reviewer");
+    let held = replace_unseen(&mut h, "reviewer");
     h.window
         .update(&mut h.visual, |pane, _, cx| pane.apply_bulk(cx))
         .unwrap();
@@ -269,6 +309,7 @@ fn bulk_only_changes_the_agent_still_registered(cx: &mut gpui::TestAppContext) {
         TEST_TIMEOUT,
     );
     // The new agent is already listed when the old choice's refusal arrives.
+    held.release();
     h.window
         .read_with(&h.visual, |pane, _| pane.agents.read_now())
         .unwrap();
@@ -295,10 +336,14 @@ fn one_missing_registration_withholds_the_whole_bulk_edit(cx: &mut gpui::TestApp
     h.core
         .route("GET", "/api/profile/home", FakeReply::ok(home));
     h.window.update(&mut h.visual, choose_bulk).unwrap();
-    replace_at_core(&h, "reviewer");
+    let held = replace_unseen(&mut h, "reviewer");
     h.window
         .update(&mut h.visual, |pane, _, cx| pane.apply_bulk(cx))
         .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.is_sending()
+    });
+    held.release();
     h.settle();
     assert!(
         !h.core
@@ -333,6 +378,8 @@ fn only_an_older_home_or_an_absent_capability_allows_names(cx: &mut gpui::TestAp
     h.core.route("PUT", path, FakeReply::ok(&h.worker_access));
     let mut older = h.core.identity_json();
     older["capabilities"] = json!([]);
+    let moving = Error::HomeMoving { retry_after: 1 }.home_refusal().unwrap();
+    let moved = Error::HomeMoved.home_refusal().unwrap();
     for (reply, reason) in [
         (FakeReply::ok(older), None),
         (
@@ -349,12 +396,9 @@ fn only_an_older_home_or_an_absent_capability_allows_names(cx: &mut gpui::TestAp
         ),
         (
             FakeReply::refused(503, "home_moving", "Moving."),
-            Some("moving"),
+            Some(moving),
         ),
-        (
-            FakeReply::refused(409, "home_moved", "Moved."),
-            Some("another machine"),
-        ),
+        (FakeReply::refused(409, "home_moved", "Moved."), Some(moved)),
         (
             FakeReply::ok(json!({"profile_id":h.core.profile_id()})),
             Some("capabilities"),
@@ -388,6 +432,9 @@ fn only_an_older_home_or_an_absent_capability_allows_names(cx: &mut gpui::TestAp
                 .read_with(&h.visual, |pane, _| {
                     let said = &pane.notice.as_ref().unwrap().text;
                     assert!(said.contains(reason), "{said}");
+                    if reason == moving || reason == moved {
+                        assert_eq!(said, reason);
+                    }
                     assert!(pane.agent_access("worker").unwrap().writable());
                 })
                 .unwrap();

@@ -64,16 +64,12 @@ impl Connection {
         }
         let reply = self
             .response("/api/profile/home", None, RESPONSE_LIMIT)
-            .map_err(|error| {
-                unsent(match error {
-                    Error::BindingMismatch | Error::BindingRequired => {
-                        "Core could not verify the profile.".into()
-                    }
-                    _ => error
-                        .home_refusal()
-                        .unwrap_or("Could not read the profile’s home capabilities.")
-                        .into(),
-                })
+            .map_err(|error| match Failure::from(error) {
+                Failure::Refused(why) => why,
+                Failure::Connection(Error::BindingMismatch | Error::BindingRequired) => {
+                    unsent("Core could not verify the profile.".into())
+                }
+                _ => unsent("Could not read the profile’s home capabilities.".into()),
             })?;
         if super::super::no_such_route(&reply) {
             return Ok(false);

@@ -2409,6 +2409,12 @@ GitHub credential: **Default** follows the profile's choice, while **Bot** or
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
+If the list shows a replacement while you press a control, releasing it
+won't change the new agent's access. When a refresh removes a pending
+choice, Access tells you whom to choose again. Check the remaining names
+before you press **Apply** again. If the agent shown under **Answers to**
+was replaced, choose the role again.
+
 If another agent takes a name you chose, a profile home that checks
 registrations refuses to give it the access you meant for the previous
 agent. This includes changes to roles, teams and an agent's GitHub identity.

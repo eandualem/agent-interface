@@ -134,6 +134,13 @@ enum Change {
     DismissCleanup(String),
 }
 
+/// GPUI keeps a press across redraws by element ID. A new registration
+/// must get a new control even if its name and position stay the same.
+fn choice_id(control: &str, agent: &Chosen) -> SharedString {
+    let registration = agent.registration_id.as_deref().unwrap_or_default();
+    format!("{control}-{}-{registration}", agent.name).into()
+}
+
 /// What Core returned for a change.
 enum Applied {
     /// An agent's record now, with what the reply said of the change.
@@ -248,6 +255,8 @@ pub(super) struct Pane {
     commands: Option<(Entity<commands::History>, Subscription)>,
     ssh: ssh::State,
     menu: Option<Menu>,
+    /// Invalidate a held Apply, Save or Done when a roster read drops a choice.
+    choices_changed: u64,
     adding: Option<Adding>,
     /// The grant, by its ID, whose revocation waits for the person to confirm
     /// that it stops the agent.
@@ -276,6 +285,8 @@ pub(super) struct Pane {
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
+    /// Choices dropped by a roster refresh, independent of any write's reply.
+    cancelled_choices: Vec<String>,
     /// Why the last change to an agent's Swarm access was refused,
     /// with that agent.
     swarm_error: Option<(String, String)>,
@@ -676,6 +687,7 @@ impl Pane {
             commands: None,
             ssh: ssh::State::default(),
             menu: None,
+            choices_changed: 0,
             adding: None,
             revoking: None,
             add_field,
@@ -694,6 +706,7 @@ impl Pane {
             bulk: None,
             restart: restart::State::default(),
             notice: None,
+            cancelled_choices: Vec::new(),
             swarm_error: None,
             swarm_checks: HashMap::new(),
             revocation_notice_agent: None,
@@ -1549,11 +1562,17 @@ impl Pane {
     }
 
     /// Drop every form and panel open for the agent `name`, which is now
-    /// another registration than the one they were opened for.
-    fn forget_forms(&mut self, name: &str) {
+    /// another registration than the one they were opened for. Report
+    /// whether the person had a choice waiting for confirmation.
+    fn forget_forms(&mut self, name: &str) -> bool {
         let other = |agent: &String| agent != name;
-        self.switching = self.switching.take().filter(|s| other(&s.agent.name));
-        self.placing = self.placing.take().filter(|p| other(&p.agent.name));
+        let mut cancelled = false;
+        let mut keep = |agent: &String| {
+            cancelled |= agent == name;
+            other(agent)
+        };
+        self.switching = self.switching.take().filter(|s| keep(&s.agent.name));
+        self.placing = self.placing.take().filter(|p| keep(&p.agent.name));
         self.swarm_error = self.swarm_error.take().filter(|(of, _)| other(of));
         self.restart.clear_for(name);
         if self
@@ -1568,29 +1587,35 @@ impl Pane {
         // only from the agents listed: the chip of one that is gone goes too.
         if let Some(new) = &mut self.browsing.new {
             new.offered.retain(other);
-            new.chosen.retain(other);
+            new.chosen.retain(&mut keep);
         }
         for done in self.browsing.done.values_mut() {
-            done.agents.retain(other);
+            done.agents.retain(&mut keep);
         }
         // Nor does Retry give the browser to the replacement.
         for list in browsers::AddTo::ALL {
             let errors = self.browsing.add_errors(list);
-            errors.retain(|_, (agent, _)| other(agent));
+            errors.retain(|_, (agent, _)| keep(agent));
             let pending = self.browsing.pending_add(list);
             *pending = pending.take().filter(|(_, agent)| other(agent));
         }
         // An add still in flight for it keeps no draft when it ends.
         self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
-            bulk.agents.retain(|a| other(&a.name));
+            bulk.agents.retain(|a| keep(&a.name));
         }
         if self.selected.as_deref() == Some(name) {
+            cancelled |=
+                self.revoking.is_some() || self.adding.is_some() || self.ssh_field().is_some();
             self.revoking = None;
             self.adding = None;
             self.active_add_gen = 0;
             self.add_error = None;
         }
+        if cancelled {
+            self.choices_changed += 1;
+        }
+        cancelled
     }
 
     /// After a read: keep the chosen agent while it still exists, so a read
@@ -1698,6 +1723,7 @@ impl Pane {
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;
         self.notice = None;
+        self.cancelled_choices.clear();
         self.swarm_error = None;
         if let Change::SwarmAccess(name, _) = &change {
             self.forget_swarm_refusals(&name.name);
@@ -1848,6 +1874,7 @@ impl Pane {
                     if key == "access-role" {
                         pane.placing = None;
                     }
+                    pane.cancelled_choices.retain(|name| !names.contains(name));
                     pane.notice = Some(Notice {
                         text: if replaced(why) {
                             replacement(&names)
@@ -2730,8 +2757,10 @@ impl Pane {
     /// warning in the accent tint, a refusal in the attention tint.
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        let notice = self.notice.as_ref()?;
-        let (fill, tint) = if notice.refused {
+        let notice = self.notice.as_ref();
+        let cancelled = (!self.cancelled_choices.is_empty())
+            .then(|| format!("{} Choose again.", were_replaced(&self.cancelled_choices)));
+        let (fill, tint) = if cancelled.is_some() || notice?.refused {
             (c.attention_soft, c.attention_text)
         } else {
             (c.accent_soft, c.accent_text)
@@ -2760,12 +2789,14 @@ impl Pane {
                     .flex_1()
                     .min_w_0()
                     .py(px(t.space.s2))
-                    .child(super::selection::text(self, &notice.text, cx)),
+                    .children(notice.map(|n| super::selection::text(self, &n.text, cx)))
+                    .children(cancelled.map(|text| super::selection::text(self, &text, cx))),
             )
             .child(
                 ui::icon_button("access-notice-dismiss", "x").on_click(cx.listener(
                     |pane, _, _, cx| {
                         pane.notice = None;
+                        pane.cancelled_choices.clear();
                         pane.revocation_notice_agent = None;
                         cx.notify();
                     },

@@ -336,7 +336,7 @@ impl Pane {
         };
         let unchoosable = self.bulk.is_some() && !agent.access.writable();
         let chosen = super::Chosen::from(agent);
-        let id = SharedString::from(format!("access-agent-{}", agent.name));
+        let id = super::choice_id("access-agent", &chosen);
         let row = match &self.bulk {
             Some(_) => reader::list_row_led(id, tick(selected), agent.name.clone(), selected)
                 .role(gpui::accesskit::Role::CheckBox)
@@ -402,6 +402,7 @@ impl Pane {
             self.active_add_gen = 0;
             self.add_error = None;
             self.notice = None;
+            self.cancelled_choices.clear();
             self.swarm_error = None;
             self.restore_add_draft_for_agent(cx);
             self.fold = self.draft_fold();
@@ -662,7 +663,10 @@ impl Pane {
             .children(self.notice_band(cx))
             .child(
                 div()
-                    .id(SharedString::from(format!("access-detail-{}", agent.name)))
+                    .id(super::choice_id(
+                        "access-detail",
+                        &super::Chosen::from(agent),
+                    ))
                     .flex_1()
                     .min_h_0()
                     .scrolls_y()
@@ -1004,7 +1008,10 @@ impl Pane {
                             let label = choice.clone().unwrap_or_else(|| "you".into());
                             let choice = choice.as_deref().map(|n| self.chosen(n));
                             ui::menu_item(
-                                SharedString::from(format!("access-superior-{label}")),
+                                choice.as_ref().map_or_else(
+                                    || SharedString::from("access-superior-you"),
+                                    |agent| super::choice_id("access-superior", agent),
+                                ),
                                 current.then(|| ui::tick(t.size.icon)),
                                 label,
                                 None,
@@ -1143,7 +1150,10 @@ impl Pane {
                 confirm = Some(
                     ui::button_if(
                         self.sending.is_none(),
-                        "access-role-confirm",
+                        superior.as_ref().map_or_else(
+                            || SharedString::from("access-role-confirm"),
+                            |agent| super::choice_id("access-role-confirm", agent),
+                        ),
                         label,
                         Button::Primary,
                     )

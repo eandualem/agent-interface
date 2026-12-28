@@ -1426,8 +1426,14 @@ agents (`POST /api/access/bulk`, answered per agent).
 Access captures the name and registration on the control (`access::Chosen`),
 including each agent ticked for a bulk edit, the agent whose mode or role is
 being confirmed and the superior shown at confirmation. SSH uses the target
-of the reviewed sign-in. Before a write that can carry a registration, its
-worker asks `GET /api/profile/home` once on the same binding. Only
+of the reviewed sign-in. The detail, list rows and controls naming another
+agent use the registration in their GPUI element IDs. A press begun before
+a replacement cannot finish on the new agent. A roster read that drops a
+choice also invalidates a held Apply, Save or Done. Replacing the superior
+closes a pending role confirmation.
+
+Before a write that can carry a registration, its worker asks
+`GET /api/profile/home` once on the same binding. Only
 `agent_access_registration_v1` and `browser_grants_registration_v1` come from
 that answer. A joined machine can list different capabilities in
 `GET /api/profile`. A missing capability or the exact missing-route reply

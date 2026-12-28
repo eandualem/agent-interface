@@ -443,6 +443,7 @@ impl Pane {
         form.field.update(cx, |field, _| field.set_read_only(true));
         self.sending = Some("ssh-grant".into());
         self.notice = None;
+        self.cancelled_choices.clear();
         let started = self.next_fetch_seq();
         let connection = self.connection.clone();
         let agents = self.agents.clone();
@@ -467,6 +468,7 @@ impl Pane {
                     .and_then(|m| m.agent(&target.agent))
                     .and_then(Target::of);
                 if matches!(&outcome, Outcome::Refused(Failure::Refused {code, ..}) if code == "registration_changed") {
+                    pane.cancelled_choices.retain(|name| name != &target.agent);
                     if current.as_ref() == Some(&target) {
                         pane.ssh.form = None;
                     }

@@ -379,10 +379,11 @@ impl Pane {
                 .child(
                     ui::button_if(
                         ready && self.sending.is_none(),
-                        "access-bulk-apply",
+                        format!("access-bulk-apply-{}", self.choices_changed),
                         "Apply",
                         Button::Primary,
                     )
+                    .debug_selector(|| "access-bulk-apply".into())
                     .h(px(t.size.icon_button))
                     .when(ready, |el| {
                         el.on_click(cx.listener(|pane, _, _, cx| pane.apply_bulk(cx)))
