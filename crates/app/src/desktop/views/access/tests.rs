@@ -3430,9 +3430,7 @@ fn another_identity_read_outdates_the_list(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_sign_in_finished_between_visits_outdates_the_list(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-between", FakeReply::raw(404, ""));
-    let pending = include_str!(
-        "../../../../../roster/src/profiles/github_identity/fixtures/github-signin-pending.json"
-    );
+    let pending = github_fixture!("github-signin-pending.json");
     let path = "/api/github/sign-in/019a8880000070008000000000000001";
     h.core
         .enqueue("POST", "/api/github/sign-in", FakeReply::raw(200, pending));
@@ -3447,10 +3445,14 @@ fn a_sign_in_finished_between_visits_outdates_the_list(cx: &mut gpui::TestAppCon
             .unwrap();
     };
     show(&mut h, Shown::Agents);
-    let connected = include_str!(
-        "../../../../../roster/src/profiles/github_identity/fixtures/github-signin-connected.json"
-    );
+    let connected = github_fixture!("github-signin-connected.json");
     h.core.route("GET", path, FakeReply::raw(200, connected));
+    // The sign-in stored a token.
+    let stored = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, stored));
     let cutoff = |h: &AccessHarness| {
         h.window
             .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
