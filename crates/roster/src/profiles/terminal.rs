@@ -365,11 +365,13 @@ impl Connection {
     fn hear_from_home(&self) -> io::Result<Vec<u8>> {
         self.response("/api/agents", None, crate::RESPONSE_LIMIT)
             .and_then(|response| super::successful(&response).map(|()| response.body))
-            .map_err(|_| {
-                io::Error::new(
+            .map_err(|error| match error {
+                // Asked again, it would say the same for ever.
+                super::Error::HomeMoved => verify_error(error, false),
+                _ => io::Error::new(
                     io::ErrorKind::HostUnreachable,
                     "Cannot reach the profile's home.",
-                )
+                ),
             })
     }
 
@@ -411,7 +413,7 @@ fn transport(error: hyper::Error) -> io::Error {
 /// warrant refreshing the whole profile on reopen.
 fn run_error(error: super::Error, rejected: bool) -> io::Error {
     use super::Error;
-    if rejected || matches!(error, Error::BindingMismatch | Error::BindingRequired) {
+    if rejected || error.nothing_was_taken() {
         return verify_error(error, rejected);
     }
     match error {
@@ -433,7 +435,8 @@ fn run_error(error: super::Error, rejected: bool) -> io::Error {
 }
 
 /// Why the profile check before an open failed. Only an unreachable or busy
-/// (503) service reads as not connected, which the pane may retry; a rejected
+/// (503) service, or one whose home is moving, reads as not connected, which
+/// the pane may retry; a home that moved without this machine, a rejected
 /// socket, or a refusal of the binding, the version or the profile's state, is
 /// permission denied and waits.
 fn verify_error(error: super::Error, rejected: bool) -> io::Error {
@@ -442,12 +445,18 @@ fn verify_error(error: super::Error, rejected: bool) -> io::Error {
             io::ErrorKind::AddrNotAvailable,
             "Workspace profile instance changed",
         ),
-        super::Error::Unavailable | super::Error::Refused(503) if !rejected => {
+        super::Error::Unavailable
+        | super::Error::Refused(503)
+        | super::Error::HomeMoving { .. }
+            if !rejected =>
+        {
             io::Error::new(io::ErrorKind::NotConnected, "Workspace profile unavailable")
         }
         _ => io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Workspace profile unavailable",
+            error
+                .home_refusal()
+                .unwrap_or("Workspace profile unavailable"),
         ),
     }
 }

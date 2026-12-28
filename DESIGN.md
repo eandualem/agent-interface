@@ -77,6 +77,7 @@ token: where a drawing and a principle disagree, the principle wins.
 | The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,browser_rows,rail,sections}.rs` | rearrange the panel |
 | Pane cards and headers; the empty pane's chooser | `crates/app/src/desktop/pane_cards.rs`; `crates/app/src/desktop/new_pane.rs`, `crates/app/src/desktop/new_pane/{catalog,render}.rs` | change the panes or what an empty pane offers |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
+| The line above the panes while a profile's home is away | `crates/app/src/desktop/home_away.rs` | change what it says; the whole profile has one, and it never says when the profile is back |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
 | Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
 | Jump (Command-K) | `crates/app/src/desktop/jump.rs` | change search results |

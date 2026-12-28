@@ -255,6 +255,35 @@ fn another_try_is_offered_where_it_can_help(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
+/// A home that moves says nothing of the picture: no failure is drawn, and it is
+/// read again with the next answer.
+#[gpui::test]
+fn a_picture_refused_while_the_home_moves_is_read_once_core_answers(cx: &mut gpui::TestAppContext) {
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let mut h = open(
+        "dec-picture-moving",
+        FakeReply::raw(200, DECISIONS),
+        |core| core.route("GET", BYTES, moving),
+        cx,
+    );
+    h.wait_until(|pane, _| {
+        let pictures = &pane.reports.waiting.pictures;
+        let image = |source: &Source| matches!(source, Source::Document { .. });
+        pictures.held.keys().any(image)
+    });
+    for _ in 0..3 {
+        h.draw();
+    }
+    assert!(h.visual.debug_bounds(AGAIN).is_none());
+    assert_eq!(asked(&h), 1);
+
+    h.core.route("GET", BYTES, png(64, 36));
+    h.update(|pane, _, cx| pane.refetch(false, cx));
+    wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
+    assert_eq!(asked(&h), 2);
+    h.finish();
+}
+
 /// A picture this app can't draw is not read: its Document is the way to it.
 #[gpui::test]
 fn a_picture_not_shown_here_leads_to_its_document(cx: &mut gpui::TestAppContext) {

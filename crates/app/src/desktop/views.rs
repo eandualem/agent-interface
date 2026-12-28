@@ -61,7 +61,7 @@ mod bound_snapshot;
 mod clock;
 pub(super) mod code;
 mod connections;
-pub(super) use connections::clock as local_clock;
+pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
 #[cfg(all(test, target_os = "linux"))]
 mod dispatch_tests;
@@ -1509,6 +1509,7 @@ impl ViewPane {
         // An agent that is no longer running ends the question to stop it. A
         // hidden pane draws a changed roster when it shows.
         let mut drawn = pane.agents.revision();
+        let mut was_away = pane.agents.away().is_some();
         pane._search
             .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
                 if let Some(card) = &pane.bound_agent {
@@ -1533,6 +1534,13 @@ impl ViewPane {
                     if let Some(repos) = pane.code_repos.clone() {
                         let agents = pane.code_agents();
                         repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
+                    }
+                    let away = pane.agents.away().is_some();
+                    if std::mem::replace(&mut was_away, away)
+                        && !away
+                        && pane.shown == Shown::Videos
+                    {
+                        pane.list_videos(cx);
                     }
                     if pane.visible.get() {
                         cx.notify();
@@ -1718,9 +1726,13 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    if let Some((request, update)) =
-                        pane.source.as_ref().and_then(Source::take_update)
-                    {
+                    let update = pane.source.as_ref().and_then(Source::take_update);
+                    // An error from before the home went away goes: the
+                    // profile's line says what holds now.
+                    if pane.agents.away().is_some() && pane.error.take().is_some() {
+                        cx.notify();
+                    }
+                    if let Some((request, update)) = update {
                         // A read for an earlier request must not be shown
                         // under the new one.
                         if request != pane.request() {
@@ -1755,6 +1767,8 @@ impl ViewPane {
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
                         let before_open = pane.reports.open.as_ref().map(|item| item.id);
+                        let decisions_read =
+                            update.is_ok() && matches!(request, Request::Decisions(_));
                         let queue_read = update.is_ok()
                             && request == Request::Decisions(views::decisions::DecisionQuery::Open);
                         let changed =
@@ -1773,6 +1787,9 @@ impl ViewPane {
                         }
                         if queue_read {
                             decisions::clear_closed_notes(pane, cx);
+                        }
+                        if decisions_read {
+                            decisions::pictures::answered(pane, cx);
                         }
                         if pane.visible.get()
                             && let Some(item) = pane.reports.open.clone()

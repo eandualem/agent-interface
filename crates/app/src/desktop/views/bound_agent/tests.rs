@@ -267,6 +267,25 @@ mod view_tests {
     }
 
     #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_card_stays_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_running_card("card-home-moves", cx);
+        harness.core.set_away(true);
+        let since = harness.core.request_cursor();
+        let card = harness.read(|pane, _| pane.bound_agent.clone().unwrap());
+        harness.update(|_, _, cx| card.update(cx, |card, cx| card.refresh(cx)));
+        let inspect = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        harness.drive_until_request(since, "GET", &inspect);
+        harness.wait_until(|_, cx| card.read(cx).reader.is_some());
+        harness.read(|_, cx| {
+            let card = card.read(cx);
+            assert!(card.snapshot.is_some());
+            assert_eq!(card.error, None);
+        });
+        harness.finish();
+    }
+
+    #[cfg(debug_assertions)]
     mod start;
 
     #[cfg(debug_assertions)]

@@ -64,27 +64,56 @@ fn connect_and_load<V, T>(
     .detach();
 }
 
-/// Connect to the service of the profile `profile_id` as it runs now. Each start of
-/// it is another instance, which a connection has to name, so the profile's entry is
-/// read anew; it has to be of the `expected` profile and machine still. Blocks; call
-/// off the UI thread.
+/// Connect to the service of the profile `profile_id` as it runs now, by
+/// [`entry_anew`]. Blocks; call off the UI thread.
 fn connect_anew(
     client: &Client,
     profile_id: &str,
     expected: Option<&Identity>,
 ) -> Result<Connection, ProfileError> {
+    let entry = entry_anew(client, profile_id, expected).map_err(|unread| unread.error)?;
+    entry.connect()
+}
+
+/// Why the entry of a profile is none to connect to.
+struct NoEntry {
+    error: ProfileError,
+    /// Core serves the profile no more for want of Pro.
+    locked: bool,
+}
+
+impl From<ProfileError> for NoEntry {
+    fn from(error: ProfileError) -> Self {
+        let locked = false;
+        Self { error, locked }
+    }
+}
+
+/// The entry of the profile `profile_id` as it runs now. Each start of its service
+/// is another instance, which a connection has to name, so it is read anew; it has
+/// to be of the `expected` profile and machine still. Blocks; call off the UI thread.
+fn entry_anew(
+    client: &Client,
+    profile_id: &str,
+    expected: Option<&Identity>,
+) -> Result<Profile, NoEntry> {
     let fresh = client
         .show(profile_id, &|| true)
         .map_err(|error| match error {
             crate::profiles::Error::Profile(error) => error,
             _ => ProfileError::Unavailable,
         })?;
+    // One that isn't served now has no identity to compare: it is not ready.
+    let locked = fresh.item().state == State::Locked;
     if let Some(expected) = expected
-        && fresh.expected_identity().ok().as_ref() != Some(expected)
+        && fresh
+            .expected_identity()
+            .map_err(|error| NoEntry { error, locked })?
+            != *expected
     {
-        return Err(ProfileError::BindingMismatch);
+        return Err(ProfileError::BindingMismatch.into());
     }
-    fresh.connect()
+    Ok(fresh)
 }
 
 /// What each of a profile's machines goes by on its page, by ID: its name,
@@ -115,8 +144,17 @@ fn machine_names(entries: &[MachineEntry]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The ID of the machine that the roster names as the home; none while its list of
+/// the machines wasn't read.
+fn named_home(agents: &LiveAgents) -> Option<String> {
+    let (machines, _) = agents.machines();
+    let mut machines = machines.into_iter();
+    let home = machines.find(|machine| machine.home == Some(true))?;
+    Some(home.id)
+}
+
 /// Why the profile couldn't be connected to: its socket serves another
-/// profile now, which starting it won't change, or it isn't running.
+/// profile now, which starting it won't change, its home moves, or it isn't running.
 fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
     match error {
         ProfileError::BindingRequired
@@ -126,7 +164,7 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
             crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
                 .to_string()
         }
-        _ => unreachable.into(),
+        error => error.home_unread().unwrap_or(unreachable).into(),
     }
 }
 
@@ -426,33 +464,7 @@ impl Management {
                     return;
                 }
                 if let Ok(connection) = result {
-                    let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
-                    let mut id = None;
-                    show_peer_id(&mut id, inbox.read(cx).summary.as_deref());
-                    let observing = cx.observe(&inbox, |pane, inbox, cx| {
-                        if let Some(identity) = &mut pane.peer_identity
-                            && show_peer_id(&mut identity.id, inbox.read(cx).summary.as_deref())
-                        {
-                            cx.notify();
-                        }
-                    });
-                    pane.peer_identity = Some(PeerIdentity {
-                        profile_id: inbox.read(cx).profile_id().to_owned(),
-                        id,
-                        _inbox: inbox,
-                        _observing: observing,
-                    });
-                    pane.agents = agent_status::start_bound(connection, cx).map(|agents| {
-                        let (read, mut drawn) = (agents.clone(), agents.revision());
-                        let observing = cx.observe_global::<agent_status::Sources>(move |_, cx| {
-                            let now = read.revision();
-                            if std::mem::replace(&mut drawn, now) != now {
-                                cx.notify();
-                            }
-                        });
-                        (agents, observing)
-                    });
-                    cx.notify();
+                    pane.connected(connection, cx);
                 }
             });
         })
@@ -471,6 +483,7 @@ impl Management {
             if let Some(section) = &pane.terminals {
                 section.update(cx, |section, cx| section.reload(listed, cx));
             }
+            pane.connected(listed.connection.clone(), cx);
         })
         .detach();
         cx.subscribe(&terminals, |pane, _, folders: &terminals::Folders, cx| {
@@ -484,6 +497,62 @@ impl Management {
         // The gate reports a mode's missing credential on its secret, and
         // who agents act as is changed in Access.
         self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx).following_github()));
+    }
+
+    /// The profile answers on `connection`: start what the page has no connection
+    /// for yet. One opened while the profile's home moves could start nothing, and
+    /// Machines, which connects anew by itself, brings it afterwards.
+    fn connected(&mut self, connection: Connection, cx: &mut Context<Self>) {
+        let id = &connection.identity().profile_id;
+        if !matches!(&self.page, Page::Detail(p) if p.item().profile_id == *id) {
+            return;
+        }
+        if let Some(secrets) = &self.secrets {
+            secrets.update(cx, |section, cx| section.connected(&connection, cx));
+        }
+        if self.peer_identity.is_some() {
+            return;
+        }
+        let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
+        let mut id = None;
+        show_peer_id(&mut id, inbox.read(cx).summary.as_deref());
+        let observing = cx.observe(&inbox, |pane, inbox, cx| {
+            if let Some(identity) = &mut pane.peer_identity
+                && show_peer_id(&mut identity.id, inbox.read(cx).summary.as_deref())
+            {
+                cx.notify();
+            }
+        });
+        self.peer_identity = Some(PeerIdentity {
+            profile_id: inbox.read(cx).profile_id().to_owned(),
+            id,
+            _inbox: inbox,
+            _observing: observing,
+        });
+        self.agents = agent_status::start_bound(connection, cx).map(|agents| {
+            let (read, mut drawn) = (agents.clone(), agents.revision());
+            let (mut away, mut home) = (false, named_home(&agents));
+            let observing = cx.observe_global::<agent_status::Sources>(move |pane, cx| {
+                let now = read.revision();
+                if std::mem::replace(&mut drawn, now) != now {
+                    // Machines at rest doesn't ask for a move that another began. No
+                    // read may have met its pause: then another home is named.
+                    let known = std::mem::replace(&mut away, read.away().is_some());
+                    let mut moves = away && !known;
+                    if let Some(named) = named_home(&read)
+                        && home.as_ref() != Some(&named)
+                    {
+                        moves |= home.replace(named).is_some();
+                    }
+                    if moves && let Some(machines) = &pane.machines {
+                        machines.update(cx, |section, cx| section.home_moves(cx));
+                    }
+                    cx.notify();
+                }
+            });
+            (agents, observing)
+        });
+        cx.notify();
     }
 
     fn complete(&mut self, result: Result<Page, controller::Error>) {
@@ -975,7 +1044,7 @@ impl Management {
                     Err(error) => {
                         pane.leave_history.entries = None;
                         pane.leave_history.error =
-                            Some(machines::action_error(&error, "reading leave history"));
+                            Some(machines::check_error(&error, "reading leave history"));
                     }
                 }
                 pane.schedule_leave_history_poll(cx);
@@ -1071,7 +1140,7 @@ impl Management {
                         LeaveDetail::NotKnown
                     }
                     Err(error) => {
-                        LeaveDetail::Error(machines::action_error(&error, "checking leave status"))
+                        LeaveDetail::Error(machines::check_error(&error, "checking leave status"))
                     }
                 };
                 pane.leave_history.details.insert(op, detail);

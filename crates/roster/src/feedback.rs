@@ -196,10 +196,10 @@ fn send_using(
     ) {
         Ok(body) => body,
         Err(Error::Refused(404)) => return refused(UNAVAILABLE),
-        Err(Error::BindingRequired | Error::BindingMismatch) => {
-            return refused(
+        Err(error) if error.nothing_was_taken() => {
+            return refused(error.home_refusal().unwrap_or(
                 "The Agent Interface Core profile binding was refused. Your feedback has not been sent.",
-            );
+            ));
         }
         _ => return refused(UNVERIFIED),
     };
@@ -306,9 +306,13 @@ pub fn tell_registration(
         std::time::Duration::from_secs(15),
     ) {
         Ok(response) => response,
-        Err(Error::BindingRequired | Error::BindingMismatch) => {
+        Err(error) if error.nothing_was_taken() => {
             return RegistrationTell::Refused(
-                "The Agent Interface Core profile binding was refused. Nothing was delivered."
+                error
+                    .home_refusal()
+                    .unwrap_or(
+                        "The Agent Interface Core profile binding was refused. Nothing was delivered.",
+                    )
                     .into(),
             );
         }
@@ -450,9 +454,12 @@ fn deliver(
                 "Agent Interface Core refused this {what}. Your text is kept here."
             ));
         }
-        Err(Error::BindingRequired | Error::BindingMismatch) => {
-            return refused(format!(
-                "The Agent Interface Core profile binding was refused. Your {what} has not been sent."
+        Err(error) if error.nothing_was_taken() => {
+            return refused(error.home_refusal().map_or_else(
+                || format!(
+                    "The Agent Interface Core profile binding was refused. Your {what} has not been sent."
+                ),
+                str::to_owned,
             ));
         }
         Err(_) => return unknown(),

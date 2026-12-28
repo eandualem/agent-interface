@@ -340,7 +340,9 @@ impl Requests {
             Ok(closed) => return self.closure(closed, cx),
             Err(error) => error,
         };
-        let lost = lost(&error);
+        // A home that moves says nothing of an earlier try whose reply was lost.
+        let before = self.answering.get(&id).is_some_and(|a| a.lost);
+        let lost = lost(&error) || (before && home_refusal(&error).is_some());
         let machine = match self.answering.get_mut(&id) {
             // Its outcome is unknown: the next attempt repeats it.
             Some(answering) if lost => {
@@ -354,7 +356,12 @@ impl Requests {
             },
         };
         if self.waiting.iter().any(|r| r.id == id) {
-            self.notes.insert(id, failure(error));
+            let repeated = match &error {
+                AddError::Connection(error) if before => error.home_repeated(),
+                _ => None,
+            };
+            let said = repeated.map_or_else(|| failure(error), str::to_owned);
+            self.notes.insert(id, said);
         } else if lost {
             // No button is left to press: try again by itself shortly, with
             // every other such answer.
@@ -410,6 +417,15 @@ pub(super) fn lost(error: &AddError) -> bool {
     )
 }
 
+/// What to say when the profile's home moves or has moved: nothing was taken
+/// this time.
+pub(super) fn home_refusal(error: &AddError) -> Option<&'static str> {
+    match error {
+        AddError::Connection(error) => error.home_refusal(),
+        _ => None,
+    }
+}
+
 /// What the person reads once a request closed.
 fn outcome(machine: &str, outcome: Outcome) -> String {
     match outcome {
@@ -431,7 +447,10 @@ fn failure(error: AddError) -> String {
         AddError::Connection(Error::Refused(status)) => {
             format!("Agent Interface Core refused the answer (status {status}).")
         }
-        AddError::Connection(_) => "The answer or its reply wasn\u{2019}t valid.".into(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("The answer or its reply wasn\u{2019}t valid.")
+            .into(),
     }
 }
 
@@ -526,3 +545,6 @@ pub(super) fn lapses(expires_at: &str) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(expires_at).ok()?;
     Some(at.with_timezone(&chrono::Local).format("%H:%M").to_string())
 }
+
+#[cfg(test)]
+mod tests;

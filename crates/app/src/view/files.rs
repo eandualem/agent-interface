@@ -4,7 +4,7 @@
 use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard, unsent_in};
 use agent_interface_roster::profiles::{
     AddError, Connection, Error,
-    files::{Bytes, LIMIT},
+    files::{Bytes, LIMIT, NotDropped},
 };
 use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths};
 use std::{
@@ -117,7 +117,26 @@ fn refusal(error: AddError) -> String {
         AddError::Connection(Error::Invalid) => {
             "Agent Interface Core returned an invalid file path or size.".into()
         }
-        _ => "Agent Interface Core could not confirm the transfer.".into(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("Agent Interface Core could not confirm the transfer.")
+            .into(),
+        AddError::NeedsPro(_) => "Agent Interface Core could not confirm the transfer.".into(),
+    }
+}
+
+/// What a file sent twice came to. A home that moves took nothing of the second
+/// send, which says nothing of the first: that one's answer stands.
+fn after_retry(
+    first: Result<String, NotDropped>,
+    second: Result<String, NotDropped>,
+) -> Result<String, NotDropped> {
+    match &second {
+        Err(NotDropped {
+            reason: AddError::Connection(error),
+            ..
+        }) if error.home_refusal().is_some() => first,
+        _ => second,
     }
 }
 
@@ -277,7 +296,7 @@ impl TerminalView {
                     executor.spawn(pause).await;
                     // Core can have been busy with it for long.
                     if same(cx) {
-                        answer = send().await;
+                        answer = after_retry(answer, send().await);
                     }
                 }
                 match answer {
@@ -316,3 +335,6 @@ impl TerminalView {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

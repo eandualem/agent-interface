@@ -17,6 +17,8 @@ use std::{cell::RefCell, rc::Rc};
 mod existing;
 mod first_bind;
 mod guide_keys;
+#[cfg(debug_assertions)]
+mod home_moves;
 mod keys;
 mod name_keys;
 mod pages;

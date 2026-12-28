@@ -967,6 +967,15 @@ unavailable**, **Start** is there and Enter starts it. The workspace stays
 open and reconnects when the service returns. If starting fails, the notice
 says why and offers **Try again**. During an update, wait for it to finish.
 
+While a profile's home moves to another machine, the profile is closed for a time.
+A line above the panes says where it moves, how much is left to copy and when the
+copying ends at the latest; the profile is back some time after that. The panes
+and views stay as they were last read, and nothing you change meanwhile is taken.
+A workspace opened during the move says the same in place of its panes. You need
+not do anything: both go on by themselves once the profile is back. If the home
+moved where this computer can't follow by itself, the same place names the machine
+that is the home now.
+
 When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
@@ -1456,7 +1465,10 @@ on disk always stay where they are:
   another machine): checks locally which agents on this machine will stop, how
   many local items are unsynced, whether home is reachable, open panes in
   this profile that will close, and how many unsent or unconfirmed
-  drafts the profile has.
+  drafts the profile has. If leaving also deletes a copy that a move of the
+  profile's home left on this machine, it says so with the copy's size, and when
+  it may be the only copy of the records; if that copy changed since, nothing has
+  begun and it asks again.
   Leaving reports whether home acknowledged it, whether this machine left
   locally without telling home yet, whether agents only partly stopped (which
   keeps this machine in the profile until you run a fresh check), or whether
@@ -1472,7 +1484,32 @@ on disk always stay where they are:
   home, cancels pending home launch requests for that machine, and reports
   whether remote stop was confirmed (offline machines cannot be confirmed
   stopped). If membership changes meanwhile, the list refreshes so you can
-  confirm again.
+  confirm again. A copy that the machine still holds from a move of the
+  profile's home is named with its size. It stays on that machine and can be
+  deleted only once the machine has joined the profile again.
+- **Move home here** (shown on home for each member row, once Agent Interface
+  Core can move a home): first checks whether the profile's home can move to that
+  machine, and shows everything the check found, how much is copied and about how
+  long that takes. Nothing starts until you choose **Move home**. The profile
+  stays open while most of it is copied, then closes for the rest, and Agent
+  Interface Core restarts on every machine. If what the check found changes
+  before the move starts, nothing starts and a new check is shown. If the answer
+  is lost, **Send the start again** repeats the same request: it begins the move if
+  it hasn't begun, and never a second one. **Dismiss** sends nothing and lets you
+  start over; if the move did begin, the page shows it.
+  While the home moves, **Machines** says on every machine how far it is and
+  whether the profile is open. **Cancel the move** is there on the machine it
+  began on for as long as Core can still cancel it, also while the profile is
+  closed. How the move ended, and why if it failed, stays there for seven days or
+  until you choose **Dismiss**.
+- **Copies left by a move** (listed under the machine that holds them, with
+  their size, on every machine): the old home keeps what it had when the home
+  moved, and a move that failed can leave its finished copy. On home, **Delete**
+  beside a copy asks first and says how much it frees; it can't be undone. If it
+  isn't known whether a copy was deleted, the list is read again: a copy still
+  there can be deleted again. A finished copy of a failed move may be the only
+  copy of the profile's records, and the question says so. Under a machine that
+  can't be asked, offline or not, nothing is listed.
 - **Continue offline** (shown on a member machine only while disconnected from
   home and allowed by Core): lets you keep working locally without leaving the
   profile, and returns to connected automatically when home is reachable again.

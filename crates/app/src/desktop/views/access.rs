@@ -618,7 +618,8 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
-        let github = cx.new(|_| github::GitHub::new(connection.clone(), visible.clone()));
+        let github =
+            cx.new(|_| github::GitHub::new(connection.clone(), visible.clone(), agents.clone()));
         let orders = BrowserOrders::shared(&connection, cx);
         let ordered = cx.observe(&orders, |pane, _, cx| {
             if pane.visible.get() {
@@ -880,7 +881,7 @@ impl Pane {
                         }
                         Err(error) => {
                             changed |= replace(&mut pane.browsing.detail_fresh, false);
-                            pane.error = Some(failure(error));
+                            pane.error = failure(error);
                         }
                     }
                 } else {
@@ -931,7 +932,7 @@ impl Pane {
                     if overview_ok {
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                     }
-                    pane.error = read_error.map(failure);
+                    pane.error = read_error.and_then(failure);
                     pane.listed_now(whole, asked, cx);
                     pane.keep_new(cx);
                     pane.keep_browser();
@@ -1003,7 +1004,9 @@ impl Pane {
                         }
                     }
                     // Not answered: asked again with the next poll.
-                    Err(Error::Unavailable) => pane.cleanup_due = true,
+                    Err(error) if error == Error::Unavailable || error.home_is_away() => {
+                        pane.cleanup_due = true;
+                    }
                     Err(_) => {}
                 }
             });
@@ -1239,9 +1242,10 @@ impl Pane {
                         }
                         model.apply_for_seq(&name, None, started_seq)
                     }
-                    (Err(_), model) => {
-                        // What runs may have changed since the last record.
-                        if let Some(model) = model {
+                    (Err(error), model) => {
+                        // What runs may have changed since the last record, but
+                        // not while the profile's home is away.
+                        if let Some(model) = model.filter(|_| !error.home_is_away()) {
                             model.forget_launch_settings(&name);
                             model.doubt_swarms(&name);
                         }
@@ -2865,16 +2869,14 @@ fn settle(
 }
 
 /// What the pane says when a read fails, over the records still drawn.
-fn failure(error: Error) -> String {
-    match error {
-        Error::Unavailable => {
-            "Agent Interface Core is not answering. Showing the last data read.".into()
-        }
-        _ => format!(
-            "{} Showing the last data read.",
-            agent_interface_roster::views::UNAVAILABLE
-        ),
-    }
+fn failure(error: Error) -> Option<String> {
+    let what = match error {
+        Error::Unavailable => "Agent Interface Core is not answering.",
+        // The profile's line says it.
+        _ if error.home_is_away() => return None,
+        _ => agent_interface_roster::views::UNAVAILABLE,
+    };
+    Some(format!("{what} Showing the last data read."))
 }
 
 /// What the pane says for a change Core did not make: its own message,
@@ -2898,6 +2900,7 @@ pub(in crate::desktop) fn refusal(failure: Failure) -> String {
         Failure::Connection(Error::Invalid) => {
             "This change cannot be sent to Agent Interface Core.".into()
         }
+        Failure::Connection(error) if let Some(said) = error.home_refusal() => said.into(),
         Failure::Connection(error) => {
             format!("Agent Interface Core did not make the change ({error:?}).")
         }

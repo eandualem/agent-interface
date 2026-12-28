@@ -2100,6 +2100,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_feed_stays_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let mut h = InboxHarness::open(cx, "inbox-home-moves");
+        let read = |h: &mut InboxHarness, failed: bool| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| pane.refetch(false, cx))
+                .unwrap();
+            wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+                pane.error.is_some() == failed
+            });
+            h.window
+                .read_with(&h.visual, |pane, _| {
+                    assert!(
+                        matches!(&pane.data, Some(Data::Reports(page)) if page.items.len() == 3)
+                    );
+                })
+                .unwrap();
+        };
+        for path in ["/api/responses?limit=50", "/api/responses?limit=1"] {
+            h.core.route("GET", path, FakeReply::raw(500, ""));
+        }
+        read(&mut h, true);
+        // What failed before the home went away is not said beside the line.
+        h.core.set_away(true);
+        read(&mut h, false);
+        h.finish();
+    }
+
+    #[gpui::test]
     fn archiving_a_response_offers_undo_that_restores_it(cx: &mut gpui::TestAppContext) {
         let mut h = InboxHarness::open(cx, "inbox-undo");
         h.select_key(CHAIN_KEY);

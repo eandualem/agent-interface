@@ -1113,7 +1113,10 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
              holds now."
                 .into()
         }
-        Failure::Connection(_) => "Agent Interface Core didn't make that change.".into(),
+        Failure::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("Agent Interface Core didn't make that change.")
+            .into(),
     }
 }
 

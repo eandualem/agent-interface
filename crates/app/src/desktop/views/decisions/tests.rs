@@ -315,6 +315,41 @@ mod view_tests {
         harness.finish();
     }
 
+    /// The profile's line says that its home is away: no list beside it does, and
+    /// nothing is said to wait, or not to.
+    #[gpui::test]
+    fn no_list_complains_while_the_home_is_away(cx: &mut gpui::TestAppContext) {
+        let mut h = BoundViewHarness::open(
+            "waits-away",
+            View::of(ViewKind::Reports),
+            |core| {
+                let empty = json!({"items": [], "older": null});
+                core.route("GET", "/api/decisions", FakeReply::ok(empty));
+                let none = FakeReply::ok(json!({"requests": []}));
+                core.route("GET", "/api/profile/join-requests", none);
+            },
+            cx,
+        );
+        h.update(|pane, _, cx| pane.make_quick(cx));
+        h.draw();
+        h.wait_until(|pane, cx| {
+            let joins = pane.reports.waiting.joins.as_ref();
+            joins.is_some_and(|(requests, _)| requests.read(cx).current == Some(true))
+        });
+        h.core.set_away(true);
+        h.wait_until(|pane, _| pane.agents.away().is_some());
+        h.update(|pane, _, cx| {
+            let (requests, _) = pane.reports.waiting.joins.as_ref().unwrap();
+            requests.clone().update(cx, |r, _| r.current = Some(false));
+            cx.notify();
+        });
+        h.draw();
+        for selector in ["waiting-unread", "waiting-stale", "waiting-none"] {
+            assert!(h.visual.debug_bounds(selector).is_none(), "{selector}");
+        }
+        h.finish();
+    }
+
     /// Who asks to join shows while the decisions can't be read, and nothing
     /// is said to wait only once everything that may was read.
     #[gpui::test]
@@ -487,6 +522,12 @@ mod view_tests {
             "/api/decisions/answers",
             FakeReply::json(500, json!({ "detail": { "message": "temporary outage" } })),
         );
+        // Of the first try this says nothing.
+        h.core.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::refused(503, "home_moving", "The home is moving."),
+        );
         h.core.enqueue(
             "POST",
             "/api/decisions/answers",
@@ -527,31 +568,33 @@ mod view_tests {
         h.core
             .route("GET", "/api/decisions", FakeReply::ok(&remaining));
 
-        let cursor = h.core.request_cursor();
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&submit_shortcut(), window, cx));
-            })
-            .unwrap();
-        let retry_post = drive_until_request(
-            &h.core,
-            &mut h.visual,
-            cursor,
-            "POST",
-            "/api/decisions/answers",
-            TEST_TIMEOUT,
-        );
-        assert_eq!(
-            retry_post.header("x-agent-interface-request-id"),
-            Some(first_request_id.as_str())
-        );
-        assert_eq!(retry_post.json(), first_post.json());
+        for settled in [false, true] {
+            let cursor = h.core.request_cursor();
+            h.window
+                .update(&mut h.visual, |pane, window, cx| {
+                    assert!(pane.key(&submit_shortcut(), window, cx));
+                })
+                .unwrap();
+            let retry_post = drive_until_request(
+                &h.core,
+                &mut h.visual,
+                cursor,
+                "POST",
+                "/api/decisions/answers",
+                TEST_TIMEOUT,
+            );
+            assert_eq!(
+                retry_post.header("x-agent-interface-request-id"),
+                Some(first_request_id.as_str())
+            );
+            assert_eq!(retry_post.json(), first_post.json());
 
-        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-            !pane.reports.waiting.sending
-                && pane.reports.waiting.unconfirmed.is_none()
-                && pane.reports.waiting.sent.is_some()
-        });
+            wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+                !pane.reports.waiting.sending
+                    && pane.reports.waiting.unconfirmed.is_none() == settled
+                    && pane.reports.waiting.sent.is_some() == settled
+            });
+        }
         draw_window(&mut h.visual);
 
         h.finish();

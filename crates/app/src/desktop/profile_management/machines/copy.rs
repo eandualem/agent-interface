@@ -4,11 +4,14 @@
 
 use agent_interface_roster::profiles::{
     Error as ProfileError,
+    home_move::{CopyKind, HomeCopy},
     machines::{
         ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineRemoved, OfflineState,
         OfflineStatus, ReplaceReply, UpgradePhase, UpgradeState,
     },
 };
+
+use crate::desktop::views::byte_size;
 
 pub(super) const LOCAL_UPGRADE_COMMAND: &str = "agent-interface upgrade --machine";
 pub(super) const LOCAL_UPGRADE_STATUS_COMMAND: &str = "agent-interface upgrade --machine --status";
@@ -66,9 +69,10 @@ pub(in crate::desktop::profile_management) fn action_error(
         ActionError::Binding(ProfileError::BindingRequired | ProfileError::BindingMismatch) => {
             super::super::secrets::CHANGED.into()
         }
-        ActionError::Binding(_) => {
-            format!("The profile connection changed before {action} could run.")
-        }
+        ActionError::Binding(error) => error.home_refusal().map_or_else(
+            || format!("The profile connection changed before {action} could run."),
+            str::to_owned,
+        ),
         ActionError::Invalid => {
             format!("Agent Interface Core returned an unreadable reply for {action}.")
         }
@@ -79,6 +83,62 @@ pub(in crate::desktop::profile_management) fn action_error(
             format!("The outcome of {action} is unknown. Do not assume it failed or succeeded.")
         }
     }
+}
+
+/// As [`action_error`], for something only read or checked.
+pub(in crate::desktop::profile_management) fn check_error(
+    error: &ActionError,
+    action: &str,
+) -> String {
+    if let ActionError::Binding(away) = error
+        && let Some(unread) = away.home_unread()
+    {
+        return unread.into();
+    }
+    action_error(error, action)
+}
+
+/// Of a copy set aside: the move that made it failed.
+pub(super) const ONLY_COPY: &str = "It may be the only copy of the profile\u{2019}s records.";
+
+/// The end of the ID of the move that left `copy`, where its machine holds another of
+/// its kind among `held`: these IDs begin with a time that can be equal. None for one
+/// that is alone.
+pub(super) fn move_ending<'a>(copy: &'a HomeCopy, held: &[HomeCopy]) -> Option<&'a str> {
+    let id = &copy.move_id;
+    let twin = |other: &HomeCopy| other.kind == copy.kind && other.move_id != *id;
+    let start = id.char_indices().rev().nth(5).map_or(0, |(at, _)| at);
+    held.iter().any(twin).then(|| &id[start..])
+}
+
+/// What tells `copy` from another of its kind among those `held`, to follow its name.
+pub(super) fn told_apart(copy: &HomeCopy, held: &[HomeCopy]) -> String {
+    move_ending(copy, held).map_or_else(String::new, |ending| format!(" (move {ending})"))
+}
+
+/// What a copy that a move left on `machine`, which holds the copies `held`, goes by
+/// in a sentence.
+pub(super) fn copy_called(copy: &HomeCopy, machine: &str, held: &[HomeCopy]) -> String {
+    let called = match copy.kind {
+        CopyKind::SetAside => format!("the finished copy that an ended move left on {machine}"),
+        CopyKind::BeforeMove => format!("what {machine} kept when the home moved"),
+        CopyKind::Other(_) => format!("a copy that a move of the home left on {machine}"),
+    };
+    called + &told_apart(copy, held)
+}
+
+/// What leaving the profile on `machine`, which holds the copies `held`, deletes
+/// beside the profile.
+pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str, held: &[HomeCopy]) -> String {
+    let only = match copy.kind {
+        CopyKind::SetAside => format!(" {ONLY_COPY}"),
+        _ => String::new(),
+    };
+    format!(
+        "Leaving also deletes {}, {}.{only} This can\u{2019}t be undone.",
+        copy_called(copy, machine, held),
+        byte_size(copy.bytes)
+    )
 }
 
 fn non_empty_or(text: &str, fallback: &str) -> String {

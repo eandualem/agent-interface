@@ -405,9 +405,12 @@ impl Connection {
             return Err(Failure::Unconfirmed);
         }
         let path = format!("/api/{collection}/{}{action}", encode(id));
-        let response = self
-            .write(method, &path, body, None)
-            .map_err(|_| Failure::Unconfirmed)?;
+        let response =
+            self.write(method, &path, body, None)
+                .map_err(|error| match error.home_refusal() {
+                    Some(said) => Failure::Refused(Reason::Unknown, said.into()),
+                    None => Failure::Unconfirmed,
+                })?;
         if (200..300).contains(&response.status) {
             return Ok(response);
         }

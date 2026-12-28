@@ -485,6 +485,37 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
     h.finish();
 }
 
+/// What a role starts with is only read, and no refusal shows a code.
+#[gpui::test]
+fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-moves", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let defaults = "/api/roles/coordinator/defaults";
+    h.core.route("GET", defaults, moving);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let placing = pane.placing.as_ref();
+        placing.is_some_and(|placing| placing.defaults.is_some())
+    });
+    let error = Error::HomeMoving { retry_after: 1 };
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            let read = pane.placing.as_ref().unwrap().defaults.as_ref().unwrap();
+            let said = read.as_ref().err().map(String::as_str);
+            assert_eq!(said, error.home_unread());
+        })
+        .unwrap();
+    let changed = super::refusal(Failure::Connection(error));
+    assert_eq!(Some(changed.as_str()), error.home_refusal());
+    h.finish();
+}
+
 #[gpui::test]
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);
@@ -3013,6 +3044,37 @@ macro_rules! github_fixture {
             $name
         ))
     };
+}
+
+#[gpui::test]
+fn access_and_github_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(404, "");
+    let mut h = AccessHarness::open_github(cx, "access-home-moves", setup);
+    h.settle();
+    h.core.set_away(true);
+    let since = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read(cx);
+            pane.read_record("worker".into(), cx);
+        })
+        .unwrap();
+    h.github(|github, cx| github.read(cx));
+    for path in ["/api/agents", "/api/github/identity"] {
+        drive_until_request(&h.core, &mut h.visual, since, "GET", path, TEST_TIMEOUT);
+    }
+    h.settle();
+    h.wait_github(|github| !github.reading);
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.error, None);
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert!(!worker.access.consequences.is_empty());
+            let read = pane.github.read(cx).read.as_ref().unwrap();
+            assert!(read.identity.is_some() && read.unread.is_none());
+            assert!(read.blocked.is_none());
+        })
+        .unwrap();
 }
 
 impl AccessHarness {
@@ -7563,4 +7625,80 @@ fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
     let said = |with_person| why_unwatched(true, with_person, false, Some(Unwatched::NoEndpoint));
     assert_eq!(said(true), Some(WITH_THE_PERSON));
     assert_eq!(said(false), Some(NOTHING_TO_WATCH));
+}
+
+/// Opened for the first time while the profile's home is away, an agent's runs are
+/// not known, which is not the same as none.
+#[gpui::test]
+fn runs_never_read_are_not_said_to_be_none_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-runs-home-moves", r#"{"items":[]}"#);
+    h.settle();
+    let said = |h: &mut AccessHarness| {
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let history = pane.commands.as_ref();
+            history.is_some_and(|(history, _)| !history.read(cx).reading)
+        });
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                pane.commands.as_ref().unwrap().0.read(cx).state()
+            })
+            .unwrap()
+    };
+    let read = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let history = pane.commands.as_ref().unwrap().0.clone();
+                history.update(cx, |history, cx| history.read(false, cx));
+            })
+            .unwrap();
+    };
+    h.core.set_away(true);
+    h.open_fold(agents::Fold::Commands);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.sync_commands(cx))
+        .unwrap();
+    assert_eq!(said(&mut h), Some("Reading runs…"));
+
+    h.core.set_away(false);
+    read(&mut h);
+    assert_eq!(said(&mut h), Some("No recent runs."));
+    // Read once, that there were none is as last read.
+    h.core.set_away(true);
+    read(&mut h);
+    assert_eq!(said(&mut h), Some("No recent runs."));
+}
+
+/// A setup that couldn't be read before the home went away is not known in the
+/// pause: neither that failure nor the offer to set up a first App stands there.
+#[gpui::test]
+fn github_unread_before_the_home_moves_is_silent_until_it_is_read(cx: &mut gpui::TestAppContext) {
+    let failed = FakeReply::raw(500, "");
+    let mut h = AccessHarness::open_github(cx, "github-home-moves", failed);
+    let connection = h.core.connection();
+    let agents = cx
+        .update(|cx| crate::desktop::agent_status::start_bound(connection, cx))
+        .expect("the profile's agents");
+    h.github(|github, _| github.agents = agents.clone());
+    let read = |h: &mut AccessHarness| {
+        h.github(|github, cx| github.read(cx));
+        h.wait_github(|github| !github.reading);
+        h.visual.debug_bounds("access-github-row-app").is_some()
+    };
+    assert!(read(&mut h));
+    h.core.set_away(true);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        agents.away().is_some()
+    });
+    assert!(!read(&mut h));
+    // What keeps changes back is still held.
+    assert!(h.github(|github, _| github.read.as_ref().unwrap().unread.is_some()));
+
+    h.core
+        .route("GET", "/api/github/bot-setup", FakeReply::raw(404, ""));
+    h.core.set_away(false);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        agents.away().is_none()
+    });
+    assert!(read(&mut h));
+    assert!(h.github(|github, _| github.read.as_ref().unwrap().unread.is_none()));
 }

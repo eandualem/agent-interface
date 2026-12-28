@@ -446,6 +446,7 @@ impl RemoteAccounts {
                             remote.behind = 0;
                             Some(snapshot)
                         }
+                        Err(failure) if failure.home_is_away() => return Some(COUNTS_EVERY),
                         Err(_) => None,
                     };
                     if remote.shown.as_deref() != read.as_ref() {
@@ -610,7 +611,7 @@ impl Counts {
                     attention.replace(online) != online
                 });
                 // After a failed read an agent may have moved, so panes
-                // stop naming its account.
+                // stop naming its account. None moves while the home is away.
                 let changed = match read {
                     Ok(snapshot) => {
                         // An older snapshot than the one shown is ignored.
@@ -625,6 +626,7 @@ impl Counts {
                         }
                         was_failed || !same
                     }
+                    Err(failure) if failure.home_is_away() => false,
                     Err(_) => !failed.replace(true),
                 };
                 // A few quick tries for what Core said it has; after them the

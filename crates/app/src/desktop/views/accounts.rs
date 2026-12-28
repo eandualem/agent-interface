@@ -859,12 +859,17 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.migration.reading = false;
                 let again = std::mem::take(&mut pane.migration.again);
+                let away = matches!(&read, Err(failure) if failure.home_is_away());
                 if again {
                     pane.read_migration(cx);
                     // Its answer may be too old to show; its failure is not.
                     if read.is_ok() {
                         return;
                     }
+                }
+                // The profile's line says it, and what was read stays.
+                if away {
+                    return;
                 }
                 let unread = read.is_err();
                 let entries = read.unwrap_or_default();
@@ -1050,8 +1055,12 @@ impl Pane {
         if std::mem::take(&mut self.strategies.again) {
             self.read_strategies(cx);
         }
-        // Its answer may be too old to show; its failure is not.
-        if stale && read.is_ok() {
+        // Its answer may be too old to show; its failure is not, but that the
+        // profile's home is away, which its line says.
+        if match &read {
+            Ok(_) => stale,
+            Err(failure) => failure.home_is_away(),
+        } {
             return;
         }
         let held = &mut self.strategies;
@@ -1818,6 +1827,11 @@ impl Pane {
                             pane.choose_machine(local, cx);
                         }
                     }
+                    Err(error) if error.home_is_away() => {
+                        if pane.machines.error.take().is_none() {
+                            return;
+                        }
+                    }
                     Err(error) => {
                         let message = match error {
                             _ if !pane.machines.list.is_empty() => {
@@ -2112,6 +2126,11 @@ impl Pane {
                 }
                 self.prune_strategy_editors();
                 behind && tries <= BEHIND_TRIES
+            }
+            // The profile's line says it, and what was read stays.
+            Err(failure) if failure.home_is_away() => {
+                (held.error, held.unreadable) = (None, false);
+                false
             }
             Err(failure) => {
                 held.unreadable = words::unreadable_failure(&failure);

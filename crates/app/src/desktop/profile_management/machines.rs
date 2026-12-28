@@ -5,7 +5,7 @@ use super::ui;
 use crate::{
     desktop::{
         design::{colors, tokens},
-        join_requests::lost,
+        join_requests::{home_refusal, lost},
         name::NameField,
         pro,
         views::local_clock as clock,
@@ -35,13 +35,14 @@ mod copy;
 mod disconnect;
 #[cfg(test)]
 mod flow_tests;
+mod home_move;
 mod leave;
 mod offline;
 mod replace;
 mod settings;
 mod upgrade;
 
-pub(super) use copy::{action_error, leave_outcome_label, leave_sync_label};
+pub(super) use copy::{check_error, leave_outcome_label, leave_sync_label};
 #[cfg(test)]
 pub(super) use leave::PendingLeaveRequest;
 pub(super) use leave::{UnansweredLeaves, settle_pending_leave};
@@ -69,6 +70,8 @@ struct Unanswered(HashMap<(String, Way), String>);
 impl gpui::Global for Unanswered {}
 
 pub(super) struct Section {
+    /// The entry that the page was opened with.
+    profile: Profile,
     profile_id: String,
     profile_name: String,
     client: Option<Client>,
@@ -103,6 +106,8 @@ pub(super) struct Section {
     settings: Option<settings::Open>,
     /// Home-only Disconnect flow for member machines.
     disconnect: disconnect::DisconnectFlow,
+    /// Moving the home to another machine, from the home's own page.
+    home_move: home_move::HomeMoveFlow,
     /// Member-only Leave flow on local `service.sock`.
     leave: leave::LeaveFlow,
     /// Member Continue offline status on local `service.sock`.
@@ -169,25 +174,22 @@ impl Section {
         let profile_name = profile.item().display_name.clone();
         let expected_identity = profile.expected_identity().ok();
         super::connect_and_load(
-            profile,
+            profile.clone(),
             |connection| connection.machines_with_membership(),
             |section, read, cx| match read {
                 Ok((connection, machines)) => {
                     section.connection = Some(connection);
                     section.apply_machines_list(machines);
                     section.read_upgrade(cx);
+                    section.read_home_move(cx);
                     section.take_undelivered_replace(cx);
                 }
-                Err(error) => {
-                    section.list = List::Unavailable(super::unconnected(
-                        error,
-                        "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
-                    ));
-                }
+                Err(error) => section.unconnected(error, home_move::Unconnected::Other, cx),
             },
             cx,
         );
         let mut section = Self {
+            profile,
             profile_id,
             profile_name,
             client,
@@ -209,6 +211,7 @@ impl Section {
             pro: None,
             settings: None,
             disconnect: disconnect::DisconnectFlow::default(),
+            home_move: home_move::HomeMoveFlow::default(),
             leave: leave::LeaveFlow::default(),
             offline: offline::OfflineFlow::default(),
             replace: replace::ReplaceFlow::default(),
@@ -238,6 +241,8 @@ impl Section {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<home_move::UnansweredMoves>(Self::unanswered_moves_changed)
+            .detach();
         section.read_offline(cx);
         section.restore_pending_leave(cx);
         section
@@ -252,7 +257,11 @@ impl Section {
             self.leave
                 .clear_departed_if_rejoined(&local.machine.id, generation);
         }
-        self.list = listed(machines);
+        // While the home moves the list stays as last read.
+        let away = machines.as_ref().is_err_and(|error| error.home_is_away());
+        if !(away && matches!(self.list, List::Shown(_))) {
+            self.list = listed(machines);
+        }
     }
 
     /// Read machines again after upgrade polling recovers from a Home restart.
@@ -283,7 +292,13 @@ impl Section {
             self.reload_machines_only(cx);
             return;
         }
+        let before = self.listed_home().map(str::to_owned);
+        let read = machines.is_ok();
         self.apply_machines_list(machines);
+        self.listed_after_move(read, cx);
+        if self.offline_is_of_before(before.as_deref()) {
+            self.read_offline(cx);
+        }
         if let (List::Shown(entries), Some(connection)) = (&self.list, &self.connection) {
             cx.emit(Listed {
                 connection: connection.clone(),
@@ -298,6 +313,7 @@ impl Section {
     /// `service.sock` offline status, and if the initial connection failed,
     /// reconnects through a fresh `Client::show` verified against `expected_identity`.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.copies_refreshed();
         self.read_offline(cx);
         if self.reading {
             self.reload_again = true;
@@ -309,6 +325,7 @@ impl Section {
                 self.read_roots(cx);
             }
             self.read_upgrade(cx);
+            self.read_home_move(cx);
             cx.notify();
             let work = cx
                 .background_executor()
@@ -328,9 +345,22 @@ impl Section {
         self.reading = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            let connection = super::connect_anew(&client, &profile_id, expected.as_ref())?;
+            let entry =
+                super::entry_anew(&client, &profile_id, expected.as_ref()).map_err(|unread| {
+                    let why = if unread.locked {
+                        home_move::Unconnected::Locked
+                    } else {
+                        home_move::Unconnected::Other
+                    };
+                    (unread.error, why)
+                })?;
+            // The entry is of this profile and machine: another run answered.
+            let connection = entry.connect().map_err(|error| match error {
+                Error::BindingMismatch => (error, home_move::Unconnected::Restarted),
+                _ => (error, home_move::Unconnected::Other),
+            })?;
             let machines = connection.machines_with_membership();
-            Ok::<_, Error>((connection, machines))
+            Ok::<_, (Error, home_move::Unconnected)>((connection, machines))
         });
         cx.spawn(async move |this, cx| {
             let read = work.await;
@@ -341,13 +371,11 @@ impl Section {
                         section.connection = Some(connection);
                         section.finish_list(machines, cx);
                         section.read_upgrade(cx);
+                        section.read_home_move(cx);
                     }
-                    Err(error) => {
+                    Err((error, why)) => {
                         section.reload_again = false;
-                        section.list = List::Unavailable(super::unconnected(
-                            error,
-                            "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
-                        ));
+                        section.unconnected(error, why, cx);
                     }
                 }
                 cx.notify();
@@ -361,6 +389,13 @@ impl Section {
             List::Shown(entries) => entries.as_slice(),
             List::Loading | List::Unavailable(_) => &[],
         }
+    }
+
+    /// The machine that the list shows as the home.
+    fn listed_home(&self) -> Option<&str> {
+        let mut entries = self.machine_entries().iter();
+        let home = entries.find(|entry| entry.machine.home == Some(true))?;
+        Some(&home.machine.id)
     }
 
     pub(super) fn machine_entry(&self, machine_id: &str) -> Option<&MachineEntry> {
@@ -474,6 +509,7 @@ impl Section {
             || self.leave.saving()
             || self.offline.saving()
             || self.replace.saving()
+            || self.deleting_copy()
     }
 
     /// Close the open folder field or replace folder field.
@@ -596,9 +632,9 @@ impl Section {
             return;
         };
         let slot = (connection.identity().profile_id.clone(), way);
-        let key = cx
-            .default_global::<Unanswered>()
-            .0
+        let ids = &mut cx.default_global::<Unanswered>().0;
+        let repeated = ids.contains_key(&slot);
+        let key = ids
             .entry(slot.clone())
             .or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
             .clone();
@@ -622,7 +658,9 @@ impl Section {
             // A refusal settles the share whether or not the page is still
             // open; an answer only once the page draws it, so a page that is
             // closed or hidden meanwhile repeats it and shows it then.
-            if result.as_ref().is_err_and(|e| !lost(e)) {
+            // A home that moves took nothing now, but may have before.
+            let unsure = |e: &AddError| lost(e) || (repeated && home_refusal(e).is_some());
+            if result.as_ref().is_err_and(|e| !unsure(e)) {
                 cx.update(|cx| settle(cx, &slot, &key));
             }
             let _ = this.update(cx, |section, cx| {
@@ -647,7 +685,13 @@ impl Section {
                         section.held = Some(way);
                         pro::session(cx).update(cx, |s, cx| s.refresh(cx));
                     }
-                    Err(error) => section.note = Some(failure(error)),
+                    Err(error) => {
+                        let again = match &error {
+                            AddError::Connection(away) if repeated => away.home_repeated(),
+                            _ => None,
+                        };
+                        section.note = Some(again.map_or_else(|| failure(error), str::to_owned));
+                    }
                 }
                 cx.notify();
             });
@@ -677,6 +721,7 @@ fn listed(machines: Result<Vec<MachineEntry>, Error>) -> List {
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             List::Unavailable(super::secrets::CHANGED.into())
         }
+        Err(error) if let Some(unread) = error.home_unread() => List::Unavailable(unread.into()),
         Err(_) => List::Unavailable("Couldn\u{2019}t read the profile\u{2019}s machines.".into()),
     }
 }
@@ -709,7 +754,10 @@ fn failure(error: AddError) -> String {
         AddError::Connection(Error::BindingRequired | Error::BindingMismatch) => {
             super::secrets::CHANGED.into()
         }
-        AddError::Connection(_) => "The reply wasn\u{2019}t valid.".into(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("The reply wasn\u{2019}t valid.")
+            .into(),
     }
 }
 
@@ -806,11 +854,14 @@ impl Render for Section {
             List::Loading => {
                 return body
                     .child(ui::group_note("Reading machines…"))
+                    .children(self.home_move_card(cx))
                     .children(self.leave_card(cx))
                     .children(self.offline_card(cx));
             }
             List::Unavailable(why) => {
-                body = body.child(ui::group_note(why.clone()));
+                if !self.home_move.has_moved() {
+                    body = body.child(ui::group_note(why.clone()));
+                }
                 &[][..]
             }
             List::Shown(entries) => entries.as_slice(),
@@ -822,6 +873,7 @@ impl Render for Section {
             let pending_replace = self.replace_card(window, cx);
             return body
                 .children(self.upgrade_fallback_card())
+                .children(self.home_move_card(cx))
                 .children(self.leave_card(cx))
                 .children(self.offline_card(cx))
                 .children(pending_replace)
@@ -904,6 +956,7 @@ impl Render for Section {
                         let (upgrade_id, upgrade_name, upgrade_version) =
                             (id.clone(), name.clone(), machine.version.clone());
                         let disconnect_id = id.clone();
+                        let new_home = self.offers_home_move(&id, cx).then(|| id.clone());
                         div()
                             .flex()
                             .flex_wrap()
@@ -933,6 +986,16 @@ impl Render for Section {
                                     )),
                                 )
                             })
+                            .when_some(new_home, |actions, id| {
+                                let selector = format!("machine-move-home-{index}");
+                                actions.child(
+                                    ui::text_action(selector.clone(), "Move home here")
+                                        .debug_selector(move || selector)
+                                        .on_click(cx.listener(move |section, _, _, cx| {
+                                            section.begin_home_check(id.clone(), cx)
+                                        })),
+                                )
+                            })
                             .when(role_action == Some(membership::Action::Leave), |actions| {
                                 actions.child(
                                     ui::text_action(format!("machine-leave-{index}"), "Leave")
@@ -959,7 +1022,8 @@ impl Render for Section {
                                     )
                                 },
                             )
-                    }),
+                    })
+                    .children(self.copy_lines(index, entry, cx)),
             );
         }
         if !entries.is_empty() {
@@ -974,6 +1038,8 @@ impl Render for Section {
         body = body
             .children(self.upgrade_guide_card(cx))
             .children(self.disconnect_card(cx))
+            .children(self.home_move_card(cx))
+            .children(self.copy_card(cx))
             .children(self.leave_card(cx))
             .children(self.offline_card(cx))
             .children(replace_card)

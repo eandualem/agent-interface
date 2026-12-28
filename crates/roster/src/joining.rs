@@ -121,6 +121,14 @@ impl Machine {
         }
     }
 
+    /// Which listener is bound to this machine's own service socket: another one
+    /// after each start of the service. It may have ended. No request is sent.
+    pub fn bound(&self) -> Option<(u64, i64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        let socket = std::fs::symlink_metadata(&self.socket).ok()?;
+        Some((socket.ino(), socket.mtime(), socket.mtime_nsec()))
+    }
+
     /// Is there a listener on this machine's own service socket? A silent
     /// listener counts. Only absence and connection refusal mean stopped.
     /// No request is sent. Run off the interface thread.

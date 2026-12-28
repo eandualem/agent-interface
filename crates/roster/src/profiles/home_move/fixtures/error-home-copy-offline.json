@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "The machine holding the copy is offline. Nothing was deleted.",
+    "reason": "machine_offline"
+  }
+}

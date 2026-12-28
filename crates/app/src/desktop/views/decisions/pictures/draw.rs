@@ -230,7 +230,7 @@ fn without(
     unshown: impl FnOnce(gpui::Div) -> gpui::Div,
 ) -> gpui::Div {
     match held {
-        None => ground(),
+        None | Some(Held::Away) => ground(),
         // A press on these words is one on the Video they stand for.
         Some(Held::Gone) => ground().child(row_text(pane, "The picture is no longer there.", cx)),
         Some(Held::Failed) => {

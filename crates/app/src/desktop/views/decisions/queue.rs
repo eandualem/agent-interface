@@ -140,7 +140,10 @@ pub(super) fn queue(
         .commands
         .as_ref()
         .map_or(Some(true), |(requests, _)| requests.read(cx).current);
-    if command_read == Some(false) {
+    // While the profile's home is away its own line says so. Nothing is said to wait
+    // or not to wait then.
+    let away = pane.agents.away().is_some();
+    if command_read == Some(false) && !away {
         list = list.child(ui::notice_with(
             "triangle-alert",
             selectable(pane, "Couldn't read command requests. Trying again.", cx),
@@ -155,7 +158,7 @@ pub(super) fn queue(
         .map_or(Some(true), |(requests, _)| {
             requests.read(cx).handovers_current()
         });
-    if held_read == Some(false) {
+    if held_read == Some(false) && !away {
         let said = "Couldn't read whether an agent asks for you in a browser. Trying again.";
         list = list.child(ui::notice_with(
             "triangle-alert",
@@ -171,7 +174,7 @@ pub(super) fn queue(
             None,
         ));
     }
-    if read[1..].contains(&Some(false)) {
+    if read[1..].contains(&Some(false)) && !away {
         let (name, said) = if joining + asking > 0 {
             ("waiting-stale", STALE)
         } else {

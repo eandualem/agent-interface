@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "Check this machine again before starting the move.",
+    "reason": "stale_check"
+  }
+}

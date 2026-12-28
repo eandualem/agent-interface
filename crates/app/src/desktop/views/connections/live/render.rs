@@ -635,6 +635,10 @@ impl Pane {
                             }
                             *history = page;
                         }
+                        // Said of the press alone: the records stay as last read.
+                        Err(error) if let Some(said) = error.home_unread() => {
+                            pane.live.notice = Some(Notice::refused(said.into()));
+                        }
                         _ => pane.live.status = Some("Could not read older history".into()),
                     }
                 }
@@ -945,18 +949,21 @@ impl Pane {
                 )),
             );
         } else if !self.live.stream_ok {
-            // Not the person's failure: the band stays quiet.
-            view = view.child(
-                band(
-                    "Agent Interface Core isn\u{2019}t sending updates. Reconnecting…".into(),
-                    true,
-                    true,
-                )
-                .child(
-                    ui::text(div().text_color(colors().muted), &tokens().text.meta)
-                        .child("Sending is paused until it answers."),
-                ),
-            );
+            // Not the person's failure: the band stays quiet. Without a reason the
+            // profile's home is away, which the profile's line says.
+            if self.live.status.is_some() {
+                view = view.child(
+                    band(
+                        "Agent Interface Core isn\u{2019}t sending updates. Reconnecting…".into(),
+                        true,
+                        true,
+                    )
+                    .child(
+                        ui::text(div().text_color(colors().muted), &tokens().text.meta)
+                            .child("Sending is paused until it answers."),
+                    ),
+                );
+            }
         } else if let Some(error) = &self.live.status {
             view = view.child(band(error.clone(), false, false).child(refresh(cx)));
         }

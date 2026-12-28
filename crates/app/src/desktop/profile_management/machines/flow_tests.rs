@@ -3,21 +3,27 @@ use std::{thread, time::Duration};
 use agent_interface_roster::{
     MachineState, ProfileMachine,
     joining::Machine,
-    profiles::machines::{
-        ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineEntry, MachineRemoved,
-        OfflineState, OfflineStatus, ProfileUpgradePlan, ReplaceReply, UpgradePhase,
+    profiles::{
+        Error,
+        machines::{
+            ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineEntry, MachineRemoved,
+            OfflineState, OfflineStatus, ProfileUpgradePlan, ReplaceReply, UpgradePhase,
+        },
     },
 };
 use agent_interface_test_support::unix_http;
 use serde_json::{Value as Json, json};
 
-use super::{Section, copy, replace::destination_generation_matches, upgrade::UpgradeProgress};
+use super::{
+    Section, Unanswered, Way, copy, replace::destination_generation_matches,
+    upgrade::UpgradeProgress,
+};
 use crate::desktop::tests::{FakeCore, FakeReply};
 
 const HOME_ID: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 const MEMBER_ID: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
 const DEST_MEMBER_ID: &str = "2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b";
-const GEN_1: &str = "019a7e1f4c207b118a203c40d5e6f701";
+pub(super) const GEN_1: &str = "019a7e1f4c207b118a203c40d5e6f701";
 const GEN_4: &str = "019a7e1f4c207b118a203c40d5e6f704";
 
 fn parse_json(text: &str) -> Json {
@@ -27,7 +33,7 @@ fn parse_json(text: &str) -> Json {
 /// Each request the test service received: its headers and its body.
 type Requests = Vec<(String, Vec<u8>)>;
 
-fn serve_local_service(
+pub(super) fn serve_local_service(
     replies: Vec<(u16, Json)>,
 ) -> (tempfile::TempDir, Machine, thread::JoinHandle<Requests>) {
     let dir = tempfile::tempdir().unwrap();
@@ -150,6 +156,7 @@ fn destination_generation_validation_and_upgrade_attempt_tracking() {
             version: Some("0.1.0".into()),
         },
         membership_generation: None,
+        home_copies: None,
     };
     let member = MachineEntry {
         machine: ProfileMachine {
@@ -162,6 +169,7 @@ fn destination_generation_validation_and_upgrade_attempt_tracking() {
             version: Some("0.1.0".into()),
         },
         membership_generation: Some(GEN_4.into()),
+        home_copies: None,
     };
     let mut unknown = member.clone();
     unknown.machine.home = None;
@@ -469,6 +477,100 @@ fn member_leave_and_offline_work_independent_of_home_and_poll_unknown_to_404(
                 .contains("x-agent-interface-profile-id:")
         );
     }
+}
+
+/// A move that ended just then left a copy the question did not name: nothing
+/// more is sent until the person has read the question that names it.
+#[gpui::test]
+fn leaving_asks_again_when_a_copy_appeared_since_the_question(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("leave-copy");
+    let profile_id = server.profile_id().to_owned();
+    let local_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::json(503, json!({"detail": {"code": "unavailable"}})),
+    );
+    let here = |text: &str| {
+        let mut reply = parse_json(text);
+        reply["profile_id"] = json!(profile_id);
+        reply["machine_id"] = json!(local_id);
+        reply
+    };
+    let (_dir, service, service_thread) = serve_local_service(vec![
+        (
+            200,
+            here(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+            )),
+        ),
+        (
+            200,
+            here(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/profile-leave-preflight.json"
+            )),
+        ),
+        (
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/home_move/fixtures/error-home-copy-changed.json"
+            )),
+        ),
+        (
+            200,
+            here(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/profile-leave-preflight-set-aside.json"
+            )),
+        ),
+        (500, json!({"detail": {"code": "internal"}})),
+    ]);
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| s.begin_leave(cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| s.confirm_leave(cx));
+    cx.run_until_parked();
+
+    section.read_with(cx, |s, cx| {
+        assert!(s.pending_leave(cx).is_none(), "nothing has begun");
+        let changed = s.leave.copy_changed.as_deref();
+        assert!(changed.is_some_and(|why| why.contains("A different move left the copy")));
+        let (question, machine, _) = s.leave.preflight.as_ref().expect("asked again");
+        assert_eq!(
+            copy::leaving_deletes(question.set_aside.as_ref().unwrap(), machine, &[]),
+            format!(
+                "Leaving also deletes the finished copy that an ended move left on {machine}, 5.3 GB. It may be the only copy of the profile\u{2019}s records. This can\u{2019}t be undone."
+            )
+        );
+    });
+    section.update(cx, |s, cx| s.confirm_leave(cx));
+    cx.run_until_parked();
+
+    let sent = service_thread.join().unwrap();
+    let asked: Vec<_> = sent.iter().map(|(headers, _)| &headers[..4]).collect();
+    assert_eq!(asked, ["GET ", "GET ", "POST", "GET ", "POST"]);
+    let body = |at: usize| serde_json::from_slice::<Json>(&sent[at].1).unwrap();
+    assert_eq!(body(2), json!({"expected_membership_generation": GEN_1}));
+    assert_eq!(
+        body(4)["expected_set_aside_move_id"],
+        json!("019a7e1f4c207b118a203c40d5e6f703")
+    );
+    let id = |at: usize| {
+        let headers = sent[at].0.to_ascii_lowercase();
+        let id = headers.split("x-agent-interface-request-id: ").nth(1);
+        id.unwrap().lines().next().unwrap().to_owned()
+    };
+    assert_ne!(id(2), id(4), "a new answer is a new request");
+}
+
+/// A check met a moving home: it sent nothing that could fail to go through.
+#[test]
+fn a_check_that_meets_a_moving_home_has_the_words_of_a_read() {
+    let moving = ActionError::Binding(Error::HomeMoving { retry_after: 30 });
+    let went = |text: String| text.contains("didn\u{2019}t go through");
+    assert!(went(copy::action_error(&moving, "leaving")));
+    assert!(!went(copy::check_error(&moving, "checking leave")));
 }
 
 #[gpui::test]
@@ -1113,6 +1215,7 @@ fn reopened_section_reconciles_direct_acknowledged_leave_after_drop_and_retires_
         machine_name: "desktop".into(),
         operation_id: op_id.into(),
         expected_membership_generation: GEN_1.into(),
+        set_aside_move_id: None,
         in_flight: true,
     };
     cx.update(|cx| {
@@ -1259,6 +1362,7 @@ fn dropped_view_settlement_updates_globals_for_replace_and_leave(cx: &mut gpui::
         machine_name: "desktop".into(),
         operation_id: "019a7e2500007a008000000000000001".into(),
         expected_membership_generation: GEN_1.into(),
+        set_aside_move_id: None,
         in_flight: true,
     };
     let mismatched_leave = LeaveResult {
@@ -1558,4 +1662,41 @@ fn a_refresh_asked_for_during_a_read_is_not_lost(cx: &mut gpui::TestAppContext) 
         assert_eq!(s.machine_entries().len(), 1);
         assert!(!s.reading);
     });
+}
+
+/// A share whose reply was lost keeps its request ID through a home that moves,
+/// which took nothing of the repeat; a first share ends there.
+#[gpui::test]
+fn a_moving_home_settles_only_a_share_never_sent_before(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("share-moving");
+    let moving = FakeReply::json(
+        503,
+        json!({"detail": {"code": "home_moving", "message": "moving", "retry_after": 30}}),
+    );
+    let codes = "/api/profile/join-codes";
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    let share = |reply: &FakeReply, cx: &mut gpui::VisualTestContext| {
+        server.route("POST", codes, reply.clone());
+        section.update(cx, |s, cx| s.send(Way::Code, cx));
+        let start = std::time::Instant::now();
+        while section.read_with(cx, |s, _| s.busy) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            let held = &cx.default_global::<Unanswered>().0;
+            held.values().next().cloned()
+        })
+    };
+    cx.executor().allow_parking();
+    cx.run_until_parked();
+    assert_eq!(share(&moving, cx), None);
+    let said = |cx: &gpui::VisualTestContext| section.read_with(cx, |s, _| s.note.clone().unwrap());
+    assert!(said(cx).contains("didn\u{2019}t go through"));
+    let lost = share(&FakeReply::raw(500, ""), cx);
+    assert!(lost.is_some());
+    assert_eq!(share(&moving, cx), lost);
+    let said = said(cx);
+    assert!(said.contains("isn\u{2019}t known yet"), "{said}");
 }

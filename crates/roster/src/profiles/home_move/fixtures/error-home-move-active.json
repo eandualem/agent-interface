@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "Another move is already under way.",
+    "reason": "move_active"
+  }
+}

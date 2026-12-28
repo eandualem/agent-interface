@@ -196,13 +196,15 @@ fn answers_that_break_the_contract_and_refusals_are_told_apart() {
         change(&mut page);
         ok(&page.to_string(), "1")
     };
-    let status = |status: u16| {
-        let body = r#"{"detail":{"code":"other"}}"#;
+    let refused = |status: u16, body: &str| {
         let length = body.len();
         format!(
             "HTTP/1.1 {status} No\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
         )
     };
+    let other = r#"{"detail":{"code":"other"}}"#;
+    let moving = include_str!("../profiles/home_move/fixtures/error-home-moving.json");
+    let moved = include_str!("../profiles/home_move/fixtures/error-home-moved.json");
     let cases = [
         (
             page(|page| page["items"][0]["video_id"] = "../x".into()),
@@ -230,8 +232,16 @@ fn answers_that_break_the_contract_and_refusals_are_told_apart() {
             }),
             Error::Unreadable,
         ),
-        (status(404), Error::Missing),
-        (status(500), Error::Refused(500)),
+        (refused(404, other), Error::Missing),
+        (refused(500, other), Error::Refused(500)),
+        (
+            refused(503, moving),
+            Error::HomeAway(crate::profiles::Error::HomeMoving { retry_after: 30 }),
+        ),
+        (
+            refused(409, moved),
+            Error::HomeAway(crate::profiles::Error::HomeMoved),
+        ),
     ];
     let (replies, errors): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
     let server = serve(listener, replies);

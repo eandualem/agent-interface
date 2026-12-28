@@ -28,6 +28,9 @@ pub(super) fn failure(error: Error) -> String {
         Error::BindingRequired | Error::BindingMismatch | Error::RegistrationChanged => {
             "This workspace no longer matches its profile. Open the workspace again.".into()
         }
+        Error::HomeMoving { .. } | Error::HomeMoved => {
+            error.home_refusal().unwrap_or(NOT_ANSWERING).into()
+        }
         Error::NotReady => "The profile isn\u{2019}t ready yet.".into(),
         Error::Invalid => "The request or its reply wasn\u{2019}t valid.".into(),
         Error::Refused(status) => {
@@ -42,11 +45,12 @@ fn lost(error: Error) -> bool {
     error == Error::Unavailable
 }
 
-/// [`failure`] for the overview: without its route, the service has no Connections.
-fn overview_failure(error: Error) -> String {
+/// [`failure`] for the overview: without its route, the service has no Connections,
+/// and that the profile's home is away the profile's line says.
+fn overview_failure(error: Error) -> Option<String> {
     match error {
-        Error::Refused(404) => UNSUPPORTED.into(),
-        _ => failure(error),
+        Error::Refused(404) => Some(UNSUPPORTED.into()),
+        _ => (!error.home_is_away()).then(|| failure(error)),
     }
 }
 
@@ -209,6 +213,8 @@ pub(super) struct Inbox {
     /// Whether `error` is a read or stream that could not be made, not a
     /// refusal.
     lost: bool,
+    /// Whether the update stream is open and the last overview read under it came.
+    current: bool,
     service: Connection,
     alive: agent_interface_roster::StreamCancel,
     online: Arc<AtomicBool>,
@@ -216,6 +222,9 @@ pub(super) struct Inbox {
     refused: Arc<AtomicBool>,
     /// Whether Core reported the peer-connections stream route unsupported (404).
     unsupported: Arc<AtomicBool>,
+    /// Whether the update stream was last refused because the profile's home is
+    /// away.
+    away: Arc<AtomicBool>,
     reading: bool,
     dirty: bool,
     _events: Task<()>,
@@ -232,6 +241,12 @@ impl Inbox {
     /// its updates stopped, rather than because it refused.
     pub fn not_answering(&self) -> bool {
         self.lost && self.error.is_some()
+    }
+
+    /// Whether the summary is kept up to date. While the profile's home is away it
+    /// isn't, though no error says so.
+    pub fn is_current(&self) -> bool {
+        self.current
     }
 
     pub fn profile_id(&self) -> &str {
@@ -254,6 +269,8 @@ impl Inbox {
         let ended = refused.clone();
         let unsupported = Arc::new(AtomicBool::new(false));
         let unsupported_flag = unsupported.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let gone = away.clone();
         let running = alive.clone();
         let c = service.clone();
         let (mut tx, mut rx) = mpsc::channel(1);
@@ -281,7 +298,16 @@ impl Inbox {
                         let _ = tx.try_send(());
                         return;
                     }
-                    let refused = watched.is_err_and(|e| !lost(e));
+                    // A stream's refusal is its status alone, so a read says
+                    // whether the profile's home is away.
+                    let said = match watched {
+                        Err(Error::Refused(409 | 503)) => c.verify().err(),
+                        _ => None,
+                    };
+                    gone.store(said.is_some_and(Error::home_is_away), Ordering::Release);
+                    // A move ends by itself, so it is not waited for longer.
+                    let refused = watched.is_err_and(|e| !lost(e))
+                        && !matches!(said, Some(Error::HomeMoving { .. }));
                     if refused {
                         ended.store(true, Ordering::Release);
                     }
@@ -316,11 +342,13 @@ impl Inbox {
             error: worker.err().map(|e| e.to_string()),
             read_at: None,
             lost: false,
+            current: false,
             service,
             alive,
             online,
             refused,
             unsupported,
+            away,
             reading: false,
             dirty: false,
             _events: events,
@@ -350,16 +378,19 @@ impl Inbox {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.online.load(Ordering::Acquire) {
             let (error, lost) = if self.unsupported.load(Ordering::Acquire) {
-                (UNSUPPORTED, false)
+                (Some(UNSUPPORTED), false)
+            } else if self.away.load(Ordering::Acquire) {
+                (None, false)
             } else {
                 (
-                    "Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}",
+                    Some("Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}"),
                     !self.refused.load(Ordering::Acquire),
                 )
             };
             // Each failed attempt says the same; only a change redraws.
-            if self.error.as_deref() != Some(error) || self.lost != lost {
-                self.error = Some(error.into());
+            let was_current = std::mem::take(&mut self.current);
+            if was_current || self.error.as_deref() != error || self.lost != lost {
+                self.error = error.map(Into::into);
                 self.lost = lost;
                 cx.emit(Updated);
                 cx.notify();
@@ -388,19 +419,21 @@ impl Inbox {
                 if inbox.online.load(Ordering::Acquire) {
                     match result {
                         Ok(summary) => {
-                            changed =
-                                inbox.summary.as_deref() != Some(&summary) || inbox.error.is_some();
+                            changed = inbox.summary.as_deref() != Some(&summary) || !inbox.current;
                             inbox.summary = Some(Arc::new(summary));
                             inbox.summary_read = inbox.read_started;
                             inbox.error = None;
                             inbox.lost = false;
+                            inbox.current = true;
                             inbox.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                             read = true;
                         }
                         Err(error) => {
                             let unreached = lost(error);
-                            let error = Some(overview_failure(error));
-                            changed = inbox.lost != unreached || inbox.error != error;
+                            let error = overview_failure(error);
+                            changed = std::mem::take(&mut inbox.current)
+                                || inbox.lost != unreached
+                                || inbox.error != error;
                             inbox.lost = unreached;
                             inbox.error = error;
                         }
@@ -456,7 +489,10 @@ mod tests {
             failure(Error::Refused(404)),
             "That request or connection no longer exists."
         );
-        assert_eq!(overview_failure(Error::Refused(404)), UNSUPPORTED);
+        assert_eq!(
+            overview_failure(Error::Refused(404)).as_deref(),
+            Some(UNSUPPORTED)
+        );
 
         let mut overview = api::Overview {
             local_id: format!("v1:{}", "0".repeat(64)),

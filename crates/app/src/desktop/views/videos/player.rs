@@ -162,6 +162,7 @@ fn unread(error: media::Error) -> &'static str {
         media::Error::Offline => "The machine that has this video is offline",
         media::Error::Changed => "This video has changed. Open it again",
         media::Error::Revoked => "You no longer have access to this video",
+        media::Error::Connection(error) if let Some(away) = error.home_unread() => away,
         _ => "The video could not be read",
     }
 }
@@ -229,6 +230,7 @@ impl Videos {
                 return cx.notify();
             }
             Err(Error::Missing) => unread(media::Error::Missing),
+            Err(Error::HomeAway(error)) => unread(media::Error::Connection(error)),
             // 503 is a joined machine that can't reach the profile's home.
             Err(Error::Unavailable | Error::Refused(503)) => {
                 "This video can't be reached right now"

@@ -356,7 +356,7 @@ pub(super) fn share_line(share: &api::Share, peer: &str) -> Option<StateLine> {
 }
 
 /// A byte size for people, as `840 bytes`, `12 KB`, `1.4 MB` or `20.0 GB`.
-pub(in crate::desktop::views) fn size(bytes: u64) -> String {
+pub(in crate::desktop) fn size(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = 1024 * KB;
     const GB: u64 = 1024 * MB;

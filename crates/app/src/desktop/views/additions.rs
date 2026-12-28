@@ -219,7 +219,14 @@ fn add_document(connection: &Connection, path: &Path) -> Result<String, String> 
         }
         recent.push(publication);
     }
-    result.map_err(refusal).map(|_| format!("Added {title}."))
+    result
+        .map_err(|error| match error {
+            AddError::Connection(error) if retried => error
+                .home_repeated()
+                .map_or_else(|| refusal(error.into()), str::to_owned),
+            error => refusal(error),
+        })
+        .map(|_| format!("Added {title}."))
 }
 
 /// Whether the next addition of the same content reuses this request ID. A
@@ -295,6 +302,12 @@ fn refusal(error: AddError) -> String {
         AddError::Refused(reason) => reason,
         AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
         AddError::Connection(Error::Refused(_)) => "The profile refused this addition.".to_owned(),
-        AddError::Connection(_) => "The workspace profile connection is unavailable.".to_owned(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable.")
+            .to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;

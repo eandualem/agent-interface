@@ -1077,7 +1077,7 @@ impl Interactions {
                         if is_binding_refusal(error) {
                             this.record_binding_refusal();
                         }
-                        this.error = Some(error);
+                        this.error = shown_error(error);
                     }
                 }
                 let after_pending = this.pending.as_ref().map(Pending::summary_key);
@@ -1253,7 +1253,7 @@ impl Interactions {
                                 this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
                             }
                         }
-                        this.error = Some(error);
+                        this.error = shown_error(error);
                         if this.shown && this.visible.get() {
                             cx.notify();
                         }
@@ -1878,7 +1878,11 @@ impl Interactions {
                 self.selected = Some(item);
             }
             Err(error) => {
-                self.detail_error = Some(error);
+                self.detail_error = shown_error(error);
+                // Read with the next answer, once the profile's home is back.
+                if self.detail_error.is_none() && self.detail_target_matches(&id) {
+                    self.detail_owed = Some(id);
+                }
             }
         }
         if self.shown && self.visible.get() {
@@ -2086,6 +2090,12 @@ impl Interactions {
         }
         true
     }
+}
+
+/// What the pane says of a failed read: nothing while the profile's home is
+/// away, which the profile's line says.
+fn shown_error(error: Error) -> Option<Error> {
+    (!matches!(error, Error::Connection(error) if error.home_is_away())).then_some(error)
 }
 
 fn is_binding_refusal(error: Error) -> bool {
@@ -2587,6 +2597,45 @@ mod tests {
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).error),
             Some(Error::Forbidden)
         );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn interactions_stay_while_the_home_moves_and_one_opened_is_read_after(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const ID: &str = "11111111111111111111111111111111";
+        let mut harness = open_interactions("inter-home-moves", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        let settled = |pane: &crate::desktop::views::ViewPane, cx: &gpui::App| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading() && !v.is_continuing() && !v.is_detail_reading() && v.snapshot.is_some()
+        };
+        harness.wait_until(settled);
+        harness.core.set_away(true);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.choose(ID.into(), cx);
+                v.refresh(cx);
+            });
+        });
+        harness.wait_until(settled);
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert_eq!((v.error, v.detail_error), (None, None));
+            assert_eq!(v.detail_owed.as_deref(), Some(ID));
+        });
+        harness.core.set_away(false);
+        let since = harness.core.request_cursor();
+        harness.update(|pane, _, cx| {
+            let interactions = pane.interactions.clone().unwrap();
+            interactions.update(cx, |v, cx| v.refresh(cx));
+        });
+        harness.drive_until_request(since, "GET", &format!("/api/interactions/{ID}"));
         harness.finish();
     }
 

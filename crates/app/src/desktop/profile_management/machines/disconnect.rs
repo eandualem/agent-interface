@@ -201,7 +201,14 @@ impl Section {
                 .child(meta(format!(
                     "User files on {} always stay on disk. Unsent changes on {} may not have reached Home.",
                     pending.machine_name, pending.machine_name
-                )));
+                )))
+                .children(
+                    self.copies_before_disconnect(&pending.machine_id, cx)
+                        .into_iter()
+                        .map(|text| {
+                            ui::text(div().text_color(c.text), &t.text.meta).child(text)
+                        }),
+                );
             card = card.child(
                 div()
                     .flex()

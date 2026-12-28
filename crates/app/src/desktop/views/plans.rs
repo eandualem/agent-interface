@@ -42,6 +42,8 @@ enum Error {
     Refused,
     /// The profile could not be reached.
     Unreachable,
+    /// The profile's home is away, which the profile's line says.
+    Away,
 }
 
 impl Error {
@@ -60,6 +62,7 @@ impl Error {
             content::Error::Connection(Profile::BindingRequired | Profile::BindingMismatch) => {
                 Self::Refused
             }
+            _ if error.home_is_away() => Self::Away,
             content::Error::Connection(_) | content::Error::Cancelled => Self::Unreachable,
             content::Error::Content(_) => Self::Unavailable,
         }
@@ -70,6 +73,7 @@ impl Error {
             Self::Unavailable => "Agent Interface Core could not provide plans.",
             Self::Refused => "The original Agent Interface Core profile binding was refused.",
             Self::Unreachable => "The original Agent Interface Core profile is unavailable.",
+            Self::Away => "The profile\u{2019}s home is moving or has moved.",
         }
     }
 }
@@ -154,7 +158,7 @@ impl Source {
             if Error::refused(&error) {
                 return Err(Error::Refused);
             }
-            partial = Some(Error::of(error));
+            partial = Some(Error::of(error)).filter(|error| *error != Error::Away);
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
@@ -205,6 +209,8 @@ pub(super) struct Plans {
     reveal: Option<(String, Option<String>)>,
     /// The node to focus once the plan holding it is read whole.
     pending: Option<String>,
+    /// The profile's home was away, and nothing was answered since.
+    away: bool,
     /// A read of older finished directions is under way.
     reading_older: bool,
     /// Reads numbered below this were asked for an earlier focus.
@@ -496,6 +502,7 @@ impl Plans {
             shown: true,
             reveal: None,
             pending: None,
+            away: false,
             reading_older: false,
             since: 0,
             moves: 0,
@@ -877,6 +884,7 @@ impl Plans {
         // An unchanged read must not redraw the window.
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
+                self.away = false;
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
                 let partly = self.frame.plan.is_none();
@@ -932,9 +940,18 @@ impl Plans {
                 self.fail(Error::Refused)
             }
             Err(error) => {
-                // A failed read opens no plan or node later.
-                self.reveal = None;
-                self.pending = None;
+                // A failed read opens no plan or node later, but for one refused
+                // while the profile's home is away, and those that Core doesn't
+                // answer right after that, as when it restarts.
+                self.away = match error {
+                    Error::Away => true,
+                    Error::Unreachable => self.away,
+                    _ => false,
+                };
+                if !self.away {
+                    self.reveal = None;
+                    self.pending = None;
+                }
                 self.fail(error)
             }
         };
@@ -947,9 +964,8 @@ impl Plans {
 
     /// Note why the latest read failed; whether that changed what is shown.
     fn fail(&mut self, error: Error) -> bool {
-        let changed = self.frame.error != Some(error);
-        self.frame.error = Some(error);
-        changed
+        let error = Some(error).filter(|error| *error != Error::Away);
+        std::mem::replace(&mut self.frame.error, error) != error
     }
 
     /// Read the plans now, as well as on the regular refresh.
@@ -1597,6 +1613,42 @@ mod tests {
         h.finish();
     }
 
+    /// A link followed while the home is away opens with the next good read, over
+    /// Core's restart too. After any other failure the person asks again.
+    #[gpui::test]
+    fn a_link_followed_while_the_home_is_away_opens_once_it_is_back(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-link-moves", |_| {});
+        let failed = |h: &mut PlansHarness, errors: &[Error]| {
+            let kept = h.window.update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().unwrap();
+                plans.update(cx, |plans, cx| {
+                    plans.frame.read = false;
+                    plans.reveal(BUILDER_ID.into(), Some(STEP_RUN.into()), cx);
+                    for error in errors {
+                        plans.asked += 1;
+                        plans.receive(plans.asked, Err(*error), cx);
+                    }
+                    plans.reveal.is_some()
+                })
+            });
+            kept.unwrap()
+        };
+        assert!(!failed(&mut h, &[Error::Unreachable]));
+        assert!(!failed(&mut h, &[Error::Away, Error::Unavailable]));
+        assert!(failed(&mut h, &[Error::Away, Error::Unreachable]));
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().unwrap();
+                plans.update(cx, |plans, cx| plans.refresh(cx));
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let plans = pane.plans.as_ref().unwrap().read(cx);
+            plans.frame.key.as_deref() == Some(STEP_RUN)
+        });
+        h.finish();
+    }
+
     #[gpui::test]
     fn focusing_a_finished_direction_fetches_node_detail_with_work(cx: &mut gpui::TestAppContext) {
         let mut h = PlansHarness::open(cx, "plans-closed-node", |_| {});
@@ -1810,6 +1862,35 @@ mod tests {
             })
             .unwrap();
 
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn plans_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-home-moves", |_| {});
+        let read = |h: &mut PlansHarness| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| plans.refresh(cx));
+                })
+                .unwrap();
+            wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+                !pane.plans.as_ref().unwrap().read(cx).reading
+            });
+            h.window
+                .read_with(&h.visual, |pane, cx| {
+                    let frame = &pane.plans.as_ref().unwrap().read(cx).frame;
+                    (frame.fleet.plans.len(), frame.error)
+                })
+                .unwrap()
+        };
+        h.core
+            .route("GET", "/api/agent-plans", FakeReply::raw(500, ""));
+        assert_eq!(read(&mut h), (2, Some(Error::Unavailable)));
+        // What failed before the home went away is not said beside the line.
+        h.core.set_away(true);
+        assert_eq!(read(&mut h), (2, None));
         h.finish();
     }
 

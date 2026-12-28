@@ -165,7 +165,9 @@ fn removal_refusal(error: ProfileError) -> &'static str {
         ProfileError::Refused(409) => "This agent is still running. Try again in a moment.",
         ProfileError::Refused(401 | 403) => "This profile refused to remove the agent.",
         ProfileError::Refused(_) => "The profile could not remove this agent.",
-        _ => "The workspace profile connection is unavailable.",
+        _ => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable."),
     }
 }
 
@@ -621,6 +623,10 @@ impl Card {
                     Ok(mut agent) => {
                         super::settle_agent(&mut agent, card.snapshot.as_ref());
                         (Some(agent), None)
+                    }
+                    // The profile's line says it, and what was read stays.
+                    Err(runtime_context::Error::Connection(error)) if error.home_is_away() => {
+                        (card.snapshot.clone(), None)
                     }
                     // A refused/replaced registration must not leave a card
                     // looking current under a different agent's live state.

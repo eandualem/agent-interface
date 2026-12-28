@@ -379,7 +379,13 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
             "The agent's folder could not be made.",
         );
     }
-    answer(connection.start_first_agent(&request.start, &request.request_id))
+    match connection.start_first_agent(&request.start, &request.request_id) {
+        // Not taken this time, which says nothing of an earlier send.
+        Err(AddError::Connection(error)) if let Some(said) = error.home_refusal() => {
+            unsent(said, said)
+        }
+        answered => answer(answered),
+    }
 }
 /// The heading once a start is over without running: a result that isn't
 /// known is not called a failure.
