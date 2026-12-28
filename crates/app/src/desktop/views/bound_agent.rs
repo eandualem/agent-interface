@@ -1,5 +1,7 @@
 //! A native card whose saved registration and connection never change.
 
+mod lifecycle;
+
 use super::{Target as Row, agent, list, ui};
 use crate::desktop::{
     agent_status::{AgentState, LiveAgents, Status},
@@ -26,6 +28,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone)]
 struct Reader {
     connection: Connection,
     name: String,
@@ -162,7 +165,9 @@ fn removal_refusal(error: ProfileError) -> &'static str {
         ProfileError::Refused(409) => "This agent is still running. Try again in a moment.",
         ProfileError::Refused(401 | 403) => "This profile refused to remove the agent.",
         ProfileError::Refused(_) => "The profile could not remove this agent.",
-        _ => "The workspace profile connection is unavailable.",
+        _ => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable."),
     }
 }
 
@@ -200,6 +205,8 @@ pub(super) struct Card {
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
     action_notice: Option<String>,
+    /// A start or restart followed through the roster in place of the ordinary notice.
+    pub(super) notices: super::Notices,
     /// A background run the person is asking to stop.
     run_stop: agent::RunStop,
     /// Runs asked to stop from this card, which offer no Stop again while
@@ -302,6 +309,7 @@ impl Card {
             action_in_flight: false,
             confirming_stop: false,
             action_notice: None,
+            notices: Default::default(),
             run_stop: agent::RunStop::None,
             stops_sent: HashSet::new(),
             reader: Some(Reader {
@@ -434,6 +442,7 @@ impl Card {
             let result = work.await;
             let _ = this.update(cx, |card, cx| {
                 card.run_stop = agent::RunStop::None;
+                card.dismiss_notice();
                 card.action_notice = Some(match result {
                     Ok(stopped) => {
                         // Earlier ones the roster no longer shows unasked go.
@@ -477,11 +486,16 @@ impl Card {
         let connection = self.connection.clone();
         let name = self.name.clone();
         let registration = self.registration.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { remove_checked(&connection, &name, &registration) });
+        let work = super::apart("agent-lifecycle", move || {
+            remove_checked(&connection, &name, &registration)
+        });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let result = match work {
+                Some(reply) => reply.await.unwrap_or(Err(
+                    "Couldn't confirm the removal. Check Team before trying again.",
+                )),
+                None => Err(super::NOT_SENT),
+            };
             let _ = this.update(cx, |card, cx| {
                 match result {
                     Ok(()) => {
@@ -516,34 +530,6 @@ impl Card {
     pub(super) fn follow_stop(&mut self) {
         self.confirming_stop &=
             super::stop_stands(&self.agents, &self.name, Some(&self.registration));
-    }
-
-    fn run_lifecycle(&mut self, action: super::TeamAgentAction, cx: &mut Context<Self>) {
-        if self.action_in_flight || self.removal == Removal::Done {
-            return;
-        }
-        self.action_in_flight = true;
-        self.confirming_stop = false;
-        let connection = self.connection.clone();
-        let name = self.name.clone();
-        let registration = self.registration.clone();
-        self.action_notice = Some(action.pending(&name));
-        let work = cx
-            .background_executor()
-            .spawn(async move { action.run(&connection, &name, Some(&registration)) });
-        cx.spawn(async move |this, cx| {
-            let message = work.await;
-            let _ = this.update(cx, |card, cx| {
-                card.action_in_flight = false;
-                card.action_notice = Some(message);
-                card.refresh(cx);
-                if card.visible.get() {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn set_section(&mut self, section: AgentSection, cx: &mut Context<Self>) {
@@ -594,12 +580,24 @@ impl Card {
         let generation = self.generation.clone();
         let started = generation.load(Ordering::SeqCst);
         self.waited = 0;
-        let work = cx.background_executor().spawn(async move {
-            let result = reader.read(section, &|| wanted(&generation, started));
+        // Keep the pinned target even if the worker cannot start.
+        let previous = reader.clone();
+        let work = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            let live = || wanted(&generation, started);
+            let result = if live() {
+                reader.read(section, &live)
+            } else {
+                Err(runtime_context::Error::Unavailable)
+            };
             (reader, result)
         });
         cx.spawn(async move |this, cx| {
-            let (reader, result) = work.await;
+            let (reader, result) = work.await.unwrap_or((
+                previous,
+                Err(runtime_context::Error::Connection(
+                    ProfileError::Unavailable,
+                )),
+            ));
             let _ = this.update(cx, |card, cx| {
                 card.reader = Some(reader);
                 if card.removal == Removal::Done {
@@ -625,6 +623,10 @@ impl Card {
                     Ok(mut agent) => {
                         super::settle_agent(&mut agent, card.snapshot.as_ref());
                         (Some(agent), None)
+                    }
+                    // The profile's line says it, and what was read stays.
+                    Err(runtime_context::Error::Connection(error)) if error.home_is_away() => {
+                        (card.snapshot.clone(), None)
                     }
                     // A refused/replaced registration must not leave a card
                     // looking current under a different agent's live state.
@@ -711,7 +713,8 @@ impl Card {
     fn draw(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut body = list("bound-agent-card").gap(px(t.space.s8));
-        if let Some(message) = &self.action_notice {
+        let tracked = self.notices.iter().next().map(|line| &line.text);
+        if let Some(message) = tracked.or(self.action_notice.as_ref()) {
             body = body.child(
                 div()
                     .flex()
@@ -723,12 +726,14 @@ impl Card {
                         ui::text(div().flex_1().min_w_0().text_color(c.text_2), &t.text.row)
                             .child(super::selection::text(self, message, cx)),
                     )
-                    .child(ui::icon_button("bound-agent-notice-dismiss", "x").on_click(
-                        cx.listener(|card, _, _, cx| {
-                            card.action_notice = None;
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        ui::icon_button("bound-agent-notice-dismiss", "x")
+                            .debug_selector(|| "bound-agent-notice-dismiss".into())
+                            .on_click(cx.listener(|card, _, _, cx| {
+                                card.dismiss_notice();
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         if let Some(message) = self.removal_error {
@@ -919,21 +924,23 @@ impl Card {
                                         .map(ui::keep_double_click),
                                 )
                         } else {
-                            let header = header.child(
-                                ui::segment_if(ready, "bound-agent-restart", "Restart", false)
-                                    .debug_selector(|| "bound-agent-restart".into())
-                                    .when(self.action_in_flight, |el| el.opacity(0.4))
-                                    .tooltip(|_, cx| {
-                                        cx.new(|_| ui::Tip::new("Starts a new session")).into()
-                                    })
-                                    .on_click(cx.listener(|card, _, _, cx| {
-                                        card.run_lifecycle(
-                                            super::TeamAgentAction::Restart { resume: false },
-                                            cx,
-                                        );
-                                    }))
-                                    .map(ui::keep_double_click),
-                            );
+                            let header = header.when(!self.restarting(), |header| {
+                                header.child(
+                                    ui::segment_if(ready, "bound-agent-restart", "Restart", false)
+                                        .debug_selector(|| "bound-agent-restart".into())
+                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| ui::Tip::new("Starts a new session")).into()
+                                        })
+                                        .on_click(cx.listener(|card, _, _, cx| {
+                                            card.run_lifecycle(
+                                                super::TeamAgentAction::Restart { resume: false },
+                                                cx,
+                                            );
+                                        }))
+                                        .map(ui::keep_double_click),
+                                )
+                            });
                             // Stop asks for a confirm in its place.
                             if self.confirming_stop {
                                 header
@@ -983,8 +990,9 @@ impl Card {
                 )
                 .child(
                     ui::segment("bound-agent-refresh", "Refresh", false)
+                        .debug_selector(|| "bound-agent-refresh".into())
                         .on_click(cx.listener(|card, _, _, cx| {
-                            card.action_notice = None;
+                            card.dismiss_notice();
                             card.refresh(cx);
                             cx.notify();
                         }))

@@ -160,11 +160,13 @@ fn from_top(connection: &Connection, rows: usize) -> Result<Page, Error> {
 }
 
 /// Why a read failed, for a person.
-fn unread(error: Error) -> &'static str {
+fn unread(error: Error) -> Option<&'static str> {
     match error {
-        Error::Invalid => "Agent Interface Core answered with data this version cannot read.",
-        Error::Unavailable => "Agent Interface Core could not be reached.",
-        _ => "Agent Interface Core could not provide it.",
+        Error::Invalid => Some("Agent Interface Core answered with data this version cannot read."),
+        Error::Unavailable => Some("Agent Interface Core could not be reached."),
+        // The profile's line says it.
+        _ if error.home_is_away() => None,
+        _ => Some("Agent Interface Core could not provide it."),
     }
 }
 
@@ -318,7 +320,7 @@ impl Reviews {
                 self.list_error = None;
                 self.older_error = None;
             }
-            Err(error) => self.list_error = Some(unread(error)),
+            Err(error) => self.list_error = unread(error),
         }
     }
 
@@ -330,7 +332,7 @@ impl Reviews {
                 self.older_error = None;
             }
             (Ok(_), None) => {}
-            (Err(error), _) => self.older_error = Some(unread(error)),
+            (Err(error), _) => self.older_error = unread(error),
         }
     }
 
@@ -397,7 +399,7 @@ impl Reviews {
                             open.detail = Some(detail);
                             open.error = None;
                         }
-                        Err(error) => open.error = Some(unread(error)),
+                        Err(error) => open.error = unread(error),
                     }
                 }
                 if view.detail_wanted {

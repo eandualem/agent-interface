@@ -101,7 +101,7 @@ pub(super) struct SiteRequests {
     pub(super) answered: u64,
     pub(super) service: Connection,
     alive: agent_interface_roster::StreamCancel,
-    reading: bool,
+    reading: Option<Task<()>>,
     dirty: bool,
     _orders: [Subscription; 2],
     _events: Task<()>,
@@ -191,7 +191,7 @@ impl SiteRequests {
             answered: 0,
             service,
             alive,
-            reading: false,
+            reading: None,
             dirty: false,
             _orders: [ordered, settled],
             _events: events,
@@ -202,23 +202,20 @@ impl SiteRequests {
     /// Read the requests again. A read that fails keeps them shown and is
     /// tried again shortly.
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
+        if self.reading.is_some() {
             self.dirty = true;
             return;
         }
-        self.reading = true;
         self._read_again = None;
         self.asked += 1;
         let (c, answered, asked) = (self.service.clone(), self.answered, self.asked);
         // The held browsers are read on their own: only their list says
         // whether a hold ended.
-        let read = cx
-            .background_executor()
-            .spawn(async move { (read(&c), held(&c)) });
-        cx.spawn(async move |this, cx| {
-            let (result, held) = read.await;
+        let read = super::profile_reads::owned(cx, &self.service, move || (read(&c), held(&c)));
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let (result, held) = read.await.unwrap_or((Err(Error::Unavailable), None));
             let _ = this.update(cx, |requests, cx| {
-                requests.reading = false;
+                requests.reading = None;
                 // Begun before an answer, it may show the request unanswered.
                 if requests.answered == answered {
                     requests.read_held(held, asked, cx);
@@ -230,8 +227,7 @@ impl SiteRequests {
                     requests.refresh(cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     /// Keep the held browsers read by the read begun as `asked`. Those that
@@ -722,7 +718,7 @@ mod tests {
         let connection = core.connection();
         let entity = cx.update(|cx| SiteRequests::shared(&connection, cx));
         wait(cx, &entity, |r| {
-            !r.reading && r.sign_ins.contains_key(SIGNING)
+            r.reading.is_none() && r.sign_ins.contains_key(SIGNING)
         });
         entity.read_with(cx, |requests, _| {
             let ids: Vec<&str> = requests.open.iter().map(|r| r.id.as_str()).collect();
@@ -747,13 +743,17 @@ mod tests {
         // earlier sign-in detail, then recovers on the next complete read.
         core.route("GET", "/api/browsers/studio", FakeReply::raw(500, ""));
         entity.update(cx, |requests, cx| requests.refresh(cx));
-        wait(cx, &entity, |r| !r.reading && r.current == Some(false));
+        wait(cx, &entity, |r| {
+            r.reading.is_none() && r.current == Some(false)
+        });
         entity.read_with(cx, |requests, _| {
             assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
         });
         core.route("GET", "/api/browsers/studio", FakeReply::ok(&studio));
         cx.executor().advance_clock(READ_AGAIN);
-        wait(cx, &entity, |r| !r.reading && r.current == Some(true));
+        wait(cx, &entity, |r| {
+            r.reading.is_none() && r.current == Some(true)
+        });
         entity.read_with(cx, |requests, _| {
             assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
         });
@@ -770,7 +770,7 @@ mod tests {
         browsers(json!([{ "id": 7 }, studio["browser"]]));
         let asked = entity.read_with(cx, |requests, _| requests.asked);
         entity.update(cx, |requests, cx| requests.refresh(cx));
-        wait(cx, &entity, |r| !r.reading && r.asked > asked);
+        wait(cx, &entity, |r| r.reading.is_none() && r.asked > asked);
         entity.read_with(cx, |requests, _| {
             assert_eq!(requests.held.len(), 1);
             assert!(requests.held_as_of <= asked);
@@ -849,7 +849,7 @@ mod tests {
         );
         let asked = entity.read_with(cx, |requests, _| requests.asked);
         entity.update(cx, |requests, cx| requests.refresh(cx));
-        wait(cx, &entity, |r| !r.reading && r.asked > asked);
+        wait(cx, &entity, |r| r.reading.is_none() && r.asked > asked);
         entity.read_with(cx, |requests, _| {
             assert!(requests.open.is_empty());
             assert_eq!(requests.held.len(), 1);

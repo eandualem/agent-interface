@@ -457,7 +457,7 @@ impl Section {
                     }
                     Err(error) => {
                         section.replace.note =
-                            Some(copy::action_error(&error, "checking replacement"));
+                            Some(copy::check_error(&error, "checking replacement"));
                     }
                 }
                 cx.notify();
@@ -690,6 +690,12 @@ impl Section {
                     &ActionError::DestinationDirRequired(msg),
                     "replacing",
                 ));
+            }
+            Err(ActionError::Binding(home))
+                if pending.prior_unknown
+                    && let Some(said) = home.home_repeated() =>
+            {
+                self.replace.note = Some(said.into());
             }
             Err(
                 error @ (ActionError::HomeUnreachable(_)

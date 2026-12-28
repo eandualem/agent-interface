@@ -45,12 +45,25 @@ impl Browser {
         })
     }
 
-    /// What the heading says of the listed `entries`, and its colour.
+    /// How many agents are offline, as Team calls them: one of which nobody knows
+    /// whether it runs is not counted.
+    pub(super) fn offline_count(&self) -> usize {
+        let Some(agents) = self.active_agents() else {
+            return 0;
+        };
+        let offline = agents.offline().unwrap_or_default();
+        offline
+            .iter()
+            .filter(|name| agents.known(name).state == AgentState::Offline)
+            .count()
+    }
+
+    /// The heading's summary, its colour and whether it counts agents needing you.
     pub(super) fn agents_summary(
         &self,
         entries: Option<&[(String, AgentState)]>,
         cx: &gpui::App,
-    ) -> (String, Rgba) {
+    ) -> (String, Rgba, bool) {
         let c = colors();
         let observed = self.active_agents().is_some_and(|roster| roster.observed());
         let not_answering = self
@@ -81,7 +94,7 @@ impl Browser {
         let stale_count = entries.map_or(0, |entries| {
             entries.iter().filter(|(name, _)| is_stale(name)).count()
         });
-        match entries {
+        let (label, color) = match entries {
             None if observed && not_answering => ("not answering".to_owned(), c.attention_text),
             None if observed => ("unavailable".to_owned(), c.attention_text),
             None => (String::new(), c.muted),
@@ -102,6 +115,7 @@ impl Browser {
                     .map_or_else(|| "all quiet".to_owned(), |runs| runs.to_string()),
                 c.muted,
             ),
-        }
+        };
+        (label, color, needing > 0)
     }
 }

@@ -13,9 +13,9 @@ use gpui::{Bounds, Pixels, Window};
 use super::web_placing::Place;
 use super::web_placing::Placing;
 #[cfg(target_os = "linux")]
-pub(in crate::desktop) use super::web_placing::window_of_focused_page;
+use super::web_placing::{LinuxXErrorTrap, dispatch};
 #[cfg(target_os = "linux")]
-use super::web_placing::{LinuxXErrorTrap, any_live};
+pub(in crate::desktop) use super::web_placing::{dispatch::window_shown, window_of_focused_page};
 pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
 
 /// One replacement or insertion applied to a Document's original HTML bytes
@@ -286,6 +286,8 @@ pub(super) enum Notice {
     Focus,
     /// WebView `generation` finished loading its page.
     Loaded(u64),
+    /// The reader's observer saw a figure enter the prefetch margin.
+    Figures(u64),
     /// WebView `generation` asks for a video with this word, which authored
     /// code may have said.
     Open(u64, String),
@@ -371,6 +373,8 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
+    #[cfg(test)]
+    pub figure_calls: Option<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<String>>>>,
     /// Its view and where that stands.
     pub placing: Placing,
     /// The page zoom, including any difference between GPUI and GTK display scale.
@@ -388,6 +392,14 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    pub fn figures_live(&self) -> bool {
+        #[cfg(test)]
+        if self.figure_calls.is_some() {
+            return self.placing.shown();
+        }
+        self.placing.has_live_view()
+    }
+
     /// The current WebView page generation, incremented on every creation and
     /// [`Self::clear`].
     pub fn page_generation(&self) -> u64 {
@@ -403,8 +415,14 @@ impl Surface {
     ) -> Option<futures::channel::oneshot::Receiver<String>> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            if !self.placing.has_live_view() || self.page_generation != expected_generation {
+            if !self.figures_live() || self.page_generation != expected_generation {
                 return None;
+            }
+            #[cfg(test)]
+            if let Some(calls) = &self.figure_calls {
+                let (send, receive) = futures::channel::oneshot::channel();
+                calls.borrow_mut().push(send);
+                return Some(receive);
             }
             let view = self.placing.view()?;
             let (send, receive) = futures::channel::oneshot::channel();
@@ -728,6 +746,12 @@ impl Surface {
                 let parent = window;
                 self.page_generation = self.page_generation.wrapping_add(1);
                 let generation = self.page_generation;
+                // Independent of the poll/apply token, which also goes through
+                // the video card's page-accessible IPC wrapper.
+                let wake = figure_script.map(|_| format!("near:{}", uuid::Uuid::new_v4().simple()));
+                let reader = figure_script
+                    .zip(wake.as_ref())
+                    .map(|(script, word)| format!(r#"{script}("{word}");"#));
                 let builder = WebViewBuilder::new();
                 #[cfg(target_os = "macos")]
                 let builder = builder
@@ -754,7 +778,7 @@ impl Surface {
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                     .with_permission_handler(|_| wry::PermissionResponse::Deny)
                     .with_download_started_handler(|_, _| false)
-                    // The page says two things, and authored code can say both: that it was
+                    // Authored code can say two things: that the page was
                     // pressed, and which of its own videos to open. What the second may do is
                     // for `Notice::Open`'s hearer to decide.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
@@ -762,16 +786,25 @@ impl Surface {
                     // the press itself set `focused`, and a notice counts only
                     // while that stands: one may come once the keyboard went
                     // elsewhere, or without a press.
-                    .with_ipc_handler({ let (parked, focused) = (self.placing.parked(), self.placing.focused()); move |request| match request.body().as_str() {
-                        _ if parked.get() => {}
-                        "focus" => { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } }
-                        word if word.starts_with("open:") && word.len() <= 64 => on_notice(Notice::Open(generation, word.to_owned())),
-                        _ => {}
-                    } })
+                    .with_ipc_handler({
+                        let parked = self.placing.parked();
+                        #[cfg(target_os = "linux")]
+                        let focused = self.placing.focused();
+                        move |request| match request.body().as_str() {
+                            _ if parked.get() => {}
+                            word if wake.as_deref() == Some(word) => on_notice(Notice::Figures(generation)),
+                            #[cfg(target_os = "linux")]
+                            "focus" if focused.get() => on_notice(Notice::Focus),
+                            #[cfg(target_os = "macos")]
+                            "focus" => on_notice(Notice::Focus),
+                            word if word.starts_with("open:") && word.len() <= 64 => on_notice(Notice::Open(generation, word.to_owned())),
+                            _ => {}
+                        }
+                    })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
-                let builder = if let Some(script) = figure_script {
+                let builder = if let Some(script) = reader {
                     builder.with_initialization_script(script)
                 } else {
                     builder
@@ -894,28 +927,39 @@ pub(in crate::desktop) fn initialize_linux() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
+    pump_with(cx, dispatch_linux).detach();
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn pump_with(cx: &mut gpui::App, dispatch: impl Fn() + 'static) -> gpui::Task<()> {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |_| {
         loop {
-            let delay = if any_live() { 16 } else { 250 };
-            executor
-                .timer(std::time::Duration::from_millis(delay))
-                .await;
-            // Bound each dispatch so a busy page cannot starve GPUI. Dispatch
-            // outside App::update: focus notifications may update a GPUI entity.
-            let _trap = LinuxXErrorTrap::new("document_dispatch_x_error");
-            let started = std::time::Instant::now();
-            for _ in 0..64 {
-                if !gtk::events_pending()
-                    || started.elapsed() >= std::time::Duration::from_millis(2)
-                {
-                    break;
-                }
-                gtk::main_iteration_do(false);
+            let resume = dispatch::idle_wait();
+            let delay = if resume.is_some() { 250 } else { 16 };
+            let timer = executor.timer(std::time::Duration::from_millis(delay));
+            if let Some(resume) = resume {
+                let _ = futures::future::select(std::pin::pin!(timer), resume).await;
+            } else {
+                timer.await;
             }
+            dispatch();
         }
     })
-    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn dispatch_linux() {
+    // Bound each dispatch so a busy page cannot starve GPUI. Dispatch
+    // outside App::update: focus notifications may update a GPUI entity.
+    let _trap = LinuxXErrorTrap::new("document_dispatch_x_error");
+    let started = std::time::Instant::now();
+    for _ in 0..64 {
+        if !gtk::events_pending() || started.elapsed() >= std::time::Duration::from_millis(2) {
+            break;
+        }
+        gtk::main_iteration_do(false);
+    }
 }
 
 /// Why no page can be shown here, when WebKit's sandbox does not work.
@@ -1301,6 +1345,51 @@ fn probe_linux_sandbox() -> Result<(), String> {
 mod tests {
     use super::*;
     use gpui::{Context, IntoElement, Render, div};
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn idle_web_hidden_window_slows_dispatch_and_show_interrupts_wait(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::BrowserHarness;
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        let (h, mut visual) = BrowserHarness::start(None, true, Default::default(), cx);
+        let wakes = Rc::new(Cell::new(0));
+        let counter = wakes.clone();
+        let parked = Rc::new(Cell::new(false));
+        let task = h
+            .window
+            .update(&mut visual, |browser, window, cx| {
+                dispatch::register(window.window_handle().window_id(), true, parked.clone());
+                browser.window_shown(gpui::WindowVisibility::Hidden, window, cx);
+                pump_with(cx, move || counter.set(counter.get() + 1))
+            })
+            .unwrap();
+        visual.run_until_parked();
+        // Another window with only a parked page must not speed up the loop.
+        let other = Rc::new(Cell::new(true));
+        dispatch::register(gpui::WindowId::from(42u64), true, other.clone());
+        for _ in 0..100 {
+            visual.executor().advance_clock(Duration::from_millis(10));
+            visual.run_until_parked();
+        }
+        assert_eq!(wakes.get(), 4, "one second with a retained page");
+        h.window
+            .update(&mut visual, |browser, window, cx| {
+                browser.window_shown(gpui::WindowVisibility::Visible, window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(wakes.get(), 5, "resume without advancing the clock");
+        visual.executor().advance_clock(Duration::from_millis(16));
+        visual.run_until_parked();
+        assert_eq!(wakes.get(), 6);
+        drop(task);
+        dispatch::forget(&parked);
+        dispatch::forget(&other);
+        h.close(&mut visual);
+    }
 
     struct TestView;
     impl Render for TestView {

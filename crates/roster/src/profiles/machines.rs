@@ -11,7 +11,11 @@ use serde_json::value::RawValue;
 use crate::{
     ProfileMachine, RESPONSE_LIMIT,
     joining::{Error as ServiceError, Machine},
-    profiles::{Connection, Error, LIFECYCLE_WAIT, successful},
+    profiles::{
+        Connection, Error, LIFECYCLE_WAIT,
+        home_move::{self, HomeCopy},
+        successful,
+    },
     transport::local,
 };
 
@@ -32,54 +36,64 @@ pub fn can_replace_from(local: &ProfileMachine, home_reachable: bool) -> bool {
 }
 
 /// One machine from `GET /api/profile/machines` paired with its optional
-/// `membership_generation`, joined by full machine ID from the same response.
+/// `membership_generation` and `home_copies`, joined by full machine ID from
+/// the same response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineEntry {
     /// The machine as the profile lists it.
     pub machine: ProfileMachine,
     /// Core's token for this membership; `None` when missing or malformed.
     pub membership_generation: Option<String>,
+    /// What moves of the profile's home left on it. `None` when Core didn't say,
+    /// as of a machine that is offline: not the same as no copy.
+    pub home_copies: Option<Vec<HomeCopy>>,
 }
 
 /// Decode `GET /api/profile/machines` using the existing [`ProfileMachine`]
-/// decoder and join each entry's optional `membership_generation` by full ID.
+/// decoder and join each entry's optional `membership_generation` and
+/// `home_copies` by full ID.
 /// Missing or null `membership_generation` decodes as `None`; a mistyped or
 /// control-containing `membership_generation` fails closed as `None` for that
-/// row so destructive actions cannot run without a verified generation.
+/// row so destructive actions cannot run without a verified generation. A
+/// copy that can't be read is left out alone.
 pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>> {
     let machines = crate::decode_machines(bytes)?;
     let document: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
     let raw_machines: Vec<&RawValue> =
         serde_json::from_str(document.get("machines")?.get()).ok()?;
-    let mut generations: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut extras: BTreeMap<String, (Option<String>, Option<Vec<HomeCopy>>)> = BTreeMap::new();
     #[derive(Deserialize, Default)]
     #[serde(default)]
-    struct RawGen {
+    struct RawExtras {
         id: Option<String>,
         #[serde(deserialize_with = "crate::lenient")]
         membership_generation: Option<String>,
+        #[serde(deserialize_with = "home_move::copies")]
+        home_copies: Option<Vec<HomeCopy>>,
     }
     for entry in raw_machines {
-        let Some(raw) = crate::object::<RawGen>(entry.get()) else {
+        let Some(raw) = crate::object::<RawExtras>(entry.get()) else {
             continue;
         };
         let Some(id) = raw.id else {
             continue;
         };
-        if generations.contains_key(&id) {
+        if extras.contains_key(&id) {
             continue;
         }
         let generation = raw.membership_generation.filter(|g| crate::is_one_line(g));
-        generations.insert(id, generation);
+        extras.insert(id, (generation, raw.home_copies));
     }
     Some(
         machines
             .into_iter()
             .map(|machine| {
-                let membership_generation = generations.get(&machine.id).cloned().flatten();
+                let (membership_generation, home_copies) =
+                    extras.remove(&machine.id).unwrap_or_default();
                 MachineEntry {
                     machine,
                     membership_generation,
+                    home_copies,
                 }
             })
             .collect(),
@@ -87,8 +101,7 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
 }
 
 /// Shared request body pinning a machine's membership generation, used by
-/// Disconnect (`POST /api/profile/machines/{id}/remove`), Leave
-/// (`POST /api/profiles/{id}/leave`), and Continue offline
+/// Disconnect (`POST /api/profile/machines/{id}/remove`) and Continue offline
 /// (`POST /api/profiles/{id}/offline`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GenerationRequest {
@@ -96,7 +109,16 @@ pub struct GenerationRequest {
     pub expected_membership_generation: String,
 }
 
-/// Unified typed failure across Disconnect, Leave, Offline, and Replace.
+/// The body of Leave (`POST /api/profiles/{id}/leave`).
+#[derive(Serialize)]
+struct LeaveRequest<'a> {
+    expected_membership_generation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_set_aside_move_id: Option<&'a str>,
+}
+
+/// Unified typed failure across Disconnect, Leave, Offline, Replace, and a move
+/// of the home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionError {
     /// `409` `detail.reason == "membership_changed"`.
@@ -128,7 +150,8 @@ pub enum ActionError {
         /// Text to show.
         message: String,
     },
-    /// Profile binding changed or was refused.
+    /// Profile binding changed or was refused, or the home moves or has moved.
+    /// Nothing was taken.
     Binding(Error),
     /// Input or read response failed strict validation.
     Invalid,
@@ -186,6 +209,9 @@ pub struct LeavePreflight {
     pub home_reachable: bool,
     /// How many changes have not reached Home.
     pub unsynced_count: u64,
+    /// The copy of a given-up move that leaving deletes too. One that can't be
+    /// read fails the whole reply: leaving would delete it unseen.
+    pub set_aside: Option<HomeCopy>,
 }
 
 /// Outcome of a member Leave operation.
@@ -472,7 +498,7 @@ pub struct ReplaceRevoked {
 /// Deserialize a field that MUST be present in the JSON object, while
 /// permitting its value to be `null` (`None`) or `T` (`Some`).
 /// Unlike bare `Option<T>`, an omitted key fails decode instead of reading as `None`.
-fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(super) fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -658,7 +684,8 @@ impl ProfileUpgradePlan {
 
 impl Connection {
     /// Read `GET /api/profile/machines` with each machine's optional
-    /// `membership_generation` joined by full machine ID from the same reply.
+    /// `membership_generation` and `home_copies` joined by full machine ID from
+    /// the same reply.
     pub fn machines_with_membership(&self) -> Result<Vec<MachineEntry>, Error> {
         let response = self.response("/api/profile/machines", None, RESPONSE_LIMIT)?;
         successful(&response)?;
@@ -685,7 +712,7 @@ impl Connection {
         })
         .map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/profile/machines/{machine_id}/remove");
-        let response = self.profile_post(&path, body, Some(request_id), true)?;
+        let response = self.profile_post(&path, body, Some(request_id), true, LIFECYCLE_WAIT)?;
         if (200..300).contains(&response.status) {
             let reply: MachineRemoved =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Unknown)?;
@@ -717,7 +744,7 @@ impl Connection {
         }
         let body = serde_json::to_vec(request).map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/agents/{agent}/replace");
-        let response = self.profile_post(&path, body, Some(request_id), false)?;
+        let response = self.profile_post(&path, body, Some(request_id), false, LIFECYCLE_WAIT)?;
         if (200..300).contains(&response.status) {
             let reply: ReplaceReply =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Invalid)?;
@@ -760,7 +787,7 @@ impl Connection {
         }
         let body = serde_json::to_vec(request).map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/agents/{agent}/replace");
-        let response = self.profile_post(&path, body, Some(request_id), true)?;
+        let response = self.profile_post(&path, body, Some(request_id), true, LIFECYCLE_WAIT)?;
         if (200..300).contains(&response.status) {
             let reply: ReplaceReply =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Unknown)?;
@@ -790,18 +817,17 @@ impl Connection {
         ProfileUpgradePlan::decode(&response.body)
     }
 
-    fn profile_post(
+    pub(super) fn profile_post(
         &self,
         path: &str,
         body: Vec<u8>,
         request_id: Option<&str>,
         is_write: bool,
+        wait: Duration,
     ) -> Result<local::Response, ActionError> {
-        match self.write_within("POST", path, Some(body), request_id, LIFECYCLE_WAIT) {
+        match self.write_within("POST", path, Some(body), request_id, wait) {
             Ok(response) => Ok(response),
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => {
-                Err(ActionError::Binding(error))
-            }
+            Err(error) if error.nothing_was_taken() => Err(ActionError::Binding(error)),
             Err(_) => Err(if is_write {
                 ActionError::Unknown
             } else {
@@ -829,6 +855,10 @@ impl Machine {
             if reply.profile_id != profile_id
                 || reply.machine_id.is_empty()
                 || !crate::is_one_line(&reply.membership_generation)
+                || reply
+                    .set_aside
+                    .as_ref()
+                    .is_some_and(|copy| !crate::is_one_line(&copy.move_id))
             {
                 return Err(ActionError::Invalid);
             }
@@ -839,11 +869,14 @@ impl Machine {
 
     /// Execute leaving a profile from this member machine:
     /// `POST /api/profiles/{id}/leave` on `service.sock` with `operation_id`
-    /// as `X-Agent-Interface-Request-ID`.
+    /// as `X-Agent-Interface-Request-ID`. `set_aside_move_id` names the copy
+    /// the person was told goes with it. With another there, or one they were
+    /// not told of, nothing begins: [`home_move::Conflict::CopyChanged`].
     pub fn leave_profile(
         &self,
         profile_id: &str,
         expected_membership_generation: &str,
+        set_aside_move_id: Option<&str>,
         operation_id: &str,
     ) -> Result<LeaveResult, ActionError> {
         if !valid_segment(profile_id)
@@ -852,8 +885,9 @@ impl Machine {
         {
             return Err(ActionError::Invalid);
         }
-        let body = serde_json::to_vec(&GenerationRequest {
-            expected_membership_generation: expected_membership_generation.to_owned(),
+        let body = serde_json::to_vec(&LeaveRequest {
+            expected_membership_generation,
+            expected_set_aside_move_id: set_aside_move_id,
         })
         .map_err(|_| ActionError::Invalid)?;
         let path = format!("/api/profiles/{profile_id}/leave");
@@ -1030,7 +1064,12 @@ fn valid_affected_agents(reply: &ReplaceReply, agent: &str) -> bool {
     main_starts && only_main_starts
 }
 
-fn classify_refusal(status: u16, body: &[u8], is_write: bool) -> ActionError {
+pub(super) fn classify_refusal(status: u16, body: &[u8], is_write: bool) -> ActionError {
+    // The service's own socket is asked past the profile connection, which
+    // says this for every other route.
+    if let Some(error) = super::binding_refusal_for(status, body) {
+        return ActionError::Binding(error);
+    }
     let (code, reason, message) = serde_json::from_slice::<crate::DetailBody<ErrorDetail>>(body)
         .map(|env| (env.detail.code, env.detail.reason, env.detail.message))
         .unwrap_or_default();

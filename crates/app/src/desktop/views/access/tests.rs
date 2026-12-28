@@ -485,6 +485,37 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
     h.finish();
 }
 
+/// What a role starts with is only read, and no refusal shows a code.
+#[gpui::test]
+fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-moves", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let defaults = "/api/roles/coordinator/defaults";
+    h.core.route("GET", defaults, moving);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let placing = pane.placing.as_ref();
+        placing.is_some_and(|placing| placing.defaults.is_some())
+    });
+    let error = Error::HomeMoving { retry_after: 1 };
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            let read = pane.placing.as_ref().unwrap().defaults.as_ref().unwrap();
+            let said = read.as_ref().err().map(String::as_str);
+            assert_eq!(said, error.home_unread());
+        })
+        .unwrap();
+    let changed = super::refusal(Failure::Connection(error));
+    assert_eq!(Some(changed.as_str()), error.home_refusal());
+    h.finish();
+}
+
 #[gpui::test]
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);
@@ -2135,12 +2166,16 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
     h.window
         .update(&mut h.visual, |pane, window, cx| {
             pane.set_browser_name_field("Billing Portal", cx);
-            pane.browsing
-                .new
-                .as_mut()
-                .expect("sheet open")
-                .chosen
-                .push("worker".into());
+            let new = pane.browsing.new.as_mut().expect("sheet open");
+            new.offered.push("reviewer".into());
+            new.chosen.extend(["worker".into(), "reviewer".into()]);
+            // The overview lists no agent, or another one, under this name. Its
+            // chip could be chosen again before a replacement is listed.
+            pane.forget_forms("reviewer");
+            let new = pane.browsing.new.as_mut().expect("sheet open");
+            assert!(!new.offered.contains(&"reviewer".into()));
+            // A press that began on the chip can end after it has gone.
+            new.toggle("reviewer");
             pane.save_new(window, cx);
         })
         .unwrap();
@@ -3015,6 +3050,37 @@ macro_rules! github_fixture {
     };
 }
 
+#[gpui::test]
+fn access_and_github_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(404, "");
+    let mut h = AccessHarness::open_github(cx, "access-home-moves", setup);
+    h.settle();
+    h.core.set_away(true);
+    let since = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read(cx);
+            pane.read_record("worker".into(), cx);
+        })
+        .unwrap();
+    h.github(|github, cx| github.read(cx));
+    for path in ["/api/agents", "/api/github/identity"] {
+        drive_until_request(&h.core, &mut h.visual, since, "GET", path, TEST_TIMEOUT);
+    }
+    h.settle();
+    h.wait_github(|github| !github.reading);
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.error, None);
+            let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+            assert!(!worker.access.consequences.is_empty());
+            let read = pane.github.read(cx).read.as_ref().unwrap();
+            assert!(read.identity.is_some() && read.unread.is_none());
+            assert!(read.blocked.is_none());
+        })
+        .unwrap();
+}
+
 impl AccessHarness {
     /// Open Access on its GitHub tab, with `setup` as the App's setup reply.
     fn open_github(cx: &mut gpui::TestAppContext, label: &str, setup: FakeReply) -> Self {
@@ -3359,6 +3425,153 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
     }
     h.open_fold(agents::Fold::Manages);
     inside(&mut h, "access-scope", 1.0);
+    h.finish();
+}
+
+/// In a 640-wide window the sidebar can take 370. The centred quick view
+/// has 24 on either side and a one-pixel border, leaving 220 for Access.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_tabs_fit_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(200, github_fixture!("github-bot-setup-connected.json"));
+    let mut h = AccessHarness::open_github(cx, "access-header", setup);
+    let width = px(220.);
+    h.visual.simulate_resize(gpui::size(width, px(301.)));
+    let measure = |h: &mut AccessHarness| {
+        draw_window(&mut h.visual);
+        let header = h.visual.debug_bounds("access-header").unwrap();
+        let tabs = [
+            "access-view-Agents",
+            "access-view-Browsers",
+            "access-view-GitHub",
+        ]
+        .map(|tab| (tab, h.visual.debug_bounds(tab)));
+        (header, tabs)
+    };
+    let github = measure(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx);
+            pane.select_agent_for_test("worker", window, cx);
+        })
+        .unwrap();
+    // The first draw measures the width of the Agents view.
+    draw_window(&mut h.visual);
+    let agents = measure(&mut h);
+    assert!(h.visual.debug_bounds("access-back").is_some());
+    h.finish();
+
+    let size = &tokens().size;
+    for (header, tabs) in [agents, github] {
+        let end = header.right() - px(size.quick_actions);
+        let close_bottom = header.top() + px((size.quick_header + size.icon_button) / 2.);
+        for (name, tab) in tabs {
+            assert!(
+                tab.is_some_and(|tab| tab.size.width > px(0.)
+                    && tab.size.height > px(0.)
+                    && tab.left() >= header.left()
+                    && tab.right() <= header.right().min(width)
+                    && tab.top() >= header.top()
+                    && tab.bottom() <= header.bottom()
+                    && (tab.right() <= end || tab.top() >= close_bottom)),
+                "{name}, panel {width:?}, reserved from {end:?} down to {close_bottom:?}, \
+                 Agents {agents:?}, GitHub {github:?}"
+            );
+        }
+    }
+}
+
+/// Even beside a widened sidebar the chosen agent, its machine and the
+/// values of its authority rows stay in the detail. A restart still opens.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_detail_fits_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
+    const APPLY: &str = "access-restart-apply";
+    let core = FakeCore::start("access-detail-narrow");
+    let local = json!(core.connection().identity().installation_id);
+    let mut h = AccessHarness::open_on(cx, core, BROWSERS_FIXTURE, |agents| {
+        let worker = &mut agents["items"][0];
+        worker["machine"]["id"] = local;
+        worker["registration_id"] = json!(RESTART_REG_ID);
+        worker["access_revision"] = json!(9);
+    });
+    let width = px(220.);
+    // Tall enough to measure all three authority rows without scrolling.
+    h.visual.simulate_resize(gpui::size(width, px(700.)));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.select_agent_for_test("worker", window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let machine = if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This machine"
+    };
+    let header = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let selection = pane.selection.borrow();
+                let texts = selection.texts();
+                ["worker", machine].map(|text| {
+                    let part = texts.iter().position(|s| s == text).expect(text);
+                    selection.painted_at(part)
+                })
+            })
+            .unwrap()
+    };
+    let plain = header(&h);
+    let values = [
+        "access-value-Role",
+        "access-value-Manages",
+        "access-value-Sandbox",
+    ]
+    .map(|id| h.visual.debug_bounds(id));
+    // The three repository names need more than one line.
+    let repos = h.visual.debug_bounds("access-value-GitHub").unwrap();
+    assert!(
+        repos.size.height > px(2. * tokens().text.row.size),
+        "{repos:?}"
+    );
+
+    h.visual.simulate_resize(gpui::size(width, px(301.)));
+    h.core.route(
+        "GET",
+        extras::RECORD,
+        FakeReply::ok(worker_access_with_restart_context()),
+    );
+    h.read_worker();
+    let due = header(&h);
+    let apply = h.visual.debug_bounds(APPLY);
+    let t = tokens();
+    let inset = px(t.space.s24);
+    // Each letter in the test font takes 0.6 of its size.
+    let whole = |at: Option<gpui::Bounds<gpui::Pixels>>, text: &str, size: f32| {
+        at.is_some_and(|at| {
+            at.left() >= inset
+                && at.right() <= width - inset
+                && at.size.width >= px((text.len() as f32 * 0.6 * size).floor())
+        })
+    };
+    assert!(
+        [plain, due].into_iter().all(
+            |[name, host]| whole(name, "worker", t.text.group_title.size)
+                && whole(host, machine, t.text.status.size)
+        ) && whole(apply, "Restart to apply", t.text.status.size)
+            && values
+                .into_iter()
+                .zip(["Coordinator", "Its team", "Sandboxed"])
+                .all(|(at, text)| whole(at, text, t.text.row.size)),
+        "name and machine {plain:?}, Role, Manages and Sandbox {values:?}, with restart {due:?}, button {apply:?}"
+    );
+    h.click(APPLY);
+    h.settle();
+    assert!(
+        h.window
+            .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some())
+            .unwrap()
+    );
     h.finish();
 }
 
@@ -7416,4 +7629,80 @@ fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
     let said = |with_person| why_unwatched(true, with_person, false, Some(Unwatched::NoEndpoint));
     assert_eq!(said(true), Some(WITH_THE_PERSON));
     assert_eq!(said(false), Some(NOTHING_TO_WATCH));
+}
+
+/// Opened for the first time while the profile's home is away, an agent's runs are
+/// not known, which is not the same as none.
+#[gpui::test]
+fn runs_never_read_are_not_said_to_be_none_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-runs-home-moves", r#"{"items":[]}"#);
+    h.settle();
+    let said = |h: &mut AccessHarness| {
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let history = pane.commands.as_ref();
+            history.is_some_and(|(history, _)| !history.read(cx).reading)
+        });
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                pane.commands.as_ref().unwrap().0.read(cx).state()
+            })
+            .unwrap()
+    };
+    let read = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let history = pane.commands.as_ref().unwrap().0.clone();
+                history.update(cx, |history, cx| history.read(false, cx));
+            })
+            .unwrap();
+    };
+    h.core.set_away(true);
+    h.open_fold(agents::Fold::Commands);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.sync_commands(cx))
+        .unwrap();
+    assert_eq!(said(&mut h), Some("Reading runs…"));
+
+    h.core.set_away(false);
+    read(&mut h);
+    assert_eq!(said(&mut h), Some("No recent runs."));
+    // Read once, that there were none is as last read.
+    h.core.set_away(true);
+    read(&mut h);
+    assert_eq!(said(&mut h), Some("No recent runs."));
+}
+
+/// A setup that couldn't be read before the home went away is not known in the
+/// pause: neither that failure nor the offer to set up a first App stands there.
+#[gpui::test]
+fn github_unread_before_the_home_moves_is_silent_until_it_is_read(cx: &mut gpui::TestAppContext) {
+    let failed = FakeReply::raw(500, "");
+    let mut h = AccessHarness::open_github(cx, "github-home-moves", failed);
+    let connection = h.core.connection();
+    let agents = cx
+        .update(|cx| crate::desktop::agent_status::start_bound(connection, cx))
+        .expect("the profile's agents");
+    h.github(|github, _| github.agents = agents.clone());
+    let read = |h: &mut AccessHarness| {
+        h.github(|github, cx| github.read(cx));
+        h.wait_github(|github| !github.reading);
+        h.visual.debug_bounds("access-github-row-app").is_some()
+    };
+    assert!(read(&mut h));
+    h.core.set_away(true);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        agents.away().is_some()
+    });
+    assert!(!read(&mut h));
+    // What keeps changes back is still held.
+    assert!(h.github(|github, _| github.read.as_ref().unwrap().unread.is_some()));
+
+    h.core
+        .route("GET", "/api/github/bot-setup", FakeReply::raw(404, ""));
+    h.core.set_away(false);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        agents.away().is_none()
+    });
+    assert!(read(&mut h));
+    assert!(h.github(|github, _| github.read.as_ref().unwrap().unread.is_none()));
 }

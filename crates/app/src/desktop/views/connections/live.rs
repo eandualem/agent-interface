@@ -621,7 +621,7 @@ pub(super) struct Notice {
 }
 
 impl Notice {
-    fn refused(text: String) -> Self {
+    pub(super) fn refused(text: String) -> Self {
         Self { text, calm: false }
     }
 }
@@ -774,7 +774,7 @@ impl Live {
 impl Pane {
     fn inbox_updated(&mut self, cx: &mut Context<Self>) {
         let inbox = self.live.inbox.read(cx);
-        self.live.stream_ok = inbox.error.is_none() && inbox.summary.is_some();
+        self.live.stream_ok = inbox.is_current();
         if self.live.stream_ok {
             self.refresh_live(cx);
         } else {
@@ -863,7 +863,7 @@ impl Pane {
         // A previous history error can block submission, not this question.
         if self.live.sending
             || self.live.retry.is_some()
-            || inbox.error.is_some()
+            || !inbox.is_current()
             || !inbox.summary.as_ref().is_some_and(|s| {
                 s.overview
                     .connections
@@ -975,11 +975,11 @@ impl Pane {
         self.live.reading = true;
         let expected = selected.clone();
         let oldest = self.live.oldest.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { Snapshot::read(&connection, summary, selected, oldest) });
+        let read = crate::desktop::profile_reads::owned(cx, &self.live.connection, move || {
+            Snapshot::read(&connection, summary, selected, oldest)
+        });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 let live = &mut pane.live;
                 live.reading = false;
@@ -1097,7 +1097,8 @@ impl Pane {
                             live.read_at = Some(chrono::Local::now().to_rfc3339());
                             live.status = None;
                         }
-                        Err(e) => live.status = Some(failure(e)),
+                        // The profile's line says it, and what was read stays.
+                        Err(e) => live.status = (!e.home_is_away()).then(|| failure(e)),
                     }
                 }
                 if std::mem::take(&mut live.dirty) {
@@ -1752,18 +1753,22 @@ impl Pane {
                         if matches!(
                             error,
                             Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
-                        ) || (is_revise && was_uncertain)
+                        ) || (was_uncertain && (is_revise || error.home_refusal().is_some()))
                         {
                             let after_read = pane.live.inbox.read(cx).read_started;
                             if let Some(pending) = &mut pane.live.retry {
                                 pending.was_uncertain = true;
                                 pending.after_read = after_read;
+                                // Here the home's refusal is always of a repeat.
+                                let said = error
+                                    .home_repeated()
+                                    .map_or_else(|| failure(error), str::to_owned);
                                 pending.error = Some(if invite.is_some() {
-                                    failure(error)
+                                    said
                                 } else if is_revise {
-                                    format!("May have been sent ({description}: {})", failure(error))
+                                    format!("May have been sent ({description}: {said})")
                                 } else {
-                                    format!("{description}: {}", failure(error))
+                                    format!("{description}: {said}")
                                 });
                             }
                             pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
@@ -2096,7 +2101,7 @@ mod tests {
 
     mod view_tests {
         use super::*;
-        use crate::desktop::views::test_core::{BoundViewHarness, FakeCore, FakeReply};
+        use crate::desktop::views::test_core::{BoundViewHarness, FakeCore, FakeReply, wait_until};
         use agent_interface_model::{View, ViewKind};
         use serde_json::{Value, json};
 
@@ -2508,6 +2513,27 @@ mod tests {
         }
 
         #[gpui::test]
+        fn connections_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_connections("conn-home-moves", |_| {}, cx);
+            // The stream ends, and is tried again after 3 s.
+            let limit = std::time::Duration::from_secs(15);
+            let live = |harness: &mut BoundViewHarness, ready: fn(&Live) -> bool| {
+                wait_until(&mut harness.visual, harness.window, limit, |pane, cx| {
+                    ready(&pane.connections.as_ref().unwrap().read(cx).live)
+                });
+            };
+            harness.core.set_away(true);
+            live(&mut harness, |live| live.status.is_some());
+            live(&mut harness, |live| live.status.is_none() && !live.reading);
+            harness.read(|pane, cx| {
+                let live = &pane.connections.as_ref().unwrap().read(cx).live;
+                assert!(live.snapshot.is_some());
+                assert!(!live.inbox.read(cx).not_answering());
+            });
+            harness.finish();
+        }
+
+        #[gpui::test]
         fn a_lost_request_stays_offered_once_its_popover_closes(cx: &mut gpui::TestAppContext) {
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
@@ -2568,6 +2594,25 @@ mod tests {
                 })
             });
             assert!(shown, "the lost request is not offered");
+
+            // A home that moves takes nothing of the retry, and says nothing of
+            // the request that was lost.
+            harness.core.route(
+                "POST",
+                "/api/peer-connections/requests",
+                FakeReply::refused(503, "home_moving", "The home is moving."),
+            );
+            let since = harness.core.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.connect_again(target_id, window, cx);
+                    p.send_live(cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
 
             harness.core.route(
                 "POST",

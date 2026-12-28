@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "home_moving",
+    "message": "the profile's home is moving to another machine: try again in 30 s",
+    "retry_after": 30
+  }
+}

@@ -3,7 +3,7 @@
 # direction between them.
 [workspace]
 resolver = "3"
-exclude = ["native/cosmic-text", "native/gpui-macos", "native/glib", "native/libghostty-vt-sys", "native/wry"]
+exclude = ["native/cosmic-text", "native/gpui-macos", "native/glib", "native/libghostty-vt-sys", "native/wry", "native/zbus"]
 members = [
     "crates/core",
     "crates/store",
@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.7"
+version = "0.5.8"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/eandualem/agent-interface"
@@ -113,6 +113,8 @@ gpui-pre-macos = { path = "native/gpui-macos" }
 cosmic-text = { path = "native/cosmic-text" }
 # Keep Zig's build cache for Ghostty's core outside target/.
 libghostty-vt-sys = { path = "native/libghostty-vt-sys" }
+# GPUI speaks D-Bus on Linux through zbus 5: backport the fix for RUSTSEC-2026-0724.
+zbus = { path = "native/zbus" }
 
 # Line tables keep backtraces readable. Full debug information made a clean
 # build about a quarter slower and target/ several times larger.

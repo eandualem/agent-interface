@@ -1,6 +1,6 @@
 //! How an agent's Swarm access stands in each of its running swarms, from a
 //! Core that lists `swarm_access_running_v1`: there the setting counts for
-//! those too, and each member takes a change at its next pause or start.
+//! those too.
 //!
 //! The list is `swarms` in the record's `swarm_access`, in the agent's own
 //! record and in the reply to every change. The agents list never has it. What
@@ -58,8 +58,8 @@ pub struct SwarmState {
     /// counted for running swarms, which the setting never takes away.
     #[serde(deserialize_with = "or_default")]
     pub older_copies: bool,
-    /// Whether saving the setting again, unchanged, would give this swarm more
-    /// than it has now. Only what was just read says so.
+    /// Whether the owner saving the same setting again would give this swarm
+    /// more. An orchestrator's save does so only if it could grant all of it.
     #[serde(deserialize_with = "or_default")]
     pub save_again: bool,
     /// Core's reason, for a person.
@@ -91,8 +91,8 @@ pub struct StillHas {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// Members still have something that the setting no longer gives, until
-    /// their next pause.
+    /// Members still have something the setting no longer gives. A process
+    /// a member started can keep it even after the session ends.
     Ending,
     /// It can't be said that nothing more is there. So is a word this version
     /// doesn't know.

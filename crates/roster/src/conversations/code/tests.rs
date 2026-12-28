@@ -146,11 +146,14 @@ fn a_place_of_a_form_not_known_yet_hides_no_conversation() {
 #[test]
 fn a_message_about_a_removed_worktree_is_refused_with_cores_words() {
     let body = include_bytes!("../fixtures/conversation-refused-code-removed.json");
-    let refused = outcome(Ok(crate::transport::local::Response {
-        status: 409,
-        body: body.to_vec(),
-        sheet_warnings: None,
-    }));
+    let refused = outcome(
+        Ok(crate::transport::local::Response {
+            status: 409,
+            body: body.to_vec(),
+            sheet_warnings: None,
+        }),
+        false,
+    );
     assert!(
         matches!(&refused, Outcome::Refused { error, message }
             if error == "worktree_removed" && message.contains("can still be read")),

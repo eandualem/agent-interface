@@ -45,6 +45,9 @@ pub enum Unread {
     TooLarge,
     /// The caller cancelled the read.
     Cancelled,
+    /// The profile's home is moving or has moved: it says nothing of the
+    /// picture, which is read again once Core answers.
+    HomeAway,
     /// Anything else, such as a machine that is offline: another try may
     /// read it.
     Failed,
@@ -127,8 +130,14 @@ fn address(source: &Source) -> Option<(String, Option<String>)> {
 /// also answers 409, and says nothing about the picture.
 fn refused(status: u16, body: &[u8]) -> Unread {
     let reason = error_reason(body);
+    if let Some(error) = binding_refusal_for(status, body) {
+        return if error.home_is_away() {
+            Unread::HomeAway
+        } else {
+            Unread::Failed
+        };
+    }
     match (status, reason.as_deref()) {
-        _ if binding_refusal_for(status, body).is_some() => Unread::Failed,
         (404, None | Some("missing")) | (409, Some("changed")) | (412, _) => Unread::Gone,
         _ => Unread::Failed,
     }

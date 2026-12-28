@@ -27,8 +27,6 @@ pub struct Setup {
     pub size: (f32, f32),
     /// Build every card at each draw, as a list that is not windowed does.
     pub build_all: bool,
-    /// Whether the video at a place, newest first, is new.
-    pub new: fn(usize) -> bool,
 }
 
 /// What the list holds before a step.
@@ -68,8 +66,6 @@ pub enum Step {
     Changed,
     /// Draw again after so long.
     Wait(Duration),
-    /// Mark the videos held as [`Setup::new`] says.
-    Mark,
     /// Open the menu that orders the list, or close it.
     Menu,
     /// Search for this.
@@ -160,17 +156,6 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
                         }
                         Step::Changed => videos.update(cx, |videos, cx| videos.changed(cx)),
                         Step::Wait(after) => wait = after,
-                        Step::Mark => videos.update(cx, |videos, cx| {
-                            videos.new = videos
-                                .held
-                                .records
-                                .iter()
-                                .enumerate()
-                                .filter(|(place, _)| (setup.new)(*place))
-                                .map(|(_, record)| record.video_id.clone())
-                                .collect();
-                            cx.notify();
-                        }),
                         Step::Menu => videos.update(cx, |videos, cx| {
                             videos.list.toggle(Menu::Sort);
                             cx.notify();

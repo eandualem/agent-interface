@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "The machine studio can no longer follow the move and must join again. Review a new check before moving.",
+    "reason": "check_changed"
+  }
+}

@@ -38,7 +38,7 @@ impl ShareMenu {
     fn share_gate(&self, cx: &Context<Self>) -> pro::Gate {
         let noun = self.shown.as_ref().map_or("Document", Shown::title);
         let mut gate = pro::Gate::new(Self::gate_key(cx), Feature::Connections).holding(
-            format!("This {noun} is ready to share as soon as you are signed in."),
+            format!("This {noun} is ready to share as soon as you are signed in with Pro."),
             "Opening the list of profiles\u{2026}",
             format!("This {noun} is still here."),
             (format!("This {noun} is ready to share."), "Share"),

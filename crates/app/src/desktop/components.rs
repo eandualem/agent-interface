@@ -1006,6 +1006,20 @@ impl Render for Tip {
     }
 }
 
+/// `button` with `tip`, as long as the menu it opens is closed: over an open
+/// one the tip would hide its rows. Without it GPUI also drops a tip that is
+/// still waiting to be shown when the button is pressed.
+pub fn menu_tip(
+    button: Stateful<Div>,
+    tip: impl Into<SharedString>,
+    menu_open: bool,
+) -> Stateful<Div> {
+    let tip = tip.into();
+    button.when(!menu_open, |el| {
+        el.tooltip(move |_, cx| cx.new(|_| Tip::new(tip.clone())).into())
+    })
+}
+
 thread_local! {
     /// Where the tip of the window being drawn lies.
     static TIP: Cell<Option<(WindowId, Bounds<Pixels>)>> = const { Cell::new(None) };

@@ -5,11 +5,13 @@ use crate::desktop::components::Scrolling as _;
 use std::collections::HashMap;
 
 use agent_interface_model::Node;
-use gpui::{AnyElement, App, Context, IntoElement, Window, div, prelude::*, px};
+use agent_interface_roster::profiles::home_move::HomeAway;
+use gpui::{AnyElement, App, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
+    home_away,
     shortcuts::{self, Command},
     split_resize,
 };
@@ -74,11 +76,24 @@ impl Browser {
             let origin = self.selected_navigation_origin();
             let change_origin = origin.clone();
             let failure = self.profile_failure();
+            let service = self.service_notice(cx);
             let reason = failure.as_ref().and(self.profile_reason());
-            let (title, note) = match failure.clone() {
-                Some(failure) => ("Workspace profile unavailable", failure),
-                None => (
-                    "Connecting to this workspace’s profile…",
+            let away = model
+                .workspace()
+                .and_then(|space| self.workspace_profiles.away(space));
+            // It is looked up again by itself.
+            let moving = matches!(away, Some(HomeAway::Moving { .. }));
+            let said = away.map(home_away::words);
+            let (title, note) = match (failure.clone(), said) {
+                (Some(_), Some((title, note))) => (title.into(), note.into()),
+                (Some(failure), None) => (
+                    SharedString::from("Workspace profile unavailable"),
+                    service
+                        .as_ref()
+                        .map_or(failure, |notice| notice.words().to_owned().into()),
+                ),
+                (None, _) => (
+                    "Connecting to this workspace’s profile…".into(),
                     "This can take a moment.".into(),
                 ),
             };
@@ -86,13 +101,19 @@ impl Browser {
                 .child(
                     ui::empty_state(ui::empty_tile("unplug", c.selected, c.text_2), title, note)
                         .when_some(reason, |state, reason| state.child(ui::group_note(reason)))
-                        .when(failure.is_some(), |state| {
+                        .children(service.as_ref().and_then(|notice| notice.button()))
+                        .when(failure.is_some() && !moving, |state| {
                             state.child(
                                 ui::button(
                                     "retry-profile",
                                     "Retry connection",
-                                    ui::Button::Secondary,
+                                    if service.is_some() {
+                                        ui::Button::Quiet
+                                    } else {
+                                        ui::Button::Secondary
+                                    },
                                 )
+                                .debug_selector(|| "retry-profile".into())
                                 .on_click(cx.listener(
                                     move |browser, _, _, cx| {
                                         browser.retry_profile(origin.as_ref(), cx)
@@ -107,7 +128,11 @@ impl Browser {
                                     ui::button(
                                         "change-profile",
                                         "Change profile…",
-                                        ui::Button::Secondary,
+                                        if service.is_some() {
+                                            ui::Button::Quiet
+                                        } else {
+                                            ui::Button::Secondary
+                                        },
                                     )
                                     .debug_selector(|| "change-profile".into())
                                     .on_click(cx.listener(

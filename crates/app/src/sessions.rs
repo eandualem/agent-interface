@@ -17,12 +17,25 @@ pub struct Observation {
     /// Captured profile origin, absent only for a workspace without a profile.
     pub identity: Option<Identity>,
     /// Typed profile verification failure; failed observations contain no sessions.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
     pub profile_error: Option<ProfileError>,
     /// Exact names from the latest successful query; empty on failure.
     pub sessions: Vec<String>,
     /// None for a successful query, including an absent server.
     pub error: Option<String>,
+}
+
+fn profile_message(error: ProfileError) -> &'static str {
+    match error {
+        ProfileError::Unavailable => {
+            "Agent Interface Core is not answering. This profile’s terminals are hidden while the app retries automatically."
+        }
+        ProfileError::BindingMismatch => {
+            "The profile or machine has changed. Check this profile in Settings → Profiles."
+        }
+        _ => {
+            "The app couldn’t verify which terminals to list. Check this profile in Settings → Profiles."
+        }
+    }
 }
 
 enum Source {
@@ -42,7 +55,7 @@ impl Source {
             identity: identity.clone(),
             profile_error: Some(error),
             sessions: Vec::new(),
-            error: Some("The original profile could not verify its session source.".into()),
+            error: Some(profile_message(error).into()),
         };
         let socket = match self {
             Self::Standalone(socket) => socket.as_path(),

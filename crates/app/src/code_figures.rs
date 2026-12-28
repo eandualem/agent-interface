@@ -70,9 +70,10 @@ pub enum PollReply {
     /// Terminal: the DOM attached and holds zero remaining observable marked
     /// figures (for example all markers were inside `<template>` or settled).
     Done,
-    /// Non-terminal: page is still loading or observable figures exist outside
-    /// the near-viewport zone. Keep waiting.
+    /// The observer is armed and nothing is near. Wait for its notice.
     Empty,
+    /// The page is loading or using the layout fallback without an observer.
+    Retry,
     /// Validated, deduplicated in-range figure IDs (at most [`POLL_BATCH_LIMIT`]).
     Ids(Vec<usize>),
     /// Malformed, oversized, or out-of-range untrusted reply.
@@ -182,8 +183,7 @@ impl Prepared {
         self.entries.len()
     }
 
-    /// Initialization script installed at document start before authored
-    /// scripts to observe marked elements and expose the frozen reader bridge.
+    /// Function called at document start with the native view's private wake word.
     pub fn init_script(&self) -> Arc<str> {
         Arc::clone(&self.init_script)
     }
@@ -243,7 +243,7 @@ fn js_string(value: &str) -> String {
 
 fn build_poll_script(bridge_name: &str, token: &str) -> String {
     format!(
-        "window[{bridge}]?window[{bridge}].poll({token}):\"\"",
+        "window[{bridge}]?window[{bridge}].poll({token}):\"retry\"",
         bridge = js_string(bridge_name),
         token = js_string(token),
     )
@@ -254,7 +254,8 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
     let bridge = js_string(bridge_name);
     let tok = js_string(token);
     let script = format!(
-        r#"(() => {{
+        r#"((WAKE) => {{
+  "use strict";
   const ATTR = {attr};
   const BRIDGE = {bridge};
   const TOKEN = {tok};
@@ -283,6 +284,7 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
   const setDelete = Set.prototype.delete;
   const setHas = Set.prototype.has;
   const setValues = Set.prototype.values;
+  const setSize = getDesc(Set.prototype, "size").get;
 
   const WeakMapCtor = WeakMap;
   const weakGet = WeakMap.prototype.get;
@@ -309,6 +311,12 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
   const querySelector = Element.prototype.querySelector;
   const ipc = window.ipc;
   const postMessage = ipc && ipc.postMessage;
+  // Wry's ipc wrapper looks up the handler again at send time. Never pass
+  // the private word through a property authored code could have replaced.
+  const handler = window.webkit?.messageHandlers?.ipc;
+  const post = handler?.postMessage;
+  const clock = performance.now.bind(performance);
+  const later = window.setTimeout.bind(window);
   const readyStateGet =
     (getDesc(Document.prototype, "readyState") || getDesc(document, "readyState") || {{}}).get;
   const scrollingElGet = (getDesc(Document.prototype, "scrollingElement") || {{}}).get;
@@ -341,6 +349,24 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
   let attached = false;
   let io = null;
   let sweepIter = null;
+  let waiting = false;
+  let scheduled = false;
+  let nextWake = 0;
+
+  // One notice per empty read. A moving layout can cross the margin every
+  // frame, so coalesce further crossings at the old idle cadence.
+  const notify = () => {{
+    if (!waiting || scheduled || !applyFn(setSize, near, [])) return;
+    const now = clock();
+    if (now < nextWake) {{
+      scheduled = true;
+      later(() => {{ scheduled = false; notify(); }}, nextWake - now);
+      return;
+    }}
+    waiting = false;
+    nextWake = now + 120;
+    applyFn(post, handler, [WAKE]);
+  }};
 
   const parseId = (raw) => {{
     if (typeof raw !== "string" || raw.length === 0) return -1;
@@ -399,6 +425,7 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
               if (vis) applyFn(setAdd, near, [id]);
               else applyFn(setDelete, near, [id]);
             }}
+            notify();
           }},
           {{ rootMargin: MARGIN + "px 0px " + MARGIN + "px 0px", threshold: 0 }}
         );
@@ -427,10 +454,11 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
   }}
 
   const poll = (tok) => {{
-    if (tok !== TOKEN) return "";
+    if (tok !== TOKEN) return "retry";
+    waiting = false;
     const state = readyStateGet ? applyFn(readyStateGet, document, []) : document.readyState;
     if (!attached && state !== "loading") attach();
-    if (!attached) return "";
+    if (!attached) return "retry";
     let out = "";
     let emitted = 0;
     if (io) {{
@@ -507,6 +535,10 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
     if (emitted === 0 && mapSizeGet && applyFn(mapSizeGet, nodes, []) === 0) {{
       return null;
     }}
+    if (emitted === 0) {{
+      if (!io || !post) return "retry";
+      waiting = true;
+    }}
     return out;
   }};
 
@@ -573,7 +605,7 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
     configurable: false,
     enumerable: false,
   }});
-}})();"#,
+}})"#,
         max_ids = POLL_BATCH_LIMIT,
     );
     Arc::from(script)
@@ -581,7 +613,7 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
 
 /// Parse an untrusted renderer poll reply (`poll(token)`) using a single JSON
 /// shape: `"null"` signals no remaining observable marked nodes (`Done`),
-/// empty string signals keep waiting (`Empty`), and a JSON string of
+/// an empty string waits for the observer, "retry" requests a timed retry, and a string of
 /// comma-separated decimal IDs yields up to [`POLL_BATCH_LIMIT`] deduplicated
 /// in-range IDs. Replies exceeding [`POLL_REPLY_BYTE_LIMIT`] are rejected
 /// before JSON parsing.
@@ -590,7 +622,7 @@ pub fn parse_poll_reply(raw: &str, count: usize) -> PollReply {
         return PollReply::Done;
     }
     if raw.is_empty() {
-        return PollReply::Empty;
+        return PollReply::Retry;
     }
     if raw.len() > POLL_REPLY_BYTE_LIMIT {
         return PollReply::Invalid;
@@ -604,6 +636,9 @@ pub fn parse_poll_reply(raw: &str, count: usize) -> PollReply {
     };
     if text.is_empty() {
         return PollReply::Empty;
+    }
+    if text == "retry" {
+        return PollReply::Retry;
     }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -1582,7 +1617,8 @@ mod tests {
     #[test]
     fn parse_poll_reply_validates_single_json_shape_and_terminal_status() {
         assert_eq!(parse_poll_reply("null", 5), PollReply::Done);
-        assert_eq!(parse_poll_reply("", 5), PollReply::Empty);
+        assert_eq!(parse_poll_reply("", 5), PollReply::Retry);
+        assert_eq!(parse_poll_reply(r#""retry""#, 5), PollReply::Retry);
         assert_eq!(parse_poll_reply("\"\"", 5), PollReply::Empty);
         assert_eq!(
             parse_poll_reply("\"2,0,2,01,99,-1,abc,1\"", 5),

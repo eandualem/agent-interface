@@ -184,12 +184,15 @@ def review(n, who, rt, a, z, state, verdict=None):
                 summary="One blocking issue in the refresh lock and one missing test." if found else None, findings=found, captured=False)
 
 
-REVIEWS = sorted([review(1, CORE, "codex", 402, 391, "completed", "request_changes"), review(2, CORE, "antigravity", 330, 322, "failed"),
+CAPTURED = dict(review(10, IFACE, "codex", 18, 9, "completed"), captured=True,
+                parse_error="The answer has no verdict.",
+                summary="**Check the lock**\nA second process can still read the old token before `refresh` finishes.")
+REVIEWS = sorted([CAPTURED, review(1, CORE, "codex", 402, 391, "completed", "request_changes"), review(2, CORE, "antigravity", 330, 322, "failed"),
                   review(3, CORE, "codex", 205, 193, "completed", "approve"), review(4, CORE, "codex", 52, 41, "completed", "request_changes"),
                   review(5, CORE, "codex", 1740, 1720, "completed", "approve"), review(6, IFACE, "codex", 128, 119, "completed", "request_changes"),
                   review(7, IFACE, "codex", 60, 47, "failed"), review(8, IFACE, "codex", 4, 0, "running"),
                   review(9, SITE, "codex", 78, 66, "completed", "approve")], key=lambda r: r["started_at"], reverse=True)
-DETAIL_ONLY = ("instructions", "summary", "findings", "captured")
+DETAIL_ONLY = ("instructions", "summary", "findings", "parse_error")
 
 
 def run(n, who, prog, argv, a, z, code=0):
@@ -411,6 +414,8 @@ STEP = "Add direct executor unit test for Broker::Start membership_generation ad
 ASK = [dict(kind="decision", decision_id="d1", title="Which install line should the download page lead with?", state="open")]
 CUT = "Cut the release branch once the swarms merge"
 BRANCH = [dict(kind="plan_node", author_id=ID["harbor"], node_id="a2w1", agent_name="harbor", level="work", title=CUT, state="open")]
+PUBLISH = "Publish the upgrade notes with the release"
+NOTES = [dict(kind="plan_node", author_id=ID[CORE], node_id="c1w7", agent_name=CORE, level="work", title=PUBLISH, state="open")]
 
 
 def core_plan(whole):
@@ -419,7 +424,7 @@ def core_plan(whole):
     if whole:
         w1["steps"] = [node("s1", "done", "Verify #399 Git replacement protections and close it"), node("s2", "now", STEP, note="The test drives the executor directly.")]
     work = [node("c1w1", "done", "Read-only clean-session isolation and recovery trace across all CLIs"), w1,
-            node("c1w7", "waiting_on_agent", "Publish the upgrade notes with the release", waits_on=BRANCH),
+            node("c1w7", "waiting_on_agent", PUBLISH, waits_on=BRANCH),
             node("c1w5", "next", "Implement Local Web Previews with 10-port contiguous ranges (#1632)", progress=dict(done=1, of=3)),
             node("c1w6", "outline", "Profile measured SessionStart latency gap (#1368)")]
     dirs = [node("c1d", "now", "Deliver the accounts and delivery swarms", work=work), node("c2d", "next", "Make the CLI reliable through upgrades", work=[])]
@@ -430,6 +435,9 @@ def core_plan(whole):
 
 FLEET = [plan(SITE, [node("a1d", "now", "Ship the January site", work=[node("a1w1", "waiting_on_you", "Get the owner's call on the install line", waits_on=ASK)])]),
          plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", CUT)])]), core_plan(False),
+         plan(TRIAGE, [node("a3d", "waiting_on_agent", "Release", work=[
+             node("a3w1", "waiting_on_agent", "Package", waits_on=NOTES, steps=[]),
+             node("a3w2", "waiting_on_agent", "Ship", waits_on=NOTES, steps=[])])]),
          plan(IFACE, [node("a5d", "now", "Refined interface", work=[node("a5w1", "now", "Build the four designed states")])]),
          plan("atlas", [node("a6d", "now", "Profiles", work=[node("a6w1", "next", "Fix profile terminal starting directories")])]),
          plan("Beacon", [node("a7d", "now", "Policies", work=[node("a7w1", "now", "Keep the plan help equal to the live templates")])])]
@@ -448,7 +456,9 @@ def account(id, rt, label, hint, groups, by, out=False):
                            week_resets_at=first("week", "resets_at"), session_used_pct=first("session", "used_pct"), session_resets_at=first("session", "resets_at")))
 
 
-USE = [("atlas", "ag", 14.0), ("Beacon", "ag", 3.0), (IFACE, "cc4", 21.0), (SITE, "cc4", 9.0), (CORE, "cc3", 2.0), ("harbor", "cc4", None), (TRIAGE, "cx2", 19.0)]
+MEMBER = "accounts-055-coder"
+USE = [("atlas", "ag", 14.0), ("Beacon", "ag", 3.0), (IFACE, "cc4", 21.0), (SITE, "cc4", 9.0),
+       (CORE, "cc3", 2.0), (MEMBER, "cc3", 5.0), ("harbor", "cc4", None), (TRIAGE, "cx2", 19.0)]
 
 
 def accounts(machine, empty):
@@ -465,6 +475,11 @@ def accounts(machine, empty):
                 dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2"))])]
     rows = [dict(registration_id=ID[a], agent=a, runtime=next(r[1] for r in ROSTER if r[0] == a), mode="sandboxed", live_mode="sandboxed", mode_pending_until_restart=False,
                  binding="managed", pinned_account_id="cc3" if a == CORE else None, effective_account_id=x, next_account_id=x, pending_until_restart=False) for a, x, _ in USE]
+    for row in rows:
+        if row["agent"] == CORE:
+            row["next_account_source"] = "pin"
+        elif row["agent"] == MEMBER:
+            row.update(next_account_source="swarm_initiator", next_account_from=dict(registration_id=ID[CORE], agent=CORE))
     return dict(schema_version=1, contract_version=2, machine=machine, machine_name=MNAME, revision=12, config_revision=7, attention_count=1,
                 runtimes=[] if empty else runtimes, agents=[] if empty else rows)
 
@@ -752,9 +767,30 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 time.sleep(25)
                 shot(v, "new-waiting")
 
+            def widened_sidebar(v, name):
+                def drag(start, end):
+                    y = str(ui.size[1] // 2)
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), y, "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), y)
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+
+                drag(270, 370)
+                shot(v, name)
+                if v == "access":  # all three authority rows below the agent
+                    ui.resize(640, 700)
+                    shot(v, "core-tall-wide-sidebar")
+                    ui.resize(640, 420)
+                drag(370, 270)
+
             def access_view(v):
                 if click(CORE):
                     shot(v, "core")
+                    ui.resize(640, 420)
+                    shot(v, "core-small")
+                    widened_sidebar(v, "core-small-wide-sidebar")
+                    ui.resize(W, H)
                     if click("Folders", tries=5):
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
@@ -866,6 +902,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     click("anyone", last=True, tries=3)
 
             def plans(v):
+                # Both waiting labels and the dependency link in one narrow view.
+                ui.resize(640, H)
+                scroll(3)  # past the agents waiting for you
+                if click("Package"):
+                    shot(v, "waiting-narrow")
+                    ui.key("Escape")
+                ui.resize(W, H)
+                ui.scroll(W // 2, H // 2, up=True)
                 if click("Complete"):
                     time.sleep(2)
                     shot(v, "open")
@@ -904,10 +948,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "agents")
                     # The menu of the agent with an account of its own, the pointer on another one.
                     bottom = ui.size[1] - 40
-                    row = ui.wait(CORE, min_x=280, max_y=bottom)
+                    row = ui.wait(CORE, min_x=280, max_x=W * 2 // 3, max_y=bottom)
                     if row and ui.click("Claude", min_x=row["left"] + row["width"], min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14):
                         if ui.hover("Always", last=True, min_x=280, max_y=bottom):
                             shot(v, "account-menu", rest=False)
+                        ui.key("Escape")
+                    if click("Same"):
+                        if ui.hover("Always", last=True, min_x=280, max_y=bottom):
+                            shot(v, "inherited-menu", rest=False)
                         ui.key("Escape")
                 if "Accounts" in at:
                     ui.click_on(at["Accounts"])
@@ -933,6 +981,11 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 click("Lead", tries=3)
 
             def reviews(v):
+                if click("answer", tries=3) or click("Completed", tries=3):
+                    shot(v, "captured-answer")
+                    ui.key("Escape")
+                else:
+                    print("missing the captured review")
                 if click("Changes"):
                     shot(v, "review-open")
                     scroll()
@@ -990,9 +1043,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.key("Escape")
                 MODE["waiting"] = False
 
-            def small(v):  # the smallest window: the lines whole, the button below its own
+            def small_github(v):  # the smallest window: the lines whole, the button below its own
                 ui.resize(640, 420)
                 shot(v, "small")
+                widened_sidebar(v, "small-wide-sidebar")
                 ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=3)
                 shot(v, "small-lower")
                 ui.resize(W, H)
@@ -1010,7 +1064,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.resize(W, H)
 
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting, usage=signing_in, github=small, activity=small_head,
+            LAST = dict(connections=waiting, usage=signing_in, github=small_github, activity=small_head,
                         interactions=small_head, access=small_head, skills=small_skills)
 
             ui.shot("00-main")
@@ -1036,6 +1090,18 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.resize(W, H)
                 LAST.get(v, lambda _: None)(v)
                 ui.key("Escape")
+            if "usage" in CHOSEN:
+                ui.key("ctrl+comma", settle=3)
+                page = ui.click("Profiles", tries=30)
+                if page and ui.click("Work", tries=20, min_x=page["left"] + page["width"]):
+                    ui.still()
+                    for _ in range(8):
+                        if ui.find("Assign", min_y=110):
+                            shot("usage", "profile-accounts")
+                            break
+                        ui.scroll(W // 2, H // 2, times=3)
+                    else:
+                        print("missing Assign accounts in Profiles")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))

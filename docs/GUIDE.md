@@ -46,15 +46,42 @@ first run opens a terminal at once. Until you choose
 These screens work without a mouse: Tab and Shift+Tab move through the buttons
 and fields, Enter presses the one marked, or the main button, and Esc goes back.
 
-A new profile is set up under the name you give it; a computer that has a
-profile isn't asked and carries on with that one. First run then
-starts its first agent, the orchestrator, in Claude Code, Codex or
+If Agent Interface Core says it’s being updated or restarted, wait a moment
+and choose **Try again**. If you’re joining a profile, leave the page open.
+It keeps trying with the code and folder you entered.
+
+Choose a name for your new profile. Enter still submits the name after
+you click beside the card. If this computer already has a profile,
+setup uses it and skips the name step. Setup waits for the library to open
+before saving your workspace. If the save fails, your profile is already
+set up. Check that you can write to the library and choose **Try again**.
+**Skip for now** takes you to the workspace where you can **Retry saving**
+or **Discard** the unsaved change.
+
+First run starts your first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. After an install the step says **Checking…** for up to two
 minutes, until Agent Interface Core has seen the tool; there is nothing to do
 meanwhile. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
+
+On this step, use Up and Down to choose a tool, or Tab and Shift+Tab to
+reach the tool cards, **Install**, **More options**, the sandbox help and
+**Skip for now**. Enter or Space presses the focused button. Enter in the
+name presses the main button. In your own instructions it starts a new line.
+If you click beside the card, you can still choose a tool with the arrows
+and press Enter to continue. If **Install** fails, focus stays on that
+tool so you can press Enter to try again.
+
+During sign-in, use Tab and Shift+Tab to reach the links and buttons.
+You can still select and copy the sign-in text while a button has focus.
+If asked for a plan, choose one with Up or Down. If **Cancel** has focus,
+press Shift+Tab to reach **Continue**, then press Enter.
+If the app picks up a code from the clipboard, choose **Send code** to
+confirm it or **Not this** to dismiss it. **Type the code instead** opens
+a field where Enter sends the code. Escape closes the field even if
+you've moved to another control. Press Escape again to cancel sign-in.
 
 When the tool you choose has no account in the profile yet, the button signs
 in first, such as **Sign in to Claude Code**: agents use their own sign-in, not
@@ -100,14 +127,23 @@ while Git is missing. An agent without a sandbox runs as you: it can reach every
 file and sign-in you can, and only its tool's own permission settings limit it.
 The switch is off until you turn it on, and it counts for that one start.
 
-The first profile uses this computer’s Git name and email. Choose **Add** to
-fill in missing values. Existing values stay unchanged. When creating a
+If a start went unanswered, **Try again** sends the original request, even
+if you edited the name. To check it, Tab to **Earlier setups** and press
+Enter. Tab to a saved request and press Enter to see its options. Escape
+returns to the guide without changing the request. **Forget this request**
+removes only that saved record. The request may already have run. Forgetting
+it won't stop or remove an agent.
+
+The first profile uses this computer’s Git name and email. To fill in missing
+values, Tab to **Add** and press Enter. Type the name, then use Tab to reach
+the email and **Continue**. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the question, the Profile or the
 Orchestrator step to open the workspace without starting an agent, where a new
-pane asks what to open. Once the
-workspace has a profile, you can start one later: close its tabs and choose
-**Start your orchestrator**. An empty workspace offers it while its profile has no
+pane asks what to open. Once the workspace has a profile, you can start an
+agent later. Close its tabs and choose **Start your orchestrator**. With the
+keyboard, press Up from the terminal and then Enter to reopen the guide.
+An empty workspace offers it while its profile has no
 agent, on the computer that is the profile’s Home. So does the profile's page in
 **Settings → Profiles**, beside **Add agent**.
 
@@ -192,7 +228,7 @@ these also work with selected text inside HTML Documents.
 
 The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
-The agents list shows at most nine rows at once, with agents needing you
+The agents list shows at most seven rows at once, with agents needing you
 first, then working and starting agents; scroll to reach the remaining
 agents. Each row shows the name and its status symbol. When messages wait
 for an agent's terminal, its view shows how many; when Agent Interface Core holds
@@ -203,9 +239,12 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Parts of words are enough, in any order: `ri spl` finds
+every workspace. When Enter opens the finder or the profile picker from Jump,
+release it and press it again to choose a row.
+Parts of words are enough, in any order: `ri spl` finds
 **Split right**. Each group shows its best answer first, and an agent is found
-by its machine too. Each tab shows a small picture of its panes, coloured where an
+by its machine too. An offline agent is listed once you type, after those that
+run; choose it to open its pane, which offers **Resume** and **Start new**. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
@@ -214,10 +253,17 @@ keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
 pinned tab shows a pin that unpins it instead and is never closed. You can also
 drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
-each with a state symbol. Click an agent to show the tab holding its session,
+each with a state symbol. When the panel narrows, the heading keeps the
+number of agents that need you. Other status messages appear only if they fit
+beside **AGENTS**. While you drag a note, the heading reads **DROP ON AN AGENT**.
+Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+The section lists an offline agent only while its reviews or swarms go on, or
+while its browser asks for you. Jump finds the others by name. With nobody
+active, the section also says how many agents are offline, as in **No active
+agents, 1 offline**; click that to see them in Team.
 
 If a session ends before you choose **Stop agent**, the notice says no
 session was running. If Core confirms it cleared a previous session record,
@@ -262,9 +308,10 @@ Connections and the workspace switcher. The button under the tile expands it
 again, and the app keeps the choice. Panes are cards; a terminal pane's header
 names what runs there (Settings shows headers always, on hover or not at all)
 and a view draws its own. The focused pane has an accent ring and the others
-are slightly dimmed; a pane that needs you has an attention border instead. The status row under the panes shows the keys while you
-rename or attach, in its middle (those that don't fit give way, the last
-first), and a failed save with **Retry saving** and **Discard**.
+are slightly dimmed; a pane that needs you has an attention border instead.
+While you rename or attach, the status row shows the action on the left
+and as many key hints as fit between it and the groups on the right.
+A failed save shows **Retry saving** and **Discard**.
 
 In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
@@ -278,8 +325,10 @@ view of a folded group is open, the name says which, such as **Fleet ·
 Interactions**. When the window is too narrow for the whole row, groups fold
 by themselves from the right, Setup first, then the Fleet, then For you, and
 when even that is not enough whole groups leave the row in the same order; your
-presence stays, and a group you just unfolded keeps its place. The sliders button at the row's end
-edits the row in place: click a view to take it out of the row or put it back,
+presence stays, and a group you just unfolded keeps its place. If **Fleet** or
+**Setup** is still too wide, scroll sideways over the group to see the rest.
+Use the sliders button at the row's end to edit the row in place. Click a
+view to take it out of the row or put it back,
 switch the panel's **Agents** and **Connections** sections on or off, then
 choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
@@ -488,7 +537,9 @@ toggle (the same library setting as **Agents** in the status row's editor) and a
 legend of the agent state symbols.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
-**Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
+**Off** disables optional diagnostic records. **Warnings** is the quiet default; it
+also records when an agent's start fails, where you asked for it and how long it
+took, but not the reason shown. **Debug** records startup, terminal lifecycle,
 layout and settings saves, and provider availability. **Trace** adds timings and
 outcomes for individual connection and refresh operations. The selection applies
 immediately and is saved for later launches, including opening the app normally
@@ -614,6 +665,25 @@ can be resumed, and **Stop** for a running one. After **Stop**, there and on an 
 choose **Stop agent** to confirm, or **Keep** to leave it running. While an agent's
 machine is out of reach, or has not reported it yet, neither calls it stopped or offers
 to start it, and both say why.
+Above the rows, one line for each agent you started, stopped or restarted there
+says how that went, until you close it with its **x** or do something else with
+that agent. The line stays with its profile when you switch workspaces.
+While Team follows a restart you requested there, it hides both **Restart**
+choices for that agent so you can see how the first request ends.
+If you close it while waiting, the request continues and the line stays closed
+even if Core refuses it.
+In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
+goes away once the agent runs, however it was started. When that takes longer, the
+message says that the agent is still starting; so does the status row after a
+start from the agent menu. If the CLI exits before
+the agent comes online, the message shows the reason Core reports.
+In Team, what **Stop** left goes once it is known whether the
+agent runs, and what a restart left once it has worked; one that failed says why,
+and that stays, as does a stop or restart that was refused or couldn't be
+confirmed. If Core refuses because the registration changed, the reason
+stays until you close it, act on that name again or act on the renamed agent.
+Other lines go when
+the agent is no longer registered under that name, including after a rename.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -763,12 +833,17 @@ sandboxed and unsandboxed agents choose from the same list; the tooltip of
 machine shown, and otherwise each agent's own tooltip says what applies to
 it.
 
-- **Use default** shows the default’s name. Choose it to clear an assignment
-  and follow future changes.
+- **Same as** names the agent that started the swarm. The account below
+  it is the one the member will use at its next start. Expand the unused
+  agents to see members that have used no quota this week.
+- **Use default** shows the CLI’s default when one is set.
 - **Always** followed by a name keeps that account fixed, even if you choose
   today’s default and the default changes later.
+- To clear a fixed account, choose **No fixed account** (**Use default**
+  on older versions of Core). The agent can then follow the CLI default
+  or inherit the account of the agent that started the swarm.
 
-Neither choice requires signing in again. Changes apply at the next start.
+Changing the assignment requires no new sign-in. Changes apply at the next start.
 When the running account differs, the row marks the chosen account **after
 restart**, and its tooltip names both accounts and what is left on the one
 the agent runs on now (or starts on next when stopped). If Core
@@ -861,8 +936,12 @@ reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
 Documents, Sheets, Code or Videos, when you open the library again.
 An agent's card rereads its overview and connections every three
-seconds, its usage every 15 and its skills and policies every 30. Its
-Background section lists the agent's runs, such as reviews and builds. Runs
+seconds, its usage every 15 and its skills and policies every 30.
+When you choose **Restart** on the card, the button disappears while the card
+follows that restart. The message goes away on success or tells you why the
+restart failed. Choosing **Refresh** or closing the message with its **x**
+stops these updates without cancelling the restart.
+The Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
 has them. Choose **View** to watch a run's output in a read-only pane beside
 the card. You can select and copy text while the run is on another machine.
@@ -878,8 +957,32 @@ run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
-Interface Core does not answer in time, the sidebar says "not answering" and how long
-ago it last read the agents. When the tmux server that runs on this machine and
+Interface Core does not answer in time, the sidebar says "not answering" and,
+if it has read the agents before, how long ago. The notice wraps to fit the
+panel.
+
+If Agent Interface Core has stopped on this computer, choose **Start** under
+**AGENTS**. With that group folded or hidden, look in **New pane** instead.
+From the keyboard, focus the panel (Command-B on macOS, Ctrl-Shift-B on Linux),
+then press Tab and Enter. If the workspace opens to **Workspace profile
+unavailable**, **Start** is there and Enter starts it. The workspace stays
+open and reconnects when the service returns. If starting fails, the notice
+says why and offers **Try again**. During an update, wait for it to finish.
+
+While a profile's home moves to another machine, the profile is closed for a time.
+A line above the panes says where it moves, how much is left to copy and when the
+copying ends at the latest; the profile is back some time after that. The panes
+and views stay as they were last read, and nothing you change meanwhile is taken.
+A workspace opened during the move says the same in place of its panes. You need
+not do anything: both go on by themselves once the profile is back. If the home
+moved where this computer can't follow by itself, the same place names the machine
+that is the home now.
+
+If you retry a share, chat message, its delivery, Sheet feedback or agent
+replacement after a lost reply, a home move can block the retry. The message tells you the earlier
+request may still have gone through.
+
+When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
 the agents, until they do, and an agent's pane that cannot be opened says the same.
 These are polled observations, so changes appear after the next successful response.
@@ -938,7 +1041,11 @@ Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five matches of a kind — five top-level
 agents, with their matching nested rows, for **AGENTS** (the heading says so,
-as `5 of 12`; sessions are all listed). Up and Down move through the rows and
+as `5 of 12`; sessions are all listed). An offline agent is found by its name
+too, once you type: up to five of them come after up to five that run.
+An offline agent with a review, browser or swarm under it counts among those
+that run, even when only the agent's name matches. Choose an offline agent
+to get its pane, which offers **Resume** and **Start new**. Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
 the prompt; with nothing typed it drops a new tab or pane. Nothing is created
@@ -1031,6 +1138,11 @@ without optional agent metadata. In a profile's workspace it leaves out run view
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
+If Agent Interface Core stops answering, **New pane** and **Attach session**
+hide the profile’s session names. Leave the chooser open and the app will
+try again automatically. If the profile or machine has changed, check the
+profile in **Settings → Profiles**.
+
 In a profile's workspace the empty pane lists **terminal** under **OPEN**,
 **documents** and **sheets** under **VIEWS** (each with how many there are
 and the latest title), then **AGENTS**, each with its state in words and the
@@ -1112,14 +1224,18 @@ the pane goes on by itself.
 The same holds for a new pane: it opens the agent on another machine whose row you
 chose, or says that this one no longer has the name.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
-output says how long ago it stopped.
+output says how long ago it stopped. A warning about input that was not sent
+stays above the card if **Resume** fails. Click the terminal to dismiss it.
+In a short pane, scroll the card to reach its buttons.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the
 agent's own CLI; when its machine can start it in others too, it opens a menu of
 them, its own first, and choosing another starts the new conversation in that
 CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
 **Resuming** or **Starting in** the CLI until the agent's session appears and
-the pane connects. When Agent Interface Core refuses, the card says so with its
+the pane connects. When that takes longer, as on a bad connection, the card counts
+the seconds and says while the agent's machine has not answered. When Agent
+Interface Core refuses, the card says so with its
 reason, and **Start new** becomes the main button. When an agent on another
 machine starts but its pane cannot open, the card says why and offers **Open
 again**; an agent that stops again before it is listed running gets its
@@ -1228,13 +1344,14 @@ machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
-**Resume** and **Start new** when it is offline. When its machine is out of reach,
-or has not reported it since Agent Interface Core restarted, nobody knows whether it
+**Resume** and **Start new** when it is offline. The status row says that the agent
+is restarting until it has; if the restart fails, it says why. When its machine is out
+of reach, or has not reported it since Agent Interface Core restarted, nobody knows whether it
 runs: its mark in the list is a question mark, and the menu says so. It offers
 **Resume** and **Start new** then, last and in grey, only while Core itself lists the
 agent as unknown and its machine is connected. This holds for an agent on this machine
 too. The Team view can group agents by **Machine**, and Jump shows each agent's
-state and machine.
+state and machine, or why its state is not known.
 
 An offline machine can still have a running agent. If the agent's menu
 offers **Stop**, once you confirm it the app shows **Stopping** with the
@@ -1287,6 +1404,9 @@ While Agent Interface Core can't take the join on yet, the page says that this
 machine hasn't joined yet, with the reason, and the app keeps trying. If it is too
 old for the tmux that comes with the app, the page says so: update it as it says,
 then choose **Try again**, which keeps your join code and folder.
+If Core says to start its service yourself, follow its instructions and choose
+**Start again**. The code and folder are still there. Paste a new code over
+the selected one if it has expired, then choose **Join**.
 
 The page follows the join and says how it ended: joined, already joined before,
 not approved, lapsed, cancelled, or why it couldn't join. **Cancel**, or leaving
@@ -1295,9 +1415,13 @@ button or closing the window does. Esc or a click outside Settings leaves a
 join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
-a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. If that one profile was never used, as
-one an earlier first run made, the page offers to remove it and join instead, so
+a profile already needs Pro to join another, and the page shows the Pro card.
+If you sign in with Pro or a trial, the join goes on by itself. On Free, the
+invitation comes back and the page keeps your join code and folder. If you
+get Pro later, choose **Join**.
+
+If that one profile was never used, as one an earlier first run made,
+the page offers to remove it and join instead, so
 that no Pro is needed. It asks once more before anything goes, then says where
 the profile's folder lies now. Agent tools signed in to in that profile have to be
 signed in to again in the next one; those in your own terminal are not affected. The workspace that was on it keeps its tabs, and
@@ -1347,7 +1471,10 @@ on disk always stay where they are:
   another machine): checks locally which agents on this machine will stop, how
   many local items are unsynced, whether home is reachable, open panes in
   this profile that will close, and how many unsent or unconfirmed
-  drafts the profile has.
+  drafts the profile has. If leaving also deletes a copy that a move of the
+  profile's home left on this machine, it says so with the copy's size, and when
+  it may be the only copy of the records; if that copy changed since, nothing has
+  begun and it asks again.
   Leaving reports whether home acknowledged it, whether this machine left
   locally without telling home yet, whether agents only partly stopped (which
   keeps this machine in the profile until you run a fresh check), or whether
@@ -1363,7 +1490,32 @@ on disk always stay where they are:
   home, cancels pending home launch requests for that machine, and reports
   whether remote stop was confirmed (offline machines cannot be confirmed
   stopped). If membership changes meanwhile, the list refreshes so you can
-  confirm again.
+  confirm again. A copy that the machine still holds from a move of the
+  profile's home is named with its size. It stays on that machine and can be
+  deleted only once the machine has joined the profile again.
+- **Move home here** (shown on home for each member row, once Agent Interface
+  Core can move a home): first checks whether the profile's home can move to that
+  machine, and shows everything the check found, how much is copied and about how
+  long that takes. Nothing starts until you choose **Move home**. The profile
+  stays open while most of it is copied, then closes for the rest, and Agent
+  Interface Core restarts on every machine. If what the check found changes
+  before the move starts, nothing starts and a new check is shown. If the answer
+  is lost, **Send the start again** repeats the same request: it begins the move if
+  it hasn't begun, and never a second one. **Dismiss** sends nothing and lets you
+  start over; if the move did begin, the page shows it.
+  While the home moves, **Machines** says on every machine how far it is and
+  whether the profile is open. **Cancel the move** is there on the machine it
+  began on for as long as Core can still cancel it, also while the profile is
+  closed. How the move ended, and why if it failed, stays there for seven days or
+  until you choose **Dismiss**.
+- **Copies left by a move** (listed under the machine that holds them, with
+  their size, on every machine): the old home keeps what it had when the home
+  moved, and a move that failed can leave its finished copy. On home, **Delete**
+  beside a copy asks first and says how much it frees; it can't be undone. If it
+  isn't known whether a copy was deleted, the list is read again: a copy still
+  there can be deleted again. A finished copy of a failed move may be the only
+  copy of the profile's records, and the question says so. Under a machine that
+  can't be asked, offline or not, nothing is listed.
 - **Continue offline** (shown on a member machine only while disconnected from
   home and allowed by Core): lets you keep working locally without leaving the
   profile, and returns to connected automatically when home is reachable again.
@@ -1725,7 +1877,8 @@ answers.
 **Access** shows what each agent in a profile may reach and who it answers
 to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
-between **Agents**, **Browsers** and **GitHub**.
+between **Agents**, **Browsers** and **GitHub**. If the tabs don't fit on
+one line, they wrap below the title.
 
 The agent list, under a find field, shows one line per agent, grouped
 under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and
@@ -1757,6 +1910,9 @@ waiting for a restart or a state that isn't known. Click a row to open its
 controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
 (**This Mac** for this one); while saved changes wait for a restart,
 **Restart to apply** there opens the same confirmation as **Restart now**.
+If you widen the sidebar in a small window, the agent's name, machine and
+restart button can move to separate lines. Hover over a shortened name to
+read it in full. Each row shows its value and note below the label.
 Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
@@ -1955,7 +2111,10 @@ What is said of an agent's request also stands in
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
-whether to keep them on its sites, and **Save browser**. **Discard** signs out
+whether to keep them on its sites, and **Save browser**. If Access sees a
+different agent take a selected name before you save, or no agent of that name
+any more, the name leaves the card. Choose the new agent with **another agent**
+if you want it to use the browser. **Discard** signs out
 and deletes that Chrome, unless it was saved in another window or on another
 computer meanwhile: then it only closes the card. A browser left signing in
 offers **Finish signing in** on its card later.
@@ -1977,6 +2136,9 @@ open **Swarm access**. A swarm and its members have no setting of their own here
 This works for an unsandboxed agent too. **Development Access** in its own list
 is then unavailable, as that switch is for the agent alone, but the members of
 its swarms start sandboxed and can have what you set here.
+
+A member can also open a [preview browser](#an-agents-preview-browser) for the
+pages it serves itself. That needs no setting and has no switch here.
 
 A swarm still starts when Core can't give its members all of it, such as a
 folder that is gone or tools that its machine doesn't have. The answer to
@@ -2000,19 +2162,21 @@ above the settings says it. The agent itself gets nothing by it.
   Swarms already running keep what they have, and only the profile owner can
   change it.
 - Under **ITS SWARMS**, it counts for all of the agent's swarms, running ones
-  too. A change reaches a running member by its next pause, unless its swarm's
-  line says otherwise, and nothing is stopped in the middle of a turn. The
-  profile owner can change it for every agent. A top-level orchestrator can for
-  the agents below it, never for itself, and only with folders and repositories
-  it could grant them directly.
+  too. Added access reaches a member by its next pause or start, unless the
+  swarm's line says otherwise. Removals can take longer (see **Revocation
+  pending** below). The profile owner can change it for every agent. A top-level
+  orchestrator can change it for agents below it, never for itself, and only
+  with folders and repositories it could grant them directly.
 
 Under **ITS SWARMS**, each running swarm has a line below the settings. With
 nothing set, only swarms that still have something, or may, are listed.
 
-- **Revocation pending**: members still have something you took away. The line
-  says what, and how many of them, as far as Agent Interface Core says. It stays
-  also when Core doesn't answer. When it turns into **Not known**, something may
-  still be there, and the line says what.
+- **Revocation pending** means members still have something you took away.
+  The line shows what they kept and how many still have it, if known. A member
+  can keep that access for as long as its turn lasts. There is no time limit.
+  To end that access at once, stop or restart the member. If its session ended
+  but something it started is still running, Core asks its machine to stop it.
+  The warning stays if Core doesn't answer.
 - **Not known**: Core can't say that nothing more is there, for example because
   a machine is away. The line says what may still be there, if Core can tell.
 - **Doesn't have it** and **Has a part**: the rest doesn't come by itself. The
@@ -2022,14 +2186,17 @@ nothing set, only swarms that still have something, or may, are listed.
 
 The closed row says the most pressing of these before what is set.
 
-A swarm that ran before Core counted the setting for running swarms gets it once
-you change it, or choose **Apply again** beside **Running swarms**. That button
-is there while Core says that it would give a swarm more. It sends the setting
-as it is, for all of the agent's swarms at once. Repositories then count at
-once. A member that needs a folder or Development Access gets it at its next
-pause, restarted with its conversation kept. What the members of such a swarm
-were given at their start or one by one stays, whatever is set here, and its
-line says so. It ends with the swarm.
+A swarm that ran before Core counted the setting for running swarms gets more
+access from it only after a save by the profile owner or by a top-level
+orchestrator that could grant the entire setting itself.
+
+To save the setting unchanged, choose **Apply again** beside **Running swarms**.
+The button appears when Core says the owner's save would give a swarm more.
+It sends the setting as it is, for all of the agent's swarms at once.
+Repositories then count at once. A member that needs a folder or Development
+Access gets it at its next pause, restarted with its conversation kept. What
+the members of such a swarm were given at their start or one by one stays,
+whatever is set here, and its line says so. It ends with the swarm.
 
 When Agent Interface Core refuses a change, the row says why, shows what is
 still saved and keeps what you typed. If the agent's access changed elsewhere
@@ -2330,8 +2497,8 @@ Agent Interface Core changes.
 
 ## Pro
 
-Without signing up, one profile on one machine has every feature but
-Connections. Pro adds more profiles on a machine, more machines in a profile,
+The free plan lets you run one profile on its home computer.
+Pro adds more profiles on a machine, more machines in a profile,
 and sharing and Connections with other people's profiles. Pro starts with a
 7-day free trial; Founding Members who start by December 31, 2026 get one
 month. No credit card is needed.
@@ -2361,27 +2528,44 @@ profile** in the profile picker and Settings → Profiles, a profile's
 **Share** menu. Reaching one without Pro opens a Pro card in that place, not a
 refusal: it says what Pro adds, with the same start button, **Sign in** and
 **Not now**. After Pro ended it says so, with **Renew Pro** or **Sign in** as
-above and **Plan details**. What you were doing is held while you sign in, such as a
-connection request, a new profile's name, a join code or the Document to
-share, and goes on by itself once Pro is on. Signing in carries on if you
-close the card; the place you left then waits for one click to go on.
+above and **Plan details**.
+
+If you sign in with Pro or a trial, what you began goes on by itself. On
+Free, the invitation comes back and the app keeps your connection request,
+new profile's name, join code or Document to share. If you get Pro later,
+click once to go on. Signing in carries on if you close the card.
+The place you left then waits for one click to go on.
 
 In Pro's last 7 days a banner in each workspace window says when it ends, with
 **Plan details** and, once Pro can be bought, **Keep Pro**. That signs in right
 in the banner, which says "Pro continues" for a few seconds once it's done;
 **×** hides the banner until the days left change. When Pro ends while the app
 is open, or on the day it ends, the banner says so, with **Renew Pro** or
-**Sign in**, and **See what's locked**, which opens Settings → Profiles. When
-Pro comes back, it says how many profiles are unlocked. In a narrow window the
-banner keeps a shorter sentence and one button; in the last days that is **Plan
-details** while Pro can't be bought.
+**Sign in**, and **See what's locked**, which opens Settings → Profiles.
+The banner and Pro card show counts of locked profiles, stopped machines
+and paused Connections. They show only counts above zero that Core reports.
+When Pro comes back, the banner says how many profiles were unlocked if
+Core reported a positive count.
+In a narrow window the banner keeps one button. In the last days that is
+**Plan details** while Pro can't be bought.
 
-When Pro ends, your main profile, the machine's first, stays fully usable.
-Other profiles are locked and their sign-ins are signed out: they show as
-**Locked** in Settings → Profiles, under a card with **Renew Pro** or **Sign
-in**, and in the profile picker, where choosing one opens the same card with an
-action that uses your main profile instead. Machine links stop, and Connections
-stop. Nothing is deleted, and renewing unlocks them.
+The first profile you create or join on this computer is its **main profile**.
+If you created it here, you can keep using it here when Pro ends, without
+sharing it across machines or using Connections. Every additional profile
+needs Pro on this computer.
+
+If you joined the main profile here, even if it's your only profile, it
+needs Pro on this computer or a valid licence its home sent here for that
+profile. That licence can keep the profile open offline until it expires.
+If this computer is offline when the home renews, it can miss the new licence.
+Renew Pro on the home computer and reconnect the machines. If the home
+already renewed, just reconnect. The home sends the new licence, and Core
+reopens the profile automatically once it has a valid licence again.
+Start any stopped agents again.
+
+Nothing in a locked profile is deleted. **Settings → Profiles** and the
+profile picker mark it **Locked**. Choose it in the picker to see the Pro
+card. If another profile is available, you can use that one instead.
 
 ## Rename and save changes
 
@@ -2503,21 +2687,23 @@ Each decision card says who asks and what it is about, then the question. The
 first card is open; choose a card's top line to open or fold it. A folded card
 keeps its question and one line of its outline, and a check once it has an
 answer. An open card shows, in order, what the agent wrote: its outline, the
-documents it linked to (choose one to open it in a pane), its background, and
-the options, each with what the agent says it sets in motion; the recommended
-one says so. The Videos it linked to stand among the documents. Choose an option, write a note, or both; a note alone is your own
+documents and Videos it linked to (choose one to open it in a pane), its background,
+and the options, each with what the agent says it sets in motion; the recommended
+one says so. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
 A note takes text only: the card says so when you paste a picture into it.
 Pictures the agent put in the background show where it put them, with what they
-show under each. Choose one to see it over the whole window; Escape or another
+show under each. Those that belong to one option, and its Videos, stand on that
+option; choosing one there opens it and leaves your answer as it is. Choose one to see it over the whole window; Escape or another
 click closes it, and the keys go back to your note if you were writing one. You
 can answer while a picture is still being read. When one could not be read,
 **Try again** reads it once more; one that is no longer there says so and keeps
 its text; and one the app can't draw, such as an AVIF picture or one over 32 MiB,
 has **Open its Document** instead. A Video shows its picture with its length,
-then its title and what it is about.
+then its title and what it is about. Choose it to play it in a pane, in the
+version the agent asked about.
 Under the background are the plan item your answer unblocks (choose it to open
-that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
+that agent's plan) and **Sources the agent had**: documents, sheets and Videos open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these
 away, and **More context** brings them back. Your answers stay.
 
@@ -2951,11 +3137,13 @@ Agents are grouped by how they are, each group on its own card:
   terminal. **Decide** opens the decision.
 - **Working**: it is working now.
 - **Waiting**: it waits on other work, or on its own runs. Choose the
-  **Waits on** line to go to that work.
+  **Waits on** line to go to that work. If an agent's name ends in an
+  ellipsis, rest the pointer on it to see the full name.
 - **Idle**: it is running and not working.
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
-  session.
+  session. How that went stands above the plans, one line for each agent, as in
+  **Team**.
 - **State not known**: the app cannot say how it is. When that is because of the
   agent's machine, the row says why: the machine is out of reach, or has not
   reported the agent yet.
@@ -2967,7 +3155,9 @@ text wraps instead of being cut. At the end is a track of its current
 direction. Finished work is left of the line they all share, what is on now
 sits on it, and what comes next is on the right. A track shows the last nine
 finished; its line runs on where there are more. Rest the pointer on a mark
-for its title, or click it to open the agent there.
+for its title, or click it to open the agent there. In a narrow view the first
+line holds the agent's name with its button, the work and how long the agent has
+been stopped stand under that, and there is no track.
 
 Choose a row to open the agent in its place, and again to close it. First is
 **Where this is going, and why**, the agent's explanation of the whole plan.
@@ -3061,12 +3251,13 @@ appears only in the open review. These settings don't prove what the
 reviewer used.
 **Show older** adds the next ones.
 
-Only a review that ran to its end and approves reads **Approved**, with the
-number of findings if it has any. The others say what they are:
+Only a completed review with an explicit approval that Core could read says
+**Approved**, with the number of findings if it has any.
 
 | It reads | What it means |
 | --- | --- |
 | **Changes requested** | The reviewer wants changes first |
+| **Completed, its answer could not be read** | Core kept the reviewer's last message. Open the review to read the full answer and any explanation from Core. |
 | **Completed, no verdict** | It ran to its end without a verdict, which is not an approval: read its summary |
 | **Queued**, **Running** | It has not ended |
 | **Failed** | It ended with an error, which the open review gives |
@@ -3080,9 +3271,9 @@ in the code, the instructions, the review policy version and token usage.
 doesn't enforce that) and **Allowed** for a review started with
 Development Access.
 
-If the reviewer left a final message but submitted no result or an invalid
-one, Core uses that message as the summary. Read the summary for any
-findings, since Core doesn't record them separately in this case.
+When Core could not read the result, **Answer** shows the reviewer's message
+as plain text. You can select and copy it exactly as written. Read it for
+any findings. There is no separate count or list in this case.
 
 To stop a queued or running review, open it, choose **Stop**, then **Stop
 review**; **Keep** leaves it running. If Agent Interface Core refuses, or no
@@ -3386,6 +3577,9 @@ button in the bar orders the list by newest, oldest or title. Press `/` to focus
 search and the arrow keys to move over the cards. A video published while you look at
 the list appears in it by itself. If you have scrolled down, nothing moves until you
 are back at the top.
+
+When you switch to another section and return to **Videos**, the list keeps
+its order and clears the search and author filter.
 
 Click a card, or press Enter on the chosen one, to play its video in the pane. The
 controls are the system's own: play and pause, the place in the video, sound and full

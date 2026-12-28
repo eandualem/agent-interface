@@ -64,7 +64,7 @@ pub(super) struct Requests {
     closures: u64,
     service: Connection,
     alive: agent_interface_roster::StreamCancel,
-    reading: bool,
+    reading: Option<Task<()>>,
     dirty: bool,
     _events: Task<()>,
     _clear: Option<Task<()>>,
@@ -146,7 +146,7 @@ impl Requests {
             closures: 0,
             service,
             alive,
-            reading: false,
+            reading: None,
             dirty: false,
             _events: events,
             _clear: None,
@@ -158,21 +158,18 @@ impl Requests {
     /// Read the waiting requests again. A read that fails for a while keeps
     /// the requests shown and is tried again shortly.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
+        if self.reading.is_some() {
             self.dirty = true;
             return;
         }
-        self.reading = true;
         self._read_again = None;
         let c = self.service.clone();
         let started = self.closures;
-        let read = cx
-            .background_executor()
-            .spawn(async move { c.join_requests() });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
+        let read = super::profile_reads::owned(cx, &self.service, move || c.join_requests());
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let result = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |requests, cx| {
-                requests.reading = false;
+                requests.reading = None;
                 if requests.closures != started {
                     // It may list a request that closed since it started.
                     requests.dirty = true;
@@ -183,8 +180,7 @@ impl Requests {
                     requests.refresh(cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn read(&mut self, result: Result<Vec<Request>, Error>, cx: &mut Context<Self>) {
@@ -344,7 +340,9 @@ impl Requests {
             Ok(closed) => return self.closure(closed, cx),
             Err(error) => error,
         };
-        let lost = lost(&error);
+        // A home that moves says nothing of an earlier try whose reply was lost.
+        let before = self.answering.get(&id).is_some_and(|a| a.lost);
+        let lost = lost(&error) || (before && home_refusal(&error).is_some());
         let machine = match self.answering.get_mut(&id) {
             // Its outcome is unknown: the next attempt repeats it.
             Some(answering) if lost => {
@@ -358,7 +356,12 @@ impl Requests {
             },
         };
         if self.waiting.iter().any(|r| r.id == id) {
-            self.notes.insert(id, failure(error));
+            let repeated = match &error {
+                AddError::Connection(error) if before => error.home_repeated(),
+                _ => None,
+            };
+            let said = repeated.map_or_else(|| failure(error), str::to_owned);
+            self.notes.insert(id, said);
         } else if lost {
             // No button is left to press: try again by itself shortly, with
             // every other such answer.
@@ -414,6 +417,15 @@ pub(super) fn lost(error: &AddError) -> bool {
     )
 }
 
+/// What to say when the profile's home moves or has moved: nothing was taken
+/// this time.
+pub(super) fn home_refusal(error: &AddError) -> Option<&'static str> {
+    match error {
+        AddError::Connection(error) => error.home_refusal(),
+        _ => None,
+    }
+}
+
 /// What the person reads once a request closed.
 fn outcome(machine: &str, outcome: Outcome) -> String {
     match outcome {
@@ -435,7 +447,10 @@ fn failure(error: AddError) -> String {
         AddError::Connection(Error::Refused(status)) => {
             format!("Agent Interface Core refused the answer (status {status}).")
         }
-        AddError::Connection(_) => "The answer or its reply wasn\u{2019}t valid.".into(),
+        AddError::Connection(error) => error
+            .home_refusal()
+            .unwrap_or("The answer or its reply wasn\u{2019}t valid.")
+            .into(),
     }
 }
 
@@ -530,3 +545,6 @@ pub(super) fn lapses(expires_at: &str) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(expires_at).ok()?;
     Some(at.with_timezone(&chrono::Local).format("%H:%M").to_string())
 }
+
+#[cfg(test)]
+mod tests;

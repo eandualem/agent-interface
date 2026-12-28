@@ -775,6 +775,56 @@ fn a_chat_that_comes_to_lie_over_the_code_takes_the_keys(cx: &mut TestAppContext
     desk.close();
 }
 
+/// A draft is left in the chat over the code by the bar's Back, and Return in the list
+/// opens the repository again: the chat is back over the code, and has the keys.
+fn back_to_a_draft(label: &str, cx: &mut TestAppContext) -> Desk {
+    let mut desk = Desk::new(core(label), cx);
+    desk.resize(480.0);
+    let top = desk.top.clone();
+    let chat = desk.ask_in(&top);
+    desk.harness
+        .wait_until(|_, cx| chat.read(cx).stored_for_test().0 == Some(true));
+    drop(chat);
+    desk.write("Not yet");
+    desk.harness.click("reader-back");
+    assert!(desk.update(|code, _, _| code.open.is_none()));
+    desk.keys("down enter");
+    desk.settle();
+    assert!(desk.is_open());
+    assert!(desk.update(|code, window, cx| code.is_in_chat(window, cx)));
+    assert_eq!(desk.written(), "Not yet");
+    desk
+}
+
+#[gpui::test]
+fn a_return_held_from_the_list_sends_no_draft(cx: &mut TestAppContext) {
+    let mut desk = back_to_a_draft("ask-held", cx);
+    let since = desk.harness.core.requests().len();
+    for _ in 0..3 {
+        desk.harness.visual.simulate_event(gpui::KeyDownEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        desk.harness.draw();
+    }
+    assert_eq!(desk.written(), "Not yet");
+    assert_eq!(desk.harness.posts(since), 0);
+    desk.close();
+}
+
+#[gpui::test]
+fn a_return_of_its_own_sends_the_draft(cx: &mut TestAppContext) {
+    let mut desk = back_to_a_draft("ask-pressed", cx);
+    let since = desk.harness.core.requests().len();
+    desk.keys("enter");
+    let send = format!("{CONVERSATIONS}{ID}/messages");
+    let sent = desk.harness.drive_until_request(since, "POST", &send);
+    assert_eq!(sent.json()["text"], "Not yet");
+    assert_eq!(desk.written(), "");
+    desk.close();
+}
+
 #[gpui::test]
 fn what_stands_above_a_message_leads_there(cx: &mut TestAppContext) {
     let mut desk = Desk::new(core("ask-back"), cx);

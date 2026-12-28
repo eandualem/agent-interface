@@ -86,7 +86,7 @@ pub struct Status {
     /// What the plan allows.
     #[serde(default)]
     pub limits: Limits,
-    /// The main profile's ID, which stays usable without Pro.
+    /// The recorded main profile's ID, even when it is locked.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub main_profile: Option<String>,
     /// Whether sign-up is open; `None` from an Agent Interface Core that doesn't say.
@@ -111,7 +111,7 @@ pub struct Status {
 /// What waits for Pro to come back, as Agent Interface Core counts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Lapsed {
-    /// Profiles locked and signed out.
+    /// Profiles locked on this machine, including a joined main without coverage.
     #[serde(default)]
     pub locked_profiles: u32,
     /// Machines stopped, still joined.
@@ -184,7 +184,7 @@ impl Status {
 pub enum Feature {
     /// Making another profile on this machine.
     SecondProfile,
-    /// Using a profile other than the main one.
+    /// Using a locked profile, which can be the main one if joined here.
     InactiveProfile,
     /// Adding a machine to a profile.
     Machines,
@@ -196,12 +196,12 @@ pub enum Feature {
 }
 
 impl Feature {
-    /// What needs Pro, in one sentence.
+    /// What needs Pro.
     pub fn needs_pro(self) -> &'static str {
         match self {
             Feature::SecondProfile => "Another profile needs Pro.",
             Feature::InactiveProfile => {
-                "This profile is locked without Pro. Your main profile stays fully usable."
+                "This profile is locked without Pro. Nothing in it was deleted."
             }
             Feature::Machines => "Adding a machine to a profile needs Pro.",
             Feature::Connections => "Connections with other people need Pro.",

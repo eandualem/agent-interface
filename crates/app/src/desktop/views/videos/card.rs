@@ -9,8 +9,8 @@ use crate::desktop::{
 };
 
 impl Videos {
-    /// A video's card: its still with its length, its title with a dot while
-    /// it is new, then who made it and when. A title too long for it is
+    /// A card shows the still with the video's length, its title, who
+    /// made it and when. A title too long for it is
     /// whole in its tip. Only the still has a shape: the pointer strengthens
     /// its edge, and the keyboard's card has the ring of a selected one round
     /// it, on the page's ground: the ring is half see-through, and over a
@@ -28,7 +28,7 @@ impl Videos {
         }
         let record = self.held.records[place].clone();
         let opened = record.clone();
-        let entry = &entry(&record, self.new.contains(&record.video_id));
+        let entry = &entry(&record);
         let focused = self.list.cursor.as_deref() == Some(entry.key.as_str());
         let side = (width * window.scale_factor()).ceil() as u32;
         let still = if near {
@@ -98,8 +98,7 @@ impl Videos {
             &t.text.row_selected,
         )
         .child(selection::row_text(self, &entry.title, cx));
-        let dot = entry.tag.map_or(0.0, |_| t.size.dot + t.space.s8);
-        let whole = (title_width(&entry.title, window) > width - dot)
+        let whole = (title_width(&entry.title, window) > width)
             .then(|| SharedString::from(entry.title.clone()));
         let words = div()
             .flex_shrink_0()
@@ -111,8 +110,6 @@ impl Videos {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(t.space.s8))
-                    .children(entry.tag.map(|_| ui::dot(c.accent)))
                     .child(title.id("title").when_some(whole, |el, whole| {
                         el.tooltip(move |_, cx| {
                             cx.new(|_| {

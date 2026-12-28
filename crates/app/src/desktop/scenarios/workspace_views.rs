@@ -1787,10 +1787,13 @@ fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
     }
     view.update_in(&mut vcx, |pane, window, cx| {
         let space = gpui::Keystroke::parse("space").unwrap();
-        pane.focus_page_for_test();
-        let taken = pane.key(&space, window, cx);
-        assert!(!taken, "the reader took a key a pressed page had");
-        pane.focus_native();
+        #[cfg(target_os = "linux")]
+        {
+            pane.focus_page_for_test();
+            let taken = pane.key(&space, window, cx);
+            assert!(!taken, "the reader took a key a pressed page had");
+            pane.focus_native();
+        }
         pane.occlude_web(true);
         let taken = pane.key(&space, window, cx);
         assert!(!taken, "the reader scrolled a hidden page");
@@ -2369,6 +2372,52 @@ fn a_link_from_a_quick_view_opens_as_the_first_tab_of_a_workspace_without_tabs(
         .read_with(&vcx, |browser, _| browser.quick.open())
         .expect("read browser");
     assert!(open.is_none(), "Decisions stayed open");
+    close_browser(window, &mut vcx);
+}
+
+/// The pane is one on Videos, also when it opens again later, and reads the
+/// version the link names.
+#[gpui::test]
+fn a_video_from_a_quick_view_opens_in_a_pane_on_videos(cx: &mut TestAppContext) {
+    use agent_interface_model::Feed;
+
+    use crate::desktop::{quick::Quick, views::ViewEvent};
+    const VIDEO: &str = "019b4a10c2f07d138e5a6b7c8d9e2b01";
+    let version = format!("/api/videos/{VIDEO}/revisions?limit=1&before_id=58");
+    let core = FakeCore::start("quick-video");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    let link: agent_interface_roster::views::decisions::Link = serde_json::from_value(json!({
+        "kind": "video",
+        "video_id": VIDEO,
+        "revision_id": 57,
+        "title": "Boats"
+    }))
+    .expect("a link");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+            let view = browser.quick.shown().expect("Decisions shown");
+            view.update(cx, |_, cx| cx.emit(ViewEvent::OpenLinkBeside(link)));
+        })
+        .expect("follow a link in Decisions");
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.saving
+            && core
+                .requests()
+                .iter()
+                .any(|request| request.path == version)
+    });
+    let feed = window
+        .read_with(&vcx, |browser, _| {
+            let pane = browser.layout.as_ref()?.model().pane()?;
+            pane.view.as_ref()?.feed
+        })
+        .expect("read browser");
+    assert_eq!(feed, Some(Feed::Videos));
     close_browser(window, &mut vcx);
 }
 

@@ -101,11 +101,10 @@ impl GitHub {
         }
         self.tools.reading = Some(asked);
         let connection = self.connection.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { connection.health() });
+        let work =
+            crate::desktop::profile_reads::owned(cx, &self.connection, move || connection.health());
         cx.spawn(async move |this, cx| {
-            let health = work.await;
+            let health = work.await.unwrap_or(Err(super::Error::Unavailable));
             let _ = this.update(cx, |view, cx| {
                 let tools = &mut view.tools;
                 tools.reading = None;

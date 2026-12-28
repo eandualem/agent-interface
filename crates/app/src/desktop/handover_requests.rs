@@ -76,6 +76,9 @@ pub(super) struct Handovers {
     /// Why an agent asks, by hold and since when it asks; none while it is
     /// read, and when it could not be.
     reasons: HashMap<(Hold, String), Option<String>>,
+    /// Those of them refused because the profile's home is away: read again once
+    /// Core lists the held browsers.
+    refused: Vec<(Hold, String)>,
 }
 
 impl Handovers {
@@ -106,6 +109,9 @@ impl Handovers {
             let now = of(now, hold);
             now.is_some() && now == of(before, hold)
         });
+        for asking in self.refused.drain(..) {
+            self.reasons.remove(&asking);
+        }
         self.reasons.retain(|asking, _| {
             now.iter()
                 .any(|held| held.asking().as_ref() == Some(asking))
@@ -269,8 +275,16 @@ impl SiteRequests {
             .background_executor()
             .spawn(async move { c.browser(&id) });
         cx.spawn(async move |this, cx| {
-            let Ok(Some(holder)) = read.await.map(|detail| detail.holder) else {
-                return;
+            let holder = match read.await.map(|detail| detail.holder) {
+                Ok(Some(holder)) => holder,
+                // As the roster gives it here: a refusal with Core's code.
+                Err(Failure::Refused(refusal))
+                    if matches!(refusal.code.as_str(), "home_moving" | "home_moved") =>
+                {
+                    let _ = this.update(cx, |requests, _| requests.handovers.refused.push(asking));
+                    return;
+                }
+                _ => return,
             };
             let ((_, held), since) = &asking;
             let same = &holder.since == held

@@ -136,7 +136,7 @@ fn a_failed_profiles_own_reason_goes_before_setups() {
         core.answers("start_service", answer);
         assert_eq!(
             resume_profile(&core.probe, &mut Default::default(), SAVED),
-            Err(reason.into()),
+            Err(Service::Unserved(reason.into())),
             "{answer:?}"
         );
     }
@@ -194,7 +194,7 @@ fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
             &mut Default::default(),
             SAVED
         ),
-        Err(own_tmux::CORE_TOO_OLD.into())
+        Err(Service::Failed(own_tmux::CORE_TOO_OLD.into()))
     );
 }
 
@@ -205,7 +205,7 @@ fn a_core_that_misses_the_apps_tmux_is_too_old_for_a_joined_profile_too() {
         super::super::joined::carry_on(&core.probe, &mut Default::default(), Some(SAVED), true);
     assert_eq!(
         carried.err(),
-        Some((own_tmux::CORE_TOO_OLD.to_owned(), true))
+        Some((Service::Failed(own_tmux::CORE_TOO_OLD.into()), true))
     );
 }
 
@@ -231,10 +231,10 @@ fn what_stops_the_service_is_said_and_try_again_sends_what_core_allows() {
         let mut kept = Default::default();
         assert_eq!(
             resume_profile(&core.probe, &mut kept, SAVED),
-            Err(format!(
+            Err(Service::Failed(format!(
                 "Agent Interface Core's setup stopped: Core says {}",
                 answer.1
-            ))
+            )))
         );
         // Try again, with what stopped it out of the way.
         core.answers("start_service", RUNNING);
@@ -274,7 +274,7 @@ fn try_again_sends_the_older_request_again_as_it_was() {
         let mut kept = Default::default();
         assert_eq!(
             resume_profile(&core.probe, &mut kept, SAVED),
-            Err(said.into())
+            Err(Service::Failed(said.into()))
         );
         core.answers(
             "discover_profiles",
@@ -314,7 +314,9 @@ fn a_start_without_a_readable_answer_is_said_and_sent_again_alone() {
         let mut kept = Default::default();
         assert_eq!(
             resume_profile(&core.probe, &mut kept, SAVED),
-            Err("Agent Interface Core's setup did not report a result.".into())
+            Err(Service::Failed(
+                "Agent Interface Core's setup did not report a result.".into()
+            ))
         );
         core.answers("start_service", RUNNING);
         assert_eq!(

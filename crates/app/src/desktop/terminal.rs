@@ -18,7 +18,11 @@ pub(super) use retry::Observation;
 use retry::*;
 use stopped::Launch;
 
-use super::{components as ui, design, notes::NoteDrag};
+use super::{
+    components as ui, design,
+    notes::NoteDrag,
+    views::{NOT_SENT, apart, slow_start},
+};
 use crate::{
     library,
     panes::Panes,
@@ -198,7 +202,9 @@ fn shell_refusal(error: agent_interface_roster::profiles::Error) -> String {
         Error::Refused(422) => "This folder is not available to the profile.",
         Error::Refused(503) => "The profile could not start this shell.",
         Error::Refused(_) => "The profile refused this shell.",
-        _ => "The workspace profile connection is unavailable.",
+        _ => error
+            .home_refusal()
+            .unwrap_or("The workspace profile connection is unavailable."),
     }
     .to_owned()
 }
@@ -602,9 +608,10 @@ impl LiveTerminal {
             if agent.is_some() {
                 self.awaited = false;
             }
+            use agent_interface_roster::lifecycle::Outcome;
             let keep_refusal = matches!(
                 self.launch_result,
-                Some(agent_interface_roster::lifecycle::Outcome::Refused(_))
+                Some(Outcome::Refused(_) | Outcome::RegistrationChanged(_))
             ) && self
                 .launch_result_agent
                 .as_deref()
@@ -743,11 +750,12 @@ impl LiveTerminal {
                     return;
                 };
                 let name = attachment.session.clone();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { latest_restart(connection, &name) });
+                let from = connection.clone();
+                let work = super::profile_reads::owned(cx, &from, move || {
+                    latest_restart(connection, &name)
+                });
                 cx.spawn(async move |this, cx| {
-                    let answer = work.await;
+                    let answer = work.await.ok().flatten();
                     let _ = this.update(cx, |terminal, cx| {
                         let gone = terminal.client_gone(cx);
                         let step = terminal.restarts.inspected(
@@ -767,8 +775,10 @@ impl LiveTerminal {
     }
 
     /// Ask Core once to resume or start this pane's agent. The saved
-    /// attachment then connects through the automatic retry.
-    fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) {
+    /// attachment then connects through the automatic retry. `shown` is the
+    /// registration of the agent that the card was drawn for, if it knew one. An
+    /// older Core starts whoever has the name, so the pane goes on with that one.
+    fn launch(&mut self, launch: Launch, shown: Option<String>, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.launching) else {
             return;
         };
@@ -780,21 +790,33 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        self.choose_listed(cx);
+        let chosen = if connection.start_registration_listed() {
+            shown.clone()
+        } else {
+            self.listed_registration()
+        };
+        self.choose(chosen, cx);
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
             Launch::Fresh { runtime, .. } => (false, runtime.clone()),
         };
         self.card.ask(launch);
-        let work = cx.background_executor().spawn(async move {
-            match runtime {
-                Some(runtime) => connection.start_agent_in(&name, &runtime),
-                None => connection.start_agent(&name, resume),
-            }
+        let work = apart("agent-lifecycle", move || {
+            let since = Instant::now();
+            let outcome = match runtime {
+                Some(runtime) => connection.start_agent_in(&name, shown.as_deref(), &runtime),
+                None => connection.start_agent(&name, shown.as_deref(), resume, false),
+            };
+            slow_start::record("terminal", since, &outcome);
+            outcome
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            use agent_interface_roster::lifecycle::Outcome;
+            let result = match work {
+                Some(reply) => reply.await.unwrap_or(Outcome::Unknown),
+                None => Outcome::Refused(NOT_SENT.into()),
+            };
             let _ = this.update(cx, |terminal, cx| {
                 terminal.launching = false;
                 let remote = terminal.target.remote().is_some();
@@ -802,10 +824,12 @@ impl LiveTerminal {
                 // The roster may list a remote agent as running before its
                 // start returns; its pane still has to open.
                 if same || (remote && terminal.agent.is_none()) {
-                    use agent_interface_roster::lifecycle::Outcome;
                     // A remote stream that opened meanwhile stays as it is.
                     let closed = !remote || terminal.error.is_some();
-                    let refused = matches!(result, Outcome::Refused(_));
+                    let refused = matches!(
+                        result,
+                        Outcome::Refused(_) | Outcome::RegistrationChanged(_)
+                    );
                     terminal.awaited = remote
                         && closed
                         && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
@@ -1238,7 +1262,7 @@ impl LiveTerminal {
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
-            Some(Outcome::Refused(_) | Outcome::Unknown)
+            Some(Outcome::Refused(_) | Outcome::RegistrationChanged(_) | Outcome::Unknown)
         ) {
             self.launch_result = None;
             self.launch_result_agent = None;
@@ -1974,6 +1998,7 @@ impl Render for LiveTerminal {
             }
         }
         div()
+            .debug_selector(|| "live-terminal".into())
             .size_full()
             .relative()
             .flex()
@@ -2149,9 +2174,31 @@ impl Render for LiveTerminal {
                         }),
                 )
             })
-            // A stopped agent is not an error: a card says since when, and
-            // offers its launch whichever machine it runs on.
-            .children(card)
+            // Let the card's own height place the notice, even when the reason
+            // wraps. Only the card intercepts a click on the terminal.
+            .when_some(card, |el, card| {
+                let notice = self
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.read(cx).message_line());
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .max_h_full()
+                        .pb(gpui::px(t.space.s10))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(gpui::px(t.space.s8))
+                        .when_some(notice, |el, line| {
+                            el.child(line.max_w_full().flex_shrink_0())
+                        })
+                        .child(card),
+                )
+            })
             // Last, so it paints over the terminal, whose size it leaves alone.
             .children(mark.map(|(id, said)| {
                 div()
@@ -2638,9 +2685,19 @@ mod tests {
         Entity<LiveTerminal>,
         &'a mut gpui::VisualTestContext,
     ) {
-        use crate::desktop::tests::{FakeCore, FakeReply};
+        stopped_worker_on(crate::desktop::tests::FakeCore::start(label), cx)
+    }
+
+    fn stopped_worker_on(
+        core: crate::desktop::tests::FakeCore,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        crate::desktop::tests::FakeCore,
+        Entity<LiveTerminal>,
+        &mut gpui::VisualTestContext,
+    ) {
+        use crate::desktop::tests::FakeReply;
         crate::desktop::tests::allow_external_wakes(cx);
-        let core = FakeCore::start(label);
         core.route(
             "POST",
             "/api/agents/worker/start",
@@ -2699,7 +2756,12 @@ mod tests {
         let (core, terminal, vcx) = stopped_worker("start-in-cli", cx);
         // Another CLI is sent, and Core saves it on the agent.
         terminal.update(vcx, |terminal, cx| {
-            terminal.pick(Some("codex".into()), Some("Codex".into()), cx)
+            terminal.pick(
+                Some("codex".into()),
+                Some("Codex".into()),
+                terminal.listed_registration(),
+                cx,
+            )
         });
         vcx.run_until_parked();
         let asked = core.wait_for_request(0, "POST", "/api/agents/worker/start");
@@ -2711,7 +2773,12 @@ mod tests {
         // Its own CLI is a plain fresh start.
         let since = core.request_cursor();
         terminal.update(vcx, |terminal, cx| {
-            terminal.pick(None, Some("Claude Code".into()), cx)
+            terminal.pick(
+                None,
+                Some("Claude Code".into()),
+                terminal.listed_registration(),
+                cx,
+            )
         });
         vcx.run_until_parked();
         let asked = core.wait_for_request(since, "POST", "/api/agents/worker/start");
@@ -2719,6 +2786,27 @@ mod tests {
             asked.json(),
             serde_json::json!({ "resume": false, "wait": false })
         );
+    }
+
+    /// An open that Core refused may end between the press and its release. The start
+    /// then still names the agent, and never goes by the name alone.
+    #[gpui::test]
+    fn a_start_still_names_an_agent_whose_open_was_refused(cx: &mut gpui::TestAppContext) {
+        const OWN: &str = "019a7b201f007a528b136c4d2e9f0a17";
+        let core = crate::desktop::tests::FakeCore::start_listing(
+            "start-after-refusal",
+            &["agent_start_restart_registration_v1"],
+        );
+        let (core, terminal, vcx) = stopped_worker_on(core, cx);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.registration = Some(OWN.into());
+            terminal.lose_the_name(Some(OWN.into()), cx);
+            terminal.agent = Some("worker".into());
+            terminal.launch(Launch::Resume, Some(OWN.into()), cx);
+        });
+        let asked = core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        assert_eq!(asked.json()["expected_registration_id"], OWN);
+        launch_settles(&terminal, vcx);
     }
 
     #[gpui::test]
@@ -2733,6 +2821,7 @@ mod tests {
                     cli: Some("Codex".into()),
                     runtime: None,
                 },
+                terminal.listed_registration(),
                 cx,
             );
             // Simulate roster clearing `agent` while the remote start request is in flight.
@@ -2804,7 +2893,7 @@ mod tests {
         );
         terminal.update(vcx, |terminal, cx| {
             terminal.set_stopped_detail(Some(100.0), None, cx);
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
         });
         launch_settles(&terminal, vcx);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2855,7 +2944,7 @@ mod tests {
         core.route("POST", OPEN, failed);
         terminal.update(vcx, |terminal, cx| {
             terminal.set_stopped_detail(Some(100.0), None, cx);
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
         });
         launch_settles(&terminal, vcx);
         let try_until = |vcx: &mut gpui::VisualTestContext, opens: usize| {
@@ -2914,7 +3003,7 @@ mod tests {
         );
         terminal.update(vcx, |terminal, cx| {
             terminal.set_stopped_detail(Some(100.0), None, cx);
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
             // What Core starts ends, and the roster says so before Core answers.
             terminal.set_stopped_detail(Some(200.0), None, cx);
         });
@@ -2942,7 +3031,7 @@ mod tests {
     fn open_again_drops_an_earlier_refusal(cx: &mut gpui::TestAppContext) {
         let (core, terminal, vcx) = stopped_worker("reopen-drops-refusal", cx);
         terminal.update(vcx, |terminal, cx| {
-            terminal.launch(Launch::Resume, cx);
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
             // The roster lists it running while the start is refused.
             terminal.agent = None;
         });
@@ -2974,7 +3063,9 @@ mod tests {
         assert_eq!(height(vcx, "resume-agent"), detach, "Resume");
 
         // Refused, Start new is the main button.
-        terminal.update(vcx, |terminal, cx| terminal.launch(Launch::Resume, cx));
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx)
+        });
         launch_settles(&terminal, vcx);
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("terminal-launch-result").is_some());

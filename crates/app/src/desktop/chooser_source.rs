@@ -93,7 +93,9 @@ impl Sessions {
                 .sessions
                 .retain(|session| !runs::is_view(session) && !profiles::is_shell(session));
         }
-        (update.identity.as_ref() == expected).then_some(update)
+        // While the profile's home is away, its line says so and the list stays.
+        let away = update.profile_error.is_some_and(|e| e.home_is_away());
+        (update.identity.as_ref() == expected && !away).then_some(update)
     }
 }
 

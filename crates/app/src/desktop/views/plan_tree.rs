@@ -534,9 +534,24 @@ fn one_line() -> Div {
         .text_ellipsis()
 }
 
+/// Leave room for the title beside a waiting label. Show the full name on
+/// hover and keep the whole label selectable.
+fn waiting_label(label: Stateful<Div>, name: String) -> Div {
+    let name = SharedString::from(name);
+    one_line()
+        .max_w(gpui::relative(0.5))
+        .flex_shrink_0()
+        .child(label.tooltip(move |_, cx| {
+            cx.new(|_| ui::Tip::new(name.clone()).max_width(tokens().size.plan_peek))
+                .into()
+        }))
+}
+
 /// An agent's row: its symbol and name, the work it is on with what it
 /// does now or waits on under it, an action when it needs one, and its work
-/// on a track. What its agent wrote wraps; none of it is cut.
+/// on a track. What its agent wrote wraps; none of it is cut. In a narrow
+/// view its name and action stand alone in the first line, with the rest under
+/// them, and there is no track.
 fn agent_row(
     tree: &Tree<'_>,
     plan: &Plan,
@@ -556,6 +571,9 @@ fn agent_row(
         )),
         None => ui::text(div().text_color(c.muted), &t.text.row).child("No open direction"),
     };
+    let on = on.debug_selector(|| "plans-row-work".into());
+    let action = action(tree, plan, group, status.as_deref(), direction, cx)
+        .map(|action| action.debug_selector(|| "plans-row-action".into()));
     let symbol = match (group, status.as_deref()) {
         (Group::NeedsYou, _) => ui::agent_symbol(AgentState::NeedsYou),
         (Group::Waiting, Some(status)) if status.waiting_on_runs().is_some() => {
@@ -579,10 +597,11 @@ fn agent_row(
             // A machine's name can be long: the words wrap beside the work.
             div()
                 .flex_shrink_0()
-                .max_w(px(t.size.plan_name))
+                .when(!narrow, |el| el.max_w(px(t.size.plan_name)))
                 .text_color(c.muted),
             &t.text.status,
         )
+        .debug_selector(|| "plans-row-since".into())
         .child(row_text(tree.pane, &since, cx))
     });
     let chevron = if opened {
@@ -590,55 +609,63 @@ fn agent_row(
     } else {
         "chevron-right"
     };
-    hit(
+    let chevron = ui::icon(chevron, t.size.icon - 2., c.muted);
+    let name = ui::text(one_line().text_color(c.text), &t.text.row_selected)
+        .debug_selector(|| "plans-row-name".into())
+        .child(row_text(tree.pane, plan.name(), cx));
+    let words = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s2))
+        .child(on)
+        .children(under(
+            tree,
+            plan,
+            group,
+            status.as_deref(),
+            direction,
+            work,
+            cx,
+        ));
+    let row = hit(
         tree,
         format!("plans-row-{}", plan.author_id),
         Some(&plan.author_id),
     )
+    .debug_selector(|| "plans-row".into())
     .rounded_none()
     .flex()
     .flex_shrink_0()
-    .items_center()
-    .gap(px(t.space.s12))
     .min_h(px(t.size.plan_row))
     .px(px(t.space.s14))
-    .on_click(cx.listener(act(if opened { Act::Close } else { opens(plan) })))
-    .child(symbol)
-    .child(
-        ui::text(
-            one_line()
-                .flex_basis(px(t.size.plan_name))
-                .flex_shrink(1.)
-                .text_color(c.text),
-            &t.text.row_selected,
-        )
-        .child(row_text(tree.pane, plan.name(), cx)),
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
+    .on_click(cx.listener(act(if opened { Act::Close } else { opens(plan) })));
+    if narrow {
+        let first = div()
             .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .child(symbol)
+            .child(name.flex_1())
+            .children(action)
+            .child(chevron);
+        return row
             .flex_col()
-            .gap(px(t.space.s2))
+            .justify_center()
+            .gap(px(t.space.s4))
             .py(px(t.space.s8))
-            .child(on)
-            .children(under(
-                tree,
-                plan,
-                group,
-                status.as_deref(),
-                direction,
-                work,
-                cx,
-            )),
-    )
-    .children(since)
-    .children(action(tree, plan, group, status.as_deref(), direction, cx))
-    .when(!narrow, |el| {
-        el.child(track(plan, direction, work, status.as_deref(), cx))
-    })
-    .child(ui::icon(chevron, t.size.icon - 2., c.muted))
+            .child(first)
+            .child(words.children(since));
+    }
+    row.items_center()
+        .gap(px(t.space.s12))
+        .child(symbol)
+        .child(name.flex_basis(px(t.size.plan_name)).flex_shrink(1.))
+        .child(words.flex_1().py(px(t.space.s8)))
+        .children(since)
+        .children(action)
+        .child(track(plan, direction, work, status.as_deref(), cx))
+        .child(chevron)
 }
 
 /// The line under an agent's work: the step it is on, or what it waits on,
@@ -653,7 +680,7 @@ fn under(
     cx: &mut Context<ViewPane>,
 ) -> Option<AnyElement> {
     let (t, c) = (tokens(), colors());
-    let line = |word: String, said: &str| {
+    let beside = |label: Div, said: &str| {
         ui::text(
             div()
                 .flex()
@@ -662,24 +689,25 @@ fn under(
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(c.text_2)
-                .child(row_text(tree.pane, &word, cx)),
-        )
+        .child(label.text_color(c.text_2))
         .when(!said.is_empty(), |el| {
             el.child(div().min_w_0().child(row_text(tree.pane, said, cx)))
         })
     };
+    let line = |word: &str, said: &str| {
+        beside(
+            div().flex_shrink_0().child(row_text(tree.pane, word, cx)),
+            said,
+        )
+    };
     match group {
         Group::NeedsYou => Some(
             match direction.and_then(plan_words::decision) {
-                Some((_, question)) => line("Waits on you".into(), question),
+                Some((_, question)) => line("Waits on you", question),
                 None if status.is_some_and(|s| s.state == AgentState::Blocked) => {
-                    line("Blocked".into(), "")
+                    line("Blocked", "")
                 }
-                None => line("Waits on you".into(), "in its terminal"),
+                None => line("Waits on you", "in its terminal"),
             }
             .into_any_element(),
         ),
@@ -691,9 +719,11 @@ fn under(
             let Some(held) = held else {
                 let runs = status.is_some_and(|status| status.waiting_on_runs().is_some());
                 let on = if runs { "its own runs" } else { "other work" };
-                return Some(line(format!("Waits on {on}"), "").into_any_element());
+                return Some(line(&format!("Waits on {on}"), "").into_any_element());
             };
-            let line = line(format!("Waits on {}", other(plan, held)), &held.title);
+            let on = other(plan, held);
+            let label = row_text(tree.pane, &format!("Waits on {on}"), cx);
+            let line = beside(waiting_label(label, on), &held.title);
             Some(match &held.on {
                 On::PlanNode {
                     author_id, node_id, ..
@@ -716,7 +746,7 @@ fn under(
                 } else {
                     "Next"
                 };
-                line(word.into(), &step.title).into_any_element()
+                line(word, &step.title).into_any_element()
             }),
     }
 }
@@ -765,17 +795,19 @@ fn action(
         return None;
     }
     let under_way = tree.pane.team_actions_in_flight.contains(&name);
+    // The name can be another agent's by the press.
+    let author = plan.author_id.clone();
     Some(
         ui::button_frame(
             !under_way,
-            format!("plans-resume-{}", plan.author_id),
+            format!("plans-resume-{author}"),
             ui::Button::Quiet,
         )
         .child(if under_way { "Resuming…" } else { "Resume" })
         .on_click(cx.listener(move |pane, _, _, cx| {
             cx.stop_propagation();
             let action = TeamAgentAction::Start { resume: true };
-            pane.run_team_action(name.clone(), None, action, cx);
+            pane.run_team_action(name.clone(), Some(author.clone()), action, cx);
         })),
     )
 }
@@ -1077,9 +1109,10 @@ fn draw(
                 Shown::Dropped => Some(state("dropped".into(), c.muted)),
                 // The chosen one says whom under it.
                 Shown::WaitingOnYou if !chosen => Some(state("needs you".into(), c.attention_text)),
-                Shown::WaitingOnAgent if !chosen => {
-                    open_wait(plan, work).map(|on| state(format!("waits on {on}"), c.info))
-                }
+                Shown::WaitingOnAgent if !chosen => open_wait(plan, work).map(|on| {
+                    let label = waiting_label(words(&format!("waits on {on}")), on);
+                    ui::text(label.text_color(c.info), &t.text.status)
+                }),
                 shown if !shown.closed() => plan_words::progress(work).map(done),
                 _ => None,
             };
@@ -1370,6 +1403,7 @@ fn links(
             Target::Document { .. } => "Document",
             Target::Response { .. } => "Response",
             Target::Sheet { .. } => "Sheet",
+            Target::Video { .. } => "Video",
             Target::PlanNode { .. } => "Plan",
             Target::Decision { .. } => "Decision",
             Target::Issue { .. } => "Issue",

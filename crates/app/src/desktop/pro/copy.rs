@@ -1,7 +1,7 @@
 //! Pro's words, by state and by feature. Dates and counts come from Agent
 //! Core as they are; the app formats them and never works one out.
 use crate::profiles::{Error, ProFailure};
-use agent_interface_roster::pro::{Code, Feature, Offer, OfferKind, Plan, Refusal, Status};
+use agent_interface_roster::pro::{Code, Feature, Lapsed, Offer, OfferKind, Plan, Refusal, Status};
 use gpui::SharedString;
 
 /// A feature's title and line on the card.
@@ -23,8 +23,7 @@ pub(in crate::desktop) fn topic(feature: Feature) -> Topic {
         ),
         Feature::InactiveProfile => (
             "This profile is locked",
-            "This profile is signed out, and nothing in it was deleted. Your main profile stays \
-             fully usable.",
+            "It can't be used without Pro. Nothing in it was deleted.",
         ),
         Feature::Machines => (
             "More machines are part of Pro",
@@ -76,16 +75,17 @@ pub(in crate::desktop) fn invitation(feature: Feature, offer: Option<&Offer>) ->
 }
 
 /// The line under every invitation and every ending.
-pub(in crate::desktop) const KEEP: &str =
-    "When the trial ends, your main profile stays fully usable. Nothing is deleted.";
+pub(in crate::desktop) const KEEP: &str = "When the trial ends, a main profile created on this \
+     computer stays usable here. Nothing is deleted.";
 
 /// What stops when Pro ends, said before it does.
-pub(in crate::desktop) const WHEN_ENDS: &str = "Then your main profile stays fully usable; other \
-     profiles lock, and machines and Connections stop. Nothing is deleted.";
+pub(in crate::desktop) const WHEN_ENDS: &str = "Then a main profile created on this computer stays \
+     usable here. Other profiles can lock, and machines and Connections can stop. Nothing is deleted.";
 
 /// What stops when Pro ends, said to a person on Free.
-pub(in crate::desktop) const WHEN_ENDS_FREE: &str = "When Pro ends, your main profile stays fully \
-     usable. Other profiles lock, and machines and Connections stop. Nothing is deleted.";
+pub(in crate::desktop) const WHEN_ENDS_FREE: &str = "When Pro ends, a main profile created on this \
+     computer stays usable here. Other profiles can lock, and machines and Connections can stop. \
+     Nothing is deleted.";
 
 /// What Pro adds, on Settings › Pro.
 pub(in crate::desktop) const TRY_PRO: &str = "Keep separate profiles for separate work, run one \
@@ -93,8 +93,27 @@ pub(in crate::desktop) const TRY_PRO: &str = "Keep separate profiles for separat
      and Sheets.";
 
 /// What stopped when Pro ended.
-pub(in crate::desktop) const ENDED: &str = "Your main profile is fully usable. Other profiles are \
-     locked and signed out, and machines and Connections are stopped. Nothing was deleted.";
+pub(in crate::desktop) const ENDED: &str = "Locked profiles can't be used. Nothing was deleted.";
+
+/// Only what Core counted when Pro ended. The main profile can itself be locked.
+pub(super) fn lapsed(counts: Option<&Lapsed>) -> String {
+    let mut parts = Vec::new();
+    if let Some(counts) = counts {
+        for (n, item, state) in [
+            (counts.locked_profiles, "profile", "locked"),
+            (counts.stopped_machines, "machine", "stopped"),
+            (counts.paused_connections, "Connection", "paused"),
+        ] {
+            match n {
+                0 => (),
+                1 => parts.push(format!("1 {item} is {state}.")),
+                _ => parts.push(format!("{n} {item}s are {state}.")),
+            }
+        }
+    }
+    parts.push("Nothing was deleted.".to_owned());
+    parts.join(" ")
+}
 
 /// An offer's headline and its count, for the tinted block; `None` for a
 /// plain offer, which is one line.

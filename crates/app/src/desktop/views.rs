@@ -24,7 +24,10 @@ mod bound_agent;
 
 use agent_interface_model::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Request};
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
@@ -44,6 +47,7 @@ use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
 use source::Source;
+use team_notices::{Notices, Outcome};
 
 mod access;
 mod accounts;
@@ -57,8 +61,10 @@ mod bound_snapshot;
 mod clock;
 pub(super) mod code;
 mod connections;
-pub(super) use connections::clock as local_clock;
+pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
+#[cfg(all(test, target_os = "linux"))]
+mod dispatch_tests;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
@@ -93,13 +99,38 @@ mod selection;
 mod share_menu;
 mod sheets;
 mod skills;
+pub(super) mod slow_start;
 pub(super) mod source;
 mod team;
+mod team_notices;
 #[cfg(test)]
 mod test_core;
 mod usage;
 pub(super) mod videos;
 mod web_placing;
+
+/// Give a blocking request its own thread so it leaves GPUI's shared workers
+/// available. None means the request never started.
+pub(super) fn apart<T: Send + 'static>(
+    thread: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<oneshot::Receiver<T>> {
+    let (tell, told) = oneshot::channel();
+    let started = std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(move || {
+            let _ = tell.send(work());
+        });
+    if let Err(error) = started {
+        tracing::warn!(thread, %error, "Could not start a request thread");
+        return None;
+    }
+    Some(told)
+}
+
+/// What is said of an agent's start, stop, restart or removal when `apart`
+/// could not begin it.
+pub(super) const NOT_SENT: &str = "Could not send the request. Nothing was changed.";
 
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.
@@ -222,6 +253,14 @@ pub(super) enum TeamAgentAction {
 }
 
 impl TeamAgentAction {
+    /// For a start, whether it resumes the agent's conversation.
+    fn resumes(self) -> Option<bool> {
+        match self {
+            Self::Start { resume } => Some(resume),
+            Self::Stop | Self::Restart { .. } => None,
+        }
+    }
+
     /// What is shown while this action runs for `name`.
     fn pending(self, name: &str) -> String {
         match self {
@@ -232,20 +271,52 @@ impl TeamAgentAction {
         }
     }
 
-    /// Run this action for `name`, stopping only `registration` when it is
-    /// given, and say how it went. Runs on an I/O worker.
-    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> String {
-        match self {
-            Self::Start { resume } => connection.start_agent(name, resume).roster_message(),
-            Self::Stop => connection.stop_agent(name, registration).message(),
-            Self::Restart { resume } => connection.restart_agent(name, resume).message(),
-        }
+    /// Record when Core answered, before the view picks up the reply. Core can
+    /// take minutes over each of these. `asked` is where, for the log.
+    fn dispatch(
+        self,
+        asked: &'static str,
+        executor: &gpui::BackgroundExecutor,
+        connection: Connection,
+        name: String,
+        registration: Option<String>,
+    ) -> Task<(Outcome, std::time::Instant)> {
+        use agent_interface_roster::lifecycle;
+        use std::time::Instant;
+
+        let run = move || {
+            let outcome = match self {
+                Self::Start { resume } => {
+                    let expected = registration.as_deref();
+                    let since = Instant::now();
+                    let outcome = connection.start_agent(&name, expected, resume, true);
+                    slow_start::record(asked, since, &outcome);
+                    outcome.into()
+                }
+                Self::Stop => connection.stop_agent(&name, registration.as_deref()).into(),
+                Self::Restart { resume } => connection
+                    .restart_agent(&name, registration.as_deref(), resume)
+                    .into(),
+            };
+            (outcome, Instant::now())
+        };
+        let Some(reply) = apart("agent-lifecycle", run) else {
+            let failure = lifecycle::ActionOutcome::Refused(NOT_SENT.into());
+            return Task::ready((failure.into(), Instant::now()));
+        };
+        executor.spawn(async move {
+            reply
+                .await
+                .unwrap_or_else(|_| (lifecycle::ActionOutcome::Unknown.into(), Instant::now()))
+        })
     }
 }
 
 /// A Team row's open menu.
 struct TeamMenu {
     row: SharedString,
+    /// The agent whose row it is, by name and registration.
+    agent: (String, Option<String>),
     /// The agent, by name and registration, whose Stop waits to be confirmed.
     stopping: Option<(String, Option<String>)>,
 }
@@ -362,7 +433,8 @@ pub(super) struct ViewPane {
     clock: Clock,
     error: Option<&'static str>,
     grouping: Grouping,
-    team_notice: Option<String>,
+    /// What Team and Plans say of the starts, stops and restarts asked for here.
+    team_notices: Notices,
     /// The Team row whose menu is open, and the one a press outside just
     /// closed.
     team_menu: Option<TeamMenu>,
@@ -957,10 +1029,12 @@ impl ViewPane {
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
     /// unconfirmed submissions, unsent conversation drafts, in-flight/unconfirmed
-    /// sends or redeliveries, or pane-local messages) that must survive switching
-    /// to another workspace and returning.
+    /// sends or redeliveries, agent actions or their notices) that must survive
+    /// switching to another workspace and returning.
     pub(super) fn has_unfinished_work(&self, cx: &gpui::App) -> bool {
         self.editing_policy()
+            || !self.team_actions_in_flight.is_empty()
+            || !self.team_notices.is_empty()
             || self.reports.waiting.unsent()
             || self
                 .conversation
@@ -1109,7 +1183,7 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn focus_page_for_test(&self) {
         self.documents
             .surface
@@ -1118,7 +1192,7 @@ impl ViewPane {
             .set_focused_for_test(true);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn page_focused_for_test(&self) -> bool {
         self.documents
             .surface
@@ -1194,7 +1268,7 @@ impl ViewPane {
         }
     }
 
-    /// Take the keyboard back from its page if the page was pressed.
+    /// Take the keyboard back from its page if the page has it.
     pub(super) fn release_native(&self) {
         self.documents.surface.borrow().placing.release_focus();
         self.video.borrow().release_focus();
@@ -1317,7 +1391,7 @@ impl ViewPane {
             grouping: Grouping::Lead,
             team_menu: None,
             team_menu_dismissed: None,
-            team_notice: None,
+            team_notices: Notices::default(),
             team_actions_in_flight: HashSet::new(),
             activity: activity::State::default(),
             axis: listing::Width::default(),
@@ -1435,6 +1509,7 @@ impl ViewPane {
         // An agent that is no longer running ends the question to stop it. A
         // hidden pane draws a changed roster when it shows.
         let mut drawn = pane.agents.revision();
+        let mut was_away = pane.agents.away().is_some();
         pane._search
             .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
                 if let Some(card) = &pane.bound_agent {
@@ -1446,11 +1521,26 @@ impl ViewPane {
                 {
                     menu.stopping = None;
                 }
+                // Also a read that changes nothing says how an agent is now.
+                let (went, ended) = pane.with_notices(cx, Notices::read);
+                for (name, id) in ended {
+                    pane.ask_how_it_ended(name, id, cx);
+                }
+                if went && pane.visible.get() {
+                    cx.notify();
+                }
                 let now = pane.agents.revision();
                 if std::mem::replace(&mut drawn, now) != now {
                     if let Some(repos) = pane.code_repos.clone() {
                         let agents = pane.code_agents();
                         repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
+                    }
+                    let away = pane.agents.away().is_some();
+                    if std::mem::replace(&mut was_away, away)
+                        && !away
+                        && pane.shown == Shown::Videos
+                    {
+                        pane.list_videos(cx);
                     }
                     if pane.visible.get() {
                         cx.notify();
@@ -1636,9 +1726,13 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    if let Some((request, update)) =
-                        pane.source.as_ref().and_then(Source::take_update)
-                    {
+                    let update = pane.source.as_ref().and_then(Source::take_update);
+                    // An error from before the home went away goes: the
+                    // profile's line says what holds now.
+                    if pane.agents.away().is_some() && pane.error.take().is_some() {
+                        cx.notify();
+                    }
+                    if let Some((request, update)) = update {
                         // A read for an earlier request must not be shown
                         // under the new one.
                         if request != pane.request() {
@@ -1673,6 +1767,8 @@ impl ViewPane {
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
                         let before_open = pane.reports.open.as_ref().map(|item| item.id);
+                        let decisions_read =
+                            update.is_ok() && matches!(request, Request::Decisions(_));
                         let queue_read = update.is_ok()
                             && request == Request::Decisions(views::decisions::DecisionQuery::Open);
                         let changed =
@@ -1686,10 +1782,14 @@ impl ViewPane {
                                 )
                             });
                         if changed {
+                            pane.follow_team_menu();
                             pane.data_rev = pane.data_rev.wrapping_add(1);
                         }
                         if queue_read {
                             decisions::clear_closed_notes(pane, cx);
+                        }
+                        if decisions_read {
+                            decisions::pictures::answered(pane, cx);
                         }
                         if pane.visible.get()
                             && let Some(item) = pane.reports.open.clone()
@@ -2185,7 +2285,6 @@ impl ViewPane {
 
     /// Show Videos with the version `revision_id` of `video_id` open, or
     /// without one its latest.
-    #[cfg_attr(not(test), expect(dead_code, reason = "a link to a video will use it"))]
     fn show_video(
         &mut self,
         video_id: &str,
@@ -3239,19 +3338,45 @@ impl ViewPane {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        // Its line goes by the agent listed, where the caller names none.
+        let known = registration.clone();
+        let known = known.or_else(|| self.agents.registration_id(&name));
+        if matches!(action, TeamAgentAction::Restart { .. })
+            && self.team_notices.restarting(&name, known.as_deref())
+        {
+            return;
+        }
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notice = Some(action.pending(&name));
-        let agent = name.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { action.run(&connection, &agent, registration.as_deref()) });
+        self.team_notices.ask(&name, known, action);
+        let slow = action.resumes().map(|resume| {
+            let name = name.clone();
+            slow_start::when_slow(cx, move |pane: &mut Self, cx| {
+                pane.team_notices.slow(&name, resume);
+                if pane.visible.get() {
+                    cx.notify();
+                }
+            })
+        });
+        let work = action.dispatch(
+            "list",
+            cx.background_executor(),
+            connection,
+            name.clone(),
+            registration,
+        );
         cx.spawn(async move |this, cx| {
-            let message = work.await;
+            let (outcome, at) = work.await;
+            drop(slow);
             let _ = this.update(cx, |pane, cx| {
                 pane.team_actions_in_flight.remove(&name);
-                pane.team_notice = Some(message);
+                pane.team_notices.answer(&name, action, outcome, at);
+                // Its line goes with a read that begins now, and the next one
+                // can be 15 seconds away.
+                if matches!(action, TeamAgentAction::Start { .. }) {
+                    pane.agents.read_now();
+                }
                 if pane.visible.get() {
                     cx.notify();
                 }
@@ -3259,6 +3384,44 @@ impl ViewPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// A card follows starts and restarts on the same roster reads as Team and Plans.
+    fn with_notices<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Notices, &agent_status::LiveAgents) -> R,
+    ) -> R {
+        if let Some(card) = &self.bound_agent {
+            card.update(cx, |card, _| update(&mut card.notices, &self.agents))
+        } else {
+            update(&mut self.team_notices, &self.agents)
+        }
+    }
+
+    /// Ask Core how the restart `id` of the agent `name` ended, for its line.
+    fn ask_how_it_ended(&mut self, name: String, id: i64, cx: &mut Context<Self>) {
+        let Some(source) = self.connection.as_ref() else {
+            return;
+        };
+        let agent = name.clone();
+        let connection = source.clone();
+        let work = super::profile_reads::owned(cx, source, move || {
+            let how = connection.agent_restart(&agent, id).ok();
+            (how, std::time::Instant::now())
+        });
+        cx.spawn(async move |this, cx| {
+            let (how, at) = work
+                .await
+                .unwrap_or_else(|_| (None, std::time::Instant::now()));
+            let _ = this.update(cx, |pane, cx| {
+                pane.with_notices(cx, |lines, agents| lines.ended(&name, id, how, at, agents));
+                if pane.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

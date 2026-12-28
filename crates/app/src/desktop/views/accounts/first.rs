@@ -3,6 +3,7 @@
 //! machine, and over once an account is signed in. Nobody is asked who
 //! uses the account, since there is no agent yet.
 use super::sign_in::{Dialog, Ended, FieldClosed, Picked, Place, Spot};
+use crate::desktop::components::Stops;
 use agent_interface_roster::profiles::{Connection, runtime_accounts::Snapshot};
 use gpui::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*};
 use std::{cell::Cell, rc::Rc};
@@ -29,6 +30,7 @@ impl FirstSignIn {
         snapshot: &Snapshot,
         runtime: String,
         shown: Rc<Cell<bool>>,
+        stops: Option<Stops>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -63,6 +65,7 @@ impl FirstSignIn {
                 cx,
             );
             dialog.alone = true;
+            dialog.stops = stops;
             dialog.continue_in_browser(cx);
             dialog
         });
@@ -94,13 +97,44 @@ impl FirstSignIn {
     pub(in crate::desktop) fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.dialog
             .read(cx)
-            .code_focus(cx)
-            .unwrap_or_else(|| self.focus.clone())
+            .code_field()
+            .map_or_else(|| self.focus.clone(), |field| field.read(cx).focus.clone())
+    }
+
+    pub(in crate::desktop) fn composing(&self, cx: &gpui::App) -> bool {
+        self.dialog
+            .read(cx)
+            .code_field()
+            .is_some_and(|field| field.read(cx).composing())
     }
 
     /// Whether the keyboard is with it, or a field in it.
     pub(in crate::desktop) fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.contains_focused(window, cx)
+    }
+
+    /// Escape and the plan arrows belong to the whole first-run screen.
+    /// Enter stays with the focused control.
+    pub(in crate::desktop) fn screen_key(
+        &self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key.key == "escape" {
+            // The focused control can disappear when the field closes.
+            window.focus(&self.focus, cx);
+            self.dialog.update(cx, |dialog, cx| {
+                if dialog.code_field().is_some() {
+                    dialog.decline_code(cx);
+                } else {
+                    dialog.close(cx);
+                }
+            });
+            return true;
+        }
+        self.dialog
+            .update(cx, |dialog, cx| dialog.plan_key(key, cx))
     }
 
     /// Read the machine's accounts for the dialog, when it asks for them.
@@ -133,14 +167,23 @@ impl Render for FirstSignIn {
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|first, event: &gpui::KeyDownEvent, window, cx| {
-                    // A code field copies its own text.
-                    let text = first.focus.is_focused(window);
+                    if first.composing(cx) {
+                        return;
+                    }
                     let handled = first.dialog.update(cx, |dialog, cx| {
-                        if event.keystroke.key == "escape" {
+                        if dialog.stops.is_none() && event.keystroke.key == "escape" {
                             dialog.close(cx);
                             return true;
                         }
-                        text && dialog.key(&event.keystroke, cx)
+                        if first.focus.is_focused(window) {
+                            return dialog.key(&event.keystroke, cx);
+                        }
+                        // A button keeps Enter but still copies the dialog.
+                        // A code field copies only its own text.
+                        dialog
+                            .code_field()
+                            .is_none_or(|field| !field.read(cx).focus.is_focused(window))
+                            && dialog.selection.borrow_mut().key(&event.keystroke, cx)
                     });
                     if handled {
                         cx.stop_propagation();

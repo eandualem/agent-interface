@@ -2,14 +2,14 @@
 //! requests for it, in the operator context the client captured.
 
 use super::{
-    Client, Error,
+    Client, Error, Limit,
     setup::{Lines, execute},
 };
 use agent_interface_roster::profiles::{
     self,
     setup::service::{Action, Event, Request, Stream},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long one run may take. Core waits up to 30 seconds for a service it
 /// started.
@@ -46,3 +46,69 @@ impl Client {
         )
     }
 }
+
+/// What a workspace can conclude about starting the local service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Availability {
+    Listening,
+    Stopped,
+    Updating,
+    Unknown,
+}
+
+impl Client {
+    /// Call after two observations of a stopped service, and again on press.
+    /// Only a supported installation with a readable upgrade record can start.
+    pub(crate) fn service_availability(&self, live: &dyn Fn() -> bool) -> Availability {
+        use Availability::*;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct Status {
+            // A missing field cannot vouch for the absence of an upgrade.
+            #[serde(deserialize_with = "Option::deserialize")]
+            upgrade: Option<profiles::machines::UpgradeState>,
+        }
+
+        let listening = || self.machine()?.listening();
+        match listening() {
+            Some(true) => return Listening,
+            None => return Unknown,
+            Some(false) => {}
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let probe = |args: &[&str]| {
+            let (_, bytes) = self
+                .run(args, None, live, Limit::Probe(deadline), false)
+                .ok()?;
+            (Instant::now() < deadline).then_some(bytes)
+        };
+        let version = probe(&["--version"]);
+        let version = version
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| text.trim().strip_prefix("agent-interface "))
+            .and_then(|number| number.parse().ok());
+        if !version.is_some_and(|v| profiles::MINIMUM_CORE <= v) {
+            return Unknown;
+        }
+        let args = ["upgrade", "--machine", "--status", "--json"];
+        let status = probe(&args).and_then(|bytes| serde_json::from_slice::<Status>(&bytes).ok());
+        let Some(status) = status else { return Unknown };
+        if status
+            .upgrade
+            .is_some_and(|upgrade| !upgrade.phase.is_final())
+        {
+            return Updating;
+        }
+        // The listener may have appeared while the commands were running.
+        match listening() {
+            Some(true) => Listening,
+            Some(false) => Stopped,
+            None => Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

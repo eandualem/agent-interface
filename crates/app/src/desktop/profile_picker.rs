@@ -379,8 +379,7 @@ impl ProfilePicker {
         cx.notify();
     }
 
-    /// The profile that stays usable without Pro, as Agent Interface Core names it,
-    /// else the first one served.
+    /// The main profile if Core serves it, else the first one served.
     fn main_profile(&self, cx: &Context<Self>) -> Option<&Item> {
         let main = pro::read(cx)
             .and_then(pro::Session::status)
@@ -390,13 +389,13 @@ impl ProfilePicker {
             .or_else(|| self.catalog.items.iter().find(ready))
     }
 
-    /// The popover as the locked profile's card: Renew Pro, or the main
-    /// profile instead; `None` once Pro is on and nothing is under way.
+    /// The locked profile's card offers another profile if one is served.
+    /// `None` once Pro is on and nothing is under way.
     fn locked_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.locked.clone()?;
         let name = self.catalog.item(&id)?.display_name.clone();
         let mut gate = pro::Gate::new(self.key(cx), Feature::InactiveProfile).holding(
-            format!("The workspace opens in {name} as soon as you are signed in."),
+            format!("The workspace opens in {name} as soon as you are signed in with Pro."),
             format!("Opening the workspace in {name}\u{2026}"),
             format!("{name} is kept, and nothing in it was deleted."),
             (
@@ -543,6 +542,9 @@ pub(super) fn message(error: &Error) -> SharedString {
         Error::Profile(ProfileError::BindingMismatch | ProfileError::BindingRequired) => {
             "The profile identity changed or its binding was refused. Refresh and try again."
         }
+        Error::Profile(error @ (ProfileError::HomeMoving { .. } | ProfileError::HomeMoved)) => {
+            error.home_unread().unwrap_or_default()
+        }
         Error::Profile(ProfileError::Unsupported) => {
             "The app cannot read this profile’s protocol version or state."
         }
@@ -640,6 +642,10 @@ impl Render for ProfilePicker {
                         "escape" => picker.cancel(cx),
                         "up" => picker.step(-1),
                         "down" => picker.step(1),
+                        "enter" if super::held::is_held(event) => {
+                            cx.stop_propagation();
+                            return;
+                        }
                         "enter" => picker.confirm(window, cx),
                         _ => return,
                     }
@@ -817,6 +823,8 @@ impl Render for ProfilePicker {
 
 #[cfg(test)]
 mod tests {
+    mod held_enter;
+
     use super::*;
     fn item(id: &str, state: State) -> Item {
         Item {

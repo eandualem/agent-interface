@@ -616,6 +616,8 @@ impl NameField {
         match key.key.as_str() {
             "escape" => cx.emit(NameEvent::Cancel),
             "enter" => match enter(&self.text, mods) {
+                // Held on from the screen before, it is no word to send what stands here.
+                Some(Enter::Send) if super::held::is_held(event) => {}
                 Some(Enter::Send) => cx.emit(NameEvent::Save),
                 Some(Enter::Newline) => {
                     self.text.replace(None, "\n", false);

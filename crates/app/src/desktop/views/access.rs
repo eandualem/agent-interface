@@ -618,7 +618,8 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
-        let github = cx.new(|_| github::GitHub::new(connection.clone(), visible.clone()));
+        let github =
+            cx.new(|_| github::GitHub::new(connection.clone(), visible.clone(), agents.clone()));
         let orders = BrowserOrders::shared(&connection, cx);
         let ordered = cx.observe(&orders, |pane, _, cx| {
             if pane.visible.get() {
@@ -794,7 +795,7 @@ impl Pane {
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
@@ -807,7 +808,9 @@ impl Pane {
             (overview, browsers, detail, requests)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail, requests): Read = read.await;
+            let (overview, browsers, detail, requests): Read =
+                read.await
+                    .unwrap_or((Err(Error::Unavailable), None, None, None));
             // The shown browser's detail says who may use its sites.
             let sites: Vec<_> = detail
                 .iter()
@@ -878,7 +881,7 @@ impl Pane {
                         }
                         Err(error) => {
                             changed |= replace(&mut pane.browsing.detail_fresh, false);
-                            pane.error = Some(failure(error));
+                            pane.error = failure(error);
                         }
                     }
                 } else {
@@ -929,7 +932,7 @@ impl Pane {
                     if overview_ok {
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                     }
-                    pane.error = read_error.map(failure);
+                    pane.error = read_error.and_then(failure);
                     pane.listed_now(whole, asked, cx);
                     pane.keep_new(cx);
                     pane.keep_browser();
@@ -983,11 +986,11 @@ impl Pane {
         }
         (self.cleanup_due, self.reading_cleanup) = (false, true);
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.cleanup_notices() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.cleanup_notices()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_cleanup = false;
                 if pane.cleanup_due {
@@ -1001,7 +1004,9 @@ impl Pane {
                         }
                     }
                     // Not answered: asked again with the next poll.
-                    Err(Error::Unavailable) => pane.cleanup_due = true,
+                    Err(error) if error == Error::Unavailable || error.home_is_away() => {
+                        pane.cleanup_due = true;
+                    }
                     Err(_) => {}
                 }
             });
@@ -1026,7 +1031,7 @@ impl Pane {
         self.reading_newest = true;
         let ids: Vec<String> = model.browsers.items.iter().map(|b| b.id.clone()).collect();
         let connection = self.connection.clone();
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             ids.into_iter()
                 .filter_map(|id| {
                     let newest = connection.browser_sessions(&id, None, Some(1)).ok()?;
@@ -1035,7 +1040,7 @@ impl Pane {
                 .collect::<HashMap<String, Session>>()
         });
         cx.spawn(async move |this, cx| {
-            let newest = read.await;
+            let newest = read.await.unwrap_or_default();
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_newest = false;
                 let changed = pane
@@ -1080,7 +1085,7 @@ impl Pane {
         self.reading_sites = true;
         let (writes, forgotten) = (self.writes, self.browsers_changed);
         let connection = self.connection.clone();
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             ids.into_iter()
                 .map(|id| {
                     let sites = connection
@@ -1094,7 +1099,7 @@ impl Pane {
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
-            let sites = read.await;
+            let sites = read.await.unwrap_or_default();
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_sites = false;
                 // A change settled since may have shown newer sites, and
@@ -1141,11 +1146,11 @@ impl Pane {
                 .map(|agent| agent.registration_id.clone())
         };
         let registered = registration(self, &name);
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.agent_access(&asked) });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.agent_access(&asked)
+        });
         cx.spawn(async move |this, cx| {
-            let record = read.await;
+            let record = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
                 let again = pane.records_again.remove(&name);
@@ -1237,9 +1242,10 @@ impl Pane {
                         }
                         model.apply_for_seq(&name, None, started_seq)
                     }
-                    (Err(_), model) => {
-                        // What runs may have changed since the last record.
-                        if let Some(model) = model {
+                    (Err(error), model) => {
+                        // What runs may have changed since the last record, but
+                        // not while the profile's home is away.
+                        if let Some(model) = model.filter(|_| !error.home_is_away()) {
                             model.forget_launch_settings(&name);
                             model.doubt_swarms(&name);
                         }
@@ -1542,8 +1548,12 @@ impl Pane {
             self.reg_mismatch_reread = None;
         }
         self.add_drafts.retain(|(agent, _), _| other(agent));
-        // Done names agents, so another registered under the name is
-        // chosen again, not given the site.
+        // Save and Done grant by name. A replacement must be chosen again, and
+        // only from the agents listed: the chip of one that is gone goes too.
+        if let Some(new) = &mut self.browsing.new {
+            new.offered.retain(other);
+            new.chosen.retain(other);
+        }
         for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
         }
@@ -2863,16 +2873,14 @@ fn settle(
 }
 
 /// What the pane says when a read fails, over the records still drawn.
-fn failure(error: Error) -> String {
-    match error {
-        Error::Unavailable => {
-            "Agent Interface Core is not answering. Showing the last data read.".into()
-        }
-        _ => format!(
-            "{} Showing the last data read.",
-            agent_interface_roster::views::UNAVAILABLE
-        ),
-    }
+fn failure(error: Error) -> Option<String> {
+    let what = match error {
+        Error::Unavailable => "Agent Interface Core is not answering.",
+        // The profile's line says it.
+        _ if error.home_is_away() => return None,
+        _ => agent_interface_roster::views::UNAVAILABLE,
+    };
+    Some(format!("{what} Showing the last data read."))
 }
 
 /// What the pane says for a change Core did not make: its own message,
@@ -2896,6 +2904,7 @@ pub(in crate::desktop) fn refusal(failure: Failure) -> String {
         Failure::Connection(Error::Invalid) => {
             "This change cannot be sent to Agent Interface Core.".into()
         }
+        Failure::Connection(error) if let Some(said) = error.home_refusal() => said.into(),
         Failure::Connection(error) => {
             format!("Agent Interface Core did not make the change ({error:?}).")
         }

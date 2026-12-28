@@ -131,18 +131,17 @@ pub(super) fn sentence(swarm: &SwarmState) -> Option<String> {
         Some((some, all)) => format!("{some} of {all} members"),
     };
     let names = swarm.still_has.as_deref().map(named);
-    // What it is, with `until` before a list of several things.
-    let what = |until: &str| match names.as_deref() {
-        None | Some([]) => format!("access that was taken away{until}."),
-        Some([name]) => format!("{name}{until}."),
-        Some(names) => format!("some of this{until}: {}.", names.join(", ")),
+    let what = || match names.as_deref() {
+        None | Some([]) => "access that was taken away.".to_owned(),
+        Some([name]) => format!("{name}."),
+        Some(names) => format!("some of this: {}.", names.join(", ")),
     };
     Some(match swarm.state {
         State::Ending if matches!(count, Some((1, _))) => {
-            format!("{} still has {}", who(), what(", until its next pause"))
+            format!("{} still has {}", who(), what())
         }
-        State::Ending => format!("{} still have {}", who(), what(", until their next pause")),
-        State::Unknown if names.is_some() => format!("{} may still have {}", who(), what("")),
+        State::Ending => format!("{} still have {}", who(), what()),
+        State::Unknown if names.is_some() => format!("{} may still have {}", who(), what()),
         // Who gets the rest, and when, is for Core's reason to say.
         State::Partly | State::Waiting => match count {
             None => "Some members don't have all of it.".to_owned(),

@@ -17,6 +17,7 @@ pub mod conversations;
 pub mod files;
 pub mod github_identity;
 pub mod github_setup;
+pub mod home_move;
 pub mod operations;
 
 use serde::Deserialize;
@@ -86,6 +87,15 @@ pub enum Error {
     BindingMismatch,
     /// The agent's durable registration is no longer the expected one.
     RegistrationChanged,
+    /// The profile's home is moving to another machine, or this machine still
+    /// follows it there. Nothing was taken.
+    HomeMoving {
+        /// The whole seconds, at least one, after which to try again.
+        retry_after: u64,
+    },
+    /// The profile's home moved, and this machine can't follow it by itself.
+    /// Nothing was taken, and trying again here does not help.
+    HomeMoved,
     /// Another HTTP refusal, retaining only its status.
     Refused(u16),
     /// The service is older than [`MINIMUM_CORE`]; it holds the version it reported.
@@ -96,6 +106,85 @@ pub enum Error {
     /// profiles. Its `agent-interface upgrade` doesn't reach protocol 2: it is
     /// replaced instead.
     Earlier,
+}
+
+impl Error {
+    /// Whether this answer to a write says that Core took nothing of it. Of an
+    /// earlier try of the same request it says nothing: that one stays unknown.
+    pub fn nothing_was_taken(self) -> bool {
+        self.refuses_any_request()
+    }
+
+    /// Whether any request can be refused so, whatever it asks for: it says
+    /// nothing of the one thing asked for, so a read made of several fails whole
+    /// and never takes that thing for missing.
+    pub(crate) fn refuses_any_request(self) -> bool {
+        matches!(self, Self::BindingRequired | Self::BindingMismatch) || self.home_is_away()
+    }
+
+    /// What to say of a refused write because the profile's home moves or has moved;
+    /// none for any other error.
+    pub fn home_refusal(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some(
+                "The profile\u{2019}s home is moving to another machine, so this didn\u{2019}t go \
+                 through. Try again once it has moved.",
+            ),
+            Self::HomeMoved => Some(
+                "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
+                 follow it by itself. This didn\u{2019}t go through.",
+            ),
+            _ => None,
+        }
+    }
+
+    /// As [`Self::home_refusal`], of a repeat after a try whose reply was lost.
+    /// Nothing was taken of the repeat; of the try before it that isn't known.
+    pub fn home_repeated(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some(
+                "The profile\u{2019}s home is moving to another machine. It isn\u{2019}t known \
+                 yet whether the earlier try went through. Try again once it has moved.",
+            ),
+            Self::HomeMoved => Some(
+                "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
+                 follow it by itself. It isn\u{2019}t known whether the earlier try went through.",
+            ),
+            _ => None,
+        }
+    }
+
+    /// As [`Self::home_refusal`], of something the person asked to see, which
+    /// is not read again by itself.
+    pub fn home_unread(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some(
+                "The profile\u{2019}s home is moving to another machine, so this can\u{2019}t be \
+                 shown now. Try again once it has moved.",
+            ),
+            Self::HomeMoved => Some(
+                "The profile\u{2019}s home is on another machine now, and this one can\u{2019}t \
+                 follow it by itself. This can\u{2019}t be shown here.",
+            ),
+            _ => None,
+        }
+    }
+
+    /// Whether the profile's home moves or has moved. The profile's own line says
+    /// that, so a read refused for it changes nothing in a view: what was read
+    /// before stays, and no error is shown beside it.
+    pub fn home_is_away(self) -> bool {
+        self.home_refusal().is_some()
+    }
+
+    /// Core's code for a [`Self::home_refusal`].
+    pub(crate) fn home_code(self) -> Option<&'static str> {
+        match self {
+            Self::HomeMoving { .. } => Some("home_moving"),
+            Self::HomeMoved => Some("home_moved"),
+            _ => None,
+        }
+    }
 }
 
 /// The lowest Agent Interface Core version this app works with, compared with the
@@ -177,8 +266,7 @@ pub enum State {
     Ready,
     /// The service could not start serving it.
     Failed,
-    /// Kept but not served without Pro: Agent Interface Core serves only the main
-    /// profile then. Nothing in it is deleted.
+    /// Kept but not served without Pro. Nothing in it is deleted.
     Locked,
 }
 
@@ -315,23 +403,25 @@ impl Profile {
         // Read before the answers it stands for: after a restart between the
         // two they are asked for once too often, never too seldom.
         let started = supported(&binding.socket)?;
-        let mut connection = Connection {
-            identity: Identity {
-                profile_id: self.item.profile_id.clone(),
-                installation_id: binding.installation_id.clone(),
-                lifecycle_id: binding.lifecycle_id.clone(),
-            },
+        let mut connection = self.unverified()?;
+        let said = connection.handshake(Some(&binding.instance))?;
+        connection.answers.note(started);
+        connection.machine_name = said.name.map(Arc::from);
+        Ok(connection)
+    }
+
+    /// The connection that [`Self::connect`] verifies. No one may have it before.
+    fn unverified(&self) -> Result<Connection, Error> {
+        let binding = self.binding.as_ref().ok_or(Error::NotReady)?;
+        Ok(Connection {
+            identity: self.expected_identity()?,
             socket: binding.socket.clone(),
             tmux: binding.tmux.clone(),
             connection_key: ConnectionKey(Arc::new(())),
             profile_name: Arc::from(self.item.display_name.as_str()),
             machine_name: None,
             answers: Arc::default(),
-        };
-        let said = connection.handshake(Some(&binding.instance))?;
-        connection.answers.note(started);
-        connection.machine_name = said.name.map(Arc::from);
-        Ok(connection)
+        })
     }
 }
 
@@ -371,6 +461,9 @@ pub struct Connection {
 /// `POST /api/agents/{name}/start` timeout and leaving headroom above Core's
 /// stop/restart waits.
 pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
+
+/// Why a refused binding let nothing of an agent's start, stop or restart through.
+const RECONNECT: &str = "The original profile binding was refused. Reconnect to that profile.";
 
 /// How long the roster's swarms and machines may each hold back the agents
 /// read with them, well under the 30 seconds after which a window calls an
@@ -505,6 +598,14 @@ impl Connection {
         self.answers.said().swarm_access_running_listed
     }
 
+    /// Whether the connected Core listed `home_moves_v1`, so that it can tell of
+    /// a move of the profile's home ([`Self::home_move`]). A joined machine's
+    /// Core lists it for itself: its home may still know no moves. Set and kept
+    /// as [`Self::document_streams_listed`] is.
+    pub fn home_moves_listed(&self) -> bool {
+        self.answers.said().home_moves_listed
+    }
+
     pub(crate) fn runtime_skills_listed(&self) -> bool {
         self.answers.said().runtime_skills_listed
     }
@@ -518,9 +619,13 @@ impl Connection {
     /// Runs on an I/O worker. Refusals retain their typed category; malformed
     /// roster data returns `Invalid` without exposing the response body.
     pub fn roster(&self) -> Result<Snapshot, Error> {
+        let asked_at = Some(Instant::now());
         let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        let mut snapshot = Snapshot::default();
+        let mut snapshot = Snapshot {
+            asked_at,
+            ..Snapshot::default()
+        };
         snapshot.update(&response.body);
         if snapshot.error.is_some() {
             return Err(Error::Invalid);
@@ -534,10 +639,11 @@ impl Connection {
         // read at once and within `OPTIONAL_WAIT`, so a slow one can't publish
         // them already out of date. One that fails is left out without failing
         // the roster, as from an older service without it. A refused binding is
-        // about the connection and is never hidden.
+        // about the connection and is never hidden, nor is a home that is away:
+        // the roster as last read stays then.
         let optional = |path| match self.response_within(path, None, RESPONSE_LIMIT, OPTIONAL_WAIT)
         {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+            Err(error) if error.refuses_any_request() => Err(error),
             Err(_) => Ok(None),
             Ok(response) => Ok(successful(&response).is_ok().then_some(response.body)),
         };
@@ -545,7 +651,7 @@ impl Connection {
             let swarms = scope.spawn(|| optional("/api/swarms"));
             let services = scope.spawn(|| optional("/api/status/services"));
             let presence = match self.presence() {
-                Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+                Err(error) if error.refuses_any_request() => Err(error),
                 Err(_) => Ok(None),
                 Ok(presence) => Ok(presence),
             };
@@ -600,27 +706,71 @@ impl Connection {
         successful(&self.write("DELETE", &path, None, None)?)
     }
 
+    /// Whether the connected Core lists that a start and a restart can name the
+    /// registration they are meant for. Set and kept as
+    /// [`Self::document_streams_listed`] is.
+    pub fn start_registration_listed(&self) -> bool {
+        self.answers.said().start_registration_listed
+    }
+
+    /// Put the registration that a start or restart is meant for into its `body`.
+    /// A Core that can't check it is not told, and goes by the name. False for one
+    /// that is no registration.
+    fn name_registration(&self, body: &mut serde_json::Value, expected: Option<&str>) -> bool {
+        let Some(expected) = expected.filter(|_| self.start_registration_listed()) else {
+            return true;
+        };
+        body["expected_registration_id"] = expected.into();
+        runtime_context::valid_registration(expected)
+    }
+
     /// Start this stopped agent, continuing its saved conversation or opening a new
-    /// one. The provider's start route takes the name only, so a replacement under
-    /// the same name would start instead. Runs on an I/O worker.
-    pub fn start_agent(&self, name: &str, resume: bool) -> crate::lifecycle::Outcome {
-        self.start(name, serde_json::json!({ "resume": resume, "wait": false }))
+    /// one. When `expected_registration_id` is given, a service that can check it
+    /// starts no other agent of that name. Set `wait` to hear about an early CLI
+    /// exit in the launch reply. Runs on an I/O worker.
+    pub fn start_agent(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        resume: bool,
+        wait: bool,
+    ) -> crate::lifecycle::Outcome {
+        self.start(
+            name,
+            expected_registration_id,
+            serde_json::json!({ "resume": resume, "wait": wait }),
+        )
     }
 
     /// Start this stopped agent in a new conversation in another CLI,
     /// `runtime`, as the agent's machine lists it. Core saves the CLI on the
-    /// agent, so later starts and resumes use it too. Runs on an I/O worker.
-    pub fn start_agent_in(&self, name: &str, runtime: &str) -> crate::lifecycle::Outcome {
+    /// agent, so later starts and resumes use it too. The registration is as in
+    /// [`Self::start_agent`]. Runs on an I/O worker.
+    pub fn start_agent_in(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        runtime: &str,
+    ) -> crate::lifecycle::Outcome {
         self.start(
             name,
+            expected_registration_id,
             serde_json::json!({ "resume": false, "wait": false, "runtime": runtime }),
         )
     }
 
-    fn start(&self, name: &str, body: serde_json::Value) -> crate::lifecycle::Outcome {
+    fn start(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        mut body: serde_json::Value,
+    ) -> crate::lifecycle::Outcome {
         use crate::lifecycle::{Outcome, start_response};
         if !crate::valid_agent(name) {
             return Outcome::Refused("This session is not a registered agent.".into());
+        }
+        if !self.name_registration(&mut body, expected_registration_id) {
+            return Outcome::Refused("This agent's registration could not be verified.".into());
         }
         let resume = body["resume"] == true;
         let Ok(body) = serde_json::to_vec(&body) else {
@@ -633,10 +783,8 @@ impl Connection {
             LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
-                return Outcome::Refused(
-                    "The original profile binding was refused. Reconnect to that profile.".into(),
-                );
+            Err(error) if error.nothing_was_taken() => {
+                return Outcome::Refused(error.home_refusal().unwrap_or(RECONNECT).into());
             }
             Err(_) => Err(()),
         };
@@ -673,10 +821,8 @@ impl Connection {
             LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
-                return ActionOutcome::Refused(
-                    "The original profile binding was refused. Reconnect to that profile.".into(),
-                );
+            Err(error) if error.nothing_was_taken() => {
+                return ActionOutcome::Refused(error.home_refusal().unwrap_or(RECONNECT).into());
             }
             Err(_) => Err(()),
         };
@@ -684,13 +830,24 @@ impl Connection {
     }
 
     /// Ask the profile service to stop this registered agent and start its
-    /// replacement, whether local or on another machine. Runs on an I/O worker.
-    pub fn restart_agent(&self, name: &str, resume: bool) -> crate::lifecycle::ActionOutcome {
+    /// replacement, whether local or on another machine. The registration is as in
+    /// [`Self::start_agent`]. Runs on an I/O worker.
+    pub fn restart_agent(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+        resume: bool,
+    ) -> crate::lifecycle::ActionOutcome {
         use crate::lifecycle::{ActionOutcome, restart_response};
         if !crate::valid_agent(name) {
             return ActionOutcome::Refused("This session is not a registered agent.".into());
         }
-        let body = serde_json::json!({ "resume": resume, "start": true });
+        let mut body = serde_json::json!({ "resume": resume, "start": true });
+        if !self.name_registration(&mut body, expected_registration_id) {
+            return ActionOutcome::Refused(
+                "This agent's registration could not be verified.".into(),
+            );
+        }
         let Ok(body) = serde_json::to_vec(&body) else {
             return ActionOutcome::Unknown;
         };
@@ -701,10 +858,8 @@ impl Connection {
             LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
-                return ActionOutcome::Refused(
-                    "The original profile binding was refused. Reconnect to that profile.".into(),
-                );
+            Err(error) if error.nothing_was_taken() => {
+                return ActionOutcome::Refused(error.home_refusal().unwrap_or(RECONNECT).into());
             }
             Err(_) => Err(()),
         };
@@ -1225,21 +1380,29 @@ pub(super) fn response_detail(response: &local::Response) -> Option<&str> {
         .map(|body| body.detail.get())
 }
 
+/// The refusals that any route can answer with, whatever it is asked for: of
+/// the binding, and because the profile's home moves or has moved.
 pub(crate) fn binding_refusal_for(status: u16, body: &[u8]) -> Option<Error> {
-    if status == 409 {
-        #[derive(Deserialize)]
-        struct Detail {
-            code: String,
-        }
-        if let Ok(refusal) = serde_json::from_slice::<crate::DetailBody<Detail>>(body) {
-            match refusal.detail.code.as_str() {
-                "binding_required" => return Some(Error::BindingRequired),
-                "binding_mismatch" => return Some(Error::BindingMismatch),
-                _ => {}
-            }
-        }
+    #[derive(Deserialize)]
+    struct Detail {
+        code: String,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        retry_after: Option<u64>,
     }
-    None
+    if !matches!(status, 409 | 503) {
+        return None;
+    }
+    let crate::DetailBody { detail } =
+        serde_json::from_slice::<crate::DetailBody<Detail>>(body).ok()?;
+    match (status, detail.code.as_str()) {
+        (409, "binding_required") => Some(Error::BindingRequired),
+        (409, "binding_mismatch") => Some(Error::BindingMismatch),
+        (503, "home_moving") => Some(Error::HomeMoving {
+            retry_after: detail.retry_after.unwrap_or_default().max(1),
+        }),
+        (409, "home_moved") => Some(Error::HomeMoved),
+        _ => None,
+    }
 }
 
 fn binding_refusal(response: &local::Response) -> Option<Error> {

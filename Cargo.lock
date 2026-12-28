@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-app"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-code",
  "agent-interface-code-text",
@@ -164,11 +164,12 @@ dependencies = [
  "webkit2gtk",
  "wry",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
 name = "agent-interface-bench"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-model",
  "agent-interface-store",
@@ -194,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-code"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-native-fs",
  "libc",
@@ -206,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-code-text"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-native-fs",
  "imara-diff",
@@ -231,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-install"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-core-release",
  "flate2",
@@ -244,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-model"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "caseless",
  "serde_json",
@@ -254,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-native-fs"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "dispatch2",
  "libc",
@@ -265,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-roster"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-test-support",
  "base64 0.23.1",
@@ -284,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-store"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-model",
  "rusqlite",
@@ -297,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-term"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "libc",
  "libghostty-vt",
@@ -310,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-test-support"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "rustix",
  "signal-hook",
@@ -319,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-tmux"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "agent-interface-test-support",
  "libc",
@@ -335,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-webview-host"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "block2 0.6.2",
  "glib",
@@ -1997,12 +1998,11 @@ dependencies = [
 
 [[package]]
 name = "field-offset"
-version = "0.3.6"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
- "rustc_version",
 ]
 
 [[package]]
@@ -8474,8 +8474,6 @@ dependencies = [
 [[package]]
 name = "zbus"
 version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
 dependencies = [
  "async-broadcast",
  "async-executor",

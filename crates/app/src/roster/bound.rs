@@ -29,9 +29,13 @@ const HEALTH: Duration = Duration::from_secs(2);
 /// How many of the finished runs it dropped a worker remembers, so it does
 /// not keep another window's stale copy of one.
 const DROPPED: usize = 64;
+/// How long Core may give no answer after it said that the profile's home moves:
+/// each machine's service restarts at the end of that. Then it is an outage.
+const RESTART: Duration = Duration::from_secs(30);
 
 use agent_interface_roster::profiles::{
     Change, Connection, Error, Identity,
+    home_move::HomeAway,
     runs::{Book, Runs},
 };
 use agent_interface_roster::{Snapshot, StreamCancel};
@@ -45,6 +49,9 @@ pub struct BoundRosterUpdate {
     pub snapshot: Snapshot,
     /// The latest failure category, without provider prose or credentials.
     pub error: Option<Error>,
+    /// What Core says of the profile's home, while `error` is that it moves or
+    /// has moved.
+    pub away: Option<HomeAway>,
     /// Background runs as last read; kept as they were when a read fails.
     pub runs: Runs,
     /// What Core last said of the tmux on this computer, in its own words, while
@@ -109,6 +116,7 @@ impl BoundRosterSource {
                 identity: connection.identity().clone(),
                 snapshot: Snapshot::default(),
                 error: None,
+                away: None,
                 runs: Runs::default(),
                 tmux_mismatch: None,
                 core_run: connection.core_run(),
@@ -141,6 +149,8 @@ impl BoundRosterSource {
                 let mut known = super::finished_runs::load(&profile);
                 let mut book = Book::recalling(known.clone());
                 let mut kept = book.finished_ids();
+                // Since when Core gives no answer.
+                let mut lost: Option<std::time::Instant> = None;
                 let live = || wanted.load(Ordering::Relaxed);
                 // Publish the runs only when the book changed.
                 let show_runs = |runs: &Runs| {
@@ -161,6 +171,14 @@ impl BoundRosterSource {
                     let started = std::time::Instant::now();
                     lock(&worker_state).applied = Some(Vec::new());
                     let read = connection.roster();
+                    let away = read
+                        .as_ref()
+                        .err()
+                        .and_then(|error| connection.home_away(*error));
+                    lost = match read {
+                        Err(Error::Unavailable) => lost.or(Some(started)),
+                        _ => None,
+                    };
                     let (listed, should_wake) = {
                         let mut shown = lock(&worker_state);
                         let applied = shown.applied.take().unwrap_or_default();
@@ -173,15 +191,22 @@ impl BoundRosterSource {
                                 }
                                 shown.update.snapshot = snapshot;
                                 shown.update.error = None;
+                                shown.update.away = None;
                             }
                             Err(error) => {
                                 shown.update.snapshot.unavailable();
-                                shown.update.error = Some(standing(shown.update.error, error));
+                                let unanswered = lost.map_or(Duration::ZERO, |at| at.elapsed());
+                                let error = standing(shown.update.error, error, unanswered);
+                                shown.update.error = Some(error);
+                                // It stands as long as its refusal does.
+                                if away.is_some() || error.home_refusal().is_none() {
+                                    shown.update.away = away;
+                                }
                             }
                         }
                         // The pass's first publication already says whether the
                         // runs are too old to show, whatever the roster read did.
-                        book.expire();
+                        book.expire(shown.update.error);
                         if *book.runs() != shown.update.runs {
                             shown.update.runs = book.runs().clone();
                         }
@@ -250,8 +275,11 @@ impl BoundRosterSource {
                     // A failed read is tried again soon: the stream's states
                     // wait for a good roster, and runs go stale 30 seconds
                     // after the last good list.
+                    let refused = lock(&worker_state).update.error.filter(|_| lost.is_none());
                     let wait = if !in_view.load(Ordering::Relaxed) {
                         HIDDEN
+                    } else if let Some(wait) = refused.and_then(home_wait) {
+                        wait
                     } else if good && streaming.load(Ordering::Relaxed) {
                         STREAMED.saturating_sub(started.elapsed()).max(POLL)
                     } else {
@@ -291,8 +319,13 @@ impl BoundRosterSource {
     /// Slow the reads while no window shows the roster; shown again, read at once.
     pub fn set_shown(&self, shown: bool) {
         if self.shown.swap(shown, Ordering::Relaxed) != shown && shown {
-            let _ = self.stop.send(false);
+            self.read_now();
         }
+    }
+
+    /// Read at once, or right after the read that is out.
+    pub fn read_now(&self) {
+        let _ = self.stop.send(false);
     }
 
     /// Take the newest complete update. Failures replace unread successes and
@@ -313,11 +346,23 @@ fn remember(known: &mut Vec<String>, ids: &[String]) {
 }
 
 /// The failure to report after `error`. A refusal stands until a read
-/// succeeds: a later read that could not be made does not replace it.
-fn standing(reported: Option<Error>, error: Error) -> Error {
+/// succeeds: a later read that could not be made does not replace it. Only that
+/// the home moves does not outlast [`RESTART`] without an answer.
+fn standing(reported: Option<Error>, error: Error, unanswered: Duration) -> Error {
     match reported {
+        Some(Error::HomeMoving { .. }) if unanswered >= RESTART => error,
         Some(refusal) if refusal != Error::Unavailable && error == Error::Unavailable => refusal,
         _ => error,
+    }
+}
+
+/// When to ask again after `error`, if it is about the profile's home: when Core
+/// says, and seldom where asking again does not help.
+fn home_wait(error: Error) -> Option<Duration> {
+    match error {
+        Error::HomeMoving { retry_after } => Some(Duration::from_secs(retry_after)),
+        Error::HomeMoved => Some(HIDDEN),
+        _ => None,
     }
 }
 
@@ -325,8 +370,9 @@ fn standing(reported: Option<Error>, error: Error) -> Error {
 /// agent's state and wait to `shown` and asking the polling worker for a read
 /// for any other change, or one `shown` can't take. `open` is true from the
 /// stream's first frame until it ends, when a read is asked for at once. The
-/// stream is opened again two seconds after it breaks, and not again once the
-/// service says it has none.
+/// stream is opened again two seconds after it breaks, or as seldom as the reads
+/// while the profile's home is away, and not again once the service says it has
+/// none.
 fn watch(
     connection: Connection,
     refresh: mpsc::Sender<bool>,
@@ -374,7 +420,8 @@ fn watch(
                 }
                 if wanted.is_live() {
                     tracing::debug!(event = "roster_stream_ended", reason = ?ended, "Agent state stream ended");
-                    thread::park_timeout(Duration::from_secs(2));
+                    let wait = lock(&state).update.error.and_then(home_wait);
+                    thread::park_timeout(wait.unwrap_or(Duration::from_secs(2)));
                 }
             }
         })?;

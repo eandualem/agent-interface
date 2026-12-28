@@ -79,7 +79,7 @@ impl Connection {
         .map_err(|_| Error::Unavailable)
         .and_then(|response| check_response(response, crate::RESPONSE_LIMIT))
         .map_err(|error| NotDropped {
-            again: error == Error::Unavailable,
+            again: matches!(error, Error::Unavailable | Error::HomeMoving { .. }),
             reason: error.into(),
         })?;
         added(&response).map_err(|reason| NotDropped {

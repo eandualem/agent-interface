@@ -59,7 +59,10 @@ token: where a drawing and a principle disagree, the principle wins.
     while empty, then a line more for each line written, up to `writing_most`
     of the window or the room its owner has, whichever is less; past that its
     lines scroll. Every such field is the one growing `NameField`, never a
-    copy in a view; fields that fill an editor stay as they are.
+    copy in a view; fields that fill an editor stay as they are. Enter sends
+    or saves what is written by a press alone: one still held, as from opening
+    what the field is in, does nothing there. Choosing a row in the finder
+    or the profile picker also takes a fresh press. Where Enter starts a line it repeats.
 
 ## Where the design lives
 
@@ -74,6 +77,7 @@ token: where a drawing and a principle disagree, the principle wins.
 | The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,browser_rows,rail,sections}.rs` | rearrange the panel |
 | Pane cards and headers; the empty pane's chooser | `crates/app/src/desktop/pane_cards.rs`; `crates/app/src/desktop/new_pane.rs`, `crates/app/src/desktop/new_pane/{catalog,render}.rs` | change the panes or what an empty pane offers |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
+| The line above the panes while a profile's home is away | `crates/app/src/desktop/home_away.rs` | change what it says; the whole profile has one, and it never says when the profile is back |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
 | Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
 | Jump (Command-K) | `crates/app/src/desktop/jump.rs` | change search results |
@@ -159,8 +163,12 @@ extending an existing component to drawing a similar one in a view.
 - **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
   list scrolls. The heading says how many agents need the person, by their own
   state or with a held browser they ask to be taken over, each once; "all
-  quiet" only when none does. In a narrow panel AGENTS gives way to these
-  words. Each level of the tree is in by a symbol and its gap, with no
+  quiet" only when none does. In a narrow panel AGENTS gives way only to the
+  "need you" count. Other summaries give way whole. During a note drag,
+  DROP ON AN AGENT takes the heading alone, on up to two lines of `s12`
+  within the same `s28`. An empty list is one muted line, "No active agents"; with agents
+  offline it adds their number and is a row that opens Team, and in a narrow
+  panel its words give way to the number. Each level of the tree is in by a symbol and its gap, with no
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
@@ -173,7 +181,14 @@ extending an existing component to drawing a similar one in a view.
   not fit together stands under the heading, over the rows and outside their
   scrolling: Core's own sentence, whole, in `muted` on as many lines as it takes.
   It adds its height to the section and takes no row, and it is not there while
-  Core is not answering.
+  Core is not answering. Then the list gives its whole height to the
+  connection notice, which wraps beside the unplug icon.
+  When this computer's service has stopped, the notice wraps over a primary
+  Start button. Its measured height includes the button. New pane points
+  there, or carries the button itself when AGENTS is folded or hidden.
+  Before the workspace connects, Start is the default action on the
+  unavailable screen, above the quiet Retry connection and Change profile
+  buttons. During an update the notice has no Start.
   An agent that asks so sorts with those that need the person, as does the one
   its swarm is under, and keeps a row while it is offline; the row that
   counts its browsers, open or folded, ends with the mark too, before its
@@ -231,12 +246,16 @@ extending an existing component to drawing a similar one in a view.
   **Detach**, which drop to a second line when the card is narrow. Only the
   focused pane fills a button with the accent: Resume, or Start new once a
   launch was refused. While it starts the card says only **Resuming** or
-  **Starting in** the CLI; a refusal says **Could not resume** in
+  **Starting in** the CLI, from five seconds on with the time it has taken, and
+  after ten without Core's answer that none has come yet, on a line of its own
+  in `text_2`; a refusal says **Could not resume** in
   `attention_text` with Core's reason whole on its own line (with **Open
   again** in place of Resume and Start new once the roster lists a remote
   agent running). A remote agent Core started whose pane cannot open says
   **Could not open** with the open's error, and offers **Open again** and
   Detach; one listed stopped again since its start goes back to Stopped.
+  A terminal notice stands above the card, even when its reason or buttons wrap.
+  In a short pane the card scrolls in the space below the notice.
   When the agent's machine can start it in another CLI, Start new has a
   chevron and opens
   a `start_menu`-wide menu, **NEW CONVERSATION IN**, of those CLIs: its own
@@ -303,8 +322,10 @@ extending an existing component to drawing a similar one in a view.
   whole in the same order; the presence never leaves, and the group unfolded
   last keeps its place. The edit control turns the row into outlined chips
   (struck when hidden), the panel's Agents and Connections switches and Done.
-  A mode (rename, attach) says what it is on the left and takes the centre
-  with its keys, which give way whole, the last first. A failed save shows its
+  A mode (rename, attach) takes the place of presence and For you on the left.
+  Its keys use the space the visible groups leave in the centre and give way
+  whole, the last first. When an unfolded group on the right needs to scroll,
+  all keys give way and the edit control stays fixed. A failed save shows its
   error on the left with Retry saving and Discard on the right. That error, and a
   message in the middle, is one line; where the row cuts it, its tip has it whole,
   `list_tip` wide at most.
@@ -485,11 +506,11 @@ views also compose these pieces locally. Both use the design tokens.
 | `views::videos` (with `listing::long`, `order_button`) | The Videos list, on the same page, column and bar as Documents and Sheets. The column has the search, **All videos** and **Made by**, each agent with their latest time. Every video is a card, four to a row, two or one when slim, under a heading for its day; ordered by title there are no headings. Unlike a Documents card it has no frame and no ground of its own: a page needs a card to lie on, a still is a picture already. A card is its still in 16 to 9 on `page_ground`, whole and never cropped, rounded by `radius.card` with a hairline `rule` edge laid over it and the length on `over_picture` at its bottom right, then `list_video_words` for one line of title and a line with agent and time, both from the still's left edge to its right one. The time is in the interface's type there, not mono. Under the pointer the edge is `rule_strong`. The keyboard's card has `selection_ring` round its still, `space.s4` outside it on the page's ground: without a ground to raise, a stronger edge alone would be the pointer's mark, and over a still the half see-through ring takes the still's colour and is gone on a bright or orange one. A title too long for its card ends in an ellipsis and is whole in its tip. A video without a readable still shows the film icon; one still being read shows only the ground, so nothing flashes. When a later page cannot be read, the cards stay and **Try again** stands under them; when the first page of a new search, agent or order cannot, the old cards go and **Try again** stands alone. With a Core that has no videos the page only says "Videos need a newer Agent Interface Core". A card opens its video in the list's place, under the reader's bar with the way back, title and author. It fills the pane on `page_ground` with WebKit's own controls: they are what people know from the web, and the one exception to the app's own set. What cannot be played says why in one line where the video would stand |
 | `reader_column`, `reader_label`, `callout`, `notice`, `link` | A record reader's centred column (`reader_width`); an uppercase label; a tinted block (`Attention` for what the person should notice, such as a newer answer correcting this one, `Follows` for what follows an answer); a notice such as a correction with its action; accent text that acts |
 | `step_dot` with `Step` | Where a direction, work item or step stands, `plan_dot` wide: an `ok` check on a soft `ok` fill done, the turning arc around an `accent` dot while its agent works on it now, a still `accent` ring around that dot while it is the current one and its agent is not running (`Step::Current`), a `muted` ring next, a dashed ring in outline, `!` on `attention` while it waits on you, two `info` bars while it waits on other work, a dash dropped. Always beside its state in words |
-| `views::plan_tree` (`refresh`, `fleet`) | Plans, a quick view: refresh in the header; then the agents in groups named by how each is, in this order, empty ones left out: **NEEDS YOU**, **WORKING**, **WAITING**, **IDLE**, **STOPPED**, and **STATE NOT KNOWN** while the roster cannot say. A group is a `group_card` under its label, a hairline between its rows. A row is at least `plan_row` tall: the agent's symbol and name, the work it is on in `text` and under it, in `status` text, one word (`Now` only while the agent works, else `Next`; `Waits on you`; `Waits on` and whom) before its agent's own words for the step or the question; then how long a stopped agent has been so, **Decide** or **Resume** where that is what it needs, its work on a track (`plan_track` wide, left out below `quick_split`) whose Now line stands at the same place on every row, finished work left of it and the rest right, and a chevron. What an agent wrote wraps and is never cut. An agent opens in its place on the same card: its own explanation of the plan first, then one direction with how much of it is done, its work behind a rule that drops from the direction's mark, and the chosen item's steps behind a second rule; other and finished directions fold under them. The view adds no line about agents without a plan or with nothing under way, and has no swarm's agent |
-| `views::decisions::queue` (`card`, `documents`, `context`, `choices`, `option`), `views::decisions::head` | A decision's card in Decisions, in the order the person needs to decide: who asks, about what and when in a head that folds the card, on one line, or on an open card without room for that with what it is about whole on a line of its own under the name (the first card comes open, the rest folded to the question and one line of the outline; a check in `ok` once it has an answer); the question in `card_title`; the agent's outline, whole; the Documents and Videos it gave as context, one under another, each a `file-text` or `film` icon and its title, in `info` where it opens and in `text_2` where the app can't open it, never behind a toggle; its background, open until **Hide context** (headings at the body's size, pictures and Videos where they stand among the rest, then what the answer unblocks and **Sources the agent had**); the options one under another in a `field` well, each a `decision_radio` mark, its label, the agent's own explanation and a **Recommended** `tag`, the chosen one on an accent wash; the note field across the card, one line while empty and growing with what is written. All of it is the agent's writing and is never cut; the interface adds only the two toggles and the tag. Under the queue, **Nothing is sent until you submit**, the shortcut and **Submit** |
-| `views::decisions::pictures` (`image`, `frame`, `video`) | A picture in a decision, in the queue and in History. Its room is as wide as the text and three quarters as tall, `decision_picture` at most, from the first draw, whatever comes, so nothing under it moves. The picture stands at the foot of its room, right over what it shows, and at the text's left edge, whole, as large as the room lets it and never larger than a point for each of its pixels, with `slot` corners and a `rule` hairline around the picture alone. Until it is there the room is a quiet `field` ground with nothing on it; when it can't be shown the same ground says why on one line in `muted`, with **Try again** only where that can help and **Open its Document** where the app can't draw it. One known beforehand not to be drawn here has no room, only its text and that way to its Document. What it shows stands under it in the prose's own style. A press shows it over the window in the viewer conversations have. A Video's still has the same ground, corners and lines, in a room of the Video's own shape, `decision_picture` tall at most and never larger than the Video; the still lies in it whole, with its length in the corner on `over_picture`, and a round play mark (`decision_play`) on the same only where a press opens the Video. Without a still the ground holds a `film` icon and the length. Its title and what it shows stand under it; one no longer found says so beside its title and has no room. While the app can't open a Video (`decisions::opens`) it has no play mark and nothing about it answers the pointer |
+| `views::plan_tree` (`refresh`, `fleet`) | Plans, a quick view: refresh in the header; then the agents in groups named by how each is, in this order, empty ones left out: **NEEDS YOU**, **WORKING**, **WAITING**, **IDLE**, **STOPPED**, and **STATE NOT KNOWN** while the roster cannot say. A group is a `group_card` under its label, a hairline between its rows. A row is at least `plan_row` tall: the agent's symbol and name, the work it is on in `text` and under it, in `status` text, one word (`Now` only while the agent works, else `Next`; `Waits on you`; `Waits on` and whom) before its agent's own words for the step or the question; then how long a stopped agent has been so, **Decide** or **Resume** where that is what it needs, its work on a track (`plan_track` wide, left out below `quick_split`) whose Now line stands at the same place on every row, finished work left of it and the rest right, and a chevron. Below `quick_split` the first line holds the symbol, the name, that button and the chevron, and the work and how long the agent has been stopped stand under it, in the row's width. Beside a title, a `Waits on` label takes at most half the row, with an ellipsis for a long name and the full name on hover. What an agent wrote wraps and is never cut. An agent opens in its place on the same card: its own explanation of the plan first, then one direction with how much of it is done, its work behind a rule that drops from the direction's mark, and the chosen item's steps behind a second rule; other and finished directions fold under them. The view adds no line about agents without a plan or with nothing under way, and has no swarm's agent |
+| `views::decisions::queue` (`card`, `documents`, `context`, `choices`, `option`), `views::decisions::head` | A decision's card in Decisions, in the order the person needs to decide: who asks, about what and when in a head that folds the card, on one line, or on an open card without room for that with what it is about whole on a line of its own under the name (the first card comes open, the rest folded to the question and one line of the outline; a check in `ok` once it has an answer); the question in `card_title`; the agent's outline, whole; the Documents and Videos it gave as context, one under another, each a `file-text` or `film` icon and its title in `info`, never behind a toggle; its background, open until **Hide context** (headings at the body's size, pictures and Videos where they stand among the rest, then what the answer unblocks and **Sources the agent had**); the options one under another in a `field` well, each a `decision_radio` mark, its label, the agent's own explanation, the pictures and Videos that belong to it in the agent's order (a press on one opens it and chooses nothing; they stay when the context is hidden) and a **Recommended** `tag`, the chosen one on an accent wash; the note field across the card, one line while empty and growing with what is written. All of it is the agent's writing and is never cut; the interface adds only the two toggles and the tag. Under the queue, **Nothing is sent until you submit**, the shortcut and **Submit** |
+| `views::decisions::pictures` (`image`, `frame`, `video`) | A picture in a decision, in the queue and in History. Its room is as tall as the picture will be drawn, at least `decision_option`, or, where its size is not known, three quarters of the text's width, and `decision_picture` at most, from the first draw, whatever comes, so nothing under it moves. In History one that belongs to an option has that option's label over it. The picture stands at the foot of its room, right over what it shows, and at the text's left edge, whole, as large as the room lets it and never larger than a point for each of its pixels, with `slot` corners and a `rule` hairline around the picture alone. Until it is there the room is a quiet `field` ground with nothing on it; when it can't be shown the same ground says why on one line in `muted`, with **Try again** only where that can help and **Open its Document** where the app can't draw it. One known beforehand not to be drawn here has no room, only its text and that way to its Document. What it shows stands under it in the prose's own style. A press shows it over the window in the viewer conversations have. A Video's still has the same ground, corners and lines, in a room of the Video's own shape, `decision_picture` tall at most and never larger than the Video; the still lies in it whole, with its length in the corner on `over_picture`, and a round play mark (`decision_play`) on the same. Without a still the ground holds a `film` icon and the length. A press on either opens the Video, in the version the decision was written with, in a pane. Its title and what it shows stand under it; one no longer found says so beside its title and has no room. |
 | `views::activity` (`agent_row`, `Line`, `Frame`, `legend`, `head`, `foot`) | Activity, a quick view with its own size (`activity_width` by `activity_height`): who worked, and when. The header names the colours beside the title (whole names give way when it narrows) and holds **Last hour**, **Today** and **7 days**; under it a clock whose labels stand at the hour they name, left out where they would run into another or into **now**. Only standing agents that worked or waited on the person in that time, or ran something in it, have a row, `activity_row` tall (one that only ran something has no line of its own, and keeps its row when the states could not be read): those that need the person, then those working, then by who worked last, whatever machine they are on. When nobody did, one line says so. A row is its symbol, its name and, under it, its CLI's mark, its model, the machine when that is another one, and an icon and a number for each kind of thing it ran, only those there are; then its line, bars `activity_line` tall, `accent` where it worked and `attention` where it waited on the person, with an `activity_strip` in `info` under it while agents it ran were working. There are no clock rules and no empty tracks: a space is time in which nothing happened. A pause shorter than `activity_pause` does not break a stretch, and working and waiting never join; a stretch too short to see is a sliver, never hidden under the next, and where there is no room left for one it joins the bar before it. A row that holds anything opens on a `surround`: its swarms by name on `activity_sub` lines, those running open to their agents (`activity_member`, over a faint band for how long the swarm has run), more than three finished ones folded into **N more**, then **Reviews**, **Browser** and **Runs**, `activity_bar` marks with a failed one in `attention`. An open line draws no bars, since the lines under it do. Only what opens answers to the pointer, and its words can be selected without opening it; a bar says when it was and how long, and what where its row does not, and one that joined others says that of each, what it was too; a running swarm's name says when it started, and an agent of it its role and exact model. The foot is there only to say what could not be read |
-| `views::accounts` (`machine_select`, `account_block`, `left_cell`, `meter`, `select`, `cli_section`, `agent_row`) | Usage, a quick view of one machine at a time. The header holds the machine as a quiet select, whose menu lists the profile's machines with their account and attention counts and names the profile, then Refresh, a small **Add account** and the **Accounts** / **Agents** segments. **Accounts**: column labels once (`usage_group`, `usage_left`, `usage_resets`), then per CLI a title with a **+** over a `group_card`; an account is one line per quota group, each with a figure and a `usage_meter` track for the session and the week (neutral, `accent` when low, `attention` when spent, faint when stale, dashed where there is no figure) and the reset as a date; it opens in place to its login, who used it this week and where it is kept, and its **⋯** menu holds Make default, Rename, Renew login and Remove, which is confirmed under the line it was asked from. Narrower than `accounts_narrow` the meters go and the figures and resets are written under the name. **Agents**: per CLI a title with what happens when an account runs out and the CLI's default account as selects, then one row per agent: symbol, name, a select only for what the agent has of its own (its rule, its account) or for a rule whose automatic move is under way, failed or can't be made, which says so before the rule, in `attention` when it failed or can't be made, and its share of the week (`usage_account`, `usage_used`); agents with no use this week on any of the CLI's accounts and nothing to show fold into one line. Everything else an agent's row could say (mode, what is left, where it moves) is its tooltip |
+| `views::accounts` (`machine_select`, `account_block`, `left_cell`, `meter`, `select`, `cli_section`, `agent_row`) | Usage, a quick view of one machine at a time. The header holds the machine as a quiet select, whose menu lists the profile's machines with their account and attention counts and names the profile, then Refresh, a small **Add account** and the **Accounts** / **Agents** segments. **Accounts**: column labels once (`usage_group`, `usage_left`, `usage_resets`), then per CLI a title with a **+** over a `group_card`; an account is one line per quota group, each with a figure and a `usage_meter` track for the session and the week (neutral, `accent` when low, `attention` when spent, faint when stale, dashed where there is no figure) and the reset as a date; it opens in place to its login, who used it this week and where it is kept, and its **⋯** menu holds Make default, Rename, Renew login and Remove, which is confirmed under the line it was asked from. Narrower than `accounts_narrow` the meters go and the figures and resets are written under the name. **Agents**: per CLI a title with what happens when an account runs out and the CLI's default account as selects, then one row per agent: symbol, name, a select for its own rule or account, an inherited account, or a rule whose automatic move is under way, failed or can't be made, which says so before the rule, in `attention` when it failed or can't be made, and its share of the week (`usage_account`, `usage_used`); an inherited account shows **Same as** and the initiator’s name above the account for the next start. Agents with no use this week, no settings of their own and no pending changes can fold into one line, including those that inherit an account. Everything else an agent's row could say (mode, what is left, where it moves) is its tooltip |
 | `plan_peek` | The card shown while the pointer rests on an agent's name in the panel or a pane header: what the agent is on, from its plan. A swarm's agent has no plan, so its card is its name, its state, what it is for and why its messages are held |
 | `views::reader_bar` (`frame`, `newest_pill`, `changed_pill`, `version_button`, `headings_button`, `more_button`, `bar_menu`, `name_menu`, `version_row`, `menu_row`, `menu_note`) | The one bar over an opened document, sheet or repository, `quick_header` high across the pane: **Documents**, **Sheets** or **Code** with its arrow (`reader_back`) and a rule, the title in `reader_title` with the whole title in its tip, the writer (or worktree name for Code) in `muted`, whole in its tip too, in Code while the files column is away the worktree and the open file as below, then the reader's controls at the end, `reader_gap` apart (for Code **Previous change** and **Next change**, each `reader_control` square with a `chevron-up` or `chevron-down` in `muted`, only while the worktree has changes, then `panel-left-close` or `panel-left-open`, **Hide the files** and **Show the files**, unless a file has still to be chosen, then **More** while a text is on screen, whose menu has one row, **Wrap lines**, with a `tick` in its icon's place while the open file's lines are broken to fit, and last **Chat**, the `conversation_toggle`, where agents can be asked about the worktree). Over an earlier version than the newest, **Show the newest** on `accent_soft`, shown only once the newest is known (from the check for a newer one, the history or the newest read), opens it, with its own date and writer while it is read. Over a sheet's newest revision, **N changed** in the same pill with a `chevron-down` counts the rows changed since the newest earlier revision this person opened, in the tabs compared so far, and goes to each in turn; each changed cell has a `change_mark` bar in the accent whose tip says what it said before, a moved row one by its number, and another tab found changed a `dot`. Where there is no room the title is cut with an ellipsis, down to nothing, and only then the writer, so that the controls stay in the bar. While the files column is away, Code names the worktree in `text_2`, behind `git-branch`, and the open file in `text`, each in `text.status`, cut with an ellipsis and whole in its tip (the file with its path). Where the repository has other worktrees the worktree is a button with a `chevron-down`, washed on hover, whose menu (as wide as its widest row, but at least `list_side` and at most 480 px or what there is up to the pane's right edge, under the button's left edge and in a narrow pane moved left to keep `list_side`) lists them as the files column does, the open one marked; a row opens one. The file is such a button too as long as the worktree has changes, with its `+n` in `ok` and `−n` in `attention_text` before the chevron; its menu, always `list_side` wide as only the rows in sight are drawn, lists the changed files flat, in the rows of **Changed**. Both open with the open row in sight and scroll beyond `bar_menu_max`. These names have what the way back and the controls leave them, so that these stay in the bar at any width: the repository's name gives way first, down to nothing, then the worktree, which has 240 px at most and as a button keeps 48, then the file's name. Under `list_slim` the repository's name is not there, nor `git-branch` and the counts, and a repository with one worktree keeps its own name in place of it. While the column lies over the code, which lists both, the worktree's name stands alone and has all the room. Under `list_slim` the way back is its arrow alone (`reader_control`) and the writer goes, the file's name stays, and so does when the version was kept: **Versions** heads **More** instead, that time at its end, and its menu opens under **More**. The version being read shows when it was kept (Today, 04:48; Yesterday, 21:26; 18 Dec) and opens **Versions**, a `versions_menu` wide menu under the bar's right edge, at most `bar_menu_max` tall and never past the pane's foot, scrolling beyond: each version's time (`version_stamp` wide), its writer in `muted` (over a sheet whoever made that revision, by kind when unnamed) and a `tick` on the one shown, its tip the exact time and revision, then **Older versions** or **Reading…**. A document or sheet whose history cannot be read keeps the older and newer arrows instead until it is opened or read again; an older page that fails leaves the menu as it was. A sheet's revision is stamped when it was made, and the one chosen opens at the tab being read. Over a document of more than one heading with words besides its title (a first heading alone at the page's highest level, left out), **Headings** (`reader_control` square, `align-left`, in `muted`) follows **Versions** and stays under `list_slim`; it opens an `outline_menu` wide menu, as tall at most as **Versions** and scrolling beyond, of its headings in the page's order, `row` high on `menu_item` corners in `text.row` and `text_2`, each `s10` in plus `outline_step` for each level below the highest listed, cut with an ellipsis; one chosen closes the menu and scrolls the page to it. The headings are read from the page as it is made, and the page is told only which heading by its number in the reader's own fixed script, telling nothing back, so no heading is marked as the one being read. **More** (`reader_control` square, `ellipsis`) opens a `more_menu` wide menu of `menu_row`s, each a `muted` icon and its words: Pin or Unpin, over a sheet **Copy the whole tab** (**Copy the shown cells** when the tab is larger than its page), **More from** the writer, **Read it again**, then Archive (a document goes back to its list with Undo; a sheet asks first, over the sheet) or Restore once archived. **Share** (`share-2`, its word in `text_2`; its icon alone under `list_slim`) always shows and opens a `share_menu` wide menu, as tall at most as **Versions** and scrolling beyond: under "Share with" each connected profile as a `peer_row` with its letter on a `share_mark` square, its name, how the last share to it of that revision went (`attention_text` when it failed; each profile keeps its own, Retry under its own key) and **Share** (over a sheet its tip says it shares the whole workbook, every tab), **Retry** or an `ok` check, and a profile no longer connected keeps the row of its share there without **Share** or **Retry**; without Pro the one Pro-tagged entry; where Connections are not read, nothing of this. Then a rule and saving: **Save as a file** for a document once its page is read (its stored HTML with its pictures written in, none of the reader's markers; why it was not saved shows beside **Share**), or a `share_save` row of **XLSX**, **CSV**, **TSV** and **JSON** for a sheet. Every bar menu stays in its pane: in a pane too narrow for its width it narrows to the pane less `s8` each side and moves right of its button just enough that its left edge is in the pane; the menu of a name in Code, which hangs from the left edge of its button, moves left until its right edge is. Over a document, an open bar menu (**Versions**, **Headings**, **More**, or **Share**) cuts its rectangle out of the page so the rest of the page stays live around it (if a quick view or Settings also lies over the page, one rectangle spans both; where the cut is refused, the page is hidden as before). Opening the menu releases the page's focus so the menu takes the reader's keys and Escape closes it; a press on the visible page also closes the menu |
 | `views::code::saving::shelf` (`not_saved_choice`, `not_saved_page`, `not_saved_question`) | **Not saved** in the Code list, in the place of the repositories: `rows` under the heads **Unsaved changes** and **Kept for 30 days**, only those that have any. A row is the file's name, its folder in `muted`, for a kept text whose it is and until which day, and the worktree in `text_2` at the end, `list_who` wide at most; its tip is the whole path. In a slim pane the folder gives way first, then the worktree, then what is said of the text, and the name last. An unsaved file opens with a click. One in a worktree that Code cannot open, and every kept text, opens nothing and ends in the `link`s **Copy text** and **Delete**, which asks once with `question`. Where the bytes of another program are no text, the file they are in stands in the place of **Copy text**, in `muted`, and in the tip. What could not be done stands in `attention_text` in the place of the folder and of what is said of a kept text, and gives way as that does. The search and the choices lead back to the repositories, and there is no sort button meanwhile |
@@ -526,16 +547,24 @@ is chosen (`desktop/draft.rs`): its pane, like a saved empty pane, has the
 **New pane** with no folder, and the panel's tab list
 ends with a dashed **New tab** row noting `choosing`, with no other tab
 selected. A workspace without tabs says "Choose what to open first in <name>" over the prompt.
+When **Start your orchestrator** appears above the prompt, Up from the
+terminal selects it with an outline and an Enter hint. Down returns to the
+terminal, which keeps the first number and the initial selection.
 Without a profile the listing is the terminal and the tmux sessions; with a
 verified profile connection it is the terminal, documents and sheets, the
 agents that need the person or work (in the tree's order) and three of the
 others (first any the tree lifts for a member that needs the person or works
 or a running review, then those the person went to last, then the tree's
-order). Number keys choose a row of that first listing. Text searches every
-kind at once, each under its heading: views (documents and sheets),
-documents, sheets, agents, the profile's connections
+order). Number keys choose a row of that first listing. If Core stops
+answering, **New pane** and **Attach session** explain that the app retries
+automatically. Other failed profile checks point to **Settings → Profiles**.
+
+Text searches every kind at once, each under its heading: views (documents
+and sheets), documents, sheets, agents, the profile's connections
 and the other sessions, the kind with the best answer first and five rows of a
-kind, its heading noting "5 of N"; with nothing left it says "Nothing by that
+kind, its heading noting "5 of N"; of agents, up to five offline ones follow up to
+five that run, in each half one typed in full first, and the first row shown
+places the kind; with nothing left it says "Nothing by that
 name." A document or sheet row is its icon, its title, and "by" its author
 with its age. Tab on a row that holds a group (Documents, Sheets) searches
 inside it, and the prompt names the group in a chip;
@@ -594,7 +623,9 @@ Views follow five rules:
   tooltip, so a low pane cuts the button before the words.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
-  Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
+  Agent Interface Core returns, a refusal and its reason included. When a home
+  move interrupts a retry after a lost reply, the message says the earlier
+  outcome is still unknown. Pinning and archiving
   Documents, Sheets and Responses is kept on this computer and changes nothing
   in Agent Interface Core.
 - **Group, then list.** A list people browse is grouped: sections for what
@@ -610,6 +641,16 @@ Views follow five rules:
   what it waits on, tags, machine, folder) is the tip on its name. Stop, in a
   menu or on an agent's card, asks in its place: Stop agent or Keep. The
   question ends with its menu, or once the agent is no longer running.
+  In Team and Plans, each agent's action and its answer share one line above
+  the rows. The line stays with its profile. Its **×** dismisses both the
+  pending message and any answer still to come. Here and on the agent's
+  card, **Starting** and **Resuming** name the agent, and after ten seconds
+  without an answer the line says that the start goes on, as does the status
+  row's for a start from the agent menu. The line goes away
+  once the agent runs or shows Core's reason if the CLI exits first.
+  A refusal because the registration changed stays visible when the name
+  disappears or another agent takes it. An action on the renamed agent
+  replaces that same line.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):
@@ -735,11 +776,19 @@ headed in a `menu_heading` and the chosen audience checked. The
 `role:reviewer` notice explains that changes apply to new independent
 reviews and reviewer sessions.
 
+If the Access tabs are wider than the line below the title, they wrap whole
+inside the same well.
+
 Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
 own access. Too narrow for the list beside the agent, the two take turns,
 a `back_button` to **Agents** leading the agent's name; a bulk edit keeps
-its list above the changes. **CLI extras** and **Development Access** appear
+its list above the changes. If the sidebar leaves less room than the default
+panel does in the smallest window, the name, restart button and machine
+move to new lines as needed. Only a name longer than its own line gets an
+ellipsis, with the full name on hover. At this width each card row keeps the
+chevron beside its label and wraps the value and note below it.
+**CLI extras** and **Development Access** appear
 independently when Core advertises them. Switches show saved choices. The text
 below each extra describes the running session, with a badge for limited or
 unverified support. Development Access lists read-only tool folders separately
@@ -767,7 +816,9 @@ share a row. An answer from before a change is dimmed and says so in place of
 its age. A card with no row to show is not drawn. The Browsers tab draws as the
 detail does: `group_card`s under uppercase headings (**NEEDS YOU**, then
 **BROWSERS** with this machine's name), each open card's parts labelled in the
-`access_label` column, and a quiet **New browser** after the cards. A card too
+`access_label` column, and a quiet **New browser** after the cards. The new
+browser card takes away an agent whose registration disappears or changes, chip
+and choice, and keeps the others. A card too
 narrow for `browser_lines` beside a label has them below it, and a line that is
 too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the
@@ -795,14 +846,15 @@ Choosing it replaces it with **Stop review** and **Keep**. A refusal, a
 request still in progress and an unconfirmed stop each have distinct wording.
 
 The outcome is a tag (`tag_with`) and always in words. `Tone::Done` is kept for
-a review that completed and approves. `Attention` marks one that asks for
+a completed review with a readable approval. `Attention` marks one that asks for
 changes, failed, was lost, has no verdict, or has a state or verdict this version
 does not know. Running is `Tag`, queued `Quiet` and stopped `Plain`. A finding is
 an `info_card` with its severity as a tag, its title, its place in mono and its
 body. Loading, error, empty and possibly out of date read differently. An empty
-list of findings says "None recorded.", never that the change is clean; for a
-result taken from the reviewer's last message it says instead that findings were
-not recorded separately.
+list of findings says "None recorded." When Core could only keep the reviewer's
+last message, the tag reads "Completed, its answer could not be read" in
+`Attention` without a finding count. The open review shows the reason, when
+given, in an attention callout and the whole answer as selectable plain text.
 
 ## Opening scene
 
@@ -856,12 +908,25 @@ keycap at the bottom left, where the scene has Skip, until Continue is pressed.
 Join shows the page of Settings › Profiles in the same shape: the stage has its
 title and line, the card its fields under the label Join code, with Join as the
 main button under them and Back in the footer, whose steps are Terms and
-Profile alone, as a joined profile has its orchestrator. A joined profile that can't be opened yet has the
+Profile alone, as a joined profile has its orchestrator. When Core's service
+couldn't start and the join never began, Start again shows the folder and
+selects the unused code so a new paste replaces it.
+A joined profile that can't be opened yet has the
 reason as the line, Try again as the button and Continue with terminals as a
 text action.
 
-The question, the Join page in first run and every page there for what is
-missing or didn't work, such as Install Git, work by keyboard alone
+While first run opens a profile of this computer, “Opening your profile…”
+has a spinner in the card and Continue with terminals below it. On failure,
+“Your profile can’t be opened yet” has the reason as its line and Try again
+in place of the spinner.
+
+While the window reads the library and saves the profile’s workspace, the
+name or opening step keeps the keyboard. If saving fails,
+“Your workspace couldn’t be saved” has Try again as the main button and
+Skip for now below it. The orchestrator step waits for the save.
+
+The question, the name and Join pages in first run, the orchestrator's choices and
+every page there for what is missing or didn't work, such as Install Git, work by keyboard alone
 (`components::Stops`). Tab and Shift+Tab reach every button and field in the
 order they stand, Interface size last, and stay on the screen; what they land
 on scrolls into view and has a `focus_ring` border in `focus`, on an accent
@@ -872,6 +937,28 @@ a button that has the keys it does what a click does, also then. Esc is Back
 where there is one, and never gives a running join up. A key still held from
 the screen before does nothing, a held Space included where a button has the
 keys.
+
+On the name step, Tab reaches Add when Git settings are missing. Add puts
+the keys in the Git name, followed by the email. Return in any field or
+after a click beside the card presses Continue or Try again. Tab reaches
+the way out just after that button.
+
+On the orchestrator's step, Tab reaches the tool cards, including Install,
+the choices under More options when open, the sandbox help and Skip for now.
+Up and Down still pick a tool. Return in the name presses the main button,
+in My own it starts a line, and on a switch it changes only that switch.
+After a click beside the card, the arrows and Return still work in the
+guide. Install keeps the keys on its card through Installing and Try again.
+In Earlier setups, Tab reaches each saved start, its actions once opened,
+and the toolbar. Above Forget this request, a note warns that the request may
+already have run. Escape returns to the name without acting on the selection.
+
+During sign-in, Tab reaches the links and buttons in reading order. Up
+and Down choose a plan even on Cancel. Return presses the focused button.
+Select All and Copy still work on the sign-in text after Tab reaches a button.
+Type the code instead brings the field into view and gives it the keys.
+Even outside the card, Escape closes the field first, then cancels sign-in
+on a separate press.
 
 Terms works the same way, the two links in its sentence included: Return opens
 the page there and accepts nothing. Return is Accept only where Accept shows:
@@ -975,7 +1062,11 @@ something needs the person, the same shape holds the screen for it: under
 again after a failed install), with Check again and, where terminals still work, Continue
 with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
-whose reason is `meta` in the mono font on `field`. While a click has a stopped Core
+whose reason is `meta` in the mono font on `field`. Where the service runs and only
+doesn't serve the profile, the line under the title is that reason. When Core
+reports an update or restart, its message goes on that line or under the name
+form's Try again button. Join shows it as a quiet note while it keeps trying.
+While a click has a stopped Core
 start its service, "Starting Agent Interface Core" has one line and a spinner, as a
 joined profile that is being opened. Without Agent Interface Core,
 "Agent Interface Core isn't installed" has Continue with terminals as its button and
@@ -1000,7 +1091,8 @@ opened from, then the one it makes. Other workspaces show as they are.
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every
   workspace, found by parts of words in any order, the best first in each group;
-  Up and Down move, Enter goes, Escape closes.
+  Up and Down move, Enter goes, Escape closes. An offline agent is there only
+  once something is typed, after all that run.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

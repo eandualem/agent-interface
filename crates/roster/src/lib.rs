@@ -405,6 +405,9 @@ pub struct Snapshot {
     pub error: Option<&'static str>,
     /// Last successful response time, or none before any successful response.
     pub observed_at: Option<Instant>,
+    /// When the read that `observed_at` ended was begun: what happened before
+    /// then, it could see. None for a snapshot that no connection read.
+    pub asked_at: Option<Instant>,
 }
 
 impl Snapshot {

@@ -162,6 +162,7 @@ fn unread(error: media::Error) -> &'static str {
         media::Error::Offline => "The machine that has this video is offline",
         media::Error::Changed => "This video has changed. Open it again",
         media::Error::Revoked => "You no longer have access to this video",
+        media::Error::Connection(error) if let Some(away) = error.home_unread() => away,
         _ => "The video could not be read",
     }
 }
@@ -229,6 +230,7 @@ impl Videos {
                 return cx.notify();
             }
             Err(Error::Missing) => unread(media::Error::Missing),
+            Err(Error::HomeAway(error)) => unread(media::Error::Connection(error)),
             // 503 is a joined machine that can't reach the profile's home.
             Err(Error::Unavailable | Error::Refused(503)) => {
                 "This video can't be reached right now"
@@ -269,7 +271,6 @@ impl Videos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new.remove(&record.video_id);
         self.end(None, cx);
         let state = if let Some(lacks) = &self.lacks {
             State::Refused(lacks.clone())
@@ -369,6 +370,13 @@ impl Videos {
             Told::Said(page::Word::Undecoded) => {
                 self.end(Some("This system can't decode H.264 video"), cx);
             }
+            #[cfg(target_os = "linux")]
+            Told::Said(page::Word::Playback(active)) => {
+                crate::desktop::views::web_placing::dispatch::playback(
+                    &self.placing.borrow().parked(),
+                    active,
+                );
+            }
             Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
             Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
             Told::Said(page::Word::Escape) => self.back(window, cx),
@@ -378,8 +386,9 @@ impl Videos {
                 let placing = self.placing.borrow();
                 #[cfg(target_os = "macos")]
                 if placing.shown() {
-                    placing.focused().set(true);
+                    cx.emit(Pressed);
                 }
+                #[cfg(target_os = "linux")]
                 if placing.shown() && placing.focused().get() {
                     cx.emit(Pressed);
                 }

@@ -13,8 +13,9 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use agent_interface_roster::profiles::machines::{
-    ActionError, LeaveLookup, LeaveOutcome, LeavePreflight, LeaveResult,
+use agent_interface_roster::profiles::{
+    home_move::Conflict,
+    machines::{ActionError, LeaveLookup, LeaveOutcome, LeavePreflight, LeaveResult},
 };
 use gpui::{App, Context, div, prelude::*, px};
 
@@ -39,6 +40,8 @@ pub(in crate::desktop::profile_management) struct PendingLeaveRequest {
     pub(in crate::desktop::profile_management) machine_name: String,
     pub(in crate::desktop::profile_management) operation_id: String,
     pub(in crate::desktop::profile_management) expected_membership_generation: String,
+    /// The copy that the question said goes with it.
+    pub(in crate::desktop::profile_management) set_aside_move_id: Option<String>,
     /// True while the POST is currently in flight; false once an uncertain
     /// outcome has landed.
     pub(in crate::desktop::profile_management) in_flight: bool,
@@ -103,6 +106,8 @@ pub(super) struct LeaveFlow {
     /// Set when `GET /api/machine/leaves/{operation_id}` returns 404.
     pub(super) not_known: Option<String>,
     pub(super) note: Option<String>,
+    /// Why the question is asked again: a copy changed since it was answered.
+    pub(super) copy_changed: Option<String>,
     _poll_task: Option<gpui::Task<()>>,
 }
 
@@ -237,6 +242,7 @@ impl Section {
         self.leave.result = None;
         self.leave.not_known = None;
         self.leave.note = None;
+        self.leave.copy_changed = None;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
             // Reads the draft file, so beside the request.
@@ -267,7 +273,7 @@ impl Section {
                         }
                     }
                     Err(error) => {
-                        section.leave.note = Some(copy::action_error(&error, "checking leave"));
+                        section.leave.note = Some(copy::check_error(&error, "checking leave"));
                     }
                 }
                 cx.notify();
@@ -323,6 +329,7 @@ impl Section {
             machine_name,
             operation_id: uuid::Uuid::now_v7().simple().to_string(),
             expected_membership_generation: preflight.membership_generation,
+            set_aside_move_id: preflight.set_aside.map(|copy| copy.move_id),
             in_flight: true,
         };
         mutate_leaves(cx, |leaves| {
@@ -351,6 +358,7 @@ impl Section {
             service.leave_profile(
                 &req.profile_id,
                 &req.expected_membership_generation,
+                req.set_aside_move_id.as_deref(),
                 &req.operation_id,
             )
         });
@@ -375,7 +383,15 @@ impl Section {
                         }
                         Err(error) => {
                             section.leave._poll_task = None;
-                            section.leave.note = Some(copy::action_error(error, "leaving"));
+                            let refused = copy::action_error(error, "leaving");
+                            if error.home_move_conflict() == Some(Conflict::CopyChanged) {
+                                // Nothing has begun: the person answers for
+                                // the copy that is there now.
+                                section.begin_leave(cx);
+                                section.leave.copy_changed = Some(refused);
+                            } else {
+                                section.leave.note = Some(refused);
+                            }
                         }
                     }
                     cx.notify();
@@ -440,11 +456,13 @@ impl Section {
         self.leave.checking_status = true;
         cx.notify();
         let operation_id = pending.operation_id.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { service.leave_status(&operation_id) });
+        let work = crate::desktop::profile_reads::by_id(
+            cx.background_executor(),
+            &pending.profile_id,
+            move || service.leave_status(&operation_id),
+        );
         cx.spawn(async move |this, cx| {
-            let lookup = work.await;
+            let lookup = work.await.unwrap_or(Err(ActionError::Unavailable));
             let delivered = this
                 .update(cx, |section, cx| {
                     // Update globals while `checking_status` is still true so
@@ -467,7 +485,7 @@ impl Section {
                         Err(error) => {
                             // Still unknown: surface the failure and keep polling without age expiry.
                             section.leave.note =
-                                Some(copy::action_error(error, "checking leave status"));
+                                Some(copy::check_error(error, "checking leave status"));
                             section.schedule_leave_poll(cx);
                         }
                     }
@@ -541,18 +559,35 @@ impl Section {
                 Some(n) => format!("Unsent or unconfirmed drafts in this profile: {n}."),
                 None => "Unsent or unconfirmed drafts in this profile could not be counted.".into(),
             };
+            let here = self.local_machine_record();
+            let held = here
+                .and_then(|entry| entry.home_copies.as_deref())
+                .unwrap_or_default();
             return Some(
                 ui::info_card()
                     .child(
                         ui::text(div().text_color(c.text), &t.text.group_title)
                             .child(format!("Leave this profile on {machine_name}")),
                     )
+                    .children(self.leave.copy_changed.clone().map(|changed| {
+                        ui::text(div().text_color(c.attention_text), &t.text.meta).child(changed)
+                    }))
                     .child(meta(agents_line))
                     .child(meta(unsynced_line))
                     .child(meta(home_line.into()))
                     .child(meta(panes_line))
                     .child(meta(drafts_line))
-                    .child(meta("Your files on disk always stay.".into()))
+                    .children(preflight.set_aside.as_ref().map(|copy| {
+                        ui::text(div().text_color(c.text), &t.text.meta)
+                            .child(copy::leaving_deletes(copy, machine_name, held))
+                    }))
+                    .child(meta(
+                        match preflight.set_aside {
+                            Some(_) => "Your other files on disk stay.",
+                            None => "Your files on disk always stay.",
+                        }
+                        .into(),
+                    ))
                     .child(
                         div()
                             .flex()

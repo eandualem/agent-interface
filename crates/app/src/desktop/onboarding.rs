@@ -5,6 +5,7 @@
 //! Git, when missing, is one Install button. When the guide's pane opens the
 //! layer fades and the workspace is there.
 
+mod binding;
 pub(super) mod install;
 mod joined;
 mod new_or_join;
@@ -25,6 +26,7 @@ use gpui::{
 
 pub(super) use self::new_or_join::SetUpFrom;
 use self::{
+    binding::Binding,
     joined::{Carried, Joined, carry_on},
     new_or_join::{Clicked, Way},
     probe::{Core, Probe},
@@ -226,6 +228,7 @@ fn remember(update: impl FnOnce(&mut Settings)) {
 pub(in crate::desktop) enum Event {
     /// The first profile exists: bind the starting workspace to it.
     Bind(Box<FirstBind>),
+    RetryBind,
     /// The guide is up: open its pane.
     Open(Open),
     /// No guide for now: the workspace opens on the New pane page.
@@ -274,6 +277,7 @@ fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -
 /// Which needs screen first run offers and whether terminal-only fallback is available.
 #[derive(Clone)]
 enum NeedsScreen {
+    BindFailed,
     OpenFailed {
         open: Open,
         reason: &'static str,
@@ -290,13 +294,16 @@ enum NeedsScreen {
     CoreMissing,
     ServiceFailed {
         reason: String,
-        outdated: Option<String>,
+        /// What the line says where it isn't that the service couldn't start: how
+        /// to update Core, why it is unavailable or why it doesn't serve the profile.
+        line: Option<String>,
     },
 }
 
 /// An interactive choice offered on a needs screen.
 #[derive(Clone)]
 enum NeedsChoice {
+    RetryBind,
     RetryOpen(Open),
     OpenFailedTerminals,
     InstallMissing,
@@ -327,6 +334,9 @@ enum Service {
     Ready,
     /// It couldn't, and why, in technical words for Details.
     Failed(String),
+    /// Core is updating, too old for this app or unable to serve the profile.
+    /// Show its explanation on the main line.
+    Unserved(String),
 }
 
 /// An install the person asked for.
@@ -376,8 +386,11 @@ pub(in crate::desktop) struct Onboarding {
     copied: bool,
     /// The layer began to fade.
     leaving: Option<Instant>,
-    /// A first profile made before the app last closed, to carry on with.
+    /// A first profile made before the app last closed, or one found on this
+    /// computer, to carry on with.
     resume: Option<String>,
+    /// It was found: nothing saved it, so Try again chooses anew.
+    found: bool,
     /// The Git name and email typed for the profile made before.
     resume_identity: Option<(String, String)>,
     /// The service was started once for a first run carried on with; only
@@ -387,6 +400,8 @@ pub(in crate::desktop) struct Onboarding {
     starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
+    /// The window is waiting to bind the guide's workspace, or needs a retry.
+    binding: Option<Binding>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -429,10 +444,12 @@ impl Onboarding {
             copied: false,
             leaving: None,
             resume,
+            found: false,
             resume_identity,
             repaired: false,
             starting: None,
             setup_request: None,
+            binding: None,
             opening: None,
             directory,
         }
@@ -686,6 +703,9 @@ impl Onboarding {
     }
 
     fn needs_screen(&self) -> Option<NeedsScreen> {
+        if self.binding == Some(Binding::Failed) {
+            return Some(NeedsScreen::BindFailed);
+        }
         if let Some((open, Some(reason))) = &self.opening {
             return Some(NeedsScreen::OpenFailed {
                 open: open.clone(),
@@ -709,7 +729,7 @@ impl Onboarding {
                 allows_terminals,
             });
         }
-        let Service::Failed(reason) = &self.service else {
+        let (Service::Failed(reason) | Service::Unserved(reason)) = &self.service else {
             return None;
         };
         // Nothing failed without a usable Agent Interface Core CLI: terminals
@@ -717,13 +737,15 @@ impl Onboarding {
         if probe.client().is_none() {
             return Some(NeedsScreen::CoreMissing);
         }
-        let outdated = match &probe.core {
+        let says_it =
+            matches!(self.service, Service::Unserved(_)) || reason == own_tmux::CORE_TOO_OLD;
+        let line = match &probe.core {
             Core::Outdated(note) => Some(note.clone()),
-            _ => (reason == own_tmux::CORE_TOO_OLD).then(|| reason.clone()),
+            _ => says_it.then(|| reason.clone()),
         };
         Some(NeedsScreen::ServiceFailed {
             reason: reason.clone(),
-            outdated,
+            line,
         })
     }
 
@@ -731,6 +753,7 @@ impl Onboarding {
     /// button is busy.
     fn main_choice(&self, screen: &NeedsScreen) -> Option<NeedsChoice> {
         Some(match screen {
+            NeedsScreen::BindFailed => NeedsChoice::RetryBind,
             NeedsScreen::OpenFailed { open, .. } => NeedsChoice::RetryOpen(open.clone()),
             NeedsScreen::OwnTmuxFailed { .. } if self.checking => return None,
             NeedsScreen::OwnTmuxFailed { .. } => NeedsChoice::CheckMissingAgain,
@@ -745,6 +768,7 @@ impl Onboarding {
 
     fn apply_choice(&mut self, choice: NeedsChoice, cx: &mut Context<Self>) {
         match choice {
+            NeedsChoice::RetryBind => cx.emit(Event::RetryBind),
             NeedsChoice::RetryOpen(open) => {
                 self.opening = Some((open.clone(), None));
                 cx.emit(Event::Open(open));
@@ -787,6 +811,10 @@ impl Onboarding {
                 self.service = Service::Checking;
                 self.repaired = false;
                 self.details = false;
+                // Core may serve another by now.
+                if std::mem::take(&mut self.found) {
+                    self.resume = None;
+                }
                 self.check(cx);
             }
             NeedsChoice::ToggleDetails => {
@@ -797,8 +825,8 @@ impl Onboarding {
     }
 
     /// Go on to the first profile once Agent Interface Core is here and nothing is
-    /// missing. Its setup runs when the person names that profile, and keeps
-    /// a profile this computer already has. A first run that closed partway
+    /// missing: a profile this computer has is carried on with, and else setup
+    /// runs when the person names a new one. A first run that closed partway
     /// carries on with what it made, so a service that doesn't answer is
     /// started first, with Agent Interface Core's own setup. So it is where the
     /// person clicked for a setup, and never by itself.
@@ -819,6 +847,10 @@ impl Onboarding {
         // A profile this computer only joined is opened, not made again.
         if let Some(id) = self.joined_to_open(&probe) {
             self.keep_joined(&id);
+            self.service = Service::Checking;
+        } else if let Some(id) = self.own_to_open(&probe) {
+            // Saved only once its workspace is bound to it.
+            (self.resume, self.found) = (Some(id), true);
             self.service = Service::Checking;
         }
         let (saved, joined) = (self.resume.clone(), self.joined.is_some());
@@ -880,13 +912,13 @@ impl Onboarding {
                         view.service = Service::Ready;
                         view.start_service(cx);
                     }
-                    Err((reason, joined)) => {
+                    Err((service, joined)) => {
                         if joined {
                             view.joined.get_or_insert_default();
                         }
                         // The reason may be the service's own words, which stay out of the log.
                         tracing::warn!(event = "setup_service_failed", "Agent service not started");
-                        view.service = Service::Failed(reason);
+                        view.service = service;
                     }
                 }
                 cx.notify();
@@ -920,16 +952,19 @@ impl Onboarding {
         });
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(setup, cx);
+            flow.for_first_run(setup, self.stops.clone(), cx);
+            if let Some(id) = self.resume.take() {
+                flow.open_existing(id, self.resume_identity.take(), cx);
+            }
             flow
         });
-        // During the scene, keys skip it; the name field takes them after.
+        // During the scene, keys skip it. After it the chosen screen takes them.
         if self.stage == Stage::Scene {
             window.focus(&self.focus, cx);
         } else {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
-        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| {
+        let events = cx.subscribe_in(&flow, window, move |view, flow, event, window, cx| {
             // Once the person chose to leave (e.g. Continue with terminals),
             // ignore any late setup completion arriving during the fade-out so
             // it never re-records setup_profile.
@@ -950,6 +985,11 @@ impl Onboarding {
                     }
                 }
                 flow::Event::Bind(selected) => {
+                    // The keys may be beside the card or on a size control.
+                    // Give them back to the flow as it opens the guide.
+                    if view.stage == Stage::Profile && view.focus.contains_focused(window, cx) {
+                        window.focus(&flow.read(cx).focus_handle(cx), cx);
+                    }
                     if view.directory.is_none() {
                         let id = selected.item().profile_id.clone();
                         remember(|settings| {
@@ -971,6 +1011,9 @@ impl Onboarding {
                 flow::Event::Terminal => view.apply_choice(NeedsChoice::ContinueWithTerminals, cx),
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
+                    if flow.read(cx).opening_profile() {
+                        view.profile_removed(id, cx);
+                    }
                     if view.directory.is_none() {
                         let id = id.clone();
                         remember(|settings| forget_profile(settings, &id));
@@ -979,13 +1022,7 @@ impl Onboarding {
                 flow::Event::Close => {}
             }
         });
-        if let Some(id) = self.resume.take() {
-            let typed = self.resume_identity.take();
-            flow.update(cx, |flow, cx| {
-                flow.carry_identity(typed, cx);
-                flow.resume_saved(id, cx)
-            });
-        }
+        self.found = false;
         self.flow = Some((flow, events));
     }
 
@@ -1078,7 +1115,7 @@ impl Onboarding {
     /// What the person sees next, once it is known: what needs them, else the
     /// first profile. `None` while the check or the service is still going.
     fn next(&self) -> Option<Stage> {
-        if matches!(self.opening, Some((_, Some(_)))) {
+        if self.binding == Some(Binding::Failed) || matches!(self.opening, Some((_, Some(_)))) {
             return Some(Stage::Needs);
         }
         let probe = self.probe.as_ref()?;
@@ -1086,7 +1123,7 @@ impl Onboarding {
             return Some(Stage::Needs);
         }
         match (&self.service, &self.flow) {
-            (Service::Failed(_), _) => Some(Stage::Needs),
+            (Service::Failed(_) | Service::Unserved(_), _) => Some(Stage::Needs),
             (Service::Ready, Some(_)) => Some(Stage::Profile),
             (Service::Ready, None) if self.way.is_some() => Some(Stage::Way),
             _ => None,
@@ -1169,6 +1206,7 @@ impl Onboarding {
         let main = self.main_choice(&screen);
         let busy = main.is_none();
         match screen {
+            NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
                 let body = ui::setup_card(
                     div().w_full().flex().flex_col().child(Self::main_button(
@@ -1335,7 +1373,7 @@ impl Onboarding {
                     body,
                 ))
             }
-            NeedsScreen::ServiceFailed { reason, outdated } => {
+            NeedsScreen::ServiceFailed { reason, line } => {
                 if let Some(parts) = self.unreached(&reason, main.clone(), cx) {
                     return Some(parts);
                 }
@@ -1406,8 +1444,8 @@ impl Onboarding {
                         ),
                 )
                 .into_any_element();
-                // An older Core is not a failure to start: say what to do.
-                let line = match outdated {
+                // Core can explain why it is unavailable or what to do next.
+                let line = match line {
                     Some(reason) => reason.into(),
                     None => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
                 };
@@ -1430,6 +1468,14 @@ impl Onboarding {
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
+        }
+        // The window has reconciled its saves before drawing first run.
+        // A profile already bound on an earlier run needs no save at all.
+        if self.binding.is_none()
+            && let Some((flow, _)) = &self.flow
+            && flow.read(cx).waiting_for_workspace()
+        {
+            flow.update(cx, |flow, cx| flow.workspace_ready(cx));
         }
         if let Some(reveal) = self.reveal() {
             if reveal >= 1.0 {
@@ -1467,7 +1513,7 @@ impl Onboarding {
                 window.focus(&focus, cx);
             }
         }
-        let by_keys = self.goes_by_keys(next);
+        let by_keys = self.goes_by_keys(next, cx);
         // The keys stay with first run while it gets things ready, for what
         // comes next.
         let waits = next.is_none() && self.stage != Stage::Scene && self.leaving.is_none();
@@ -1488,6 +1534,7 @@ impl Onboarding {
                 let stage = flow.update(cx, |flow, cx| {
                     flow.stage("first-run", setup_top, settled(), foot, window, cx)
                 });
+                let stage = stage.when(by_keys, |stage| stage.track_scroll(&stops.scroll));
                 (stage.into_any_element(), narrow)
             }
             (scene, next, flow) => {
@@ -1549,6 +1596,21 @@ impl Onboarding {
                     .child(scene::ticker(self.clock.clone()))
             })
             .when(waits, |root| root.track_focus(&self.focus))
+            .when(by_keys && self.stage == Stage::Profile, |root| {
+                root.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        // A click beside the card gave the stage the keys. Return
+                        // them to the card, leaving a focused field or button alone.
+                        if view.focus.is_focused(window)
+                            && let Some((flow, _)) = &view.flow
+                            && let Some(card) = flow.read(cx).card_focus(cx)
+                        {
+                            window.focus(&card, cx);
+                        }
+                    }),
+                )
+            })
             .when(by_keys, |root| {
                 root.track_focus(&self.focus)
                     .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
@@ -2169,7 +2231,7 @@ mod tests {
             assert!(matches!(
                 view.needs_screen(),
                 Some(NeedsScreen::ServiceFailed {
-                    outdated: Some(note),
+                    line: Some(note),
                     ..
                 }) if note == own_tmux::CORE_TOO_OLD
             ));
@@ -2203,6 +2265,7 @@ mod tests {
             cx.subscribe(&onboarding, move |_, event, _| {
                 let kind = match event {
                     Event::Bind(_) => "bind",
+                    Event::RetryBind => "retry bind",
                     Event::Open(_) => "open",
                     Event::Skip => "skip",
                     Event::Terminal => "terminal",
@@ -2323,7 +2386,7 @@ mod tests {
                 assert!(matches!(
                     view.needs_screen(),
                     Some(NeedsScreen::ServiceFailed {
-                        outdated: Some(note),
+                        line: Some(note),
                         ..
                     }) if note == "Upgrade Agent Interface Core to continue."
                 ));

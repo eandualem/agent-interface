@@ -42,6 +42,8 @@ enum Error {
     Refused,
     /// The profile could not be reached.
     Unreachable,
+    /// The profile's home is away, which the profile's line says.
+    Away,
 }
 
 impl Error {
@@ -60,6 +62,7 @@ impl Error {
             content::Error::Connection(Profile::BindingRequired | Profile::BindingMismatch) => {
                 Self::Refused
             }
+            _ if error.home_is_away() => Self::Away,
             content::Error::Connection(_) | content::Error::Cancelled => Self::Unreachable,
             content::Error::Content(_) => Self::Unavailable,
         }
@@ -70,6 +73,7 @@ impl Error {
             Self::Unavailable => "Agent Interface Core could not provide plans.",
             Self::Refused => "The original Agent Interface Core profile binding was refused.",
             Self::Unreachable => "The original Agent Interface Core profile is unavailable.",
+            Self::Away => "The profile\u{2019}s home is moving or has moved.",
         }
     }
 }
@@ -105,18 +109,23 @@ impl Source {
     /// its author and a finished direction to read with its work, as a plan
     /// holds one without. A refused binding refuses the whole read; another
     /// failure beyond the fleet is said over what was read.
-    fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
+    /// Once `live` is false the requests end.
+    fn read(
+        &self,
+        focus: Option<(&str, Option<&str>)>,
+        live: crate::desktop::profile_reads::Live<'_>,
+    ) -> Result<Read, Error> {
         let (fleet_res, plan_res, detail_res) = std::thread::scope(|scope| {
             let plan_handle = focus.map(|(author, _)| {
                 let conn = &self.0;
-                scope.spawn(move || content::agent_plan(conn, author, None))
+                scope.spawn(move || content::agent_plan(conn, author, None, live))
             });
             let detail_handle = focus.and_then(|(author, closed)| {
                 let direction = closed?;
                 let conn = &self.0;
-                Some(scope.spawn(move || content::plan_node(conn, author, direction)))
+                Some(scope.spawn(move || content::plan_node(conn, author, direction, live)))
             });
-            let fleet_res = content::agent_plans(&self.0);
+            let fleet_res = content::agent_plans(&self.0, live);
             let plan_res = plan_handle.map(|h| {
                 h.join().unwrap_or(Err(content::Error::Content(
                     agent_interface_roster::views::UNAVAILABLE,
@@ -149,7 +158,7 @@ impl Source {
             if Error::refused(&error) {
                 return Err(Error::Refused);
             }
-            partial = Some(Error::of(error));
+            partial = Some(Error::of(error)).filter(|error| *error != Error::Away);
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
@@ -191,6 +200,8 @@ pub(super) struct Plans {
     applied: u64,
     /// A read is in flight; another waits for it rather than pile up.
     reading: bool,
+    /// Held for the read under way; another in its place ends it.
+    wanted: Arc<()>,
     /// Whether this section is selected and its pane visible; it reads only then.
     shown: bool,
     /// The agent whose plan to open once the plans are first read, and the
@@ -198,6 +209,8 @@ pub(super) struct Plans {
     reveal: Option<(String, Option<String>)>,
     /// The node to focus once the plan holding it is read whole.
     pending: Option<String>,
+    /// The profile's home was away, and nothing was answered since.
+    away: bool,
     /// A read of older finished directions is under way.
     reading_older: bool,
     /// Reads numbered below this were asked for an earlier focus.
@@ -485,9 +498,11 @@ impl Plans {
             asked: 0,
             applied: 0,
             reading: false,
+            wanted: Arc::default(),
             shown: true,
             reveal: None,
             pending: None,
+            away: false,
             reading_older: false,
             since: 0,
             moves: 0,
@@ -554,7 +569,7 @@ impl Plans {
             .is_some_and(|(_, unread)| unread || entered);
         if other || read {
             // Another read may be under way for the earlier focus; this one
-            // is numbered after it, so it is the one kept.
+            // takes its place and ends it.
             self.reading = false;
             self.refresh(cx);
             // A read asked for the earlier focus lands for nothing.
@@ -657,7 +672,7 @@ impl Plans {
         let author = plan.author_id.clone();
         let read = cx.background_executor().spawn({
             let (author, before) = (author.clone(), before.clone());
-            async move { content::agent_plan(&connection, &author, Some(&before)) }
+            async move { content::agent_plan(&connection, &author, Some(&before), &|| true) }
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -869,6 +884,7 @@ impl Plans {
         // An unchanged read must not redraw the window.
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
+                self.away = false;
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
                 let partly = self.frame.plan.is_none();
@@ -924,9 +940,18 @@ impl Plans {
                 self.fail(Error::Refused)
             }
             Err(error) => {
-                // A failed read opens no plan or node later.
-                self.reveal = None;
-                self.pending = None;
+                // A failed read opens no plan or node later, but for one refused
+                // while the profile's home is away, and those that Core doesn't
+                // answer right after that, as when it restarts.
+                self.away = match error {
+                    Error::Away => true,
+                    Error::Unreachable => self.away,
+                    _ => false,
+                };
+                if !self.away {
+                    self.reveal = None;
+                    self.pending = None;
+                }
                 self.fail(error)
             }
         };
@@ -939,9 +964,8 @@ impl Plans {
 
     /// Note why the latest read failed; whether that changed what is shown.
     fn fail(&mut self, error: Error) -> bool {
-        let changed = self.frame.error != Some(error);
-        self.frame.error = Some(error);
-        changed
+        let error = Some(error).filter(|error| *error != Error::Away);
+        std::mem::replace(&mut self.frame.error, error) != error
     }
 
     /// Read the plans now, as well as on the regular refresh.
@@ -959,15 +983,18 @@ impl Plans {
             .focus
             .as_ref()
             .map(|focus| (focus.author.clone(), detail));
-        let read = cx.background_executor().spawn(async move {
+        self.wanted = Arc::new(());
+        let going = Arc::downgrade(&self.wanted);
+        let read = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             source.read(
                 focus
                     .as_ref()
                     .map(|(author, direction)| (author.as_str(), direction.as_deref())),
+                &|| going.strong_count() > 0,
             )
         });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read.await.unwrap_or(Err(Error::Unreachable));
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
         })
         .detach();
@@ -1101,7 +1128,7 @@ fn search(
             if going.strong_count() == 0 {
                 return Ok(searched);
             }
-            match content::plan_node(connection, author, &direction) {
+            match content::plan_node(connection, author, &direction, &|| true) {
                 Ok(Some(detail)) if holds(&detail.node, node) => {
                     searched.node = Some(detail.node);
                     return Ok(searched);
@@ -1117,7 +1144,7 @@ fn search(
         let Some(before) = older.take().filter(|_| going.strong_count() > 0) else {
             return Ok(searched);
         };
-        match content::agent_plan(connection, author, Some(&before)) {
+        match content::agent_plan(connection, author, Some(&before), &|| true) {
             Ok(Some(page)) => {
                 // One read with its work on the page needs no other read.
                 if let Some(direction) = page.closed.items.iter().find(|d| holds(d, node)) {
@@ -1214,6 +1241,7 @@ pub(super) fn body(
         .into_any_element(),
         (true, _) => div()
             .id("plans-quick")
+            .debug_selector(|| "plans-quick".into())
             .flex_1()
             .min_h_0()
             .scrolls_y()
@@ -1255,19 +1283,22 @@ pub(super) fn body(
             None,
         ))
     });
-    // How resuming an agent went.
-    let action = pane.team_notice.as_ref().map(|message| {
-        let dismiss =
-            ui::icon_button("plans-notice-dismiss", "x").on_click(cx.listener(|pane, _, _, cx| {
-                pane.team_notice = None;
+    // How resuming each agent went.
+    let actions = pane.team_notices.iter().map(|notice| {
+        let key = notice.key().to_owned();
+        let dismiss = ui::icon_button(format!("plans-notice-dismiss-{key}"), "x").on_click(
+            cx.listener(move |pane, _, _, cx| {
+                pane.team_notices.dismiss(&key);
                 cx.notify();
-            }));
+            }),
+        );
         above(ui::notice_with(
             "activity",
-            super::selection::text(pane, message, cx),
+            super::selection::text(pane, &notice.text, cx),
             Some(dismiss),
         ))
     });
+    let actions: Vec<_> = actions.collect();
     let content = div()
         .relative()
         .flex()
@@ -1276,7 +1307,7 @@ pub(super) fn body(
         .child(listing::measure(&pane.split, &cx.entity()))
         .children(stale)
         .children(lost)
-        .children(action)
+        .children(pane.team_notices.boxed(actions))
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,
@@ -1293,7 +1324,8 @@ mod tests {
     use crate::desktop::{
         agent_status::{LiveAgents, start_bound},
         views::{
-            Section, ViewPane,
+            Section, TeamAgentAction, ViewPane,
+            team_notices::tests::{LONGEST, SMALLEST, lines, listed, roster, silent, take},
             test_core::{
                 FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
                 open_window, test_folders, wait_until,
@@ -1301,6 +1333,7 @@ mod tests {
         },
     };
     use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::Snapshot;
     use gpui::{Keystroke, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
@@ -1333,7 +1366,14 @@ mod tests {
             label: &str,
             configure: impl FnOnce(&FakeCore),
         ) -> Self {
-            let core = FakeCore::start(label);
+            Self::open_on(cx, FakeCore::start(label), configure)
+        }
+
+        fn open_on(
+            cx: &mut gpui::TestAppContext,
+            core: FakeCore,
+            configure: impl FnOnce(&FakeCore),
+        ) -> Self {
             core.route(
                 "GET",
                 "/api/agent-plans",
@@ -1458,6 +1498,45 @@ mod tests {
         }
     }
 
+    /// Opening and closing agents faster than Core answers leaves one read, of
+    /// what is open now: the others would keep the profile's readers.
+    #[gpui::test]
+    fn a_read_for_an_earlier_focus_ends_with_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = PlansHarness::open(cx, "plans-superseded", |_| {});
+        let cursor = harness.core.request_cursor();
+        harness
+            .window
+            .update(&mut harness.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().expect("plans entity");
+                plans.update(cx, |plans, cx| {
+                    let builder = || Focus {
+                        author: BUILDER_ID.into(),
+                        ..Focus::default()
+                    };
+                    for _ in 0..4 {
+                        plans.focus(Some(builder()), cx);
+                        plans.focus(None, cx);
+                    }
+                    plans.focus(Some(builder()), cx);
+                });
+            })
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |pane, cx| {
+                let plans = pane.plans.as_ref().unwrap().read(cx);
+                plans.frame.plan.is_some() && !plans.reading
+            },
+        );
+        harness.visual.run_until_parked();
+        let asked = harness.core.requests().split_off(cursor);
+        let fleets = asked.iter().filter(|r| r.path == "/api/agent-plans");
+        assert_eq!(fleets.count(), 1);
+        harness.finish();
+    }
+
     #[test]
     fn a_finished_direction_open_from_older_pages_stays_across_refreshes() {
         let shown: Plan = serde_json::from_str(AGENT_PLAN_FIXTURE).unwrap();
@@ -1530,6 +1609,42 @@ mod tests {
             plans.frame.unfolded.detail = Some("gone".into());
             assert!(plans.out(cx));
             assert_eq!(plans.frame.focus, None);
+        });
+        h.finish();
+    }
+
+    /// A link followed while the home is away opens with the next good read, over
+    /// Core's restart too. After any other failure the person asks again.
+    #[gpui::test]
+    fn a_link_followed_while_the_home_is_away_opens_once_it_is_back(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-link-moves", |_| {});
+        let failed = |h: &mut PlansHarness, errors: &[Error]| {
+            let kept = h.window.update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().unwrap();
+                plans.update(cx, |plans, cx| {
+                    plans.frame.read = false;
+                    plans.reveal(BUILDER_ID.into(), Some(STEP_RUN.into()), cx);
+                    for error in errors {
+                        plans.asked += 1;
+                        plans.receive(plans.asked, Err(*error), cx);
+                    }
+                    plans.reveal.is_some()
+                })
+            });
+            kept.unwrap()
+        };
+        assert!(!failed(&mut h, &[Error::Unreachable]));
+        assert!(!failed(&mut h, &[Error::Away, Error::Unavailable]));
+        assert!(failed(&mut h, &[Error::Away, Error::Unreachable]));
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().unwrap();
+                plans.update(cx, |plans, cx| plans.refresh(cx));
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let plans = pane.plans.as_ref().unwrap().read(cx);
+            plans.frame.key.as_deref() == Some(STEP_RUN)
         });
         h.finish();
     }
@@ -1750,6 +1865,35 @@ mod tests {
         h.finish();
     }
 
+    #[gpui::test]
+    fn plans_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-home-moves", |_| {});
+        let read = |h: &mut PlansHarness| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| plans.refresh(cx));
+                })
+                .unwrap();
+            wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+                !pane.plans.as_ref().unwrap().read(cx).reading
+            });
+            h.window
+                .read_with(&h.visual, |pane, cx| {
+                    let frame = &pane.plans.as_ref().unwrap().read(cx).frame;
+                    (frame.fleet.plans.len(), frame.error)
+                })
+                .unwrap()
+        };
+        h.core
+            .route("GET", "/api/agent-plans", FakeReply::raw(500, ""));
+        assert_eq!(read(&mut h), (2, Some(Error::Unavailable)));
+        // What failed before the home went away is not said beside the line.
+        h.core.set_away(true);
+        assert_eq!(read(&mut h), (2, None));
+        h.finish();
+    }
+
     fn fleet_plans_json(count: usize) -> Value {
         let plans: Vec<Value> = (0..count)
             .map(|i| {
@@ -1850,5 +1994,287 @@ mod tests {
         focus(&mut h, None);
         assert_eq!(offset(&h), (before, most));
         h.finish();
+    }
+
+    /// Its name can be another agent's by the press.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn resume_names_the_agent_whose_plan_it_is(cx: &mut gpui::TestAppContext) {
+        const AUTHOR: &str = "019a7b201f007a528b136c4d2e9f0001";
+        const OTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
+        let listed_as = |id| json!({ "items": [listed("agent-00", id, "offline")] });
+        let listing = ["agent_start_restart_registration_v1"];
+        let core = FakeCore::start_listing("plans-names", &listing);
+        let mut h = PlansHarness::open_on(cx, core, |core| {
+            let plans = FakeReply::ok(fleet_plans_json(1));
+            core.route("GET", "/api/agent-plans", plans);
+            core.route("GET", "/api/agents", FakeReply::ok(listed_as(AUTHOR)));
+        });
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.agents.registration_id("agent-00").is_some()
+        });
+        h.agents.stop_updates();
+        draw_window(&mut h.visual);
+
+        let resume = h.visual.debug_bounds("plans-row-action");
+        let at = resume.expect("Resume").center();
+        let mut other = Snapshot::default();
+        other.update(listed_as(OTHER).to_string().as_bytes());
+        let cursor = h.core.request_cursor();
+        let agents = h.agents.clone();
+        crate::desktop::tests::click_around(&mut h.visual, at, || {
+            agents.update(other);
+            assert_eq!(agents.registration_id("agent-00").as_deref(), Some(OTHER));
+        });
+        let path = "/api/agents/agent-00/start";
+        let sent = h.core.wait_for_request(cursor, "POST", path).json();
+        assert_eq!(sent["expected_registration_id"], AUTHOR);
+        h.finish();
+    }
+
+    /// Another agent can have the name by the time it is answered.
+    #[gpui::test]
+    fn what_a_resume_left_goes_with_the_agent_that_had_the_name(cx: &mut gpui::TestAppContext) {
+        const REFUSED: &str = "builder has no saved conversation.";
+        const OTHER_ID: &str = "019a7b201f007a528b136c4d2e9f0a99";
+        let agent = listed("builder", BUILDER_ID, "offline");
+        let list = json!({ "items": [&agent] });
+        let mut h = PlansHarness::open(cx, "plans-notice", |core| {
+            core.route("GET", "/api/agents", FakeReply::ok(list));
+            let refused = FakeReply::refused(409, "start_refused", REFUSED);
+            core.route("POST", "/api/agents/builder/start", refused);
+        });
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.agents.registration_id("builder").is_some()
+        });
+        h.agents.stop_updates();
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let resume = TeamAgentAction::Start { resume: true };
+                pane.run_team_action("builder".into(), None, resume, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.team_actions_in_flight.contains("builder")
+        });
+        let request = h
+            .core
+            .wait_for_request(cursor, "POST", "/api/agents/builder/start");
+        assert_eq!(request.json(), json!({ "resume": true, "wait": true }));
+        draw_window(&mut h.visual);
+
+        let other = listed("builder", OTHER_ID, "offline");
+        for (agent, expected) in [(agent, vec![REFUSED]), (other, vec![])] {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    take(pane, roster(std::time::Instant::now(), &[agent]), cx);
+                })
+                .unwrap();
+            let says = h.window.read_with(&h.visual, |pane, _| lines(pane));
+            assert_eq!(says.unwrap(), expected);
+        }
+        h.finish();
+    }
+
+    /// Even the longest line leaves the plans half of the smallest view.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn what_a_resume_left_leaves_the_plans_their_room(cx: &mut gpui::TestAppContext) {
+        let list = json!({ "items": [listed("builder", BUILDER_ID, "offline")] });
+        let mut h = PlansHarness::open(cx, "plans-notice-room", |core| {
+            core.route("GET", "/api/agents", FakeReply::ok(list));
+            let refused = FakeReply::refused(409, "start_refused", LONGEST);
+            core.route("POST", "/api/agents/builder/start", refused);
+        });
+        h.visual.simulate_resize(SMALLEST);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let resume = TeamAgentAction::Start { resume: true };
+                pane.run_team_action("builder".into(), None, resume, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.team_actions_in_flight.contains("builder")
+        });
+        draw_window(&mut h.visual);
+
+        let plans = h.visual.debug_bounds("plans-quick").unwrap();
+        let room = (SMALLEST.height - px(tokens().size.quick_header)) / 2.;
+        assert!(plans.size.height >= room, "{plans:?}");
+        h.finish();
+    }
+
+    /// The only row of `fleet`, in the smallest quick view after the read `agents`: its
+    /// name and `action` stand in one line, and the work and `since` below, in its width.
+    fn stands_in_the_smallest_view(
+        label: &str,
+        fleet: Value,
+        agents: Snapshot,
+        (action, since): (bool, bool),
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = PlansHarness::open(cx, label, |core| {
+            core.route("GET", "/api/agent-plans", FakeReply::ok(fleet));
+        });
+        h.agents.stop_updates();
+        h.visual.simulate_resize(SMALLEST);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| take(pane, agents, cx))
+            .unwrap();
+        // The width it has is known one frame later.
+        for _ in 0..3 {
+            draw_window(&mut h.visual);
+        }
+
+        let mut at = |part| h.visual.debug_bounds(part);
+        let (row, name) = (at("plans-row").unwrap(), at("plans-row-name").unwrap());
+        let work = at("plans-row-work").unwrap();
+        // The letters of "orchestrator", each 0.6 of the text's size here.
+        let usual = px(12. * 0.6 * tokens().text.row_selected.size);
+        assert!(name.size.width >= usual, "the name: {name:?} in {row:?}");
+        assert!(work.size.width > row.size.width / 2., "{work:?} in {row:?}");
+        assert!(name.bottom() <= work.top(), "{name:?} over {work:?}");
+        assert_eq!(at("plans-row-action").is_some(), action);
+        if let Some(action) = at("plans-row-action") {
+            assert!(name.right() <= action.left() && action.right() <= row.right());
+            assert!(row.top() <= action.top() && action.bottom() <= work.top());
+        }
+        assert_eq!(at("plans-row-since").is_some(), since);
+        if let Some(since) = at("plans-row-since") {
+            assert!(work.bottom() <= since.top() && since.bottom() <= row.bottom());
+        }
+        h.finish();
+    }
+
+    const FIRST: &str = "019a7b201f007a528b136c4d2e9f0001";
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_long_waiting_name_leaves_room_for_the_title(cx: &mut gpui::TestAppContext) {
+        const NAME: &str = "release_engineering_packaging_worker";
+        let waits = json!([{
+            "kind": "plan_node", "author_id": FIRST, "node_id": WORK_GUIDED_SETUP,
+            "agent_name": NAME, "title": "Sign", "state": "open"
+        }]);
+        let plan = json!({
+            "author_id": BUILDER_ID, "author_name": "builder", "agent_name": "builder",
+            "revision_id": "019b0d4e000003017a108b203c40d5e6",
+            "directions": [{
+                "node_id": DIRECTION_RELEASE, "title": "Release", "state": "active",
+                "shown_as": "waiting_on_agent", "work": [
+                    { "node_id": WORK_INSTALLER, "title": "Package", "steps": [],
+                      "shown_as": "waiting_on_agent", "waits_on": waits },
+                    { "node_id": "019b0d4e000001037a108b203c40d5e6", "title": "Ship",
+                      "shown_as": "waiting_on_agent", "waits_on": waits }
+                ]
+            }]
+        });
+        let mut h = PlansHarness::open(cx, "plans-wait-name", |core| {
+            let fleet = json!({ "plans": [plan] });
+            core.route("GET", "/api/agent-plans", FakeReply::ok(fleet));
+            let path = format!("/api/agent-plans/{BUILDER_ID}?limit=20");
+            core.route("GET", &path, FakeReply::ok(plan));
+        });
+        // The smallest width, tall enough to see both items in the open plan.
+        h.visual
+            .simulate_resize(gpui::size(SMALLEST.width, px(700.)));
+        h.focus_builder_plan();
+        let row = h.visual.debug_bounds("plans-row-work").unwrap();
+        let parts = h
+            .window
+            .read_with(&h.visual, |pane, _| {
+                let selection = pane.selection.borrow();
+                let texts = selection.texts();
+                // The agent's row, the chosen item's link and the other item's row.
+                [
+                    format!("Waits on {NAME}"),
+                    "Sign".into(),
+                    format!("Waits on {NAME} · Sign ›"),
+                    "Ship".into(),
+                    format!("waits on {NAME}"),
+                ]
+                .map(|text| {
+                    let at = texts
+                        .iter()
+                        .position(|s| s == &text)
+                        .and_then(|i| selection.painted_at(i));
+                    (text, at)
+                })
+            })
+            .unwrap();
+        // Even the smaller type needs this much room for "Sign".
+        let least = px(4. * 0.6 * tokens().text.status.size);
+        for (text, at) in &parts {
+            assert!(
+                at.is_some_and(|at| at.left() >= row.left()
+                    && at.right() <= row.right()
+                    && at.size.width >= least),
+                "{text} outside the work column {row:?}: {parts:?}"
+            );
+        }
+        for (text, at) in [&parts[0], &parts[4]] {
+            h.visual
+                .simulate_mouse_move(at.unwrap().center(), None, gpui::Modifiers::none());
+            h.visual
+                .executor()
+                .advance_clock(Duration::from_millis(500));
+            draw_window(&mut h.visual);
+            assert!(h.visual.debug_bounds(NAME).is_some(), "no tip for {text}");
+        }
+        h.finish();
+    }
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_stopped_agents_name_and_resume_stay_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let mut agent = listed("agent-00", FIRST, "offline");
+        agent["state_since"] = json!(now.unwrap().as_secs_f64() - 7200.);
+        let agents = roster(std::time::Instant::now(), &[agent]);
+        let shows = (true, true);
+        stands_in_the_smallest_view("plans-row-stopped", fleet_plans_json(1), agents, shows, cx);
+    }
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn an_agents_name_and_decide_stay_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
+        let mut fleet = fleet_plans_json(1);
+        let direction = &mut fleet["plans"][0]["directions"][0];
+        direction["shown_as"] = "waiting_on_you".into();
+        direction["waits_on"] = json!([{
+            "kind": "decision", "decision_id": "019b0d4e000004017a108b203c40d5e6",
+            "title": "Resume the paused builds tonight?", "state": "open"
+        }]);
+        let agent = listed("agent-00", FIRST, "idle");
+        let agents = roster(std::time::Instant::now(), &[agent]);
+        stands_in_the_smallest_view("plans-row-decide", fleet, agents, (true, false), cx);
+    }
+
+    /// The words about its machine are longer than any time.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_silent_agents_name_stays_in_the_smallest_view(cx: &mut gpui::TestAppContext) {
+        let agents = silent("agent-00", FIRST, std::time::Instant::now());
+        let shows = (false, true);
+        stands_in_the_smallest_view("plans-row-silent", fleet_plans_json(1), agents, shows, cx);
     }
 }

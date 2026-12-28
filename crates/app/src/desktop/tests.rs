@@ -5,6 +5,17 @@ use crate::library::Update;
 use agent_interface_model::Direction;
 use agent_interface_store::{Document, Error, Store};
 
+pub(super) const UPDATING: &str = "Agent Interface Core is being updated or restarted on this machine and comes back by itself; try again in a moment";
+
+/// Setup reaches the service while Core is being replaced.
+pub(super) fn upgrading(action: &str, id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 4, "request_id": id, "seq": 2, "type": "result",
+        "action": action, "status": "action_required", "code": "upgrade_in_progress",
+        "message": UPDATING, "data": {}, "completed_steps": ["preflight"], "retry": "same_request",
+    })
+}
+
 /// Write an executable test script at `dir/{name}` without this process holding
 /// the target open for writing.
 ///
@@ -163,6 +174,11 @@ impl FakeReply {
         }
     }
 
+    /// No answer: the connection closes, as when Core restarts.
+    pub fn none() -> Self {
+        Self::raw(0, "")
+    }
+
     pub fn bytes(body: Vec<u8>) -> Self {
         Self {
             status: 200,
@@ -171,8 +187,20 @@ impl FakeReply {
         }
     }
 
-    fn sent(&self) -> &[u8] {
-        self.bytes.as_deref().unwrap_or(self.body.as_bytes())
+    /// The digest of the bytes it sends, which it names as their version.
+    pub fn digest(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = self.bytes.as_deref()?;
+        Some(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    fn write(&self, stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<()> {
+        use agent_interface_test_support::unix_http;
+        if self.status == 0 {
+            return Ok(());
+        }
+        let body = self.bytes.as_deref().unwrap_or(self.body.as_bytes());
+        unix_http::write_bytes(stream, self.status, self.digest().as_deref(), body)
     }
 
     pub fn refused(status: u16, code: &str, message: &str) -> Self {
@@ -263,6 +291,8 @@ struct ServerState {
     queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<QueuedReply>>,
     held_gates: Vec<ReplyGate>,
     recorded: Vec<RecordedRequest>,
+    /// Whether the profile's home is away, which every request is then told.
+    away: bool,
     peer_stream: bool,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
     /// Who has each name now, by registration, where a test says so.
@@ -618,6 +648,14 @@ impl FakeCore {
         state.peer_stream = true;
     }
 
+    /// Move the profile's home away, which ends the held streams, or bring it back.
+    pub fn set_away(&self, away: bool) {
+        self.shared.0.lock().expect("lock fake core state").away = away;
+        if away {
+            self.push_frame(None, None);
+        }
+    }
+
     /// Send an event on the held peer streams; one opened later sends it
     /// after its hello.
     pub fn push_event(&self, kind: &str, data: &serde_json::Value) {
@@ -909,7 +947,10 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         } else {
             None
         };
-        let (action, is_boilerplate) = if changed {
+        let (action, is_boilerplate) = if state.away {
+            let reply = FakeReply::refused(503, "home_moving", "The home is moving.");
+            (Action::Reply(reply), false)
+        } else if changed {
             let said = "The agent's registration changed.";
             let reply = FakeReply::refused(409, "registration_changed", said);
             (Action::Reply(reply), false)
@@ -986,7 +1027,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     match action {
         Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
-            let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
+            let _ = reply.write(&mut stream);
             drop(stream);
         }
         Action::Held {
@@ -1003,7 +1044,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     while !*released {
                         released = condvar.wait(released).expect("wait on held reply gate");
                     }
-                    let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
+                    let _ = reply.write(&mut stream);
                     drop(stream);
                 })
             {
@@ -1424,6 +1465,35 @@ pub(crate) fn is_filled(selector: &'static str, cx: &mut gpui::VisualTestContext
 
 /// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated
 /// [`Store`] tempdir and optional [`FakeCore`] + [`LiveAgents`].
+/// Press and let go at `at`, with `between` in the middle and nothing drawn since.
+pub(super) fn click_around(
+    vcx: &mut gpui::VisualTestContext,
+    at: gpui::Point<gpui::Pixels>,
+    between: impl FnOnce(),
+) {
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_move(at, None, modifiers);
+    vcx.update(|window, cx| {
+        let down = gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        between();
+        let up = gpui::MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
+    vcx.run_until_parked();
+}
+
 pub(super) struct BrowserHarness {
     pub dir: tempfile::TempDir,
     pub server: Option<FakeCore>,
@@ -1438,6 +1508,16 @@ impl BrowserHarness {
         snapshot: agent_interface_roster::Snapshot,
         cx: &mut gpui::TestAppContext,
     ) -> (Self, gpui::VisualTestContext) {
+        Self::start_on(bound_label.map(FakeCore::start), empty_pane, snapshot, cx)
+    }
+
+    /// [`Self::start`] on a fake Core already started.
+    pub fn start_on(
+        server: Option<FakeCore>,
+        empty_pane: bool,
+        snapshot: agent_interface_roster::Snapshot,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Self, gpui::VisualTestContext) {
         // Browser saves on a background executor and starts a Library watcher
         // OS thread on completion; keeping parking allowed permits cross-thread
         // wakes without advancing repeating view timers during teardown.
@@ -1445,8 +1525,7 @@ impl BrowserHarness {
         let dir = tempfile::tempdir().unwrap();
         drop(Store::open_or_create(dir.path()).unwrap());
 
-        let server = bound_label.map(|label| {
-            let server = FakeCore::start(label);
+        let server = server.inspect(|server| {
             server.route(
                 "GET",
                 "/api/agents",
@@ -1469,7 +1548,6 @@ impl BrowserHarness {
                     "next_cursor": null,
                 })),
             );
-            server
         });
 
         let mut store = Store::open_existing_writable(dir.path()).unwrap();

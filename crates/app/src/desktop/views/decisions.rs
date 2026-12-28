@@ -1074,10 +1074,9 @@ pub(super) fn opens(target: &Target) -> bool {
         Target::Document { .. }
         | Target::Response { .. }
         | Target::Sheet { .. }
+        | Target::Video { .. }
         | Target::PlanNode { .. } => true,
         Target::Issue { .. } | Target::PullRequest { .. } => web_target(target).is_some(),
-        // No view here opens one Video yet.
-        Target::Video { .. } => false,
         _ => false,
     }
 }
@@ -1091,7 +1090,7 @@ struct LinkOrigin {
     inbox: super::inbox::Selection,
 }
 
-/// Open what a link names: a document, response or sheet in its section,
+/// Open what a link names: a document, response, sheet or video in its section,
 /// a plan node in Plans, an issue or pull request on GitHub. Drafts stay;
 /// Waiting on You's tab brings them back.
 pub(super) fn open_link(
@@ -1159,6 +1158,15 @@ pub(super) fn open_link(
             {
                 sheets.update(cx, |sheets, cx| sheets.open_sheet(&sheet_id, cx));
             }
+        }
+        Target::Video {
+            video_id,
+            revision_id,
+        } => {
+            if std::mem::take(&mut pane.reports.waiting.linking) {
+                pane.pace();
+            }
+            pane.show_video(&video_id, revision_id, window, cx);
         }
         Target::Response { conversation_id } => {
             if std::mem::take(&mut pane.reports.waiting.linking) {

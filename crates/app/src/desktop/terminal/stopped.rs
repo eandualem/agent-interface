@@ -4,7 +4,7 @@
 
 use super::{CardPressed, Detach, LiveTerminal, retry::Ended};
 use crate::desktop::{
-    components as ui,
+    components::{self as ui, Scrolling as _},
     design::{self, colors, tokens},
     pane_cards::{cli_mark, runtime_name},
     views,
@@ -15,6 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How much of the last output shows behind the card.
 pub(super) const BEHIND: f32 = 0.7;
+
+/// The seconds after which a launch shows how long it has taken, and those
+/// after which it says that no answer has come.
+const COUNTS: u64 = 5;
+const WAITS: u64 = 10;
 
 /// What a stopped agent's pane asked Agent Interface Core for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,8 +63,8 @@ pub(super) struct Card {
     /// When it was asked for, in epoch seconds, and since when the roster
     /// listed the agent stopped then.
     asked: Option<(f64, Option<f64>)>,
-    /// When the age next reads otherwise, and the redraw then.
-    turn: Option<(u64, Task<()>)>,
+    /// When the age or the wait next reads otherwise, and the redraw then.
+    turn: Option<(f64, Task<()>)>,
     /// The CLIs the agent's machine can start it in, `(runtime, name)`,
     /// once read; read once while the card offers its buttons.
     clis: Option<Vec<(String, String)>>,
@@ -76,6 +81,8 @@ pub(super) struct Card {
 /// can start it in.
 struct Menu {
     focus: FocusHandle,
+    /// The registration of the agent that it was opened for, if known.
+    shown: Option<String>,
 }
 
 impl Card {
@@ -208,14 +215,17 @@ impl LiveTerminal {
             // is wrong, with Open again for a remote one.
             (_, Some(launch)) if started && self.agent.is_some() => Some(Over::Starting(launch)),
             // While the pane offers a launch, or Open again.
-            (Some(result @ (Outcome::Refused(_) | Outcome::Unknown)), launch)
-                if ended.launch || reopens =>
-            {
-                Some(Over::Refused {
-                    resume: launch == Some(Launch::Resume),
-                    reason: result.message(),
-                })
-            }
+            (
+                Some(
+                    result @ (Outcome::Refused(_)
+                    | Outcome::RegistrationChanged(_)
+                    | Outcome::Unknown),
+                ),
+                launch,
+            ) if ended.launch || reopens => Some(Over::Refused {
+                resume: launch == Some(Launch::Resume),
+                reason: result.message(),
+            }),
             _ => ended.launch.then(|| Over::Stopped(ended.reason.clone())),
         }
     }
@@ -235,16 +245,37 @@ impl LiveTerminal {
             3_600..86_400 => 3_600,
             _ => 86_400,
         };
-        let turn = (since + ((age as u64 / unit + 1) * unit) as f64).ceil() as u64;
-        if self.card.turn.as_ref().map(|(at, _)| *at) != Some(turn) {
-            let wait = Duration::from_secs_f64((turn as f64 - now).max(0.0) + 0.02);
-            let redraw = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            });
-            self.card.turn = Some((turn, redraw));
-        }
+        self.redraw_at(since + ((age as u64 / unit + 1) * unit) as f64, cx);
         format!("Stopped {} ago", views::ago(age))
+    }
+
+    /// The whole seconds since the launch was asked for, drawn again with each
+    /// one from [`COUNTS`] on.
+    fn waited(&mut self, cx: &mut Context<Self>) -> u64 {
+        let Some((asked, _)) = self.card.asked else {
+            return 0;
+        };
+        let age = (epoch_now() - asked).max(0.0) as u64;
+        self.redraw_at(asked + (age + 1).max(COUNTS) as f64, cx);
+        age
+    }
+
+    /// Draw the card again just after `at`, in epoch seconds, and at no other
+    /// time; one nobody sees then is drawn once it shows.
+    fn redraw_at(&mut self, at: f64, cx: &mut Context<Self>) {
+        if self.card.turn.as_ref().is_some_and(|(turn, _)| *turn == at) {
+            return;
+        }
+        let wait = Duration::from_secs_f64((at - epoch_now()).max(0.0) + 0.02);
+        let redraw = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                // Over, also when it came early: the draw sets the next one.
+                this.card.turn = None;
+                this.redraw(cx);
+            });
+        });
+        self.card.turn = Some((at, redraw));
     }
 
     /// Whether the Start new menu is open, with the keys.
@@ -252,14 +283,14 @@ impl LiveTerminal {
         self.card.menu.is_some()
     }
 
-    fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_menu(&mut self, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if ui::just_dismissed(&mut self.card.dismissed, ()) {
             return;
         }
         if self.card.menu.take().is_none() {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            self.card.menu = Some(Menu { focus });
+            self.card.menu = Some(Menu { focus, shown });
         }
         cx.notify();
     }
@@ -292,15 +323,16 @@ impl LiveTerminal {
     }
 
     /// Start a new conversation in `cli`: the agent's own when `runtime`
-    /// is none.
+    /// is none. `shown` is as in [`Self::launch`].
     pub(super) fn pick(
         &mut self,
         runtime: Option<String>,
         cli: Option<String>,
+        shown: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.card.menu = None;
-        self.launch(Launch::Fresh { cli, runtime }, cx);
+        self.launch(Launch::Fresh { cli, runtime }, shown, cx);
     }
 
     /// The card over a stopped agent's last output, when the pane shows one.
@@ -313,7 +345,7 @@ impl LiveTerminal {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let over = ended.and_then(|ended| self.over(ended, agent));
-        if !matches!(over, Some(Over::Stopped(_))) {
+        if !matches!(over, Some(Over::Stopped(_) | Over::Starting(_))) {
             self.card.turn = None;
         }
         if matches!(over, None | Some(Over::Starting(_))) {
@@ -324,8 +356,9 @@ impl LiveTerminal {
             self.card.reading = None;
         }
         let over = over?;
-        // While it starts, the card only says so.
+        // While it starts, the card only says so, and for how long.
         let starting = matches!(over, Over::Starting(_));
+        let waited = if starting { self.waited(cx) } else { 0 };
         if !starting
             && self.card.clis.is_none()
             && self.card.reading.is_none()
@@ -346,6 +379,12 @@ impl LiveTerminal {
             Over::Refused { .. } => ("Could not start".into(), c.attention_text),
             Over::Unopened(_) => ("Could not open".into(), c.attention_text),
         };
+        let label = match (waited / 60, waited % 60) {
+            _ if waited < COUNTS => label,
+            (0, seconds) => format!("{label} · {seconds}s"),
+            (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
+        };
+        let unanswered = self.launching && waited >= WAITS;
         let reason = match over {
             Over::Stopped(reason) => reason,
             Over::Refused { reason, .. } | Over::Unopened(reason) => Some(reason),
@@ -388,6 +427,16 @@ impl LiveTerminal {
                 .text_color(color)
                 .child(label),
         )
+        .children(unanswered.then(|| {
+            div()
+                .debug_selector(|| "terminal-launch-wait".into())
+                .w_full()
+                .mt(px(-t.space.s4))
+                .mb(px(t.space.s2))
+                .line_height(gpui::relative(1.5))
+                .text_color(c.text_2)
+                .child("No answer from the agent's machine yet. This can take a few minutes.")
+        }))
         // Whole, wrapping, as the service wrote it, on a line of its own.
         .children(reason.map(|reason| {
             div()
@@ -399,13 +448,13 @@ impl LiveTerminal {
                 .text_color(c.text_2)
                 .child(reason)
         }))
-        .children(buttons);
+        .children(buttons)
+        // A notice leaves less room for the card in a short split.
+        .scrolls_y();
         Some(
             div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(t.space.s10))
+                .w_full()
+                .min_h_0()
                 .px(px(t.space.s10))
                 .flex()
                 .justify_center()
@@ -433,17 +482,22 @@ impl LiveTerminal {
         let reopen = unopened || (refused && agent.is_none() && self.target.remote_bound());
         let (own, others) = self.card.clis();
         let choose = !others.is_empty();
+        // The name can be another agent's by the press.
+        let shown = self.listed_registration();
+        let key = shown.clone().unwrap_or_default();
         let button = |id: &'static str, say: String, main: bool| {
+            // A press begun on one agent's button is none on the next one's.
+            let key = format!("{id}/{key}");
             // The main button is the accent's, which has no hover, at the
             // quiet buttons' size; a quiet one's hover is set once, by it.
             let frame = if main {
-                ui::button_frame(true, id, ui::Button::Primary)
+                ui::button_frame(true, key, ui::Button::Primary)
                     .h(px(t.size.button - t.space.s4))
                     .px(px(t.space.s10))
                     .gap(px(t.space.s6))
                     .text_size(t.text.body.size())
             } else {
-                ui::button_frame(true, id, ui::Button::Quiet)
+                ui::button_frame(true, key, ui::Button::Quiet)
             };
             frame
                 .debug_selector(move || id.into())
@@ -453,6 +507,7 @@ impl LiveTerminal {
         };
         let focused = self.card.focused;
         let menu = self.start_menu(window, cx);
+        let resumed = shown.clone();
         // In a narrow pane they wrap, inside the card.
         div()
             .flex()
@@ -468,9 +523,9 @@ impl LiveTerminal {
                         focused && !refused,
                     )
                     .child("Resume")
-                    .on_click(
-                        cx.listener(|terminal, _, _, cx| terminal.launch(Launch::Resume, cx)),
-                    ),
+                    .on_click(cx.listener(move |terminal, _, _, cx| {
+                        terminal.launch(Launch::Resume, resumed.clone(), cx)
+                    })),
                 )
                 .child(
                     div().relative().children(menu).child(
@@ -496,9 +551,9 @@ impl LiveTerminal {
                         .on_click(cx.listener(
                             move |terminal, _, window, cx| {
                                 if choose {
-                                    terminal.toggle_menu(window, cx)
+                                    terminal.toggle_menu(shown.clone(), window, cx)
                                 } else {
-                                    terminal.pick(None, own.clone(), cx)
+                                    terminal.pick(None, own.clone(), shown.clone(), cx)
                                 }
                             },
                         )),
@@ -539,8 +594,10 @@ impl LiveTerminal {
                    label: String,
                    cli: Option<String>| {
             let ticked = runtime.is_none() && cli.is_some();
+            let shown = menu.shown.clone();
             div()
-                .id(id)
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
                 .flex()
                 .items_center()
                 .gap(px(t.space.s10))
@@ -568,7 +625,7 @@ impl LiveTerminal {
                 )
                 .when(ticked, |el| el.child(ui::tick(t.size.icon)))
                 .on_click(cx.listener(move |terminal, _, _, cx| {
-                    terminal.pick(runtime.clone(), cli.clone(), cx)
+                    terminal.pick(runtime.clone(), cli.clone(), shown.clone(), cx)
                 }))
         };
         // With its CLI unknown, a plain new conversation is still offered.
@@ -590,6 +647,7 @@ impl LiveTerminal {
         });
         let body = ui::menu()
             .id("start-menu")
+            .debug_selector(|| "start-menu".into())
             .w(px(t.size.start_menu))
             .min_w(px(t.size.start_menu))
             .occlude()
@@ -796,6 +854,107 @@ mod tests {
         assert_eq!(open, Some(true), "the menu is open with the keys");
         assert_eq!(closed, None, "Escape closes it");
         assert_eq!(asked, None);
+    }
+
+    /// A start whose machine is slow to answer says so while it waits, and why
+    /// it failed when Core answers that it did.
+    #[gpui::test]
+    fn a_start_without_an_answer_says_that_it_waits(cx: &mut TestAppContext) {
+        const WHY: &str = "The agent's machine did not prepare the launch.";
+        let (harness, mut vcx, worker) = stopped("slow-start", cx);
+        let server = harness.server.as_ref().unwrap();
+        let answer = server.enqueue_held(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::ok(serde_json::json!({
+                "ok": false,
+                "session": "worker",
+                "already_existed": false,
+                "ready": "not_waited",
+                "reason": WHY,
+            })),
+        );
+        click(&mut vcx, "start-agent");
+        answer.wait_arrived();
+        drawn(&mut vcx, "stopped-card");
+        assert!(vcx.debug_bounds("terminal-launch-wait").is_none());
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        terminal.update(&mut vcx, |terminal, cx| {
+            terminal.card.asked.as_mut().expect("asked").0 -= 12.0;
+            cx.notify();
+        });
+        drawn(&mut vcx, "terminal-launch-wait");
+        assert!(vcx.debug_bounds("start-agent").is_none());
+
+        answer.release();
+        drawn(&mut vcx, "terminal-launch-result");
+        drawn(&mut vcx, "start-agent");
+        assert!(vcx.debug_bounds("terminal-launch-wait").is_none());
+        let said = terminal.read_with(&vcx, |terminal, _| terminal.launch_result.clone());
+        harness.close(&mut vcx);
+        assert_eq!(said.map(|result| result.message()).as_deref(), Some(WHY));
+    }
+
+    /// The count of a start goes on after a wake that came before its second,
+    /// as when the clock was set back, and stands still while nobody sees it.
+    #[gpui::test]
+    fn a_wait_is_counted_on_after_an_early_wake_and_not_in_a_hidden_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, mut vcx, worker) = stopped("slow-start-count", cx);
+        let server = harness.server.as_ref().unwrap();
+        let answer = server.enqueue_held(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::ok(serde_json::json!({
+                "ok": true,
+                "session": "worker",
+                "already_existed": false,
+                "ready": "not_waited",
+            })),
+        );
+        click(&mut vcx, "start-agent");
+        answer.wait_arrived();
+        drawn(&mut vcx, "stopped-card");
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        let turn = |vcx: &VisualTestContext| {
+            terminal.read_with(vcx, |terminal, _| {
+                terminal.card.turn.as_ref().map(|(at, _)| *at)
+            })
+        };
+        let asked = terminal.read_with(&vcx, |terminal, _| terminal.card.asked.unwrap().0);
+        let first = turn(&vcx);
+
+        // Only the timers' clock moves: the wake comes early.
+        vcx.executor().advance_clock(Duration::from_secs(7));
+        vcx.run_until_parked();
+        terminal.update(&mut vcx, |terminal, _| {
+            terminal.card.asked.as_mut().unwrap().0 -= 12.0;
+        });
+        vcx.executor().advance_clock(Duration::from_secs(7));
+        vcx.run_until_parked();
+        let counted = vcx.debug_bounds("terminal-launch-wait").is_some();
+
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        vcx.executor().advance_clock(Duration::from_secs(7));
+        vcx.run_until_parked();
+        let hidden = turn(&vcx);
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        vcx.run_until_parked();
+        let seen = turn(&vcx);
+
+        answer.release();
+        harness.close(&mut vcx);
+        assert_eq!(first, Some(asked + 5.0), "the first count is late");
+        assert!(counted, "the count stood still after an early wake");
+        assert_eq!(hidden, None, "a hidden window counts");
+        assert!(seen.is_some(), "the count stands still once seen again");
     }
 
     /// Another machine may have other CLIs than the one its last session ran on.

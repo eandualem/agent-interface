@@ -16,8 +16,7 @@ use crate::desktop::{
 use agent_interface_roster::pro::Status;
 use gpui::{App, Context, Div, Entity, SharedString, Window, div, prelude::*, px};
 
-/// Below this width the sentence keeps its two essentials, and the quiet
-/// link goes where a button stands: the whole sentence is on Settings › Pro.
+/// Below this width the quiet link gives way to the button.
 const COMPACT: f32 = 760.0;
 
 /// What the strip is about.
@@ -38,13 +37,8 @@ pub(super) struct Shown {
     pub sentence: String,
 }
 
-/// What the strip shows at `now`, if anything; `compact` for a window under
-/// [`COMPACT`] wide.
-pub(super) fn shown(
-    session: &Session,
-    compact: bool,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<Shown> {
+/// What the strip shows at `now`, if anything.
+pub(super) fn shown(session: &Session, now: chrono::DateTime<chrono::Utc>) -> Option<Shown> {
     if let Some(flash) = &session.flash {
         return Some(Shown {
             kind: Kind::Flash,
@@ -64,7 +58,7 @@ pub(super) fn shown(
         // A plan read before the end may still say it is coming.
         Phase::Ending if !ends.is_some_and(|at| at <= now) => Some(Shown {
             kind: Kind::Ending,
-            sentence: ending(status, compact),
+            sentence: ending(status),
         }),
         Phase::Ended => {
             let today = ends.is_some_and(|at| {
@@ -73,66 +67,46 @@ pub(super) fn shown(
             });
             (session.ended_here || today).then(|| Shown {
                 kind: Kind::Ended,
-                sentence: ended(status, today, compact),
+                sentence: ended(status, today),
             })
         }
         _ => None,
     }
 }
 
-fn ending(status: &Status, compact: bool) -> String {
+fn ending(status: &Status) -> String {
     let when = match status.days_left {
         Some(0) => "today".to_owned(),
         Some(1) => "in 1 day".to_owned(),
         Some(days) => format!("in {days} days"),
         None => "soon".to_owned(),
     };
-    if compact {
-        format!("Pro ends {when}. Your main profile stays. Nothing is deleted.")
-    } else {
-        format!("Pro ends {when}. {}", copy::WHEN_ENDS)
-    }
+    format!("Pro ends {when}. Nothing is deleted.")
 }
 
-fn ended(status: &Status, today: bool, compact: bool) -> String {
+fn ended(status: &Status, today: bool) -> String {
     let when = match status.expires_at.as_deref() {
         _ if today => "Pro ended today.".to_owned(),
         Some(at) => format!("Pro ended on {}.", copy::day(at)),
         None => "Pro ended.".to_owned(),
     };
-    if compact {
-        return format!("{when} Your main profile is fully usable. Nothing was deleted.");
-    }
-    let stopped = "machines and Connections are stopped.";
-    let locked = match status.lapsed.as_ref().map(|l| l.locked_profiles) {
-        Some(0) => "Machines and Connections are stopped.".to_owned(),
-        Some(1) => format!("1 profile is locked and signed out, and {stopped}"),
-        Some(n) => format!("{n} profiles are locked and signed out, and {stopped}"),
-        None => format!("Other profiles are locked and signed out, and {stopped}"),
-    };
-    format!("{when} Your main profile is fully usable. {locked} Nothing was deleted.")
+    format!("{when} {}", copy::lapsed(status.lapsed.as_ref()))
 }
 
 fn flashed(flash: &Flash) -> String {
     match flash {
         Flash::Kept(Some(at)) => format!("Pro continues. Ends on {}.", copy::day(at)),
         Flash::Kept(None) => "Pro continues.".to_owned(),
-        Flash::Back(locked) => {
-            let unlocked = match locked {
-                Some(0) => String::new(),
-                Some(1) => " 1 profile is unlocked.".to_owned(),
-                Some(n) => format!(" {n} profiles are unlocked."),
-                None => " Your profiles are unlocked.".to_owned(),
-            };
-            format!("Pro is back.{unlocked} Machines and Connections are running again.")
-        }
+        Flash::Back(None | Some(0)) => "Pro is back.".to_owned(),
+        Flash::Back(Some(1)) => "Pro is back. 1 profile is unlocked.".to_owned(),
+        Flash::Back(Some(n)) => format!("Pro is back. {n} profiles are unlocked."),
     }
 }
 
 /// Whether the strip shows the field for a one-time code.
 pub fn asks_for_code(cx: &gpui::App) -> bool {
     super::read(cx).is_some_and(|session| {
-        shown(session, false, chrono::Utc::now()).is_some_and(|shown| shown.kind != Kind::Flash)
+        shown(session, chrono::Utc::now()).is_some_and(|shown| shown.kind != Kind::Flash)
             && matches!(&session.step, Step::Waiting(login) if login.pasting)
     })
 }
@@ -149,14 +123,14 @@ pub fn band<V: 'static>(
     let compact = f32::from(window.viewport_size().width) < COMPACT;
     let waiting = {
         let session = super::read(cx)?;
-        shown(session, compact, chrono::Utc::now())?;
+        shown(session, chrono::Utc::now())?;
         matches!(session.step, Step::Waiting(_))
     };
     if waiting && code.is_none() {
         *code = Some(super::code_field(window, cx));
     }
     let session = super::read(cx)?;
-    let shown = shown(session, compact, chrono::Utc::now())?;
+    let shown = shown(session, chrono::Utc::now())?;
     let (t, c) = (tokens(), colors());
     let neutral = shown.kind == Kind::Ended;
     let (icon, tint) = match shown.kind {

@@ -71,7 +71,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
 | Paste and dropped files | Keyboard paste goes to the focused pane; dropped files hit-test the pointer, select that pane, and paste their paths, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; large text pastes and dropped notes stream in bounded chunks, with at most one paste over 4 MiB queued or in flight per view (using 1 of the 64 queue slots separately from the 8 MiB normal byte budget, plus a reserved mouse-release slot). For sandboxed and remote agents, explicit file drops and file or image pastes send copies of up to 32 MiB each through the owner’s profile socket. Only paths confirmed by Agent Interface Core are pasted. Dropping a note with images on an agent row or terminal uses local paths only for a verified local unsandboxed agent or an ordinary shell. Other destinations refuse the note. Watch-only panes send no files. These safeguards help prevent unintended input. |
 | tmux | Commands target numeric pane and window IDs, with quoted shell arguments. Ordinary shells use a tmux socket in a private directory owned by your account. |
 | Agent Interface Core | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
-| HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. A page can tell the app two things, and its own scripts can say both: that it was pressed, and which of the published videos it shows a card of to open. Whatever a page says, the most that follows is that its pane is selected and has the keyboard, as by a press in it, or that one of these videos stands there paused in the Document's place, which ends a video that is open elsewhere in the app and puts that Document's Chat away meanwhile, with its draft kept. No name, address or command is taken from the page. A page whose scripts have learned to ask for its videos can do so again each time you go back to it, and each time ends a video that is open elsewhere. Leaving the document ends that. These restrictions belong to the embedded document capability, not to your terminal sessions. **Save as a file** writes a document's HTML where you choose; a browser that opens that file runs it without these restrictions. |
+| HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. The reader’s own observer can wake a check for nearby figures using a private per-view message. It supplies no figure IDs or paths. A page’s own scripts can tell the app two things: that it was pressed, and which of the published videos it shows a card of to open. Whatever a page says, the most that follows is that its pane is selected and has the keyboard, as by a press in it, or that one of these videos stands there paused in the Document's place, which ends a video that is open elsewhere in the app and puts that Document's Chat away meanwhile, with its draft kept. No name, address or command is taken from the page. A page whose scripts have learned to ask for its videos can do so again each time you go back to it, and each time ends a video that is open elsewhere. Leaving the document ends that. These restrictions belong to the embedded document capability, not to your terminal sessions. **Save as a file** writes a document's HTML where you choose; a browser that opens that file runs it without these restrictions. |
 | Agent browsers | The browser pane shows a live Chrome screencast over a loopback DevTools connection. Keyboard, pointer and text input in the pane goes to the actual page. The HTML document restrictions above do not apply. |
 | Working files | The Code view reads files below the worktree's folder only. It follows no link on the way to them, opens nothing inside `.git` and reads them without Git, which could run a repository's own filters. It does not save files yet. The code that will do so follows the same rules. It replaces a file only if that still holds the text that was shown, never lets more people read it than before, keeps its owner, group, mode, attributes and access list, and refuses if it cannot. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
@@ -145,15 +145,17 @@ capabilities. It opens no network listener and runs no daemon of its own.
     that agent start a swarm can put these to use, so give what any of its
     swarms may have. Core refuses anything wider. A later change takes nothing
     from a swarm already running, unless Core has the setting count for running
-    swarms too. Then a running member has what was taken away until its next
-    pause, and a top-level orchestrator can set it as well, for the agents below
-    it but never for itself, and only with folders and repositories it could
-    grant them directly. What members of a swarm from before that were given at
-    their start or one by one stays until the swarm ends or it is revoked on the
-    member. Interface shows what is still there, with what it is, as a pending
-    revocation until Core says something certain of that swarm, and what may
-    still be there as not known. An answer that fails or can't be read never
-    counts as certain. Interface replaces the setting only at the revision it
+    swarms too. Then a top-level orchestrator can also change the setting for
+    agents below it, never for itself, and only with folders and repositories
+    it could grant them directly. Members of older swarms keep their own grants
+    until the swarm ends or those grants are revoked individually.
+    **Revocation pending** shows what members still have after removal from
+    the setting. A member can keep that access by keeping its turn open or
+    making it appear to be open. There is no time limit. Stopping or restarting
+    the member ends that access at once. A process left running after a session
+    ends can retain access until Core has the machine stop it. Interface shows
+    uncertain access as **Not known**. A failed or unreadable reply never
+    confirms a removal. Interface replaces the setting only at the revision it
     read it at, so a change made elsewhere is refused and shown rather than
     overwritten, and sends a grant it can't read back unchanged.
   - **Commands outside the sandbox.** Only the root owner can authorize Core to run
@@ -321,8 +323,9 @@ Every change goes through the same checks before it reaches a release:
   checks licences and download sources. Any known vulnerability fails the
   build. The only accepted advisories are notices that a few dependencies
   are no longer maintained, with no known vulnerability; each is
-  listed with its reason in [`deny.toml`](deny.toml). One GLib bug
-  (RUSTSEC-2024-0429) is fixed by a local patch, described in the
+  listed with its reason in [`deny.toml`](deny.toml). Two bugs,
+  in GLib (RUSTSEC-2024-0429) and in zbus (RUSTSEC-2026-0724), are fixed by
+  local patches, described in the
   [architecture guide](ARCHITECTURE.md#dependencies-and-licences).
 - **Pinned build inputs:** Rust dependencies are locked, fast-moving ones to
   exact versions. The terminal engine is pinned to a reviewed commit with a

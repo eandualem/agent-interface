@@ -101,6 +101,10 @@ agent-interface-code = { path = "../code", features = ["fixtures"] }
 # The local copy GPUI lays out text with, to test our change to it (MIT OR
 # Apache-2.0). It adds no package.
 cosmic-text = "=0.19.0"
+# The local copy GPUI speaks D-Bus with, to test our change to it (MIT). It adds
+# no package.
+zbus = "=5.19.0"
+rustix = { workspace = true, features = ["net"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The text system and renderer without a window that the pictures test draws

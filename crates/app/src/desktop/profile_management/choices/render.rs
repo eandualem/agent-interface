@@ -47,7 +47,11 @@ impl Render for Form {
             return sign_in.clone().into_any_element();
         }
         if self.guide {
-            return self.guide_body(window, cx).into_any_element();
+            let body = match self.stops.clone() {
+                Some(stops) => stops.draw(cx, |cx| self.guide_body(window, cx)),
+                None => self.guide_body(window, cx),
+            };
+            return body.into_any_element();
         }
         let (t, c) = (tokens(), colors());
         let ticket = self.ticket.0.clone();
@@ -596,6 +600,7 @@ impl Form {
                     label,
                     selected,
                 )
+                .when(edit, ui::stop_quiet)
                 .on_click(cx.listener(move |form, _, _, cx| {
                     if form.finished
                         || !form.ticket.accepts(&expected)
@@ -658,9 +663,12 @@ impl Form {
                 .flex_col()
                 .child(label("Name"))
                 .child(
-                    ui::setup_field(self.name.read(cx).focus.is_focused(window))
-                        .child(ui::icon("bot", t.size.icon_large, c.muted))
-                        .child(div().flex_1().min_w_0().child(self.name.clone())),
+                    ui::stop_field(
+                        ui::setup_field(self.name.read(cx).focus.is_focused(window)),
+                        &self.name.read(cx).focus,
+                    )
+                    .child(ui::icon("bot", t.size.icon_large, c.muted))
+                    .child(div().flex_1().min_w_0().child(self.name.clone())),
                 )
                 .children(hint.map(|(words, attention)| {
                     div()
@@ -721,6 +729,8 @@ impl Form {
                             installing,
                             action,
                         )
+                        // Keep Enter on this card through Installing and Try again.
+                        .when(!busy, ui::stop_quiet)
                         .on_click(cx.listener(move |form, _, _, cx| {
                             if form.finished || form.busy(cx) || !form.ticket.accepts(&expected) {
                                 return;
@@ -881,6 +891,7 @@ impl Form {
             ui::text(
                 div()
                     .id("setup-more")
+                    .when(self.first, ui::stop_quiet)
                     .flex()
                     .min_w_0()
                     .items_center()
@@ -1054,7 +1065,15 @@ impl Form {
                             if (key == "escape" || !brief)
                                 && crate::desktop::held::is_held(event) => {}
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
-                        "enter" if !brief => form.press(&expected, window, cx),
+                        // A button reached with Tab takes its own press on release.
+                        "enter"
+                            if !brief
+                                && (!form.first
+                                    || form.focus.is_focused(window)
+                                    || form.name.read(cx).focus.is_focused(window)) =>
+                        {
+                            form.press(&expected, window, cx)
+                        }
                         // Up and down move between the tools that can run.
                         key @ ("up" | "down") if !brief && !repository && !form.busy(cx) => {
                             form.step_tool(if key == "up" { -1 } else { 1 }, cx)
@@ -1167,6 +1186,7 @@ impl Form {
                         "Coordinating agent",
                         !self.custom_brief,
                     )
+                    .when(self.first, ui::stop_quiet)
                     .on_click(cx.listener(|form, _, _, cx| {
                         form.custom_brief = false;
                         form.change();
@@ -1174,18 +1194,21 @@ impl Form {
                     })),
                 )
                 .child(
-                    ui::segment("brief-own", "My own", self.custom_brief).on_click(cx.listener(
-                        |form, _, _, cx| {
+                    ui::segment("brief-own", "My own", self.custom_brief)
+                        .when(self.first, ui::stop_quiet)
+                        .on_click(cx.listener(|form, _, _, cx| {
                             form.custom_brief = true;
                             form.change();
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .into_any_element(),
         ));
         if self.custom_brief {
-            group = group.child(self.brief.clone());
+            group = group.child(
+                ui::stop_field(div().w_full(), &self.brief.read(cx).focus)
+                    .child(self.brief.clone()),
+            );
         }
         if let Some(runtime) = self.runtime() {
             group = group.child(row(
@@ -1202,16 +1225,18 @@ impl Form {
                 .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .child(ui::switch("Greeting", self.greeting).on_click(cx.listener(
-                    move |form, _, _, cx| {
-                        if form.finished || !form.ticket.accepts(&expected) {
-                            return;
-                        }
-                        form.greeting = !form.greeting;
-                        form.change();
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    ui::switch("Greeting", self.greeting)
+                        .when(self.first, ui::stop_quiet)
+                        .on_click(cx.listener(move |form, _, _, cx| {
+                            if form.finished || !form.ticket.accepts(&expected) {
+                                return;
+                            }
+                            form.greeting = !form.greeting;
+                            form.change();
+                            cx.notify();
+                        })),
+                )
                 .child(quiet("The orchestrator says hello first"))
                 .into_any_element(),
         ));
@@ -1225,16 +1250,16 @@ impl Form {
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(
-                    ui::switch("Orchestrator", self.orchestrator).on_click(cx.listener(
-                        move |form, _, _, cx| {
+                    ui::switch("Orchestrator", self.orchestrator)
+                        .when(self.first, ui::stop_quiet)
+                        .on_click(cx.listener(move |form, _, _, cx| {
                             if form.finished || !form.ticket.accepts(&expected) {
                                 return;
                             }
                             form.orchestrator = !form.orchestrator;
                             form.change();
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .child(quiet(
                     "It speaks for the profile and may reach beyond its own repository",

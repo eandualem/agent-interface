@@ -270,7 +270,7 @@ impl Sheets {
         // so while reading, and after a failed read the error says why.
         if self.client.is_some() && shown.is_empty() {
             scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet")));
-        } else if self.client.is_none() && self.busy {
+        } else if self.client.is_none() && (self.busy || self.error.is_none()) {
             scroll = scroll.child(listing::nothing("Reading…"));
         }
         // A slim list's search and choices are in the bar.

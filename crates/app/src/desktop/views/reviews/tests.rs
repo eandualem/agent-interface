@@ -267,14 +267,34 @@ fn a_review_shows_its_findings_and_one_that_failed_says_why(cx: &mut gpui::TestA
     harness.finish();
 }
 
-/// The service took this result from the reviewer's last message: its summary
-/// names a problem, and the empty findings do not say there was none.
+const CAPTURED: &str = "Completed, its answer could not be read";
+
+#[test]
+fn a_captured_answer_cannot_approve_even_with_a_verdict_and_count() {
+    let read = |row: Value| outcome(&serde_json::from_value(row).expect("review row"));
+    let mut row = review(1, "completed", Value::Null);
+    row.as_object_mut().expect("review").remove("captured");
+    assert_eq!(read(row.clone()).words, "Completed, no verdict");
+    row["verdict"] = json!("approve");
+    assert!(read(row.clone()).tone == Tone::Done);
+
+    row["captured"] = json!(true);
+    row["finding_count"] = json!(2);
+    let result = read(row);
+    assert_eq!(result.words, CAPTURED);
+    assert!(result.tone == Tone::Attention);
+}
+
 #[gpui::test]
-fn a_result_nobody_submitted_says_so(cx: &mut gpui::TestAppContext) {
-    let captured: Value = serde_json::from_str(include_str!(
+fn a_captured_answer_shows_the_error_and_copies_literally(cx: &mut gpui::TestAppContext) {
+    let mut captured: Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/reviews/fixtures/review-captured.json"
     ))
     .expect("review fixture");
+    let error = "Expected a verdict in the review result.";
+    let answer = "**Check cancellation**\nThe `retry` loop still sleeps.";
+    captured["parse_error"] = json!(error);
+    captured["summary"] = json!(answer);
     let path = captured["review_id"].as_str().expect("an ID").to_owned();
     let mut harness = open(
         "reviews-captured",
@@ -289,17 +309,13 @@ fn a_result_nobody_submitted_says_so(cx: &mut gpui::TestAppContext) {
         cx,
     );
     let row = drawn(&mut harness);
-    assert!(row.contains("Completed, no verdict"), "{row}");
+    assert!(row.contains(CAPTURED), "{row}");
     assert!(!row.contains("finding"), "{row}");
 
     press(&mut harness, &format!("review-{path}"));
     settle(&mut harness);
     let text = drawn(&mut harness);
-    for part in [
-        "Completed, no verdict",
-        "taken from the reviewer's last message",
-        "Findings were not recorded separately",
-    ] {
+    for part in [CAPTURED, error, answer] {
         assert!(text.contains(part), "{part} is not in {text}");
     }
     for part in ["Approved", "None recorded."] {
@@ -461,6 +477,35 @@ fn a_read_that_failed_never_looks_like_no_reviews(cx: &mut gpui::TestAppContext)
     let text = drawn(&mut harness);
     assert!(text.contains("example/repo-1\n\nApproved"), "{text}");
     assert!(!text.contains("out of date"), "{text}");
+    harness.finish();
+}
+
+#[gpui::test]
+fn reviews_stay_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    let running = review(1, "running", Value::Null);
+    let mut harness = open(
+        "reviews-home-moves",
+        |core| {
+            core.enable_peer_stream();
+            core.route("GET", LIST, page(&[running], None));
+        },
+        cx,
+    );
+    let since = harness.core.request_cursor();
+    harness.core.set_away(true);
+    harness.drive_until_request(since, "GET", LIST);
+    settle(&mut harness);
+    let text = drawn(&mut harness);
+    assert!(text.contains("example/repo-1"), "{text}");
+    assert!(!text.contains("out of date"), "{text}");
+
+    let ended = review(1, "completed", json!("approve"));
+    harness.core.route("GET", LIST, page(&[ended], None));
+    harness.core.set_away(false);
+    wait(&mut harness, |view| {
+        let list = view.list.as_ref().unwrap();
+        !list.items[0].state.active()
+    });
     harness.finish();
 }
 

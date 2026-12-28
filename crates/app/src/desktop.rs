@@ -25,6 +25,7 @@ use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
 mod components;
 mod connections;
+mod core_service;
 mod design;
 mod earlier_folders;
 mod ended_code;
@@ -35,6 +36,7 @@ mod giving_up;
 mod handover_requests;
 mod held;
 mod held_browsers;
+mod home_away;
 mod icons;
 mod join_requests;
 mod jump;
@@ -54,6 +56,7 @@ mod pro;
 mod profile_join;
 mod profile_management;
 mod profile_picker;
+mod profile_reads;
 mod profile_shells;
 mod quick;
 pub(crate) mod reads;
@@ -512,6 +515,8 @@ struct Browser {
     /// The New workspace popover's foot, not its head, is at `menu_at`.
     menu_upward: bool,
     workspace_profiles: workspace_profiles::Registry,
+    /// By profile, when to ask again while its home moves.
+    home_timers: HashMap<String, Task<()>>,
     workspace_rosters: HashMap<
         String,
         (
@@ -522,6 +527,8 @@ struct Browser {
     pane_owners: HashMap<String, workspace_profiles::Owner>,
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     profile_client_loading: bool,
+    service_watch: Option<core_service::Watch>,
+    service_press: Option<String>,
     profile_picker_requested: bool,
     /// The requested picker chooses this workspace's profile instead of
     /// making a new workspace.
@@ -689,8 +696,8 @@ struct Browser {
     /// than its tabs' column took as last drawn: the column shares the rest
     /// among the tabs, agents and connections.
     beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
-    /// How tall what Core says of tmux over the agents was as last drawn.
-    tmux_line_height: Rc<std::cell::Cell<f32>>,
+    /// Last drawn height of the agents panel's tmux or connection notice.
+    agents_notice_height: Rc<std::cell::Cell<f32>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,
@@ -712,6 +719,8 @@ struct Browser {
     /// In-flight Start/Stop/Restart actions keyed by connection and agent name.
     agent_actions_in_flight:
         std::collections::HashSet<(agent_interface_roster::profiles::ConnectionKey, String)>,
+    /// Restarts asked for in the agent menu, the newest last, until each has ended.
+    restarts: Vec<Rc<menu_actions::MenuRestart>>,
     /// Swarms seen running, by workspace and swarm name, with their server
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.
@@ -733,7 +742,7 @@ struct Browser {
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
     /// Virtualized list state for `#agents` when the tree exceeds the visible
-    /// viewport cap (> 9 rows); preserves scroll position across status updates.
+    /// viewport cap (`TEAM_MOST`). Preserves scroll position across status updates.
     agents_list: Option<gpui::ListState>,
     agents_list_virtual: bool,
     /// The tab or workspace a drag is over, and whether it lands after it.

@@ -25,9 +25,9 @@ pub(super) struct History {
     runs: Vec<Option<Run>>,
     next: Option<String>,
     pages: usize,
-    reading: bool,
+    pub(super) reading: bool,
     dirty: bool,
-    failed: bool,
+    failed: Option<agent_interface_roster::profiles::Error>,
     stopping: Option<String>,
     /// What each unresolved stop came to, by run. One stays until a read
     /// shows its run ended, also while that run is on a page not shown or
@@ -58,7 +58,7 @@ impl History {
             pages: 0,
             reading: false,
             dirty: false,
-            failed: false,
+            failed: None,
             stopping: None,
             stop_notes: HashMap::new(),
             stops: 0,
@@ -73,7 +73,7 @@ impl History {
 
     // Paging appends just one page. Invalidation refreshes all visible pages
     // so a run that moved off the first page can still finish or be stopped.
-    fn read(&mut self, older: bool, cx: &mut Context<Self>) {
+    pub(super) fn read(&mut self, older: bool, cx: &mut Context<Self>) {
         if self.reading || self.stopping.is_some() {
             self.dirty |= !older;
             return;
@@ -90,7 +90,7 @@ impl History {
         } else {
             (None, self.pages.max(1))
         };
-        let read = cx.background_executor().spawn(async move {
+        let read = crate::desktop::profile_reads::owned(cx, &self.service, move || {
             let mut items = Vec::new();
             for _ in 0..pages {
                 let page = service.command_runs(&name, cursor.as_deref(), PAGE)?;
@@ -103,13 +103,17 @@ impl History {
             Ok::<_, agent_interface_roster::profiles::Error>((items, cursor))
         });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = read
+                .await
+                .unwrap_or(Err(agent_interface_roster::profiles::Error::Unavailable));
             let _ = this.update(cx, |history, cx| {
                 history.reading = false;
                 if stops != history.stops || history.stopping.is_some() {
                     history.dirty = true;
+                } else if let Err(error) = result {
+                    history.failed = Some(error);
                 } else if let Ok((items, next)) = result {
-                    history.failed = false;
+                    history.failed = None;
                     if !older {
                         history.runs.clear();
                     }
@@ -121,8 +125,6 @@ impl History {
                             history.stop_notes.remove(&run.id);
                         }
                     }
-                } else {
-                    history.failed = true;
                 }
                 if history.dirty {
                     history.read(false, cx);
@@ -132,6 +134,19 @@ impl History {
         })
         .detach();
         cx.notify();
+    }
+
+    /// What to say above the runs, if anything.
+    pub(super) fn state(&self) -> Option<&'static str> {
+        // While the profile's home is away its line says so, and this reads again.
+        // Until a first read succeeds, no page is held and none is known.
+        if self.failed.is_some_and(|error| !error.home_is_away()) {
+            Some("Couldn't refresh runs. Trying again.")
+        } else if self.reading || self.pages == 0 {
+            Some("Reading runs…")
+        } else {
+            self.runs.is_empty().then_some("No recent runs.")
+        }
     }
 
     fn running(&self, id: &str) -> bool {
@@ -189,7 +204,7 @@ impl Pane {
         if let Some((history, _)) = &self.commands
             && history.read(cx).belongs_to(agent)
         {
-            if history.read(cx).failed {
+            if history.read(cx).failed.is_some() {
                 history.update(cx, |history, cx| history.read(false, cx));
             }
             return;
@@ -223,13 +238,7 @@ impl Pane {
         if !history.belongs_to(agent) {
             return section;
         }
-        if history.failed {
-            section = section.child(line("Couldn't refresh runs. Trying again.".into()));
-        } else if history.reading {
-            section = section.child(line("Reading runs…".into()));
-        } else if history.runs.is_empty() {
-            section = section.child(line("No recent runs.".into()));
-        }
+        section = section.children(history.state().map(|said| line(said.into())));
         section = section.children(history.runs.iter().map(|item| match item {
             Some(run) => run_row(entity, history, run),
             None => line("This version can’t show this run.".into()),

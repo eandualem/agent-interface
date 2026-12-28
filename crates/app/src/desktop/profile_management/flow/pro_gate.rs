@@ -116,7 +116,7 @@ impl Flow {
     pub(super) fn claim(&mut self, cx: &mut Context<Self>) {
         let name = quoted(&self.typed(cx));
         let gate = pro::Gate::new(self.pro.key.clone(), Feature::SecondProfile).holding(
-            format!("{name} is created as soon as you are signed in."),
+            format!("{name} is created as soon as you are signed in with Pro."),
             format!("Creating {name}\u{2026}"),
             format!("{name} is not created yet. The name is kept."),
             (format!("{name} is ready to create."), "Create profile"),
@@ -272,7 +272,7 @@ impl Flow {
                 key: "pro-waiting",
                 title: "Finish signing in".into(),
                 line: format!(
-                    "Your browser is open. {name} is created as soon as you are signed in."
+                    "Your browser is open. {name} is created as soon as you are signed in with Pro."
                 )
                 .into(),
                 body: self.waiting(url, cx),

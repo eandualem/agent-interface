@@ -849,20 +849,27 @@ impl Pane {
         }
         self.migration.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.auth_migration() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.auth_migration()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| {
                 pane.migration.reading = false;
                 let again = std::mem::take(&mut pane.migration.again);
+                let away = matches!(&read, Err(failure) if failure.home_is_away());
                 if again {
                     pane.read_migration(cx);
                     // Its answer may be too old to show; its failure is not.
                     if read.is_ok() {
                         return;
                     }
+                }
+                // The profile's line says it, and what was read stays.
+                if away {
+                    return;
                 }
                 let unread = read.is_err();
                 let entries = read.unwrap_or_default();
@@ -888,11 +895,13 @@ impl Pane {
         }
         self.alerts.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.account_alerts() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.account_alerts()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| {
                 pane.alerts.reading = false;
                 if std::mem::take(&mut pane.alerts.again) {
@@ -1021,11 +1030,13 @@ impl Pane {
         }
         self.strategies.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.account_strategies() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.account_strategies()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| pane.take_strategies(read, cx));
         })
         .detach();
@@ -1044,8 +1055,12 @@ impl Pane {
         if std::mem::take(&mut self.strategies.again) {
             self.read_strategies(cx);
         }
-        // Its answer may be too old to show; its failure is not.
-        if stale && read.is_ok() {
+        // Its answer may be too old to show; its failure is not, but that the
+        // profile's home is away, which its line says.
+        if match &read {
+            Ok(_) => stale,
+            Err(failure) => failure.home_is_away(),
+        } {
             return;
         }
         let held = &mut self.strategies;
@@ -1770,11 +1785,11 @@ impl Pane {
         }
         self.machines.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.machines() });
+        let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.machines()
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let read = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
                 pane.machines.reading = false;
                 // Polls with the same outcome need no redraw or dialog update.
@@ -1799,8 +1814,9 @@ impl Pane {
                             .collect();
                         pane.machines.list = list;
                         pane.prune_strategy_editors();
+                        // Closed meanwhile, it asks them all once shown again.
                         for machine in new {
-                            if !pane.offline(&machine) {
+                            if pane.visible.get() && !pane.offline(&machine) {
                                 pane.read(machine.clone(), cx);
                                 pane.ask(machine, cx);
                             }
@@ -1809,6 +1825,11 @@ impl Pane {
                         if pane.listed_machine(&pane.chosen).is_none() {
                             let local = pane.local().to_owned();
                             pane.choose_machine(local, cx);
+                        }
+                    }
+                    Err(error) if error.home_is_away() => {
+                        if pane.machines.error.take().is_none() {
+                            return;
                         }
                     }
                     Err(error) => {
@@ -1889,11 +1910,13 @@ impl Pane {
         held.asking = true;
         let connection = self.connection.clone();
         let of = machine.clone();
-        let asked = cx
-            .background_executor()
-            .spawn(async move { connection.refresh_accounts(&of) });
+        let asked = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.refresh_accounts(&of)
+        });
         cx.spawn(async move |this, cx| {
-            let asked = asked.await;
+            let asked = asked
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
             let _ = this.update(cx, |pane, cx| {
                 let Some(held) = pane.held.get_mut(&machine) else {
                     return;
@@ -1970,24 +1993,37 @@ impl Pane {
                 (key.clone(), agent, *id)
             })
             .collect();
-        // Side by side, so a slow history holds the snapshot no longer
-        // than one request's limit.
-        let executor = cx.background_executor().clone();
+        // Submit the snapshot first so it can run alongside restart histories
+        // within the profile limit. Show it only after all histories return.
+        let of = machine.clone();
+        let snapshot = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+            connection.runtime_accounts(&of, None)
+        });
         let histories: Vec<_> = restarts
             .into_iter()
             .map(|(key, agent, id)| {
-                let connection = connection.clone();
-                executor.spawn(async move {
-                    let restarted = connection.agent_restart(&agent, id);
+                let connection = self.connection.clone();
+                let name = agent.clone();
+                let history =
+                    crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+                        connection.agent_restart(&name, id)
+                    });
+                async move {
+                    let restarted = history
+                        .await
+                        .unwrap_or(Err(Failure::Connection(Error::Unavailable)));
                     (key, agent, id, restarted)
-                })
+                }
             })
             .collect();
-        let of = machine.clone();
-        let snapshot = executor.spawn(async move { connection.runtime_accounts(&of, None) });
         let read = async move {
             let restarts = futures::future::join_all(histories).await;
-            (snapshot.await, restarts)
+            (
+                snapshot
+                    .await
+                    .unwrap_or(Err(Failure::Connection(Error::Unavailable))),
+                restarts,
+            )
         };
         cx.spawn(async move |this, cx| {
             let (read, restarts) = read.await;
@@ -2090,6 +2126,11 @@ impl Pane {
                 }
                 self.prune_strategy_editors();
                 behind && tries <= BEHIND_TRIES
+            }
+            // The profile's line says it, and what was read stays.
+            Err(failure) if failure.home_is_away() => {
+                (held.error, held.unreadable) = (None, false);
+                false
             }
             Err(failure) => {
                 held.unreadable = words::unreadable_failure(&failure);

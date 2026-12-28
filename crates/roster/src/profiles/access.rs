@@ -1503,7 +1503,16 @@ pub enum Failure {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::Connection(error)
+        match (error.home_code(), error.home_refusal()) {
+            (Some(code), Some(message)) => Self::Refused(Refusal {
+                code: code.into(),
+                message: message.into(),
+                reason: None,
+                capability: None,
+                reasons: Vec::new(),
+            }),
+            _ => Self::Connection(error),
+        }
     }
 }
 
@@ -1736,10 +1745,12 @@ impl Connection {
             super::LIFECYCLE_WAIT,
         ) {
             Ok(response) => response,
-            Err(Error::BindingRequired | Error::BindingMismatch) => {
+            Err(error) if error.nothing_was_taken() => {
                 return Err(local_refused(
-                    "binding_mismatch",
-                    "The Agent Interface Core profile binding was refused. No restart was sent.",
+                    error.home_code().unwrap_or("binding_mismatch"),
+                    error.home_refusal().unwrap_or(
+                        "The Agent Interface Core profile binding was refused. No restart was sent.",
+                    ),
                 ));
             }
             Err(error) => return Err(RestartFailure::Unknown(error)),

@@ -8,7 +8,7 @@ use crate::desktop::{
     tests::HeldReply,
     views::{
         Section,
-        test_core::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeCore, FakeReply},
     },
 };
 
@@ -119,6 +119,63 @@ fn open(cx: &mut TestAppContext, videos: WindowHandle<Videos>, title: &str) {
             videos.open(record(title, "video/mp4"), true, window, cx)
         })
         .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn idle_web_hidden_video_keeps_fast_dispatch_only_during_playback(cx: &mut TestAppContext) {
+    use crate::desktop::views::{artifact_web::pump_with, web_placing::dispatch};
+
+    let files = Arc::new(Files::default());
+    let source = files.clone();
+    let here = cx.add_window(|window, cx| {
+        let mut videos = Videos::new(source, window, cx);
+        // The first paint must not start list and author reads on real threads.
+        videos.next = super::super::Next::End;
+        videos.lacks = None;
+        videos
+    });
+    open(cx, here, "boats");
+    let wakes = Rc::new(Cell::new(0));
+    let counter = wakes.clone();
+    let (parked, _task) = here
+        .update(cx, |videos, window, cx| {
+            let parked = videos.placing.borrow().parked();
+            dispatch::register(window.window_handle().window_id(), false, parked.clone());
+            let task = pump_with(cx, move || counter.set(counter.get() + 1));
+            (parked, task)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut after = |event, expected| {
+        here.update(cx, |videos, window, cx| {
+            if let Some(word) = page::Word::parse(event) {
+                videos.heard(Told::Said(word), window, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        wakes.set(0);
+        // A pause can leave one 16 ms turn in flight.
+        for _ in 0..15 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        assert_eq!(wakes.get(), expected, "GTK turns in 240 ms after {event}");
+    };
+    after("play", 15);
+    after("waiting", 15);
+    after("pause", 1);
+    after("play", 15);
+    after("ended", 1);
+    after("play", 15);
+    parked.set(true);
+    after("waiting", 1);
+    dispatch::forget(&parked);
+    here.update(cx, |videos, _, cx| videos.end(None, cx))
+        .unwrap();
+    cx.run_until_parked();
+    files.let_go.lock().unwrap().insert("boats".into());
 }
 
 /// Let the threads and the app go on until `done`.
@@ -435,6 +492,98 @@ fn opens_as_a_card_does(label: &str, revision: Option<u64>, cx: &mut TestAppCont
         let search = &videos.read(cx).search;
         assert!(search.read(cx).focus.is_focused(window));
     });
+    drop(videos);
+    pane.finish();
+}
+
+/// Neither its record nor its file can be read then: why is said, as only the
+/// person opens it again.
+#[gpui::test]
+fn a_video_opened_while_the_home_is_away_says_so(cx: &mut TestAppContext) {
+    use agent_interface_roster::profiles::Error as Profile;
+    let video = format!("/api/videos/{BOATS}");
+    let version = Record {
+        id: 7,
+        video_id: BOATS.into(),
+        sha256: "a".repeat(64),
+        ..(*record("boats", "video/mp4")).clone()
+    };
+    let version = FakeReply::ok(serde_json::to_value(version).unwrap());
+    let refused = |status, code| FakeReply::refused(status, code, "The home is away.");
+    for (label, why, status, code) in [
+        (
+            "moving",
+            Profile::HomeMoving { retry_after: 30 },
+            503,
+            "home_moving",
+        ),
+        ("moved", Profile::HomeMoved, 409, "home_moved"),
+    ] {
+        for found in [false, true] {
+            let setup = |core: &FakeCore| {
+                if found {
+                    core.route("GET", &video, version.clone());
+                    let file = format!("{video}/revisions/7/file");
+                    // Why is asked for with a second request, as HEAD can't say.
+                    core.route("HEAD", &file, refused(status, code));
+                    core.route("GET", &file, refused(status, code));
+                } else {
+                    core.route("GET", &video, refused(status, code));
+                }
+            };
+            let label = format!("videos-{label}-{found}");
+            let mut pane = BoundViewHarness::open_section(&label, Section::Documents, setup, cx);
+            let videos = pane.update(|pane, window, cx| {
+                pane.show_video(BOATS, None, window, cx);
+                let videos = pane.videos.clone().unwrap();
+                videos.update(cx, |videos, _| videos.lacks = None);
+                videos
+            });
+            let mut said = None;
+            for _ in 0..500 {
+                pane.draw();
+                pane.visual.run_until_parked();
+                said = pane.read(|_, cx| match &videos.read(cx).open.as_ref()?.state {
+                    State::Refused(why) => Some(why.clone()),
+                    _ => None,
+                });
+                if said.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(said.as_deref(), why.home_unread(), "{label}");
+            drop(videos);
+            pane.finish();
+        }
+    }
+}
+
+/// Why can be longer than the pane is wide: all of it can be read.
+#[gpui::test]
+fn why_a_video_is_not_shown_wraps_in_a_slim_pane(cx: &mut TestAppContext) {
+    let video = format!("/api/videos/{BOATS}");
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let setup = |core: &FakeCore| core.route("GET", &video, moving);
+    let mut pane = BoundViewHarness::open_section("videos-slim", Section::Documents, setup, cx);
+    let width = gpui::px(240.);
+    let slim = gpui::size(width, gpui::px(600.));
+    pane.visual.simulate_resize(slim);
+    let videos = pane.update(|pane, window, cx| {
+        pane.show_video(BOATS, None, window, cx);
+        pane.videos.clone().unwrap()
+    });
+    pane.wait_until(|_, cx| {
+        let open = videos.read(cx).open.as_ref();
+        open.is_some_and(|open| matches!(open.state, State::Refused(_)))
+    });
+    pane.draw();
+    let line = pane.visual.debug_bounds("list-nothing").unwrap();
+    assert!(
+        line.left() >= gpui::px(0.) && line.right() <= width,
+        "{line:?}"
+    );
+    assert!(line.size.height > gpui::px(30.), "one row: {line:?}");
     drop(videos);
     pane.finish();
 }

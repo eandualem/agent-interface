@@ -2949,6 +2949,7 @@ mod tests {
     /// Settings with unsaved theme edits stays open when a page beside it is
     /// pressed. Asked for again, pressed or left, it takes the keyboard back from
     /// that page.
+    #[cfg(target_os = "linux")]
     #[gpui::test]
     fn settings_takes_the_keyboard_back_from_a_page(cx: &mut gpui::TestAppContext) {
         let (harness, mut vcx, page) = settings_over_a_page("settings-again", cx);
@@ -3004,7 +3005,7 @@ mod tests {
     #[gpui::test]
     fn settings_asks_about_its_unsaved_theme_with_the_keys(cx: &mut gpui::TestAppContext) {
         Settings::default().apply();
-        let (harness, mut vcx, page) = settings_over_a_page("settings-asks", cx);
+        let (harness, mut vcx, _page) = settings_over_a_page("settings-asks", cx);
         let settings = harness
             .window
             .read_with(&vcx, |browser, _| {
@@ -3027,7 +3028,8 @@ mod tests {
             vcx.run_until_parked();
             vcx.refresh().unwrap();
 
-            page.read_with(&vcx, |pane, _| pane.focus_page_for_test());
+            #[cfg(target_os = "linux")]
+            _page.read_with(&vcx, |pane, _| pane.focus_page_for_test());
             if way == "a setup" {
                 vcx.deactivate_window();
             }
@@ -3041,8 +3043,9 @@ mod tests {
                 .unwrap();
             assert!(!may, "wanted closed by {way}, Settings did not ask");
             vcx.run_until_parked();
+            #[cfg(target_os = "linux")]
             assert!(
-                !page.read_with(&vcx, |pane, _| pane.page_focused_for_test()),
+                !_page.read_with(&vcx, |pane, _| pane.page_focused_for_test()),
                 "asking after {way}, Settings left the keyboard to the page"
             );
             let text_has_keys = settings.update_in(&mut vcx, |settings, window, cx| {

@@ -1,8 +1,52 @@
 //! A join Core can't take on yet: the page says so, and asks again by itself.
 
 use super::*;
+use crate::desktop::tests::{UPDATING, upgrading};
 
 const SAID: &str = "The service is still starting.";
+
+#[gpui::test]
+fn joining_by_code_during_a_core_upgrade(cx: &mut gpui::TestAppContext) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [(3, upgrading("join_profile", "__REQ_ID__")), joined_reply()];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| Pane::for_first_run(client, Default::default(), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let code = URL_SAFE_NO_PAD.encode(
+        json!({
+            "v": 2, "profile_id": "1a2b3c4d5e6f", "profile_name": "Team",
+            "home": "ab".repeat(32),
+            "addresses": ["192.0.2.10:7480", "198.51.100.7:7480", "https://relay.example.com/"],
+            "secret": URL_SAFE_NO_PAD.encode([0; 32]),
+        })
+        .to_string(),
+    );
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+    cx.simulate_keystrokes("secondary-v");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let quiet = pane.read_with(cx, |view, _| {
+        let (title, line) = view.words().unwrap();
+        assert_eq!(title.as_ref(), "Joining Team");
+        assert_eq!(line.as_ref(), "Not joined yet. The app keeps trying.");
+        assert_eq!(view.note.as_deref(), Some(UPDATING));
+        view.note_is_quiet()
+    });
+
+    cx.executor().advance_clock(ASK_AGAIN);
+    cx.run_until_parked();
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    // Neither the code nor a request containing it belongs in the test log.
+    assert!(sent[0]["join"]["code"].as_str() == Some(code.as_str()));
+    assert!(sent[0] == sent[1]);
+    pane.read_with(cx, |view, _| assert_eq!(view.joined(), Some("Team")));
+    assert!(quiet, "an upgrade is ordinary waiting");
+}
 
 /// Core can't take `action` on yet.
 fn not_yet(action: &str) -> (i32, serde_json::Value) {
@@ -44,22 +88,40 @@ fn a_join_not_through_yet_is_not_said_to_be_asking_its_home(cx: &mut gpui::TestA
     });
 }
 
-/// Cancel then Back, or Back twice: Core doesn't answer the cancellation, the
-/// page says how to leave, and leaving goes on giving the join up.
-#[gpui::test]
-fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::TestAppContext) {
-    let cancelled = json!({
+fn cancelled() -> serde_json::Value {
+    json!({
         "schema_version": 4, "request_id": "__REQ_ID__", "seq": 3, "type": "result",
         "action": "cancel_join_profile", "status": "completed", "code": "join_cancelled",
         "message": "cancelled", "completed_steps": ["cancel"], "retry": "new_request",
         "data": {"cancelled_request_id": "__REQ_ID__", "can_start_new_request": true},
-    });
+    })
+}
+
+#[gpui::test]
+fn quitting_while_waiting_for_approval_cancels_the_same_join(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [approval_required_reply(), (0, cancelled())];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, vcx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+    join_by_code(&pane, vcx);
+    assert!(pane.read_with(vcx, |view, _| matches!(view.stage, Stage::Waiting(_))));
+    cx.quit();
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["action"], "cancel_join_profile");
+    assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
+}
+
+/// Cancel then Back, or Back twice: Core doesn't answer the cancellation, the
+/// page says how to leave, and leaving goes on giving the join up.
+#[gpui::test]
+fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::TestAppContext) {
     for first in [Pane::cancel, Pane::back] {
         let dir = tempfile::tempdir().unwrap();
         let replies = [
             approval_required_reply(),
             not_yet("cancel_join_profile"),
-            (0, cancelled.clone()),
+            (0, cancelled()),
         ];
         let (client, capture) = fake_setup_cli(dir.path(), &replies);
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));

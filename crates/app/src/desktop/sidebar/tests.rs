@@ -800,6 +800,125 @@ fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext
     harness.close(&mut vcx);
 }
 
+#[gpui::test]
+fn the_agents_panel_shows_the_whole_core_outage_notice(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::{design::tokens, settings, tests::BrowserHarness};
+    let (mut harness, mut vcx) =
+        BrowserHarness::start(Some("lost-core"), true, Default::default(), cx);
+    // Let the window start a real roster on the connection whose server just left.
+    drop(harness.server.take());
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.workspace_rosters.clear();
+            cx.notify();
+        })
+        .unwrap();
+    harness.wait_until(&mut vcx, |browser| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.not_answering())
+    });
+    let size = &tokens().size;
+    vcx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(420.)));
+    for width in [size.panel_width, size.panel_min] {
+        // Notify once as a drag does. The panel must request its own redraw
+        // after measuring the notice at the new width.
+        harness
+            .window
+            .update(&mut vcx, |_, _, cx| {
+                settings::set_sidebar_width(width as u32);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        for _ in 0..3 {
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+        }
+        let (line, list) = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let line = browser
+                    .agents_scroll
+                    .bounds_for_item(0)
+                    .expect("the notice");
+                (line, browser.agents_viewport_bounds())
+            })
+            .unwrap();
+        assert_eq!(list.size.width, gpui::px(width));
+        assert!(wholly_in(line, list), "{line:?} cut by {list:?}");
+        assert!(line.left() >= list.left() && line.right() <= list.right());
+        assert!(
+            line.size.height > gpui::px(size.row),
+            "notice on one line at {width}: {line:?}"
+        );
+    }
+    // At the minimum width the heading must still say which list is missing.
+    #[cfg(debug_assertions)]
+    {
+        let label = vcx.debug_bounds("section-label-AGENTS").unwrap();
+        let needed = vcx.update(|window, _| {
+            let t = tokens();
+            let mut run = window.text_style().to_run("AGENTS".len());
+            run.font.family = t.font.ui.clone().into();
+            run.font.weight = t.text.label.weight();
+            window
+                .text_system()
+                .shape_line("AGENTS".into(), t.text.label.size(), &[run], None)
+                .width
+        });
+        assert!(label.size.width >= needed, "{label:?} needs {needed:?}");
+    }
+    harness.close(&mut vcx);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_note_drag_heading_fits_without_moving_the_agents(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::design::tokens;
+    use gpui::{Window, div, prelude::*, px};
+
+    struct Panel;
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = tokens();
+            div()
+                .w(px(t.size.panel_min))
+                .flex()
+                .flex_col()
+                .font_family(t.font.ui.clone())
+                .child(
+                    super::agents::note_heading(false)
+                        .border(px(t.size.focus_ring))
+                        .debug_selector(|| "note-heading".into()),
+                )
+        }
+    }
+
+    let t = tokens();
+    let height = px(t.space.s28);
+    let border = px(t.size.focus_ring);
+    let (_, vcx) = cx.add_window_view(|_, _| Panel);
+    vcx.run_until_parked();
+    let heading = vcx.debug_bounds("note-heading").unwrap();
+    let label = vcx.debug_bounds("section-label-DROP ON AN AGENT").unwrap();
+    assert_eq!(heading.size.height, height, "{heading:?} {label:?}");
+    assert_eq!(
+        label.size.height,
+        px(2. * t.space.s12),
+        "{heading:?} {label:?}"
+    );
+    assert!(
+        label.top() >= heading.top() + border && label.bottom() <= heading.bottom() - border,
+        "{heading:?} {label:?}"
+    );
+    assert!(
+        label.left() >= heading.left() + border && label.right() <= heading.right() - border,
+        "{heading:?} {label:?}"
+    );
+}
+
 /// What Core says of the tmux on this computer stands whole over the agents, and
 /// takes no row of theirs. It is gone once Core no longer says it, and while Core
 /// cannot be read.
@@ -1246,5 +1365,56 @@ fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui
             assert_eq!(menu.name, "worker");
         })
         .unwrap();
+    harness.close(&mut vcx);
+}
+
+/// With nobody running, the panel says how many agents are offline, and leads to
+/// Team, which lists them.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_empty_panel_says_how_many_agents_are_offline(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::{design::tokens, quick::Quick};
+    use agent_interface_roster::Snapshot;
+    let mut snapshot = Snapshot::default();
+    // One of a swarm, and one that may run, as its machine is out of reach.
+    snapshot.update(
+        br#"{"items":[
+            {"name":"worker","state":"offline"},
+            {"name":"fix-coder","state":"offline","role":"swarm_member","tags":["swarm:fix"]},
+            {"name":"far","state":"offline","machine":{"id":"other","name":"studio"}}
+        ]}"#,
+    );
+    let machines =
+        r#"{"machines":[{"id":"other","name":"studio","home":false,"state":"offline"}]}"#;
+    snapshot.update_machines(Some(machines.as_bytes()));
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("all-offline"), true, snapshot, cx);
+    let size = &tokens().size;
+    for panel in [size.panel_width, size.panel_min] {
+        crate::desktop::settings::set_sidebar_width(panel as u32);
+        settle(&mut vcx);
+        let count = vcx.debug_bounds("agents-offline-1").expect("one offline");
+        let row = vcx.debug_bounds("agents-offline").unwrap();
+        assert!(
+            row.left() <= count.left() && count.right() <= row.right(),
+            "at {panel}: {count:?} is cut by {row:?}"
+        );
+    }
+
+    let row = vcx.debug_bounds("agents-offline").unwrap();
+    vcx.simulate_click(row.center(), gpui::Modifiers::none());
+    settle(&mut vcx);
+    let open = harness.window.read_with(&vcx, |b, _| b.quick.open());
+    assert_eq!(open.unwrap(), Some(Quick::Team));
+
+    harness.agents.as_ref().unwrap().update(Snapshot {
+        error: Some("Agents are unavailable"),
+        ..Snapshot::default()
+    });
+    let window = harness.window;
+    window.update(&mut vcx, |_, _, cx| cx.notify()).unwrap();
+    settle(&mut vcx);
+    assert!(vcx.debug_bounds("agents-offline").is_none(), "not read");
     harness.close(&mut vcx);
 }

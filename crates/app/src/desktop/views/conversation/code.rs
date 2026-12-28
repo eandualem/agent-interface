@@ -214,15 +214,21 @@ impl Conversation {
         about.asking = true;
         about.asked_at = Some(Instant::now());
         let (connection, worktree) = (about.connection.clone(), about.worktree.clone());
-        let worker = cx.background_executor().spawn(async move {
-            let Some(id) = worktree.register(&connection)? else {
-                return Ok(None);
-            };
-            let origin = connection.identity().clone();
-            stored::Client::new(connection, &origin, Kind::Code, id).map(Some)
-        });
+        let worker = crate::desktop::profile_reads::read(
+            cx.background_executor(),
+            &about.connection,
+            move || {
+                let Some(id) = worktree.register(&connection)? else {
+                    return Ok(None);
+                };
+                let origin = connection.identity().clone();
+                stored::Client::new(connection, &origin, Kind::Code, id).map(Some)
+            },
+        );
         cx.spawn(async move |this, cx| {
-            let registered = worker.await;
+            let registered = worker.await.unwrap_or(Err(stored::Error::Connection(
+                agent_interface_roster::profiles::Error::Unavailable,
+            )));
             let _ = this.update(cx, |conversation, cx| {
                 let Some(about) = &mut conversation.code else {
                     return;

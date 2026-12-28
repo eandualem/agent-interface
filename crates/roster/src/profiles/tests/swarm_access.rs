@@ -21,7 +21,7 @@ fn set() -> Value {
 }
 
 /// A connection to a Core that lists `capability` and answers with `replies`.
-pub(super) fn connect(
+pub(in crate::profiles) fn connect(
     capability: &str,
     replies: Vec<(u16, Value)>,
 ) -> (
@@ -37,7 +37,7 @@ pub(super) fn connect(
     (dir, profile.connect().unwrap(), server)
 }
 
-fn body(request: &str) -> Value {
+pub(super) fn body(request: &str) -> Value {
     read(request.split_once("\r\n\r\n").unwrap().1)
 }
 

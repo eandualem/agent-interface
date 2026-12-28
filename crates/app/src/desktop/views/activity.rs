@@ -520,6 +520,7 @@ fn run_word(run: &CommandRun) -> &'static str {
 /// What a review came to, and whether it failed.
 fn verdict(review: &ReviewRun) -> (&'static str, bool) {
     match (review.verdict.as_deref(), review.state.as_str()) {
+        (_, "completed") if review.captured => ("answer could not be read", false),
         (Some("approve"), _) => ("approved", false),
         (Some("request_changes"), _) => ("changes requested", false),
         (_, "failed") => ("failed", true),
@@ -1137,6 +1138,12 @@ mod tests {
             "lost, outcome not known"
         );
         assert_eq!(verdict(&review("paused", Some(1.0))).0, "ended");
+        let unread = ReviewRun {
+            verdict: Some("approve".into()),
+            captured: true,
+            ..review("completed", Some(1.0))
+        };
+        assert_eq!(verdict(&unread).0, "answer could not be read");
     }
 
     #[test]

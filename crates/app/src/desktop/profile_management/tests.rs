@@ -166,6 +166,64 @@ fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_faile
     assert!(failed_server.requests().is_empty());
 }
 
+/// Opened while the home moves, nothing on the page can connect. Once it has moved,
+/// all of it does without the person, and once only.
+#[gpui::test]
+fn a_page_opened_while_the_home_moves_is_whole_afterwards(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::tests::{FakeCore, FakeReply};
+    crate::desktop::tests::allow_external_wakes(cx);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let server = FakeCore::start_listing("whole", &["home_moves_v1"]);
+    let route = |path: &str, body| server.route("GET", path, FakeReply::ok(body));
+    route("/api/secrets", serde_json::json!({"secrets": []}));
+    route("/api/profile/home/move", serde_json::json!({"move": null}));
+    let machine = serde_json::json!(
+        {"id": "machine-whole", "name": "laptop", "home": true, "state": "online"});
+    route(
+        "/api/profile/machines",
+        serde_json::json!({"machines": [machine]}),
+    );
+    let client = fake_show_cli(&root, &serving_profile_json(&server, "whole"));
+    server.set_away(true);
+    let profile = server.profile_id().to_owned();
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| Management::new(Some(client), Some(root), Some(profile), cx));
+    cx.run_until_parked();
+    let started = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            let identity = pane.peer_identity.as_ref();
+            let inbox = identity.map(|identity| identity._inbox.entity_id());
+            (inbox, pane.agents.is_some())
+        })
+    };
+    assert_eq!(started(cx), (None, false));
+
+    let since = server.request_cursor();
+    let secrets = || {
+        let requests = server.requests();
+        let read = requests[since..]
+            .iter()
+            .filter(|r| r.path == "/api/secrets");
+        read.count()
+    };
+    server.set_away(false);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    cx.run_until_parked();
+    let whole = started(cx);
+    assert!(whole.0.is_some() && whole.1);
+    assert_eq!(secrets(), 1);
+
+    // The machines read again start nothing a second time.
+    let machines = pane.read_with(cx, |pane, _| pane.machines.clone().unwrap());
+    machines.update(cx, |section, cx| section.reload_machines_only(cx));
+    cx.run_until_parked();
+    assert_eq!(started(cx), whole);
+    assert_eq!(secrets(), 1);
+}
+
 #[gpui::test]
 fn escape_closes_an_open_secret_field_before_leaving_the_page(cx: &mut gpui::TestAppContext) {
     crate::desktop::tests::allow_external_wakes(cx);
@@ -432,6 +490,7 @@ fn history_page_loads_leave_history_even_when_journal_unavailable_and_reconciles
                 machine_name: "desktop".into(),
                 operation_id: retained_op.into(),
                 expected_membership_generation: retained_gen.into(),
+                set_aside_move_id: None,
                 in_flight: true,
             },
         );

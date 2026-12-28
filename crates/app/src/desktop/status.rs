@@ -354,7 +354,7 @@ impl<'a> Measure<'a> {
             }
         }
         if chevron {
-            width += t.space.s6 + t.space.s8;
+            width += t.space.s6 + t.space.s8 + t.space.s2;
         }
         width
     }
@@ -480,19 +480,20 @@ impl Browser {
     /// The groups as the row draws them in `room`: for as long as the row
     /// does not fit, Setup, then the Fleet, then For you fold by themselves,
     /// and then leave the row in that order; a group unfolded last keeps its
-    /// room. `fixed` is what does not fold on the left and on the right.
+    /// room. Only that group can still need scrolling after the others go.
     fn drawn_groups(
         &self,
         chosen: &StatusRow,
         connection: Option<&Connection>,
-        fixed: (f32, f32),
+        show_for_you: bool,
         room: Option<f32>,
         measure: &mut Measure,
         cx: &gpui::App,
-    ) -> Vec<Drawn> {
+    ) -> (Vec<Drawn>, bool) {
         let open = self.quick.open();
         let mut groups: Vec<Drawn> = Group::ALL
             .into_iter()
+            .filter(|group| show_for_you || *group != Group::ForYou)
             .map(|group| Drawn {
                 group,
                 views: chosen
@@ -506,7 +507,7 @@ impl Browser {
             .filter(|drawn| !drawn.views.is_empty())
             .collect();
         let Some(room) = room else {
-            return groups;
+            return (groups, false);
         };
         let t = tokens();
         let grip = t.size.hairline + t.size.status_item_inset * 2.0;
@@ -544,12 +545,15 @@ impl Browser {
         let mut order = vec![Group::Setup, Group::Fleet, Group::ForYou];
         order.retain(|group| Some(*group) != self.row_peek);
         let fits = |groups: &[Drawn], measure: &mut Measure| {
-            let held: f32 = groups.iter().map(|drawn| width(drawn, measure)).sum();
-            fixed.0 + fixed.1 + held <= room
+            groups
+                .iter()
+                .map(|drawn| width(drawn, measure))
+                .sum::<f32>()
+                <= room
         };
         for &squeeze in &order {
             if fits(&groups, measure) {
-                return groups;
+                return (groups, false);
             }
             if let Some(drawn) = groups
                 .iter_mut()
@@ -561,11 +565,12 @@ impl Browser {
         }
         for squeeze in order {
             if fits(&groups, measure) {
-                break;
+                return (groups, false);
             }
             groups.retain(|drawn| drawn.group != squeeze);
         }
-        groups
+        let scroll = !groups.is_empty() && !fits(&groups, measure);
+        (groups, scroll)
     }
 
     /// A group's divider, its handle: a click folds or unfolds the group, a
@@ -649,6 +654,7 @@ impl Browser {
         let t = tokens();
         items.push(
             word_frame(format!("row-group-{}", group.id()), inside.is_some())
+                .debug_selector(move || format!("row-group-{}", group.id()))
                 .child(label)
                 .children(
                     (total > 0).then(|| {
@@ -767,6 +773,19 @@ impl Browser {
             .into_any_element()
     }
 
+    /// What the status row has to say, but for a restart under way.
+    pub(super) fn message(&self) -> Option<String> {
+        self.save_notice
+            .clone()
+            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
+            .or_else(|| {
+                self.presence_notice
+                    .as_ref()
+                    .filter(|notice| self.presence_notice_shown(notice))
+                    .map(|notice| notice.text.clone())
+            })
+    }
+
     pub(super) fn status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let chosen = settings::status_row();
@@ -786,16 +805,7 @@ impl Browser {
         if !shows_workspace {
             self.row_editing = false;
         }
-        let message = self
-            .save_notice
-            .clone()
-            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
-            .or_else(|| {
-                self.presence_notice
-                    .as_ref()
-                    .filter(|notice| self.presence_notice_shown(notice))
-                    .map(|notice| notice.text.clone())
-            });
+        let message = self.message().or_else(|| self.restarting());
         // A mode says what it is at the left; its keys take the middle.
         let mode: Option<Vec<(&'static str, bool)>> = if self
             .peer_edit
@@ -835,6 +845,7 @@ impl Browser {
             None
         };
         let mut squeezed = Vec::new();
+        let mut scroll_groups = false;
         let clip_left = self.save_failed;
         if self.save_failed {
             left.push(ui::agent_symbol(ui::AgentState::NeedsYou).into_any_element());
@@ -850,6 +861,7 @@ impl Browser {
             );
             right.push(
                 ui::button("retry-save", "Retry saving", ui::Button::Secondary)
+                    .debug_selector(|| "retry-save".into())
                     .h(px(t.size.status_item))
                     .on_click(cx.listener(|browser, _, _, cx| browser.save(cx)))
                     .into_any_element(),
@@ -880,20 +892,20 @@ impl Browser {
                     + measure.word(presence_words(*state).0, 0, false, false);
             }
             for (words, _) in mode.iter().flatten() {
-                left_width += measure.text(words, false) + t.space.s12;
+                left_width += measure.text(words, false) + t.space.s10;
             }
-            let room = self
-                .row_width
-                .get()
-                .map(|width| f32::from(width) - t.space.s4 * 2.0 - t.space.s18 * 2.0);
-            let groups = self.drawn_groups(
+            let room = self.row_width.get().map(|width| {
+                f32::from(width) - t.space.s4 * 2.0 - t.space.s18 * 2.0 - left_width - right_width
+            });
+            let (groups, scroll) = self.drawn_groups(
                 &chosen,
                 connection.as_ref(),
-                (left_width, right_width),
+                mode.is_none(),
                 room,
                 &mut measure,
                 cx,
             );
+            scroll_groups = scroll;
             self.status_measure = cache;
             squeezed = groups
                 .iter()
@@ -918,15 +930,14 @@ impl Browser {
                     }
                 }
             }
-            // A group unfolded in a row too narrow for it scrolls; the edit
-            // control keeps its place.
+            // Keep the groups' natural minimum width so the centre gives way
+            // first. A scroll container would let the hints squeeze them.
             right.push(
                 div()
                     .id("row-groups")
                     .flex()
                     .items_center()
-                    .min_w_0()
-                    .overflow_x_scroll()
+                    .when(scroll_groups, |el| el.min_w_0().overflow_x_scroll())
                     .children(
                         groups
                             .iter()
@@ -937,6 +948,7 @@ impl Browser {
             );
             right.push(
                 word_frame("row-edit", false)
+                    .debug_selector(|| "row-edit".into())
                     .w(px(t.size.status_edit))
                     .px(px(0.0))
                     .justify_center()
@@ -981,6 +993,7 @@ impl Browser {
         // so whole keys give way, the last first, and none is cut. The empty
         // first item lets the first key go too.
         let mut keys_line = div()
+            .debug_selector(|| "row-keys".into())
             .min_w_0()
             .h(row)
             .overflow_hidden()
@@ -989,10 +1002,12 @@ impl Browser {
             .items_center()
             .justify_center()
             .child(div().w(px(0.)).h(row));
-        let has_keys = !keys.is_empty() && centre.is_empty();
+        // A group that needs to scroll leaves no room for hints.
+        let has_keys = !scroll_groups && !keys.is_empty() && centre.is_empty();
         for (index, (key, word)) in keys.into_iter().enumerate() {
             keys_line = keys_line.child(
                 div()
+                    .debug_selector(move || format!("row-key-{word}"))
                     .h(row)
                     .flex()
                     .flex_shrink_0()
@@ -1122,13 +1137,8 @@ impl Browser {
             side()
                 .justify_end()
                 // Only the row's groups give way; Done and Retry never do.
-                .map(|el| {
-                    if self.row_editing || self.save_failed {
-                        el.flex_none()
-                    } else {
-                        el.min_w_0()
-                    }
-                })
+                .when(apart, |el| el.flex_none())
+                .when(scroll_groups, |el| el.min_w_0())
                 .children(right),
         )
         .into_any_element()
@@ -1353,9 +1363,10 @@ impl Browser {
                         let why = match error {
                             AddError::Refused(reason) => reason,
                             AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
-                            AddError::Connection(_) => {
-                                "Agent Interface Core did not answer.".to_owned()
-                            }
+                            AddError::Connection(error) => error
+                                .home_refusal()
+                                .unwrap_or("Agent Interface Core did not answer.")
+                                .to_owned(),
                         };
                         browser.presence_notice = Some(PresenceNotice {
                             workspace,

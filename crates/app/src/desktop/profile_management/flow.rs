@@ -57,13 +57,15 @@ pub(in crate::desktop) enum Event {
     Gone(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Screen {
     Name,
+    /// The same profile through lookup and connection, even between retries.
+    Opening(String),
     Guide,
 }
 
-/// Why the name step stopped, and how to go on from there.
+/// Why making or opening the profile stopped, and how to go on from there.
 enum Stalled {
     /// The create request's outcome is not known: check that same request.
     Unconfirmed(String),
@@ -174,6 +176,8 @@ pub(in crate::desktop) struct Flow {
     pub(in crate::desktop) shown: std::rc::Rc<std::cell::Cell<bool>>,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
+    /// Shared with the guide, which renders after the first-run screen.
+    stops: Option<ui::Stops>,
     /// First run's setup, which makes or keeps the first profile.
     first_run_setup: Option<FirstRunSetup>,
     /// The profile first run's setup named, while it is waited for.
@@ -307,6 +311,7 @@ impl Flow {
             focus: cx.focus_handle(),
             shown: std::rc::Rc::new(std::cell::Cell::new(true)),
             first: false,
+            stops: None,
             first_run_setup: None,
             adopted: None,
             chosen: None,
@@ -328,9 +333,20 @@ impl Flow {
     /// ready to type over, and has nothing to go back to.
     /// First run: `setup` sets this computer up with the profile named, or
     /// keeps the one it has, rather than the service making another.
-    pub fn for_first_run(&mut self, setup: Option<FirstRunSetup>, cx: &mut Context<Self>) {
+    pub fn for_first_run(
+        &mut self,
+        setup: Option<FirstRunSetup>,
+        stops: ui::Stops,
+        cx: &mut Context<Self>,
+    ) {
         self.first = true;
+        self.stops = Some(stops);
         self.first_run_setup = setup;
+        for field in self.name_fields() {
+            field.update(cx, |field, _| {
+                field.focus = field.focus.clone().tab_stop(true);
+            });
+        }
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
             field.select_all(cx);
@@ -356,7 +372,7 @@ impl Flow {
 
     /// Carry on with the first profile made before, once it is read. Only a
     /// list without it says it is gone; a failed read keeps it to read again.
-    pub fn resume_saved(&mut self, id: String, cx: &mut Context<Self>) {
+    fn resume_saved(&mut self, id: String, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
         let client = self.client.clone();
@@ -378,10 +394,13 @@ impl Flow {
                         flow.adopted = None;
                         cx.emit(Event::Gone(id));
                     }
-                    Err(_) => {
+                    Err(error) => {
                         flow.stalled = Some(Stalled::Lookup(id));
-                        flow.error =
-                            Some("The profile made before couldn't be read. Check again.".into());
+                        flow.error = Some(if flow.opening_profile() {
+                            crate::desktop::profile_picker::message(&error)
+                        } else {
+                            "The profile made before couldn't be read. Check again.".into()
+                        });
                     }
                 }
                 flow.busy = false;
@@ -392,9 +411,15 @@ impl Flow {
         cx.notify();
     }
 
-    /// The Git choice saved with a first profile made before the app last
-    /// closed: the name and email typed then, else none.
-    pub fn carry_identity(&mut self, typed: Option<(String, String)>, cx: &mut Context<Self>) {
+    /// A profile found on this computer or saved by an earlier first run.
+    /// Keep any Git choice saved with it through lookup and connection.
+    pub fn open_existing(
+        &mut self,
+        id: String,
+        typed: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.screen = Screen::Opening(id.clone());
         self.chosen = Some(match typed {
             Some((name, email)) => {
                 self.git
@@ -408,6 +433,94 @@ impl Flow {
             }
             None => Identity::None,
         });
+        self.resume_saved(id, cx);
+    }
+
+    pub fn opening_profile(&self) -> bool {
+        matches!(self.screen, Screen::Opening(_))
+    }
+
+    pub fn uses_stops(&self) -> bool {
+        // The stage asks before the guide makes its form on arrival.
+        self.screen == Screen::Name
+            || self.opening_profile()
+            || self.pending_guide.is_some()
+            || self.setup.is_some()
+            || self.guide_form().is_some()
+    }
+
+    fn guide_form(&self) -> Option<&Entity<choices::Form>> {
+        if self.screen != Screen::Guide || self.setup.is_some() {
+            return None;
+        }
+        Some(&self.form.as_ref()?.0)
+    }
+
+    /// The name card or the guide, including a sign-in in place of its choices.
+    pub fn card_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        if self.screen == Screen::Name {
+            return Some(self.focus.clone());
+        }
+        if let Some((setup, _)) = &self.setup {
+            return Some(setup.read(cx).focus.clone());
+        }
+        Some(self.guide_form()?.read(cx).guide_focus(cx))
+    }
+
+    /// Escape and the sign-in arrows also work after Tab has left the
+    /// guide for Interface size.
+    pub fn guide_key(
+        &self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if let Some((setup, _)) = &self.setup {
+            if key.key != "escape" {
+                return false;
+            }
+            setup.update(cx, |pane, cx| pane.back(cx));
+            return true;
+        }
+        let Some(sign_in) = self
+            .guide_form()
+            .and_then(|form| form.read(cx).sign_in())
+            .cloned()
+        else {
+            return false;
+        };
+        sign_in.update(cx, |first, cx| first.screen_key(key, window, cx))
+    }
+
+    /// Let the field take composing keys and repeated newlines before
+    /// first run handles Tab and drops held keys.
+    pub fn writing(&self, event: &gpui::KeyDownEvent, window: &Window, cx: &gpui::App) -> bool {
+        if self.screen == Screen::Name {
+            return self.composing_name(cx);
+        }
+        self.guide_form()
+            .is_some_and(|form| form.read(cx).writing(event, window, cx))
+    }
+
+    fn name_fields(&self) -> [&Entity<NameField>; 3] {
+        [&self.name, &self.git.name, &self.git.email]
+    }
+
+    fn composing_name(&self, cx: &gpui::App) -> bool {
+        self.name_fields()
+            .iter()
+            .any(|field| field.read(cx).composing())
+    }
+
+    /// Try the same profile again, even if it was read but didn't connect.
+    pub fn retry_open(&mut self, cx: &mut Context<Self>) {
+        if !self.busy
+            && let Screen::Opening(id) = &self.screen
+        {
+            self.stalled = None;
+            self.profile = None;
+            self.resume_saved(id.clone(), cx);
+        }
     }
 
     /// Carry on with a first profile made before the app last closed: connect
@@ -499,6 +612,9 @@ impl Flow {
     }
 
     pub fn profile_id(&self) -> Option<&str> {
+        if let Screen::Opening(id) = &self.screen {
+            return Some(id);
+        }
         self.profile
             .as_ref()
             .map(|profile| profile.item().profile_id.as_str())
@@ -900,9 +1016,23 @@ impl Flow {
         }
         self.connection = Some(connection);
         cx.emit(Event::Bind(Box::new(selected)));
+        if self.first {
+            // Stay on Name or Opening, with its keys, through the workspace save.
+            self.busy = true;
+        } else {
+            self.workspace_ready(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn waiting_for_workspace(&self) -> bool {
+        self.first && self.connection.is_some() && self.screen != Screen::Guide
+    }
+
+    pub fn workspace_ready(&mut self, cx: &mut Context<Self>) {
+        self.busy = false;
         self.screen = Screen::Guide;
         self.guide(cx);
-        cx.notify();
     }
 
     /// The guide's screen: its choices, made once the profile is bound.
@@ -932,6 +1062,9 @@ impl Flow {
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
+            if let Some(stops) = &self.stops {
+                form.use_stops(stops.clone(), cx);
+            }
             form.shown = shown;
             form
         });
@@ -972,6 +1105,12 @@ impl Flow {
         cx: &mut Context<Self>,
     ) {
         window.focus(&setup.read(cx).focus.clone(), cx);
+        if let Some(stops) = &self.stops {
+            stops.focus_moved(window, cx);
+            setup.update(cx, |pane, _| {
+                pane.stops = Some((stops.clone(), Default::default()))
+            });
+        }
         cx.subscribe(&setup, |_, _, open: &Open, cx| {
             cx.emit(Event::Open(open.clone()))
         })
@@ -983,6 +1122,9 @@ impl Flow {
                 Some((form, _)) => {
                     form.update(cx, |form, cx| form.returned(cx));
                     window.focus(&form.read(cx).name_focus(cx), cx);
+                    if let Some(stops) = &flow.stops {
+                        stops.focus_moved(window, cx);
+                    }
                 }
                 None => flow.guide(cx),
             }
@@ -1005,6 +1147,7 @@ impl Flow {
             return parts;
         }
         match self.screen {
+            Screen::Opening(_) => self.opening_parts(cx),
             Screen::Name => Parts {
                 key: "name",
                 title: if self.first {
@@ -1030,6 +1173,41 @@ impl Flow {
                     (None, None) => div().into_any_element(),
                 },
             },
+        }
+    }
+
+    fn opening_parts(&self, cx: &mut Context<Self>) -> Parts {
+        let (key, title, line, body) = if let Some(reason) = &self.error {
+            let again = ui::setup_button("profile-again", "Try again", true, false)
+                .debug_selector(|| "profile-again".into())
+                .on_click(cx.listener(|flow, _, _, cx| flow.retry_open(cx)));
+            (
+                "profile-failed",
+                "Your profile can\u{2019}t be opened yet",
+                reason.clone(),
+                again.into_any_element(),
+            )
+        } else {
+            let spinner = div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(ui::sending_spinner("profile-opening"));
+            (
+                "profile-opening",
+                "Opening your profile…",
+                "".into(),
+                spinner.into_any_element(),
+            )
+        };
+        let body = ui::setup_card(body)
+            .track_focus(&self.focus)
+            .child(ui::setup_actions().child(self.exit(cx)));
+        Parts {
+            key,
+            title: title.into(),
+            line,
+            body: body.into_any_element(),
         }
     }
 
@@ -1067,7 +1245,10 @@ impl Flow {
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
             (false, Some(Stalled::NeedsPro) | None) => "Continue".to_owned(),
         };
-        let name_field = ui::setup_field(self.name.read(cx).focus.is_focused(window))
+        fn frame(focus: &FocusHandle, window: &Window) -> gpui::Div {
+            ui::stop_field(ui::setup_field(focus.is_focused(window)), focus)
+        }
+        let name_field = frame(&self.name.read(cx).focus, window)
             .child(ui::profile_mark(
                 if typed.is_empty() { "?" } else { &typed },
                 t.size.profile_mark,
@@ -1124,7 +1305,7 @@ impl Flow {
         let git = if self.git.open && sent.is_none() {
             let field = |entity: &Entity<NameField>, hint: &'static str| {
                 let empty = entity.read(cx).value().is_empty();
-                ui::setup_field(entity.read(cx).focus.is_focused(window)).child(
+                frame(&entity.read(cx).focus, window).child(
                     div()
                         .relative()
                         .flex_1()
@@ -1201,6 +1382,9 @@ impl Flow {
                             .on_click(cx.listener(|flow, _, window, cx| {
                                 flow.git.open = true;
                                 window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                                if let Some(stops) = &flow.stops {
+                                    stops.focus_moved(window, cx);
+                                }
                                 cx.notify();
                             })),
                     )
@@ -1339,7 +1523,17 @@ impl Flow {
                     ),
                 )
             });
-        let exit = if self.first {
+        ui::setup_card(body)
+            .id("profile-card")
+            .child(ui::setup_footer(
+                self.first,
+                ui::SetupStep::Profile,
+                self.exit(cx),
+            ))
+    }
+
+    fn exit(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        if self.first {
             let stalled = offers_terminals(self.first, self.busy, self.stalled.as_ref());
             ui::text_action(
                 "terminals-only",
@@ -1361,10 +1555,7 @@ impl Flow {
             ui::text_action("profile-flow-cancel", "Cancel")
                 .debug_selector(|| "profile-flow-cancel".into())
                 .on_click(cx.listener(|flow, _, _, cx| flow.close(cx)))
-        };
-        ui::setup_card(body)
-            .id("profile-card")
-            .child(ui::setup_footer(self.first, ui::SetupStep::Profile, exit))
+        }
     }
 
     /// Return and esc on the name screen: continue, and for New profile, cancel.
@@ -1376,6 +1567,14 @@ impl Flow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.opening_profile()
+            && self.focus.is_focused(window)
+            && event.keystroke.key == "enter"
+            && !event.keystroke.modifiers.modified()
+        {
+            self.retry_open(cx);
+            return true;
+        }
         if let Some(shown) = self.pro_shown(cx) {
             let cancels = event.keystroke.key == "escape"
                 && !matches!(shown, pro_gate::Shown::Creating)
@@ -1385,11 +1584,7 @@ impl Flow {
             }
             return cancels;
         }
-        if self.screen != Screen::Name
-            || [&self.name, &self.git.name, &self.git.email]
-                .iter()
-                .any(|field| field.read(cx).composing())
-        {
+        if self.screen != Screen::Name || self.composing_name(cx) {
             return false;
         }
         match event.keystroke.key.as_str() {
@@ -1397,7 +1592,17 @@ impl Flow {
             // Cancel or Continue.
             "enter" | "escape" if crate::desktop::held::is_held(event) => {}
             "escape" if !self.first => self.close(cx),
-            "enter" => self.create(cx),
+            "enter" => {
+                // First run's buttons take Enter themselves, including Add and Skip.
+                let in_field = self
+                    .name_fields()
+                    .iter()
+                    .any(|field| field.read(cx).focus.is_focused(window));
+                if self.first && !in_field && !self.focus.is_focused(window) {
+                    return false;
+                }
+                self.create(cx);
+            }
             _ => return false,
         }
         true
@@ -1409,9 +1614,7 @@ impl Flow {
         self.screen == Screen::Name
             && !self.locked()
             && self.stalled.is_none()
-            && ![&self.name, &self.git.name, &self.git.email]
-                .iter()
-                .any(|field| field.read(cx).composing())
+            && !self.composing_name(cx)
     }
 
     /// Whether a create is under way or its outcome is pending, so nothing
@@ -1425,7 +1628,6 @@ impl Flow {
             )
     }
 
-    /// Tab moves between the name and, while open, the Git fields.
     /// The Git name and email typed for a request already sent, while it
     /// is pending: shown as they are, not as fields.
     fn sent(&self) -> Option<(String, String)> {
@@ -1436,8 +1638,9 @@ impl Flow {
         }
     }
 
+    /// New profile cycles through fields. First run handles Tab across its whole screen.
     fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.screen != Screen::Name || self.pro_shown(cx).is_some() {
+        if self.first || self.screen != Screen::Name || self.pro_shown(cx).is_some() {
             return false;
         }
         let mut fields = vec![self.name.read(cx).focus.clone()];
@@ -1446,7 +1649,7 @@ impl Flow {
             fields.push(self.git.email.read(cx).focus.clone());
         }
         // Drawn after Git, and only where a root is asked for.
-        if !self.first && !self.locked() {
+        if !self.locked() {
             fields.push(self.root.read(cx).focus.clone());
         }
         let at = fields
@@ -1953,6 +2156,35 @@ pub(in crate::desktop) mod tests {
     pub(in crate::desktop) mod title_bar;
     mod workspaces;
 
+    impl Flow {
+        pub(in crate::desktop) fn without_git_identity(&mut self, cx: &mut Context<Self>) {
+            self.found_identity(Default::default(), cx);
+        }
+
+        pub(in crate::desktop) fn name_message(&self) -> Option<&str> {
+            self.error.as_deref()
+        }
+
+        /// Keep the stub running across frames until the test releases it.
+        pub(in crate::desktop) fn hold_tool_installs(
+            &self,
+            cx: &mut gpui::App,
+        ) -> std::sync::mpsc::Receiver<choices::HeldInstall> {
+            let (requests, installs) = std::sync::mpsc::channel();
+            let (form, _) = self.form.as_ref().expect("the guide is open");
+            form.update(cx, |form, _| {
+                form.stub_installer();
+                form.hold_installs = Some(requests);
+            });
+            installs
+        }
+
+        pub(in crate::desktop) fn stub_tool_installer(&self, cx: &mut gpui::App) {
+            let (form, _) = self.form.as_ref().expect("the guide is open");
+            form.update(cx, |form, _| form.stub_installer());
+        }
+    }
+
     #[test]
     fn first_run_offers_terminals_from_every_stalled_state() {
         for (index, stalled) in [
@@ -2404,11 +2636,6 @@ exit 2
         cx.run_until_parked();
         flow.update_in(cx, |view, window, cx| {
             assert!(view.root.read(cx).focus.is_focused(window));
-            // First run draws no root field, so Tab never goes there.
-            view.first = true;
-            window.focus(&view.git.email.read(cx).focus.clone(), cx);
-            assert!(view.tab(false, window, cx));
-            assert!(view.name.read(cx).focus.is_focused(window));
         });
     }
 
@@ -3508,7 +3735,7 @@ exit 2
                     cx,
                 );
                 if first_run {
-                    flow.for_first_run(None, cx);
+                    flow.for_first_run(None, Default::default(), cx);
                 }
                 flow
             });
@@ -3557,7 +3784,7 @@ exit 2
                 window,
                 cx,
             );
-            flow.for_first_run(Some(setup), cx);
+            flow.for_first_run(Some(setup), Default::default(), cx);
             flow
         });
         cx.refresh().unwrap();

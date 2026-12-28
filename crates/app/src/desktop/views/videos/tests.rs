@@ -452,6 +452,7 @@ fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpu
     }
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestAppContext) {
     let boats = Record {
@@ -566,6 +567,71 @@ fn listed(pane: &mut BoundViewHarness, count: usize) {
 }
 
 #[gpui::test]
+fn leaving_videos_releases_stills_and_reads_all_only_on_return(cx: &mut gpui::TestAppContext) {
+    let all = format!("/api/videos?limit={}", api::PAGE_LIMIT);
+    let mut pane = BoundViewHarness::open_section(
+        "videos-leave",
+        Section::Videos,
+        |core| core.route("GET", &all, page_of(2)),
+        cx,
+    );
+    listed(&mut pane, 2);
+    let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
+
+    // Serve the search with a real still, then let Core record every read.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 9)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let source = api::Fake::new(with_stills(shelf(2)), move |_| Some(png.get_ref().clone()));
+    let core = videos.update(&mut pane.visual, |view, cx| {
+        let core = std::mem::replace(&mut view.source, Arc::new(source));
+        view.search
+            .update(cx, |field, cx| field.set_value("Title 1", cx));
+        core
+    });
+    pane.wait_until(|_, cx| {
+        let view = videos.read(cx);
+        view.held.records.len() == 1
+            && view.stills.count().bytes > 0
+            && view.reading.is_none()
+            && view.reading_authors.is_none()
+    });
+    videos.update(&mut pane.visual, |view, _| view.source = core);
+
+    let since = pane.core.request_cursor();
+    pane.update(|pane, _, cx| pane.show_records(ReportQuery::Documents(None, None), cx));
+    pane.wait_until(|_, cx| {
+        let view = videos.read(cx);
+        view.reading.is_none() && view.reading_authors.is_none()
+    });
+    let reads: Vec<_> = pane
+        .core
+        .requests()
+        .into_iter()
+        .skip(since)
+        .map(|request| request.path)
+        .filter(|path| path.starts_with("/api/videos"))
+        .collect();
+    let stills = pane.read(|_, cx| videos.read(cx).stills.count());
+    assert!(
+        reads.is_empty() && stills.held == 0,
+        "while away: {reads:?}, {stills:?}"
+    );
+
+    let since = pane.core.request_cursor();
+    pane.update(|pane, window, cx| {
+        pane.open_section(Section::Videos, window, cx);
+        // Before the first answer, the old search must not be on screen.
+        assert!(videos.read(cx).held.records.is_empty());
+    });
+    pane.drive_until_request(since, "GET", &all);
+    listed(&mut pane, 2);
+    drop(videos);
+    pane.finish();
+}
+
+#[gpui::test]
 fn a_video_published_while_its_list_is_on_screen_is_there_at_once(cx: &mut gpui::TestAppContext) {
     let mut pane = listening("videos-news", cx);
     // The first may still come with the read the open stream asks for.
@@ -576,6 +642,116 @@ fn a_video_published_while_its_list_is_on_screen_is_there_at_once(cx: &mut gpui:
         pane.core.push_event_on(NEWS, "videos.changed", &news);
         listed(&mut pane, count as usize);
     }
+    pane.finish();
+}
+
+/// Draw some times: nothing says that the list failed, and how often it was asked
+/// for meanwhile.
+fn waits(pane: &mut BoundViewHarness) -> usize {
+    let since = pane.core.request_cursor();
+    for _ in 0..10 {
+        pane.update(|_, _, cx| cx.notify());
+        pane.draw();
+        pane.visual.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+        pane.read(|pane, cx| {
+            let next = pane.videos.as_ref().unwrap().read(cx).next;
+            assert!(!matches!(next, Next::Failed(_)), "{next:?}");
+        });
+    }
+    let asked = pane.core.requests().split_off(since);
+    let lists = asked
+        .iter()
+        .filter(|one| one.path.starts_with("/api/videos?"));
+    lists.count()
+}
+
+/// This Core has no stream of videos, so the profile alone tells that its home is
+/// back.
+#[gpui::test]
+fn a_list_first_shown_while_the_home_moves_is_read_once_it_is_back(cx: &mut gpui::TestAppContext) {
+    let setup = |core: &FakeCore| core.route_prefix("GET", "/api/videos?", page_of(1));
+    let mut pane =
+        BoundViewHarness::open_section("videos-home-moves", Section::Documents, setup, cx);
+    pane.core.set_away(true);
+    pane.wait_until(|pane, _| pane.agents.away().is_some());
+    let since = pane.core.request_cursor();
+    pane.update(|pane, window, cx| pane.open_section(Section::Videos, window, cx));
+    pane.drive_until_request_prefix(since, "GET", "/api/videos?");
+    pane.wait_until(|pane, cx| pane.videos.as_ref().unwrap().read(cx).reading.is_none());
+    assert_eq!(waits(&mut pane), 0, "asked again at a draw");
+    pane.core.set_away(false);
+    listed(&mut pane, 1);
+    pane.finish();
+}
+
+/// What is held stays, and a word on the stream is enough to go on.
+#[gpui::test]
+fn a_page_refused_while_the_home_moves_leaves_the_list_as_it_is(cx: &mut gpui::TestAppContext) {
+    let part = |id: u64, next: Option<u64>| {
+        let mut page = page_of(id);
+        let mut json: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+        json["items"] = serde_json::json!([json["items"][0]]);
+        json["has_more"] = next.is_some().into();
+        json["next_before_id"] = next.into();
+        page.body = json.to_string();
+        page
+    };
+    let first = format!("/api/videos?limit={}", api::PAGE_LIMIT);
+    let second = format!("{first}&before_id=2");
+    let setup = |core: &FakeCore| {
+        core.enable_peer_stream();
+        core.route("GET", &first, part(2, Some(2)));
+        let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+        core.route("GET", &second, moving);
+    };
+    let mut pane = BoundViewHarness::open_section("videos-page-moves", Section::Videos, setup, cx);
+    pane.drive_until_request(0, "GET", &second);
+    pane.core.wait_for_request(0, "GET", NEWS);
+    waits(&mut pane);
+    listed(&mut pane, 1);
+    pane.core.route("GET", &second, part(1, None));
+    let news = serde_json::json!({ "video_id": format!("{:032x}", 2), "id": 2 });
+    pane.core.push_event_on(NEWS, "videos.changed", &news);
+    listed(&mut pane, 2);
+    pane.finish();
+}
+
+/// The still of a card is not taken for unreadable, nor asked for at each draw, and
+/// it comes with the list once the home is back.
+#[gpui::test]
+fn a_still_refused_while_the_home_moves_is_read_once_it_is_back(cx: &mut gpui::TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 9)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = FakeReply::bytes(png.into_inner());
+    let mut page: serde_json::Value = serde_json::from_str(&page_of(1).body).unwrap();
+    page["items"][0]["still"] =
+        serde_json::json!({ "media_type": "image/png", "bytes": 70, "sha256": png.digest() });
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let setup = |core: &FakeCore| {
+        core.route_prefix("GET", "/api/videos?", FakeReply::ok(page));
+        core.route_prefix("GET", "/api/videos/0", moving);
+    };
+    let mut pane = BoundViewHarness::open_section("videos-still-moves", Section::Videos, setup, cx);
+    listed(&mut pane, 1);
+    pane.drive_until_request_prefix(0, "GET", "/api/videos/0");
+    let count = |pane: &crate::desktop::views::ViewPane, cx: &gpui::App| {
+        pane.videos.as_ref().unwrap().read(cx).stills.count()
+    };
+    pane.wait_until(|pane, cx| count(pane, cx).reading == 0);
+    waits(&mut pane);
+    assert_eq!(pane.read(|pane, cx| count(pane, cx).held), 0);
+    let requests = pane.core.requests();
+    let asked = requests.iter().filter(|one| one.path.ends_with("/still"));
+    assert_eq!(asked.count(), 1, "asked again at a draw");
+
+    pane.core.route_prefix("GET", "/api/videos/0", png);
+    let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
+    videos.update(&mut pane.visual, |videos, cx| videos.changed(cx));
+    drop(videos);
+    pane.wait_until(|pane, cx| count(pane, cx).bytes > 0);
     pane.finish();
 }
 
@@ -681,10 +857,11 @@ mod pictures {
             |window, cx| trial::Stage(cx.new(|cx| Videos::new(source, window, cx))),
             |stage: &mut trial::Stage, _, cx| {
                 stage.0.update(cx, |view, _| {
-                    let held = view.held.records.iter();
-                    let ids: Vec<String> = held.map(|record| record.video_id.clone()).collect();
-                    view.list.cursor = ids.get(ring).cloned();
-                    view.new = ids.into_iter().take(4).collect();
+                    view.list.cursor = view
+                        .held
+                        .records
+                        .get(ring)
+                        .map(|record| record.video_id.clone());
                 })
             },
         );

@@ -91,7 +91,7 @@ impl Pane {
     fn connect_gate(&self, id: &str, name: Option<&str>) -> pro::Gate {
         let shown = rules::display_name(name);
         pro::Gate::new(format!("{}{id}", self.gate.prefix), Feature::Connections).holding(
-            format!("Your request to {shown} is sent as soon as you are signed in."),
+            format!("Your request to {shown} is sent as soon as you are signed in with Pro."),
             format!("Sending your request to {shown}\u{2026}"),
             format!("Your request to {shown} is still here."),
             (
@@ -349,7 +349,7 @@ impl Pane {
                 .child(div().flex().child(claim))
                 .child(
                     ui::text(div().text_color(c.muted), &t.text.meta).child(format!(
-                        "Your request is sent as soon as you are signed in. {}",
+                        "Your request is sent as soon as you are signed in with Pro. {}",
                         pro::copy::KEEP
                     )),
                 )

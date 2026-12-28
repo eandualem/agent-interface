@@ -219,6 +219,7 @@ fn script(c: &crate::desktop::design::Colors, light: bool) -> String {
             hex(c.info), hex(c.violet), hex(c.green),
         ],
         "css": include_str!("../../../assets/document/theme.css"),
+        "scrollbar": include_str!("../../../assets/document/scrollbar.css"),
     });
     include_str!("../../../assets/document/theme.js").replacen(
         "/*PALETTE*/ {}",

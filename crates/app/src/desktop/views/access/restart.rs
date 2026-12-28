@@ -1381,11 +1381,11 @@ impl Pane {
             }
             let connection = self.connection.clone();
             let name = bound.agent.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { connection.agent_restart(&name, job_id) });
+            let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
+                connection.agent_restart(&name, job_id)
+            });
             cx.spawn(async move |this, cx| {
-                let result = read.await;
+                let result = read.await.unwrap_or_else(|_| Err(super::Error::Unavailable.into()));
                 let _ = this.update(cx, |pane, cx| {
                     if let Some(op) = pane.restart.operations.get_mut(&bound.agent)
                         && op.generation == generation

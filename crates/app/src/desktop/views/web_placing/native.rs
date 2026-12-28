@@ -1,19 +1,12 @@
 //! The system web view that [`Placing`](super::Placing) stands: whether it is
-//! live, and on Linux whether it has the keyboard.
+//! live and whether it has the keyboard.
 
 #[cfg(target_os = "linux")]
 thread_local! {
-    static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The page pressed last, with its [`Placing::focused`](super::Placing::focused) and its window.
     static PRESSED: std::cell::RefCell<
         Option<(std::rc::Weak<NativeView>, Parked, gpui::AnyWindowHandle)>,
     > = const { std::cell::RefCell::new(None) };
-}
-
-/// Whether any view is neither parked nor gone.
-#[cfg(target_os = "linux")]
-pub(in crate::desktop::views) fn any_live() -> bool {
-    LIVE_VIEWS.with(|count| count.get() != 0)
 }
 
 /// A page's view, and whether it is parked: a parked view is not live.
@@ -23,23 +16,15 @@ pub(super) struct NativeView(Option<wry::WebView>, Parked);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl NativeView {
     pub fn new(view: wry::WebView, parked: Parked) -> Self {
-        #[cfg(target_os = "linux")]
-        LIVE_VIEWS.with(|count| count.set(count.get() + 1));
         Self(Some(view), parked)
     }
 
     /// Hide or show it again for its parking.
     pub fn park(&self, parked: bool) {
-        if self.1.get() != parked {
-            self.1.set(parked);
-            #[cfg(target_os = "linux")]
-            LIVE_VIEWS.with(|count| {
-                count.set(if parked {
-                    count.get() - 1
-                } else {
-                    count.get() + 1
-                })
-            });
+        self.1.set(parked);
+        #[cfg(target_os = "linux")]
+        if !parked {
+            super::dispatch::resume();
         }
     }
 }
@@ -106,9 +91,7 @@ impl Drop for NativeView {
             let _ = self.focus_parent();
         }
         drop(self.0.take());
-        if !self.1.get() {
-            LIVE_VIEWS.with(|count| count.set(count.get() - 1));
-        }
+        super::dispatch::forget(&self.1);
     }
 }
 
@@ -170,6 +153,23 @@ pub(super) fn give_keys_once_pressed(
         give_keys(native, true);
         gtk::glib::Propagation::Proceed
     });
+}
+
+/// WebKit can put the first responder on the page itself or a view inside it.
+/// Ask its own window, even when another window is in front.
+#[cfg(target_os = "macos")]
+pub(super) fn has_focus(view: &NativeView) -> bool {
+    use objc2_app_kit::NSView;
+    use wry::WebViewExtMacOS;
+
+    let web = view.webview();
+    let Some(responder) = web.window().and_then(|window| window.firstResponder()) else {
+        return false;
+    };
+    let page: &NSView = &web;
+    responder
+        .downcast_ref::<NSView>()
+        .is_some_and(|first| std::ptr::eq(first, page) || first.isDescendantOf(page))
 }
 
 /// Whether the page in `view` has X's focus. X is asked, not GTK: that counts the

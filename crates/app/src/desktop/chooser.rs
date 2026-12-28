@@ -216,9 +216,11 @@ impl Render for SessionChooser {
                 ui::text(
                     div()
                         .px(px(t.space.s10))
-                        .h(px(t.size.row))
+                        .min_h(px(t.size.row))
+                        .flex_shrink_0()
                         .flex()
-                        .items_center()
+                        .flex_col()
+                        .justify_center()
                         .text_color(c.muted),
                     &t.text.body,
                 )

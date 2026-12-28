@@ -54,9 +54,12 @@ fn the_list_is_read_a_page_at_a_time_from_the_cursor_the_service_gave() {
 
 #[test]
 fn a_review_is_read_with_its_findings_verdict_failure_and_usage() {
+    // An older service can omit both captured and parse_error.
+    let mut older = fixture("approved");
+    older.as_object_mut().unwrap().remove("captured");
     let (connection, server) = served(vec![
         (200, fixture("findings")),
-        (200, fixture("approved")),
+        (200, older),
         (200, fixture("failed")),
     ]);
     let found = connection.review(FINDINGS).unwrap();
@@ -82,6 +85,8 @@ fn a_review_is_read_with_its_findings_verdict_failure_and_usage() {
     );
 
     let approved = connection.review(APPROVED).unwrap();
+    assert!(!approved.review.captured);
+    assert_eq!(approved.parse_error, None);
     assert_eq!(
         (approved.review.state, approved.review.verdict),
         (State::Completed, Some(Verdict::Approve))

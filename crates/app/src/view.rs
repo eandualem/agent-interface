@@ -729,6 +729,29 @@ impl TerminalView {
         .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
     }
 
+    /// The same notice at the foot of the terminal or above a stopped agent's card.
+    pub(crate) fn message_line(&self) -> Option<gpui::Div> {
+        let message = self.message()?;
+        let appearance = &self.grid.borrow().appearance;
+        let (ground, words) = if message == SENDING_FILES {
+            appearance.notice()
+        } else {
+            appearance.alert()
+        };
+        Some(
+            div()
+                .when(self.embedded, |el| el.px(px(SIDE_INSET)))
+                .bg(ground)
+                .text_color(words)
+                .text_sm()
+                .child(
+                    div()
+                        .debug_selector(|| "terminal-message-words".into())
+                        .child(message),
+                ),
+        )
+    }
+
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
     /// and it goes on saying what the lost one said of input that was not
     /// sent, or only in part, and that files were not pasted, also of those
@@ -1710,17 +1733,8 @@ impl Render for TerminalView {
         let background = self.grid.borrow().appearance.background;
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = self.message().map(|message| {
-            let appearance = &self.grid.borrow().appearance;
-            let colours = if message == SENDING_FILES {
-                appearance.notice()
-            } else {
-                appearance.alert()
-            };
-            (message, colours)
-        });
-        // Above a card over the last output, as the screen is.
-        let foot = self.grid.borrow().clear_foot;
+        // When the pane keeps room for a card it draws the notice with it.
+        let has_card = self.grid.borrow().clear_foot > px(0.);
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
@@ -1967,23 +1981,10 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .when_some(message, |el, (message, (ground, words))| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(foot)
-                        .left_0()
-                        // Where the grid begins.
-                        .when(embedded, |el| el.px(px(SIDE_INSET)))
-                        .bg(ground)
-                        .text_color(words)
-                        .text_sm()
-                        .child(
-                            div()
-                                .debug_selector(|| "terminal-message-words".into())
-                                .child(message),
-                        ),
-                )
+            .when(!has_card, |el| {
+                el.when_some(self.message_line(), |el, line| {
+                    el.child(line.absolute().bottom_0().left_0())
+                })
             })
     }
 }

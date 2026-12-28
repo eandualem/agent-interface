@@ -134,6 +134,9 @@ impl Pane {
             }
             (notice, None) => notice.clone(),
         };
+        // What failed before the profile's home went away stays unread, but its
+        // line says why.
+        let away = self.agents.away().is_some();
         let body = match self.tab {
             Tab::Accounts => self.accounts_tab(cx),
             Tab::Agents => self.agents_tab(cx),
@@ -153,7 +156,7 @@ impl Pane {
                     .on_click(cx.listener(|pane, _, _, cx| pane.read_machines(cx)));
                 ui::column_strip(ui::notice("triangle-alert", message, Some(retry)))
             }))
-            .children(self.migration.unread.then(|| {
+            .children((self.migration.unread && !away).then(|| {
                 let retry = div()
                     .id("accounts-retry-migration")
                     .debug_selector(|| "accounts-retry-migration".into())
@@ -167,7 +170,7 @@ impl Pane {
             }))
             .children((!self.alerts.list.is_empty()).then(|| self.alerts_strip(cx)))
             .children(
-                (self.tab == Tab::Agents && self.strategies.unread).then(|| {
+                (self.tab == Tab::Agents && self.strategies.unread && !away).then(|| {
                     let retry = div()
                         .id("accounts-retry-strategies")
                         .debug_selector(|| "accounts-retry-strategies".into())
@@ -534,6 +537,11 @@ fn track(width: f32) -> Div {
 
 /// A value that opens a menu: its words, then a chevron.
 fn select(id: String, label: impl Into<SharedString>, quiet: bool) -> Stateful<Div> {
+    let text = div().min_w_0().truncate().child(label.into());
+    select_button(id, text, quiet).h(px(tokens().size.icon_button))
+}
+
+fn select_button(id: String, text: Div, quiet: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let selector = id.clone();
     ui::text(
@@ -545,14 +553,13 @@ fn select(id: String, label: impl Into<SharedString>, quiet: bool) -> Stateful<D
             .min_w_0()
             .items_center()
             .gap(px(t.space.s4))
-            .h(px(t.size.icon_button))
             .pl(px(t.space.s8))
             .pr(px(t.space.s6))
             .rounded(px(t.radius.icon_button))
             .text_color(if quiet { c.muted } else { c.text }),
         &t.text.status,
     )
-    .child(div().min_w_0().truncate().child(label.into()))
+    .child(text)
     .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
 }
 
@@ -1160,7 +1167,7 @@ impl Pane {
             div()
                 .relative()
                 .flex_shrink_0()
-                .child(tipped(button, "Account actions"))
+                .child(ui::menu_tip(button, "Account actions", menu_open))
                 .when(menu_open, |el| {
                     el.child(dropdown_at_end(
                         self.account_menu(account, pool, snapshot, cx),
@@ -2128,8 +2135,7 @@ impl Pane {
             .child(card)
     }
 
-    /// The account a CLI's agents start on unless one is chosen for them,
-    /// which opens the CLI's accounts to choose another.
+    /// The CLI default, which opens the CLI's accounts to choose another.
     fn default_select(
         &self,
         machine: &str,
@@ -2241,11 +2247,18 @@ impl Pane {
             "agent-account-{}-{}-{}",
             machine, binding.registration_id, binding.runtime
         );
-        // Named where it is not simply the default: chosen for it, or
-        // another until it restarts.
         let moving = binding.pending_until_restart || restarting;
-        let named = cell.pinned || moving;
-        let button = if named {
+        let button = if cell.inherited {
+            let account = ui::text(div().truncate().text_color(c.muted), &t.text.meta)
+                .child(cell.secondary.clone());
+            let text = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(div().truncate().child(cell.primary.clone()))
+                .child(account);
+            select_button(selector, text, false)
+        } else if cell.pinned || moving {
             let label = binding
                 .pinned_account_id
                 .as_deref()
@@ -2415,8 +2428,7 @@ impl Pane {
             }));
         tipped(row, tip)
     }
-    /// The menu choosing an agent's account: the default, or always one
-    /// account of its own machine.
+    /// The menu for fixing an agent's account or clearing its pin.
     fn pin_menu(
         &self,
         machine: &str,
@@ -2465,10 +2477,7 @@ impl Pane {
         };
         let mut items = Vec::new();
         if pinnable && (!pool.items.is_empty() || pinned.is_some()) {
-            let follow = pool.default_account_id.as_deref().map_or_else(
-                || "Use default (none set)".to_owned(),
-                |id| format!("Use default · {}", words::label(snapshot, id)),
-            );
+            let follow = words::follow_choice(binding, pool, snapshot);
             items.push(
                 choice("pin-follow-default".into(), pinned.is_none(), follow).on_click(pin(None)),
             );

@@ -11,6 +11,7 @@ pub mod lifecycle;
 pub mod sandbox;
 pub mod selection;
 mod service;
+pub(crate) use service::Availability;
 pub mod setup;
 pub mod setup_controller;
 
@@ -320,13 +321,30 @@ impl Client {
         timeout: Duration,
         drain: bool,
     ) -> Result<(Option<i32>, Vec<u8>), Error> {
+        self.run(arguments, input, live, Limit::Group(timeout), drain)
+    }
+
+    fn run(
+        &self,
+        arguments: &[&str],
+        input: Option<&[u8]>,
+        live: &dyn Fn() -> bool,
+        limit: Limit,
+        drain: bool,
+    ) -> Result<(Option<i32>, Vec<u8>), Error> {
         if !live() {
             return Err(Error::Cancelled);
         }
-        let child = self
-            .command()
+        let mut command = self.command();
+        match limit {
+            Limit::Group(_) => {
+                command.process_group(0);
+            }
+            Limit::Probe(deadline) if Instant::now() >= deadline => return Err(Error::TimedOut),
+            Limit::Probe(_) => {}
+        }
+        let child = command
             .args(arguments)
-            .process_group(0)
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -336,7 +354,7 @@ impl Client {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Error::Unavailable)?;
-        let mut running = Running::new(child);
+        let mut running = Running::new(child, limit);
         // Write stdin nonblocking alongside stdout draining so large input
         // never deadlocks on OS pipe capacity or blocks timeout/cancel, and
         // close stdin immediately once all bytes are written.
@@ -356,7 +374,10 @@ impl Client {
         let flags = rustix::fs::fcntl_getfl(&output).map_err(|_| Error::Unavailable)?;
         rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)
             .map_err(|_| Error::Unavailable)?;
-        let deadline = Instant::now() + timeout;
+        let deadline = match limit {
+            Limit::Group(timeout) => Instant::now() + timeout,
+            Limit::Probe(deadline) => deadline,
+        };
         let mut bytes = Vec::new();
         let mut eof = false;
         let mut exited = false;
@@ -469,24 +490,39 @@ fn validate_id(profile_id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Limit {
+    Group(Duration),
+    // A workspace probe owns only its direct child. Both invocations
+    // share an absolute deadline, including time spent spawning them.
+    Probe(Instant),
+}
+
 struct Running {
     child: Child,
+    limit: Limit,
     pid: rustix::process::Pid,
 }
 impl Running {
-    fn new(child: Child) -> Self {
+    fn new(child: Child, limit: Limit) -> Self {
         let pid = rustix::process::Pid::from_child(&child);
-        Self { child, pid }
+        Self { child, pid, limit }
     }
     fn terminate_group(&self) {
-        if !self.pid.is_init() {
+        if matches!(self.limit, Limit::Group(_)) && !self.pid.is_init() {
             let _ = rustix::process::kill_process_group(self.pid, rustix::process::Signal::KILL);
         }
     }
 }
 impl Drop for Running {
     fn drop(&mut self) {
-        self.terminate_group();
+        match self.limit {
+            Limit::Group(_) => self.terminate_group(),
+            Limit::Probe(_) if matches!(self.child.try_wait(), Ok(None)) => {
+                let _ = self.child.kill();
+            }
+            Limit::Probe(_) => {}
+        }
         let _ = self.child.wait();
     }
 }

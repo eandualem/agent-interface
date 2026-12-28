@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "A different move left the copy now on this machine. Nothing was deleted.",
+    "reason": "copy_changed"
+  }
+}

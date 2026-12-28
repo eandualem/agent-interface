@@ -9,7 +9,7 @@ use crate::desktop::tests::click_unanswered;
 use gpui::Keystroke;
 
 /// One thing is missing.
-fn lacks() -> Value {
+pub(super) fn lacks() -> Value {
     json!({
         "ready": false,
         "missing": [{"what": "user_namespaces", "title": "Example title", "why": "Example reason.",
@@ -18,12 +18,12 @@ fn lacks() -> Value {
     })
 }
 
-fn ready() -> Value {
+pub(super) fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
 }
 
-/// The service the joined profile is served by can't sandbox an agent.
-fn cannot_confine(machine: &Machine) {
+/// The service can't sandbox an agent.
+pub(super) fn cannot_confine(machine: &Machine) {
     let health = json!({
         "healthy": true,
         "components": {"home": {"healthy": true}, "journal": {"healthy": true},
@@ -36,7 +36,7 @@ fn cannot_confine(machine: &Machine) {
 }
 
 /// How often Core was asked about the sandbox.
-fn asked(machine: &Machine) -> usize {
+pub(super) fn asked(machine: &Machine) -> usize {
     let checks = std::fs::read_to_string(machine.dir.path().join("checks"));
     checks.unwrap_or_default().lines().count()
 }
@@ -110,7 +110,7 @@ fn the_help_is_worked_with_keys_only(cx: &mut TestAppContext) {
 }
 
 /// Press `key` and draw what that shows, without running what it sends.
-fn press_unanswered(key: &str, cx: &mut VisualTestContext) {
+pub(super) fn press_unanswered(key: &str, cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse(key).unwrap();
     let pressed = keystroke.clone();
     cx.update(|window, cx| {
@@ -194,6 +194,29 @@ fn first_run_goes_on_by_itself_where_nothing_is_known_to_be_missing(cx: &mut Tes
         assert_eq!(asked(&machine), 1, "{check:?}");
         assert!(!shows("join-go-on", cx) && !shows("join-sandbox", cx));
         assert_eq!(*bound.borrow(), ["profile-team"], "{check:?}");
+    }
+}
+
+/// The guide of a profile that was there asks by itself: nothing was set up that
+/// could have said it.
+#[gpui::test]
+fn the_guide_of_a_profile_there_was_says_what_is_missing(cx: &mut TestAppContext) {
+    for stopped in [false, true] {
+        let machine = Machine::fresh();
+        machine.write("sandbox.json", &lacks().to_string());
+        let profiles = [machine.team(Some(true))];
+        if stopped {
+            machine.starts(&profiles);
+        } else {
+            machine.lists(&profiles);
+        }
+        let (view, _bound, cx) = alone(&machine, None, cx);
+        if stopped {
+            click("first-new", cx);
+        }
+        assert!(guide(&view, cx).is_some(), "stopped: {stopped}");
+        assert!(shows("sandbox-missing-0", cx), "stopped: {stopped}");
+        assert!(!machine.actions().contains(&"initialize".to_owned()));
     }
 }
 

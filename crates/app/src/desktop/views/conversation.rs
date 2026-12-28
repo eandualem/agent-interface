@@ -383,6 +383,9 @@ pub(super) struct Conversation {
     interaction_roles: HashMap<String, (String, String)>,
     /// Why the latest read failed, shown while nothing has been read.
     read_error: Option<stored::Error>,
+    /// An image was refused because the profile's home is away, and no messages
+    /// were read since.
+    images_refused: bool,
     /// Why the last read of an earlier page failed, until one works.
     earlier_error: Option<stored::Error>,
     /// Whether the pane holding it is visible.
@@ -774,7 +777,7 @@ impl Redelivery {
         request: String,
         previously_unconfirmed: bool,
     ) -> (Self, Option<Box<stored::Entry>>) {
-        let refusal = match target.redeliver(entry, &request) {
+        let refusal = match target.redeliver(entry, &request, previously_unconfirmed) {
             stored::Outcome::Accepted(entry) => {
                 return (Self::Queued(std::time::Instant::now()), Some(entry));
             }
@@ -1422,6 +1425,7 @@ impl Conversation {
             candidates: Vec::new(),
             interaction_roles: HashMap::new(),
             read_error: None,
+            images_refused: false,
             earlier_error: None,
             visible: Rc::new(Cell::new(true)),
             bounds: Rc::new(Cell::new(None)),
@@ -2686,6 +2690,13 @@ impl Conversation {
             .as_ref()
             .filter(|stored| stored.live())
             .and_then(|stored| stored.failed_older.values().next().copied())
+            .filter(|error| !error.home_is_away())
+    }
+
+    /// Why the last read failed, to show: not while the profile's home is away,
+    /// which the profile's line says.
+    fn shown_read_error(&self) -> Option<stored::Error> {
+        self.read_error.filter(|error| !error.home_is_away())
     }
 
     /// Re-read the conversation on an explicit retry, prioritizing any older
@@ -2714,17 +2725,24 @@ impl Conversation {
         let started = std::time::Instant::now();
         stored.read_at = Some(started);
         let unsettled = stored.unsettled();
-        let worker = cx.background_executor().spawn(async move {
-            let mut newest = target.show(&stored::Page::Newest);
-            let older = (!unsettled.is_empty() && newest.is_ok())
-                .then(|| target.show(&stored::Page::Entries(unsettled.clone())));
-            if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
-                newest = Err(*error);
-            }
-            (newest, older, unsettled)
-        });
+        let worker =
+            crate::desktop::profile_reads::owned(cx, stored.bound.connection(), move || {
+                let mut newest = target.show(&stored::Page::Newest);
+                let older = (!unsettled.is_empty() && newest.is_ok())
+                    .then(|| target.show(&stored::Page::Entries(unsettled.clone())));
+                if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
+                    newest = Err(*error);
+                }
+                (newest, older, unsettled)
+            });
         cx.spawn(async move |this, cx| {
-            let (result, older, unsettled) = worker.await;
+            let (result, older, unsettled) = worker.await.unwrap_or((
+                Err(stored::Error::Connection(
+                    agent_interface_roster::profiles::Error::Unavailable,
+                )),
+                None,
+                Vec::new(),
+            ));
             let _ = this.update(cx, |conversation, cx| {
                 let shown = conversation.shown();
                 let seen = conversation.open && shown;
@@ -2739,6 +2757,9 @@ impl Conversation {
                 let mut text_changed = Vec::new();
                 conversation.read_error = result.as_ref().err().copied();
                 let read = result.is_ok();
+                if read && std::mem::take(&mut conversation.images_refused) {
+                    conversation.read_images(cx);
+                }
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
@@ -3030,11 +3051,15 @@ impl Conversation {
         stored.marking = Some(last);
         stored.mark_at = Some(std::time::Instant::now());
         let target = target.expect("stored conversation");
-        let worker = cx
-            .background_executor()
-            .spawn(async move { target.read(last) });
+        let worker = crate::desktop::profile_reads::read(
+            cx.background_executor(),
+            stored.bound.connection(),
+            move || target.read(last),
+        );
         cx.spawn(async move |this, cx| {
-            let counts = worker.await;
+            let counts = worker.await.unwrap_or(Err(stored::Error::Connection(
+                agent_interface_roster::profiles::Error::Unavailable,
+            )));
             let _ = this.update(cx, |conversation, cx| {
                 let before_error = conversation.read_error;
                 let Some(stored) = conversation.stored.as_mut() else {
@@ -3349,7 +3374,7 @@ impl Conversation {
                     }
                 }
             }
-            let outcome = target.send(&request);
+            let outcome = target.send_attempt(&request, uncertain);
             // Settle directly against the shared store regardless of whether the pane stayed open.
             let mut settlement = RefusalSettlement::Cleared;
             if let Some((profile_id, key, _)) = &persist_ctx {
@@ -4536,6 +4561,7 @@ impl Conversation {
                         &text,
                         &request_id,
                         expected_target.as_deref(),
+                        uncertain,
                         |verified_target, exact_message| {
                             if expected_body
                                 .as_deref()

@@ -11,7 +11,7 @@ mod words;
 pub(super) use joined::Joined;
 
 use super::{
-    components as ui,
+    components as ui, core_service,
     design::{colors, tokens},
     giving_up,
     name::{NameEvent, NameField},
@@ -72,6 +72,8 @@ enum Stage {
     Ended {
         title: SharedString,
         note: SharedString,
+        /// Core could not begin the join. Start again can offer the unused code.
+        keep_code: bool,
         /// It needs Pro: on the profile's home for a machine, here for a
         /// second profile.
         pro: Option<Feature>,
@@ -297,6 +299,15 @@ impl Pane {
         self.generation += 1;
         self.retry = None;
         self.following.store(false, Ordering::Release);
+        if !matches!(
+            self.stage,
+            Stage::Ended {
+                keep_code: true,
+                ..
+            }
+        ) {
+            self.started = None;
+        }
         self.stage = Stage::Asking;
         self.join = None;
         self.note = None;
@@ -465,7 +476,7 @@ impl Pane {
             self.pro = Some((field, resume));
         }
         let mut gate = pro::Gate::new(self.key(cx), Feature::SecondProfile).holding(
-            format!("This machine joins {name} as soon as you are signed in."),
+            format!("This machine joins {name} as soon as you are signed in with Pro."),
             format!("Joining {name}\u{2026}"),
             "Nothing was joined yet.",
             (format!("This machine can join {name} now."), "Join"),
@@ -719,7 +730,7 @@ impl Pane {
         match update {
             Update::Ran(action, ran) => {
                 self.busy = false;
-                let not_yet = matches!(&ran, Ok(event) if event.code.as_deref() == Some("service_unavailable"));
+                self.not_yet = false;
                 let answered = match ran {
                     Ok(event) => self.settle(*event),
                     Err(message) => {
@@ -727,7 +738,7 @@ impl Pane {
                         false
                     }
                 };
-                (self.unanswered, self.not_yet) = (!answered, !answered && not_yet);
+                self.unanswered = !answered;
                 if self.cancelling && !answered {
                     match action {
                         Action::Cancel => {
@@ -813,6 +824,18 @@ impl Pane {
 
     /// Move to what a result says; false when it said nothing new.
     fn settle(&mut self, event: Event) -> bool {
+        let code = event.code.as_deref();
+        if let Some(line) = core_service::update_message(
+            &event.status,
+            code,
+            event.retry.as_deref(),
+            event.message.as_deref(),
+        ) {
+            self.note = Some(line.into());
+            self.not_yet = true;
+            return false;
+        }
+        let waiting = code == Some("service_unavailable");
         match after(event, &self.profile_name(), self.cancelling) {
             Ok(stage) => {
                 if self.cancelling && !matches!(stage, Stage::Joined { .. } | Stage::Ended { .. }) {
@@ -826,6 +849,7 @@ impl Pane {
             }
             Err(note) => {
                 self.note = Some(note);
+                self.not_yet = waiting;
                 false
             }
         }
@@ -942,7 +966,12 @@ impl Pane {
             self.suggest_folder(None, cx);
         }
         if code_allowed(&self.stage) && self.code.is_none() {
-            let field = cx.new(|cx| NameField::bare("", window, cx));
+            let (code, _) = self.started.take().unwrap_or_default();
+            let field = cx.new(|cx| {
+                let mut field = NameField::bare(&code, window, cx);
+                field.select_all(cx);
+                field
+            });
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save => pane.start_code(cx),
                 NameEvent::Cancel if !pane.removing() => pane.back(cx),
@@ -1318,10 +1347,15 @@ fn code_allowed(stage: &Stage) -> bool {
 /// A result that can't be retried ends the join, unless it answers a
 /// cancellation, which is asked again.
 fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedString> {
+    let (code, retry) = (event.code.as_deref(), event.retry.as_deref());
+    // Without a login service the join never began. Core says how to
+    // start it before a new request. No cancellation is answered so.
+    let not_begun = (code, retry) == (Some("service_unavailable"), Some("new_request"));
     let ended = |title: &str, note: String| {
         Ok(Stage::Ended {
             title: SharedString::from(title.to_owned()),
             note: note.into(),
+            keep_code: not_begun && event.status == "action_required" && !cancelling,
             pro: None,
             root: None,
         })
@@ -1330,6 +1364,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         Ok(Stage::Ended {
             title: "A folder is needed for the profile\u{2019}s work".into(),
             note: note.into(),
+            keep_code: false,
             pro: None,
             root: Some(root),
         })
@@ -1392,6 +1427,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         Some(Outcome::ProRequired { feature }) => Ok(Stage::Ended {
             title: SharedString::default(),
             note: SharedString::default(),
+            keep_code: false,
             pro: Some(if feature == "second_profile" {
                 Feature::SecondProfile
             } else {
@@ -1421,11 +1457,6 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 .unwrap_or_else(|| "Agent Interface Core couldn't go on.".into());
             // Only a failure that rules out sending the request again ends
             // the join; one that says nothing yet keeps it going.
-            let (code, retry) = (event.code.as_deref(), event.retry.as_deref());
-            // No login service can run here: the join never began, so nothing
-            // is left to cancel either, and the message says how to start
-            // Core before a new request. No cancellation is answered so.
-            let not_begun = (code, retry) == (Some("service_unavailable"), Some("new_request"));
             let final_failure = event.status == "failed"
                 && matches!(retry, Some("none" | "new_request"))
                 && !matches!(code, Some("service_unavailable" | "outcome_unknown"));

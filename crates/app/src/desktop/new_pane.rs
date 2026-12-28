@@ -39,9 +39,11 @@ mod tests;
 pub(super) use catalog::folder_line;
 use catalog::*;
 
-/// What the person chose.
+/// What the finder needs the workspace to do.
 #[derive(Clone)]
 pub(super) enum NewPaneEvent {
+    /// The line about the profile's terminals appeared or disappeared.
+    ServiceLine,
     OpenTerminal,
     Attach(String),
     /// An agent or a run's view on another machine, through this profile, and the
@@ -131,6 +133,8 @@ pub(super) struct NewPane {
     reveal: bool,
     sessions: Vec<String>,
     sessions_error: Option<String>,
+    service_unavailable: bool,
+    service_notice: Option<super::core_service::Notice>,
     loading: bool,
     team: Option<Team>,
     team_loading: bool,
@@ -290,6 +294,8 @@ impl NewPane {
             reveal: false,
             sessions: Vec::new(),
             sessions_error,
+            service_unavailable: false,
+            service_notice: None,
             loading: session_source.is_some(),
             team: None,
             team_loading: team_source.is_some(),
@@ -332,16 +338,15 @@ impl NewPane {
         };
         self._plans = Some(cx.spawn(async move |this, cx| {
             loop {
-                let connection = connection.clone();
-                let read = cx
-                    .background_executor()
-                    .spawn(async move {
-                        agent_interface_roster::views::content::agent_plans(&connection)
+                let source = connection.clone();
+                let read =
+                    super::profile_reads::read(cx.background_executor(), &connection, move || {
+                        agent_interface_roster::views::content::agent_plans(&source, &|| true)
                     })
                     .await;
                 // A read that failed keeps what was read before.
                 let updated = this.update(cx, |chooser, cx| {
-                    if let Ok(fleet) = read
+                    if let Ok(Ok(fleet)) = read
                         && chooser.visible
                         && keep(&mut chooser.directions, directions_now(&fleet))
                     {
@@ -383,10 +388,12 @@ impl NewPane {
         self._sheets = Some(cx.spawn(async move |this, cx| {
             loop {
                 let client = sheets::Client::bound(connection.clone());
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { client.list_all() })
-                    .await;
+                let read =
+                    super::profile_reads::read(cx.background_executor(), &connection, move || {
+                        client.list_all()
+                    })
+                    .await
+                    .unwrap_or(Err(sheets::Error::Unavailable));
                 if this
                     .update(cx, |chooser, cx| chooser.take_sheets(read, cx))
                     .is_err()
@@ -425,9 +432,33 @@ impl NewPane {
         }
     }
 
+    pub(super) fn shows_service_line(&self) -> bool {
+        self.visible && self.service_unavailable && self.scope.is_none()
+    }
+
+    pub(super) fn set_service_notice(
+        &mut self,
+        mut notice: Option<super::core_service::Notice>,
+        panel: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(notice) = &mut notice {
+            notice.under_agents = panel;
+            if !panel && notice.selected {
+                self.scroll.scroll_to_bottom();
+            }
+        }
+        if keep(&mut self.service_notice, notice) {
+            cx.notify();
+        }
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
             return;
+        }
+        if self.shows_service_line() {
+            cx.emit(NewPaneEvent::ServiceLine);
         }
         self.visible = visible;
         if let Some(source) = &self.session_source {
@@ -442,6 +473,7 @@ impl NewPane {
         self.sessions.clear();
         if self.session_source.is_some() {
             self.sessions_error = None;
+            self.service_unavailable = false;
         }
         self.team = None;
         self.documents.clear();
@@ -496,6 +528,11 @@ impl NewPane {
         // A read that changes nothing drawn does not redraw the window.
         let mut changed = false;
         if let Some(observation) = self.session_source.as_ref().and_then(Sessions::take_update) {
+            let unavailable = observation.profile_error
+                == Some(agent_interface_roster::profiles::Error::Unavailable);
+            if keep(&mut self.service_unavailable, unavailable) && self.scope.is_none() {
+                cx.emit(NewPaneEvent::ServiceLine);
+            }
             changed |= keep(&mut self.sessions, observation.sessions)
                 | keep(&mut self.sessions_error, observation.error)
                 | keep(&mut self.loading, false);
@@ -534,7 +571,21 @@ impl NewPane {
             .team
             .as_ref()
             .map_or(&[][..], |team| team.members.as_slice());
-        index_members(members, &self.sessions, &self.origin)
+        index_members(
+            members,
+            &self.sessions,
+            &self.searched_offline(),
+            &self.origin,
+        )
+    }
+
+    /// The offline agents that are listed too, without a session here: all of
+    /// them once something is typed, else none.
+    fn searched_offline(&self) -> Vec<String> {
+        if self.query_lower.is_empty() {
+            return Vec::new();
+        }
+        self.agents.offline().unwrap_or_default()
     }
 
     /// The agents tree in groups, one for each top-level agent with what
@@ -735,6 +786,11 @@ impl NewPane {
             rows.push(Row::Heading("AGENTS", String::new()));
             rows.extend(agents);
         }
+        // Last in the cycle so Up from the terminal reaches the button
+        // above the prompt, and Enter alone still opens the terminal.
+        if self.purpose.first_tab().is_some() && self.agents.none_registered() {
+            rows.push(Row::StartOrchestrator);
+        }
         rows
     }
 
@@ -768,16 +824,15 @@ impl NewPane {
                 GROUP_ROWS,
             );
         }
-        let mut agents = self.agent_groups();
-        agents.sort_by_key(|(score, _)| *score);
-        if let Some((best, _)) = agents.first() {
-            let (best, note) = (*best, capped(agents.len()));
-            let rows = agents
-                .into_iter()
-                .take(GROUP_ROWS)
-                .flat_map(|(_, rows)| rows)
-                .collect();
-            groups.push((best, "AGENTS", note, rows));
+        let agents = self.agent_groups();
+        let found = agents.len();
+        let agents = found_agents(agents, query);
+        // The first one shown places the group, and an offline one may answer
+        // better: Enter would then open one that runs and answers worse.
+        if let Some((first, _)) = agents.first() {
+            let (first, note) = (*first, capped(agents.len(), found));
+            let rows = agents.into_iter().flat_map(|(_, rows)| rows).collect();
+            groups.push((first, "AGENTS", note, rows));
         }
         if bound {
             group(
@@ -804,7 +859,7 @@ impl NewPane {
     /// Whether number keys reach the row: top-level rows, the terminal first.
     fn numbered(row: &Row) -> bool {
         Self::selectable(row)
-            && !matches!(row, Row::Everything)
+            && !matches!(row, Row::Everything | Row::StartOrchestrator)
             && !matches!(row, Row::Tree(row, ..) if row.depth() > 0)
     }
 
@@ -834,10 +889,13 @@ impl NewPane {
         self.origin.remote_profile(self.member(name)?)
     }
 
-    /// Whether a team member is listed: it has a session here, or it is
-    /// opened from another machine of the profile.
+    /// Whether a team member is listed, as [`index_members`] has it: it has a
+    /// session here, it is opened from another machine of the profile, or it is
+    /// offline and something is typed.
     fn listed(&self, member: &Member) -> bool {
-        self.origin.remote_profile(member).is_some() || self.sessions.contains(&member.name)
+        self.origin.remote_profile(member).is_some()
+            || self.sessions.contains(&member.name)
+            || self.searched_offline().contains(&member.name)
     }
 
     /// → or ← on the selected row.
@@ -946,7 +1004,7 @@ impl NewPane {
         };
         self.selected = Some(row_key(&choices[next]));
         self.disarmed = false;
-        self.reveal = true;
+        self.reveal = !matches!(choices[next], Row::StartOrchestrator);
         cx.notify();
     }
 
@@ -970,6 +1028,9 @@ impl NewPane {
 
     /// Search inside `scope`: a text typed for everything means nothing there.
     fn enter(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.shows_service_line() {
+            cx.emit(NewPaneEvent::ServiceLine);
+        }
         self.scope = Some(scope);
         self.clear(cx);
     }
@@ -977,6 +1038,9 @@ impl NewPane {
     /// Back to everything, searching it for the text when `keep`.
     fn leave(&mut self, keep: bool, cx: &mut Context<Self>) {
         self.scope = None;
+        if self.shows_service_line() {
+            cx.emit(NewPaneEvent::ServiceLine);
+        }
         if keep {
             self.restart(cx);
         } else {
@@ -1058,6 +1122,7 @@ impl NewPane {
     fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
+            Row::StartOrchestrator => cx.emit(NewPaneEvent::StartOrchestrator),
             Row::Tree(row, true, whose) => match *row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     // Counted as gone to only once the workspace takes the
@@ -1146,7 +1211,11 @@ impl NewPane {
     /// these while navigation has focus and this pane is selected. Number
     /// keys choose a row of the first screen; once the prompt holds text or
     /// searches a group they are text.
-    pub fn key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+    pub fn key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = &event.keystroke;
+        if key.key == "enter" && super::held::is_held(event) {
+            return true;
+        }
         let m = &key.modifiers;
         if opens_terminal(key) {
             cx.emit(NewPaneEvent::OpenTerminal);

@@ -31,6 +31,7 @@ impl NewPane {
                 .as_ref()
                 .map_or(&[][..], |team| team.members.as_slice()),
             &self.sessions,
+            &self.searched_offline(),
             &self.origin,
         );
         let mut list = div()
@@ -70,6 +71,8 @@ impl NewPane {
             }
             let id = SharedString::from(format!("new-pane-{}-{number}-{chosen}", self.pane));
             let element = match &row {
+                // Fixed above the prompt, outside the scrolling list.
+                Row::StartOrchestrator => continue,
                 Row::Heading(label, note) => heading(label, note).into_any_element(),
                 Row::Terminal => entry_row(
                     id,
@@ -228,7 +231,11 @@ impl NewPane {
             _ if self.loading && plain && !bound => Some("Looking for sessions…".to_owned()),
             _ => None,
         };
-        if let Some(status) = status {
+        if self.shows_service_line()
+            && let Some(notice) = &self.service_notice
+        {
+            list = list.child(notice.line().pl(px(t.space.s6)).pt(px(t.space.s6)));
+        } else if let Some(status) = status {
             list = list.child(
                 ui::text(
                     div()
@@ -316,11 +323,27 @@ impl Render for NewPane {
                     .child(format!("Choose what to open first in {name}")),
                 )
                 .when(self.agents.none_registered(), |el| {
-                    el.child(div().flex().pb(px(t.space.s12)).child(
-                        ui::start_orchestrator(ui::Button::Primary).on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(NewPaneEvent::StartOrchestrator)),
-                        ),
-                    ))
+                    let selected = self.selected.as_deref() == Some(START_ORCHESTRATOR);
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .pb(px(t.space.s12))
+                            .child(
+                                ui::start_orchestrator(ui::Button::Primary)
+                                    .when(selected, |button| {
+                                        button
+                                            .px(px(t.space.s14 - t.space.s2))
+                                            .border(px(t.space.s2))
+                                            .border_color(c.text)
+                                    })
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(NewPaneEvent::StartOrchestrator)
+                                    })),
+                            )
+                            .when(selected, |row| row.child(ui::key_hint("Enter"))),
+                    )
                 })
             })
             .child(self.listing(cx))
@@ -328,7 +351,7 @@ impl Render for NewPane {
                 if chooser.field.read(cx).composing() {
                     return;
                 }
-                if chooser.key(&event.keystroke, cx) {
+                if chooser.key(event, cx) {
                     cx.stop_propagation();
                 }
             }))

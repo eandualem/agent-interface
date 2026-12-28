@@ -214,6 +214,9 @@ pub(super) struct Sheets {
     asking: Option<(String, String)>,
     /// The workbook a link asked for before the shelf was first read.
     linked: Option<Id>,
+    /// Whether the profile's home was away when that link last waited for the
+    /// shelf, and nothing was answered since.
+    linked_over_pause: bool,
     /// Pinned workbooks' first rows, by sheet and revision; `None` while read.
     previews: std::collections::HashMap<(String, String), PreviewRead>,
     _input: Subscription,
@@ -321,6 +324,7 @@ impl Sheets {
             agents,
             client: None,
             linked: None,
+            linked_over_pause: false,
             catalog: Vec::new(),
             open: None,
             versions: None,
@@ -664,9 +668,9 @@ impl Sheets {
                         }
                     }
                     Err(e) => {
-                        s.error = Some(e.message().into());
+                        s.error = shelf_error(&e).map(Into::into);
                         s.shelf_failed = true;
-                        s.linked = None;
+                        s.keep_link_over(&e);
                     }
                 }
                 s.sync_conversation(cx);
@@ -736,6 +740,7 @@ impl Sheets {
         let Some(sheet) = Id::parse(sheet_id) else {
             return;
         };
+        self.linked_over_pause = false;
         if self.client.is_some() {
             if self.busy {
                 // The read under way gives way to it when it finishes.
@@ -809,7 +814,7 @@ impl Sheets {
         let due = self
             .shelf_whole_at
             .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
-        let first = cx.background_executor().spawn(async move {
+        let first = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             let client = client.unwrap_or_else(|| source.connect());
             // Due for a whole read, the first page tells nothing more.
             if due {
@@ -819,15 +824,22 @@ impl Sheets {
             Ok((same_shelf(&shelf, &first), client))
         });
         cx.spawn(async move |this, cx| {
-            let first = first.await;
+            let first = first.await.unwrap_or(Err(api::Error::Unavailable));
             // Only a shelf still shown, and not read meanwhile, reads on.
             let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
             let failed = |s: &mut Self, error: api::Error, cx: &mut Context<Self>| {
                 s.polling = false;
+                if current(s) {
+                    s.keep_link_over(&error);
+                }
                 // Another message showing stays; a later check says this again.
                 if current(s) && (s.shelf_failed || s.error.is_none()) {
                     s.shelf_failed = true;
-                    s.fail(error.message(), cx);
+                    match shelf_error(&error) {
+                        Some(said) => s.fail(said, cx),
+                        None if s.error.take().is_some() => cx.notify(),
+                        None => {}
+                    }
                 }
             };
             let (same, client) = match first {
@@ -845,11 +857,12 @@ impl Sheets {
                 None
             } else {
                 let reader = client.clone();
-                match cx
-                    .background_executor()
-                    .spawn(async move { reader.list_all() })
-                    .await
-                {
+                let Ok(next) = this.update(cx, |s, cx| {
+                    crate::desktop::profile_reads::owned(cx, &s.source.0, move || reader.list_all())
+                }) else {
+                    return;
+                };
+                match next.await.unwrap_or(Err(api::Error::Unavailable)) {
                     Ok(records) => Some(records),
                     Err(error) => {
                         let _ = this.update(cx, |s, cx| failed(s, error, cx));
@@ -870,12 +883,28 @@ impl Sheets {
                     s.catalog = records;
                     changed = true;
                 }
+                if let Some(sheet) = s.linked.take() {
+                    s.open_linked(sheet, cx);
+                }
                 if changed {
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+    /// The shelf could not be read, which `error` says. The workbook a link chose
+    /// waits for the next read only while the profile's home is away, and while
+    /// Core doesn't answer right after that, as when it restarts.
+    fn keep_link_over(&mut self, error: &api::Error) {
+        self.linked_over_pause = match error {
+            api::Error::HomeRefused { .. } => true,
+            api::Error::Unavailable => self.linked_over_pause,
+            _ => false,
+        };
+        if !self.linked_over_pause {
+            self.linked = None;
+        }
     }
     /// Whether the shelf is drawn and nothing else is reading.
     fn shelf_shown(&self) -> bool {
@@ -892,6 +921,8 @@ impl Sheets {
         if !self.clean(cx) {
             return;
         }
+        // One a link chose before gives way to it.
+        self.linked = None;
         self.asking = None;
         // Another workbook reads its own history again.
         if self.open.as_ref().map(|open| &open.record.sheet_id) != Some(&record.sheet_id) {
@@ -1514,6 +1545,12 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
     ]
 }
 
+/// What the shelf, which is read again by itself, says of a failed read: nothing
+/// while the profile's home is away, which the profile's line says.
+fn shelf_error(error: &api::Error) -> Option<&'static str> {
+    (!matches!(error, api::Error::HomeRefused { .. })).then(|| error.message())
+}
+
 /// What became of feedback sent again after its earlier attempt's outcome
 /// was unknown. A request conflict means that attempt may have arrived, so
 /// it is sent no more; anything else leaves it unknown, to retry.
@@ -1524,6 +1561,10 @@ fn feedback_error(pending: &mut Option<Prepared>, error: &api::Error) -> Outcome
             "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                 .into(),
         )
+    } else if let api::Error::HomeRefused { home, .. } = error
+        && let Some(said) = home.home_repeated()
+    {
+        Outcome::Unknown(said.into())
     } else {
         Outcome::Unknown(error.message().into())
     }
@@ -1957,6 +1998,7 @@ mod tests {
                     drop_reply: true,
                     ..reply(200, json!(null))
                 },
+                reply(409, json!({"detail":{"code":"home_moved"}})),
                 reply(409, json!({"detail":{"code":"request_conflict"}})),
             ],
         );
@@ -1989,6 +2031,15 @@ mod tests {
         assert!(pending.is_some());
         assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_none());
         let original = requests.try_recv().unwrap();
+
+        let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
+        let moved = agent_interface_roster::profiles::Error::HomeMoved;
+        assert_eq!(err.message(), moved.home_refusal().unwrap());
+        assert_eq!(
+            feedback_error(&mut pending, &err),
+            Outcome::Unknown(moved.home_repeated().unwrap().into())
+        );
+        assert_eq!(requests.try_recv().unwrap(), original);
 
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert_eq!(err, api::Error::RequestConflict);
@@ -2874,12 +2925,87 @@ mod tests {
                 assert!(marked && error.is_some(), "{whole}");
                 assert_eq!(check(whole, FakeReply::ok(&list), None), (false, None));
             }
+            // That the home moves is the profile's line to say.
+            let moving = || FakeReply::refused(503, "home_moving", "The home is moving.");
+            assert!(check(false, failed(), None).1.is_some());
+            assert_eq!(check(false, moving(), None), (true, None));
+            assert_eq!(check(true, moving(), None), (true, None));
+            assert_eq!(check(false, FakeReply::ok(&list), None), (false, None));
             // Another message is not replaced.
             assert_eq!(
                 check(false, failed(), Some("Earlier")),
                 (false, Some("Earlier".into()))
             );
             harness.finish();
+        }
+
+        /// A link opened while the home moves: the shelf's own check brings the
+        /// shelf later, and with it the workbook, also when Core restarts in between.
+        /// After any other failure, or none answered without a move before it, the
+        /// person asks again.
+        #[gpui::test]
+        fn a_linked_workbook_opens_once_the_home_is_back(cx: &mut gpui::TestAppContext) {
+            const LIST: &str = "/api/sheets?limit=50";
+            const SHEET: &str = "674071ef70e145c9ba59e9d4a9fae63a";
+            let list = sheets_api_fixture()["list"].clone();
+            let moving = || FakeReply::refused(503, "home_moving", "The home is moving.");
+            let failed = || FakeReply::raw(500, "");
+            for (label, refusal, then, opens) in [
+                ("sheets-link-moves", moving(), None, true),
+                (
+                    "sheets-link-restarts",
+                    moving(),
+                    Some(FakeReply::none()),
+                    true,
+                ),
+                ("sheets-link-moves-fails", moving(), Some(failed()), false),
+                ("sheets-link-fails", failed(), None, false),
+                ("sheets-link-lost", FakeReply::none(), None, false),
+            ] {
+                let mut harness = BoundViewHarness::open_section(
+                    label,
+                    Section::Sheets,
+                    |core| {
+                        core.route("GET", LIST, refusal);
+                        core.route_prefix("GET", &format!("/api/sheets/{SHEET}"), moving());
+                    },
+                    cx,
+                );
+                let read = |pane: &crate::desktop::views::ViewPane, cx: &gpui::App| {
+                    let s = pane.sheets.as_ref().unwrap().read(cx);
+                    !s.busy && !s.polling && s.shelf_failed
+                };
+                harness.wait_until(read);
+                harness.update(|pane, _, cx| {
+                    let sheets = pane.sheets.clone().unwrap();
+                    sheets.update(cx, |s, cx| s.open_sheet(SHEET, cx));
+                });
+                harness.wait_until(read);
+
+                let poll = |harness: &mut BoundViewHarness| {
+                    harness.update(|pane, _, cx| {
+                        let sheets = pane.sheets.clone().unwrap();
+                        sheets.update(cx, |s, cx| s.poll(cx));
+                    });
+                };
+                if let Some(then) = then {
+                    harness.core.route("GET", LIST, then);
+                    poll(&mut harness);
+                    harness.wait_until(read);
+                }
+                harness.core.route("GET", LIST, FakeReply::ok(&list));
+                let since = harness.core.requests().len();
+                poll(&mut harness);
+                harness.wait_until(|pane, cx| {
+                    let s = pane.sheets.as_ref().unwrap().read(cx);
+                    !s.busy && !s.polling && !s.catalog.is_empty()
+                });
+                let asked = harness.core.requests()[since..]
+                    .iter()
+                    .any(|r| r.path == format!("/api/sheets/{SHEET}"));
+                assert_eq!(asked, opens, "{label}");
+                harness.finish();
+            }
         }
 
         #[gpui::test]

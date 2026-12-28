@@ -140,7 +140,10 @@ pub(super) fn queue(
         .commands
         .as_ref()
         .map_or(Some(true), |(requests, _)| requests.read(cx).current);
-    if command_read == Some(false) {
+    // While the profile's home is away its own line says so. Nothing is said to wait
+    // or not to wait then.
+    let away = pane.agents.away().is_some();
+    if command_read == Some(false) && !away {
         list = list.child(ui::notice_with(
             "triangle-alert",
             selectable(pane, "Couldn't read command requests. Trying again.", cx),
@@ -155,7 +158,7 @@ pub(super) fn queue(
         .map_or(Some(true), |(requests, _)| {
             requests.read(cx).handovers_current()
         });
-    if held_read == Some(false) {
+    if held_read == Some(false) && !away {
         let said = "Couldn't read whether an agent asks for you in a browser. Trying again.";
         list = list.child(ui::notice_with(
             "triangle-alert",
@@ -171,7 +174,7 @@ pub(super) fn queue(
             None,
         ));
     }
-    if read[1..].contains(&Some(false)) {
+    if read[1..].contains(&Some(false)) && !away {
         let (name, said) = if joining + asking > 0 {
             ("waiting-stale", STALE)
         } else {
@@ -781,7 +784,8 @@ fn option(
             )
             .children(explanation(decision, &choice.option_id).map(|text| {
                 ui::text(div().text_color(c.text_2), &t.text.status).child(row_text(pane, text, cx))
-            })),
+            }))
+            .children(option_media(pane, decision, &choice.option_id, cx)),
     )
     .children(
         choice
@@ -807,7 +811,47 @@ fn option(
     }))
 }
 
-/// The prose blocks of a decision's details.
+/// The pictures and Videos that belong to an option, in the agent's order,
+/// under its words. A press on one opens it and leaves the choice as it is.
+fn option_media(
+    pane: &ViewPane,
+    decision: &Decision,
+    option_id: &str,
+    cx: &Context<ViewPane>,
+) -> Option<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let mut own = decision
+        .details
+        .iter()
+        .filter(|block| matches!(block, Block::Image { .. } | Block::Video { .. }))
+        .filter(|block| {
+            decision
+                .option_of(block)
+                .is_some_and(|o| o.option_id == option_id)
+        })
+        .enumerate()
+        .peekable();
+    own.peek()?;
+    Some(
+        ui::text(
+            div()
+                .max_w(px(t.size.decision_prose))
+                .mt(px(t.space.s8))
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s12))
+                .text_color(c.text_2),
+            &t.text.status,
+        )
+        .children(own.map(|(at, block)| {
+            let key = format!("{}-{option_id}-{at}", decision.decision_id);
+            block_element(pane, &key, block, cx)
+        })),
+    )
+}
+
+/// The prose blocks of a decision's details. A picture or a Video of an
+/// option, which stands here only in History, has the option's label over it.
 pub(super) fn detail_prose<'a>(
     pane: &ViewPane,
     decision: &Decision,
@@ -826,15 +870,36 @@ pub(super) fn detail_prose<'a>(
     );
     for (at, block) in details.into_iter().enumerate() {
         let key = format!("{}-{at}", decision.decision_id);
-        prose = prose.child(block_element(pane, &key, block, cx));
+        let of = match block {
+            Block::Image { .. } | Block::Video { .. } => decision.option_of(block),
+            _ => None,
+        };
+        // Made before its block: text is selected and copied in that order.
+        let label = of.map(|option| {
+            div()
+                .text_color(c.text)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(selectable(pane, &option.label, cx))
+        });
+        let element = block_element(pane, &key, block, cx);
+        prose = match label {
+            Some(label) => prose.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s4))
+                    .child(label)
+                    .child(element),
+            ),
+            None => prose.child(element),
+        };
     }
     prose
 }
 
 /// The Documents and Videos the agent links to as its context, each opening
-/// from the question where the app can open it: what the person is to judge
-/// by stands neither behind the context nor among its sources. Nothing
-/// without one that is still there.
+/// from the question: what the person is to judge by stands neither behind the
+/// context nor among its sources. Nothing without one that is still there.
 fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Option<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let links: Vec<&Link> = decision
@@ -861,46 +926,41 @@ fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Op
                 Target::Video { .. } => "film",
                 _ => "file-text",
             };
-            let opens = opens(&link.target);
-            let color = if opens { c.info } else { c.text_2 };
             div()
                 .id(SharedString::from(format!("waiting-document-{id}-{i}")))
                 .debug_selector(|| format!("waiting-document-{id}-{i}"))
                 .flex()
                 .max_w_full()
                 .gap(px(t.space.s6))
-                .text_color(color)
+                .text_color(c.info)
                 // On the first line of a title that wraps.
-                .child(ui::icon(icon, t.size.icon - 1.0, color).mt(px(t.space.s4)))
+                .child(ui::icon(icon, t.size.icon - 1.0, c.info).mt(px(t.space.s4)))
                 .child(title.min_w_0())
-                .when(opens, |el| {
-                    el.cursor_pointer()
-                        .hover(|el| el.underline())
-                        .on_click(
-                            cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
-                                if pane.selection.borrow().dragged(event) {
-                                    return;
-                                }
-                                open_link(pane, &link, window, cx);
-                            }),
-                        )
-                })
+                .cursor_pointer()
+                .hover(|el| el.underline())
+                .on_click(
+                    cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                        if pane.selection.borrow().dragged(event) {
+                            return;
+                        }
+                        open_link(pane, &link, window, cx);
+                    }),
+                )
         })),
     )
 }
 
 /// What the agent wrote behind its outline, shown until the person hides it:
 /// its background, what the answer unblocks, and the sources it had. What
-/// explains an option stands on that option instead. Nothing when the agent
+/// explains or shows an option stands on that option instead. Nothing when the agent
 /// gave none of them.
 fn context(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> Option<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let id = decision.decision_id.clone();
-    let offered = |of: &str| decision.options.iter().any(|o| o.option_id == of);
     let background: Vec<&Block> = decision
         .details
         .iter()
-        .filter(|block| !matches!(block, Block::Option { option_id, .. } if offered(option_id)))
+        .filter(|block| decision.option_of(block).is_none())
         .collect();
     let traced = !(decision.context.is_empty() && decision.work.is_empty());
     if background.is_empty() && decision.holds_up.is_empty() && !traced {

@@ -184,8 +184,9 @@ fn lost(error: &Error) -> bool {
     )
 }
 
-/// What became of a share from the service's answer.
-fn outcome(result: Result<(), AddError>) -> Outcome {
+/// What became of a share from the service's answer. `unsure`: an earlier try
+/// of it has no known outcome, which a home that moves says nothing of.
+fn outcome(result: Result<(), AddError>, unsure: bool) -> Outcome {
     match result {
         Ok(()) => Outcome::Shared,
         Err(AddError::Refused(reason)) => Outcome::Refused(reason),
@@ -195,6 +196,9 @@ fn outcome(result: Result<(), AddError>) -> Outcome {
         Err(AddError::Connection(Error::Refused(404))) => Outcome::Refused(
             "this Agent Interface Core can\u{2019}t share Documents or Sheets yet".into(),
         ),
+        Err(AddError::Connection(error)) if unsure && let Some(said) = error.home_repeated() => {
+            Outcome::Unknown(said.into())
+        }
         Err(AddError::Connection(error)) if lost(&error) => Outcome::Unknown(failure(error)),
         Err(AddError::Connection(error)) => Outcome::Refused(failure(error)),
     }
@@ -352,6 +356,7 @@ impl ShareMenu {
         }
         // The menu stays open on the row, which says how it goes; this
         // share replaces the last to the same profile of the same revision.
+        let unsure = matches!(self.outcome_of(&sending), Some(Outcome::Unknown(_)));
         self.outcomes.retain(|(last, _)| {
             (&last.shown, &last.generation) != (&sending.shown, &sending.generation)
         });
@@ -376,7 +381,7 @@ impl ShareMenu {
                     cx.notify();
                     return;
                 }
-                let outcome = outcome(result.map(|_| ()));
+                let outcome = outcome(result.map(|_| ()), unsure);
                 // A later share replaced this one: its outcome is not shown.
                 if let Some(slot) = menu.outcome_of(&sending) {
                     *slot = outcome;
@@ -916,5 +921,21 @@ mod tests {
             assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");
             assert_eq!(sending.key, "key-a", "its Retry sends the same key");
         });
+    }
+
+    /// Not taken is final for a first try only: a retry says nothing of the one
+    /// whose reply was lost.
+    #[test]
+    fn a_moving_home_leaves_an_unknown_share_unknown() {
+        for error in [Error::HomeMoving { retry_after: 30 }, Error::HomeMoved] {
+            assert_eq!(
+                outcome(Err(error.into()), false),
+                Outcome::Refused(error.home_refusal().unwrap().into())
+            );
+            assert_eq!(
+                outcome(Err(error.into()), true),
+                Outcome::Unknown(error.home_repeated().unwrap().into())
+            );
+        }
     }
 }

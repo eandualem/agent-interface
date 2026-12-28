@@ -327,6 +327,63 @@ fn a_line_says_the_week_by_its_date_and_a_spent_session_by_its_countdown() {
 }
 
 #[test]
+fn an_inherited_account_names_the_initiator_and_only_reports_a_real_move() {
+    use serde_json::{Value, json};
+
+    let snapshot = snapshot();
+    let read = |row: &Value| {
+        let member = serde_json::from_value(row.clone()).unwrap();
+        words::agent_cell(&member, &snapshot)
+    };
+    let choice = |row: &Value| {
+        let member = serde_json::from_value(row.clone()).unwrap();
+        words::follow_choice(&member, &snapshot.runtimes[0], &snapshot)
+    };
+    let mut row = json!({
+        "agent": "member", "registration_id": "r3", "runtime": "codex",
+        "binding": "managed", "pinned_account_id": null,
+        "effective_account_id": "a", "next_account_id": "a"
+    });
+    let legacy = read(&row);
+    assert_eq!(legacy.primary, "Use default");
+    let mut fixed = row.clone();
+    fixed["pinned_account_id"] = json!("a");
+    let pin = read(&fixed);
+    assert_eq!(choice(&fixed), "Use default · Personal");
+    fixed["next_account_source"] = json!("pin");
+    assert_eq!(read(&fixed), pin);
+    assert_eq!(choice(&fixed), "No fixed account");
+    assert!(pin.pinned);
+    row["next_account_source"] = json!("default");
+    assert_eq!(read(&row), legacy);
+    assert_eq!(choice(&row), "Use default · Personal");
+    row["next_account_from"] = json!({"registration_id": "r2", "agent": "editor"});
+    row["next_account_source"] = json!("future_source");
+    assert_eq!(read(&row), legacy);
+    assert_eq!(choice(&row), "Use default · Personal");
+
+    // The member already runs on the initiator's account. The CLI default differs.
+    row["next_account_source"] = json!("swarm_initiator");
+    row["effective_account_id"] = json!("b");
+    row["next_account_id"] = json!("b");
+    let cell = read(&row);
+    assert_eq!(cell.primary, "Same as editor");
+    assert_eq!(cell.secondary, "Work Max");
+    assert!(cell.inherited && !cell.pinned && cell.moves.is_none());
+    assert_eq!(choice(&row), "Same as editor · Work Max");
+
+    row["effective_account_id"] = json!("a");
+    row["pending_until_restart"] = json!(true);
+    assert_eq!(
+        read(&row).moves.as_deref(),
+        Some("Running · Personal · Next start · Work Max")
+    );
+    row["next_account_id"] = Value::Null;
+    assert_eq!(read(&row).secondary, "No managed account");
+    assert_eq!(choice(&row), "Same as editor · No managed account");
+}
+
+#[test]
 fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let snapshot = snapshot();
     let writer = &snapshot.agents[0];
@@ -382,6 +439,10 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut reported = snapshot.clone();
     reported.runtimes[0].runtime = guest.runtime.clone();
     reported.runtimes[0].default_account_id = None;
+    assert_eq!(
+        words::follow_choice(&guest, &reported.runtimes[0], &reported),
+        "Use default (none set)"
+    );
     assert_eq!(
         words::agent_cell(&guest, &reported).secondary,
         "No managed account selected"
@@ -2926,6 +2987,121 @@ fn an_offline_machine_says_when_it_was_seen_in_the_local_day() {
 }
 
 #[gpui::test]
+fn usage_stays_without_an_error_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| {
+            let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+            ))
+            .unwrap();
+            fixture["machine"] = "machine-work".into();
+            let path = "/api/runtime-accounts?machine=machine-work";
+            core.route("GET", path, FakeReply::ok(fixture));
+            let busy = FakeReply::refused(503, "unavailable", "Busy");
+            core.route("GET", "/api/profile/machines", busy);
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let idle = |pane: &super::Pane| {
+        !pane.machines.reading
+            && !pane.migration.reading
+            && !pane.strategies.reading
+            && pane.held.values().all(|held| !held.reading)
+    };
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        idle(pane) && pane.machines.error.is_some() && pane.snapshot().is_some()
+    });
+    harness.core.set_away(true);
+    let read = accounts.clone();
+    harness.update(|_, _, cx| {
+        read.update(cx, |pane, cx| {
+            pane.read_machines(cx);
+            pane.read_migration(cx);
+            pane.read_strategies(cx);
+            pane.read("machine-work".into(), cx);
+        });
+    });
+    harness.wait_until(|_, cx| idle(accounts.read(cx)));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.machines.error, None);
+        assert!(!pane.migration.unread && !pane.strategies.unread);
+        assert!(pane.snapshot().is_some());
+        assert_eq!(pane.held["machine-work"].error, None);
+    });
+    harness.finish();
+}
+
+/// What failed as the home went away is not said beside the profile's line, and
+/// is still not taken for a list that is empty.
+#[gpui::test]
+fn reads_that_failed_before_the_home_moves_are_silent_until_it_is_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    const ROUTES: [&str; 2] = [
+        "/api/profile/auth-migration",
+        "/api/runtime-accounts/strategies",
+    ];
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| {
+            for path in ROUTES {
+                core.route("GET", path, FakeReply::raw(500, ""));
+            }
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let agents = harness.read(|pane, _| pane.agents.clone());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.set_tab(super::Tab::Agents, cx)));
+    // Whether each failure is said, and whether each list is held as unread.
+    let state = |harness: &mut BoundViewHarness| {
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                pane.read_migration(cx);
+                pane.read_strategies(cx);
+            })
+        });
+        harness.wait_until(|_, cx| {
+            let pane = accounts.read(cx);
+            !pane.migration.reading && !pane.strategies.reading
+        });
+        harness.draw();
+        let said = ["accounts-retry-migration", "accounts-retry-strategies"]
+            .map(|notice| harness.visual.debug_bounds(notice).is_some());
+        let unread = harness.read(|_, cx| {
+            let pane = accounts.read(cx);
+            [pane.migration.unread, pane.strategies.unread]
+        });
+        (said, unread)
+    };
+    assert_eq!(state(&mut harness), ([true; 2], [true; 2]));
+    harness.core.set_away(true);
+    harness.wait_until(|_, _| agents.away().is_some());
+    assert_eq!(state(&mut harness), ([false; 2], [true; 2]));
+
+    let entries = serde_json::json!({ "revision": 1, "entries": [], "strategies": [] });
+    for path in ROUTES {
+        harness.core.route("GET", path, FakeReply::ok(&entries));
+    }
+    harness.core.set_away(false);
+    harness.wait_until(|_, _| agents.away().is_none());
+    assert_eq!(state(&mut harness), ([false; 2], [false; 2]));
+    harness.finish();
+}
+
+#[gpui::test]
 fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -4071,6 +4247,35 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     }
     settled(&mut harness, devbox, 105);
     assert_eq!(asked(&harness, devbox), 2);
+    // Closed before the list with the machine back in it is read, the view
+    // asks nothing of it until it is shown again.
+    harness
+        .core
+        .route("GET", "/api/profile/machines", machines(false));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && pane.machines.list.len() == 1
+    });
+    harness
+        .core
+        .route("GET", "/api/profile/machines", machines(true));
+    harness.update(|pane, _, cx| {
+        accounts.update(cx, |pane, cx| pane.read_machines(cx));
+        pane.set_visible(false, true, cx);
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && pane.machines.list.len() == 2
+    });
+    harness.visual.run_until_parked();
+    assert_eq!(asked(&harness, devbox), 2);
+    harness.update(|pane, _, cx| {
+        pane.set_visible(true, false, cx);
+        accounts.update(cx, |pane, cx| pane.wake(cx));
+    });
+    settled(&mut harness, devbox, 105);
+    assert_eq!(asked(&harness, devbox), 3);
     harness.finish();
 }
 
@@ -6122,6 +6327,47 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
         untracked.is_empty(),
         "stale offline reply for restart 7 must not mark retry untracked: {untracked:?}"
     );
+}
+
+/// The tip would lie over the menu that the same button opened.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_accounts_open_menu_has_no_tip_over_it(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use gpui::{px, size};
+
+    const TIP: &str = "Account actions";
+    let machine = "machine-usage-menu-tip";
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let path = format!("/api/runtime-accounts?machine={machine}");
+    let mut harness = BoundViewHarness::open(
+        "usage-menu-tip",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &path, FakeReply::ok(&fixture)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
+    harness.visual.simulate_resize(size(px(1100.), px(500.)));
+    harness.draw();
+    harness.update(|_, window, cx| window.simulate_next_frame(cx));
+    harness.draw();
+
+    harness.rest_on("account-more-b");
+    assert!(harness.visual.debug_bounds(TIP).is_some(), "menu closed");
+
+    harness.click("account-more-b");
+    harness.rest_on("account-more-b");
+    let entry = harness.visual.debug_bounds("account-remove");
+    assert!(entry.is_some(), "the menu is open");
+    assert!(harness.visual.debug_bounds(TIP).is_none(), "menu open");
+    harness.finish();
 }
 
 /// Remove, chosen from the menu of an account many agents use, is confirmed

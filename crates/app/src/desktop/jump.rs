@@ -12,6 +12,7 @@ use super::{
     design::{colors, tokens},
     layout_edit::Create,
     name::{NameEvent, NameField},
+    silence::Silence,
 };
 use agent_interface_code::finder;
 use agent_interface_model::Direction;
@@ -162,7 +163,6 @@ impl Browser {
     /// equally good ones.
     fn jump_hits_for(&self, query: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
-        let states = self.agent_states();
         if let Some(layout) = &self.layout {
             let spaces = layout.model().workspaces.iter();
             let tabs: Vec<_> = spaces
@@ -205,54 +205,61 @@ impl Browser {
                 });
             }
         }
-        if let Some(states) = &states {
-            let active = self.active_agents();
-            let local_machine = active.and_then(|agents| agents.local_machine_id());
-            let mut agents: Vec<_> = states.iter().collect();
-            agents.sort_by_key(|(name, state)| (!state.needs_you(), name.to_lowercase()));
-            let agents: Vec<_> = agents
-                .into_iter()
-                .map(|(name, state)| {
-                    let remote_machine = active.and_then(|agents| {
-                        let machine = agents.machine(name)?;
-                        local_machine
-                            .as_deref()
-                            .is_some_and(|local| local != machine.id.as_str())
-                            .then(|| agents.machine_display_name(&machine))
+        let read = self
+            .active_agents()
+            .and_then(|agents| Some((agents, agents.active()?)));
+        if let Some((agents, states)) = read {
+            let local_machine = agents.local_machine_id();
+            // The name of the machine an agent runs on, when that is another one.
+            let remote_machine = |name: &String| {
+                let machine = agents.machine(name)?;
+                local_machine
+                    .as_deref()
+                    .is_some_and(|local| local != machine.id.as_str())
+                    .then(|| agents.machine_display_name(&machine))
+            };
+            let mut running: Vec<_> = states.iter().collect();
+            running.sort_by_key(|(name, state)| (!state.needs_you(), name.to_lowercase()));
+            let running = running.into_iter().map(|(name, _)| name.clone()).collect();
+            // Those that are offline only once something is typed, and after all that
+            // run, however well they match.
+            let typed = !query.trim().is_empty();
+            let offline = typed.then(|| agents.offline()).flatten();
+            for names in [running, offline.unwrap_or_default()] {
+                let machines: Vec<_> = names.iter().map(remote_machine).collect();
+                let paths: Vec<_> = names
+                    .iter()
+                    .zip(&machines)
+                    .map(|(name, machine)| agent_path(name, machine.as_deref()))
+                    .collect();
+                for at in finder::rank(query, paths.iter().map(String::as_str)) {
+                    let name = &names[at];
+                    let Some(target) = self.agent_target(name) else {
+                        continue;
+                    };
+                    let known = agents.known(name);
+                    // Why nothing is known of it stands for its state, also for a
+                    // stale one, and names a machine that is out of reach itself.
+                    let word = match &known.silence {
+                        Some(silence) => silence.clone(),
+                        None if !known.stale => known.state.word().to_owned(),
+                        None if known.state == AgentState::Unknown => "stale".to_owned(),
+                        None => format!("{} · stale", known.state.word()),
+                    };
+                    let away = known.silence.is_some()
+                        && matches!(agents.silence(name), Some(Silence::Away { .. }));
+                    let meta = match machines[at].as_ref().filter(|_| !away) {
+                        Some(machine) => format!("{word} · {machine}"),
+                        None => word,
+                    };
+                    hits.push(Hit {
+                        group: "AGENTS",
+                        label: name.clone(),
+                        meta,
+                        agent: Some(ui::shown_state(known.state, known.stale)),
+                        target: Target::Agent(target),
                     });
-                    (name, state, remote_machine)
-                })
-                .collect();
-            let paths: Vec<_> = agents
-                .iter()
-                .map(|(name, _, machine)| agent_path(name, machine.as_deref()))
-                .collect();
-            for at in finder::rank(query, paths.iter().map(String::as_str)) {
-                let (name, state, remote_machine) = &agents[at];
-                let Some(target) = self.agent_target(name) else {
-                    continue;
-                };
-                let stale = active.is_some_and(|agents| agents.get(name).stale);
-                let word = if stale {
-                    if **state == AgentState::Unknown {
-                        "stale".to_owned()
-                    } else {
-                        format!("{} · stale", state.word())
-                    }
-                } else {
-                    state.word().to_owned()
-                };
-                let meta = match remote_machine {
-                    Some(machine) => format!("{word} · {machine}"),
-                    None => word,
-                };
-                hits.push(Hit {
-                    group: "AGENTS",
-                    label: (*name).clone(),
-                    meta,
-                    agent: Some(ui::shown_state(**state, stale)),
-                    target: Target::Agent(target),
-                });
+                }
             }
         }
         let commands = self.jump_commands();

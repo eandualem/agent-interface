@@ -6,6 +6,59 @@ use gpui::{Modifiers, TestAppContext, point, px, size};
 
 use crate::desktop::tests::BrowserHarness;
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn attach_hints_leave_the_status_groups_whole(cx: &mut TestAppContext) {
+    let (harness, mut vcx) =
+        BrowserHarness::start(Some("attach-row"), true, Default::default(), cx);
+    let pane = harness.reload_model().pane().unwrap().id.clone();
+    harness
+        .window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_attach(&pane, window, cx);
+        })
+        .unwrap();
+    for width in [1200., 1024., 900., 640., 1600.] {
+        vcx.simulate_resize(size(px(width), px(800.)));
+        // Folding takes the width of the last frame.
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.refresh().unwrap();
+        let keys = vcx.debug_bounds("row-keys").expect("attach hints");
+        let edit = vcx.debug_bounds("row-edit").expect("edit control");
+        if width == 1200. {
+            let first = vcx.debug_bounds("row-key-move").expect("move hint");
+            assert!(first.size.width > px(0.) && first.top() == keys.top());
+            assert!(first.left() >= keys.left() && first.right() <= keys.right());
+            assert!(
+                vcx.debug_bounds("quick-plans").is_some()
+                    || vcx.debug_bounds("row-group-fleet").is_some(),
+                "Fleet is missing"
+            );
+        }
+        for item in [
+            "quick-plans",
+            "quick-usage",
+            "row-group-fleet",
+            "quick-access",
+            "quick-policies",
+            "row-group-setup",
+        ] {
+            if let Some(button) = vcx.debug_bounds(item) {
+                assert!(
+                    keys.right() <= button.left() && button.right() <= edit.left(),
+                    "{item} at {width}: {button:?} outside {keys:?} to {edit:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        vcx.debug_bounds("quick-policies").is_some(),
+        "Setup unfolds again"
+    );
+    harness.close(&mut vcx);
+}
+
 /// A message that the row cuts says itself whole under the pointer. One that is
 /// there whole says nothing more, for want of words or for all the room it has.
 // `debug_bounds` is recorded only with debug assertions.

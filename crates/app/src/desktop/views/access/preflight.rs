@@ -7,7 +7,7 @@ use crate::desktop::{
     command_requests::core_text,
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
-    views::{accounts::runtime_label, listing, selection},
+    views::{accounts::runtime_label, apart, listing, selection},
 };
 use agent_interface_roster::{
     StreamCancel,
@@ -17,7 +17,6 @@ use agent_interface_roster::{
         swarm_preflight::{Answer, LocalServers, Row, Standing, Subject, SwarmPreflight, TurnOn},
     },
 };
-use futures::channel::oneshot;
 use gpui::{ClipboardItem, Context, Div, SharedString, Task, div, prelude::*, px};
 
 const CHECK: &str = "access-swarm-check";
@@ -89,22 +88,6 @@ impl Check {
     pub(super) fn age(&self) -> Option<String> {
         self.answer.as_ref().map(|answer| listing::age(answer.at))
     }
-}
-
-/// Run `read` on a thread of its own: it blocks for as long as Core tries the
-/// tools, and must not keep a worker that every view shares.
-fn apart<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
-    let (tell, told) = oneshot::channel();
-    // Not started, it drops `tell`, and the caller takes the read as failed.
-    let started = std::thread::Builder::new()
-        .name("swarm-preflight".into())
-        .spawn(move || {
-            let _ = tell.send(read());
-        });
-    if let Err(error) = started {
-        tracing::warn!(%error, "Could not start a check of what a swarm member gets");
-    }
-    told
 }
 
 /// Why a check brought no answer.
@@ -300,7 +283,14 @@ impl Pane {
         let read = {
             let (connection, live) = (self.connection.clone(), live.clone());
             let name = name.to_owned();
-            apart(move || connection.swarm_preflight(&name, &|| live.is_live()))
+            apart("swarm-preflight", move || {
+                connection.swarm_preflight(&name, &|| live.is_live())
+            })
+        };
+        let Some(read) = read else {
+            check.error = Some(unanswered(Failure::Connection(Error::Unavailable)));
+            cx.notify();
+            return;
         };
         let name = name.to_owned();
         let answer = cx.spawn(async move |this, cx| {

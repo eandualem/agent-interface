@@ -7,13 +7,7 @@
 //! are built ([`listing::long`]) and read their stills ([`stills`]). A card
 //! opens its video in the list's place ([`player`]).
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use agent_interface_roster::{
     StreamCancel,
@@ -152,6 +146,16 @@ enum Next {
     Absent,
     /// The read failed: the person asks for it again.
     Failed(Option<u64>),
+    /// The profile's home was away, which the profile's line says. Read again
+    /// after a change, as once the home is back.
+    Away(Option<u64>),
+}
+
+impl Next {
+    /// The page after `before`, once more.
+    fn again(before: Option<u64>) -> Self {
+        before.map_or(Self::First, Self::After)
+    }
 }
 
 pub(in crate::desktop) struct Videos {
@@ -173,8 +177,6 @@ pub(in crate::desktop) struct Videos {
     /// The read of the authors, stopped by a later one.
     reading_authors: Option<(StreamCancel, Task<()>)>,
     _stay: Task<()>,
-    /// Videos not opened yet.
-    new: HashSet<String>,
     /// Where the cards' words start among the selectable words.
     first_word: usize,
     /// One past the last card built in this frame.
@@ -219,15 +221,7 @@ impl Videos {
             },
         );
         cx.on_release(|view: &mut Self, cx| {
-            for (cancel, _) in view
-                .reading
-                .take()
-                .into_iter()
-                .chain(view.reading_authors.take())
-            {
-                cancel.stop();
-            }
-            stills::release(&mut view.stills, cx);
+            view.release_list(cx);
             view.placing.borrow_mut().clear();
         })
         .detach();
@@ -244,7 +238,6 @@ impl Videos {
             news: Default::default(),
             reading_authors: None,
             _stay: Task::ready(()),
-            new: Default::default(),
             first_word: 0,
             built: 0,
             stills: Default::default(),
@@ -343,12 +336,17 @@ impl Videos {
         self.changed(cx);
     }
 
-    /// Videos were published or corrected, or the connection came back. The
-    /// list takes that in once it is at its top: nothing moves under a person
-    /// who is further down. A first page that failed, or that Core did not
-    /// have, is read again too.
+    /// Videos were published or corrected, or the connection or the profile's
+    /// home came back. The list takes that in once it is at its top: nothing
+    /// moves under a person who is further down. A first page that failed, or
+    /// that Core did not have, is read again too, and any page that the home
+    /// was away for.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
+        self.stills.home_is_back();
+        if let Next::Away(before) = self.next {
+            self.next = Next::again(before);
+        }
         self.read_authors(cx);
         cx.notify();
     }
@@ -385,7 +383,7 @@ impl Videos {
     /// that is not known: an earlier read of it may hang.
     fn try_again(&mut self, cx: &mut Context<Self>) {
         if let Next::Failed(before) = self.next {
-            self.next = before.map_or(Next::First, Next::After);
+            self.next = Next::again(before);
             self.read_page(cx);
             if self.authors.is_none() {
                 self.read_authors(cx);
@@ -399,7 +397,7 @@ impl Videos {
         let before = match self.next {
             Next::First => None,
             Next::After(before) => Some(before),
-            Next::End | Next::Absent | Next::Failed(_) => return,
+            Next::End | Next::Absent | Next::Failed(_) | Next::Away(_) => return,
         };
         if self.reading.is_none() {
             self.read(before, false, cx);
@@ -447,6 +445,7 @@ impl Videos {
                 next.map_or(Next::End, Next::After)
             }
             Err(api::Error::Missing) if before.is_none() => Next::Absent,
+            Err(api::Error::HomeAway(_)) => Next::Away(before),
             Err(_) => Next::Failed(before),
         };
     }
@@ -455,7 +454,10 @@ impl Videos {
     /// from it, in any order. Meanwhile scrolled down, it is for the next
     /// time at the top; not read, what is held stays until the next change.
     fn take_again(&mut self, read: Result<Page, api::Error>) {
-        if matches!(self.next, Next::First | Next::Absent | Next::Failed(None)) {
+        if matches!(
+            self.next,
+            Next::First | Next::Absent | Next::Failed(None) | Next::Away(None)
+        ) {
             // None is held, so this is its answer, whatever it says. `First`
             // is the person who asked for it again meanwhile.
             self.next = Next::First;
@@ -582,14 +584,39 @@ impl Videos {
         ))
     }
 
-    /// Another section takes the pane: the open video ends, whose page would
-    /// lie over it, and the list starts without its search and author.
-    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+    fn release_list(&mut self, cx: &mut gpui::App) {
         self.news.take();
+        self._stay = Task::ready(());
+        for (cancel, _) in self
+            .reading
+            .take()
+            .into_iter()
+            .chain(self.reading_authors.take())
+        {
+            cancel.stop();
+        }
+        stills::release(&mut self.stills, cx);
+    }
+
+    /// Another section takes the pane. Keep the place in an unfiltered
+    /// list and leave the next read to the first draw on return.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.release_list(cx);
         self.end(None, cx);
         self.list.reset();
         self.search.update(cx, |field, cx| field.clear(cx));
-        self.ask(cx);
+        let all = Query {
+            order: self.query.order,
+            ..Query::default()
+        };
+        if self.query != all {
+            self.query = all;
+            self.next = Next::First;
+        }
+        // Even a search just cleared can still show its old cards for STAY.
+        if self.next == Next::First && !self.held.records.is_empty() {
+            self.clear();
+        }
     }
 
     /// Copy what was selected here while the pane around it has the keys.
@@ -772,7 +799,7 @@ fn published(record: &Record) -> f64 {
 }
 
 /// `record` as the list's shared parts show it.
-fn entry(record: &Record, new: bool) -> Entry {
+fn entry(record: &Record) -> Entry {
     Entry {
         key: record.video_id.clone(),
         title: record.title.clone(),
@@ -780,7 +807,7 @@ fn entry(record: &Record, new: bool) -> Entry {
         author: record.author_id.clone(),
         others: Vec::new(),
         at: published(record),
-        tag: new.then_some("new"),
+        tag: None,
         active: false,
         pinned: false,
         archived: false,

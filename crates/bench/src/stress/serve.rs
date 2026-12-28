@@ -28,6 +28,10 @@ use super::sheets::{self, Sheets};
 use crate::document;
 use crate::payload::Rng;
 
+mod frozen;
+#[cfg(test)]
+mod tests;
+
 /// The profile's identities.
 #[derive(Clone, Debug)]
 pub struct Profile {
@@ -104,6 +108,7 @@ pub const MAX_DOCUMENTS: u64 = 1_000;
 /// by the fixture profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Workload {
+    pub freeze: bool,
     pub doc_spec: document::Spec,
     pub agents: usize,
     pub swarms: usize,
@@ -241,14 +246,21 @@ impl Served {
         let route = ROUTES
             .iter()
             .find(|route| route.method == method && matches(route.pattern, &segments));
-        let (status, body) = match route {
-            Some(route) => (route.handler)(self, &segments, &query),
-            None if path.starts_with("/api/conversations") => (404, json!({})),
-            None if method == "GET" => (
-                200,
-                json!({"items": [], "has_more": false, "next_cursor": null}),
-            ),
-            None => (404, json!({})),
+        let (status, body) = if self.workload.freeze
+            && method == "GET"
+            && let Some(body) = frozen::read(self, path)
+        {
+            (200, body)
+        } else {
+            match route {
+                Some(route) => (route.handler)(self, &segments, &query),
+                None if path.starts_with("/api/conversations") => (404, json!({})),
+                None if method == "GET" => (
+                    200,
+                    json!({"items": [], "has_more": false, "next_cursor": null}),
+                ),
+                None => (404, json!({})),
+            }
         };
         Reply {
             status,
@@ -485,7 +497,9 @@ fn agent_reg_id(index: usize) -> String {
 
 fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
     let machines = machines_for(served);
-    let (machine_id, machine_name, _, machine_state) = &machines[index % machines.len()];
+    let frozen = served.workload.freeze;
+    let machine = if frozen { 0 } else { index % machines.len() };
+    let (machine_id, machine_name, _, machine_state) = &machines[machine];
     let states = ["busy", "idle", "waiting_for_human", "blocked", "offline"];
     // Churn ~10% of agents each poll deterministically.
     let churn = if (index as u64 + tick).is_multiple_of(10) {
@@ -493,14 +507,19 @@ fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
     } else {
         0
     };
-    let state = if *machine_state == "offline" && index % 8 == 3 {
+    let state = if frozen {
+        "idle"
+    } else if *machine_state == "offline" && index % 8 == 3 {
         "offline"
     } else {
         states[(index + churn as usize) % states.len()]
     };
     let online = state != "offline";
-    let running = (index as u64 + tick) % 3;
-    let queued = (index as u64 + tick / 2) % 2;
+    let (running, queued) = if frozen {
+        (0, 0)
+    } else {
+        ((index as u64 + tick) % 3, (index as u64 + tick / 2) % 2)
+    };
     let repo = format!("repo-{}", index % 12);
     let runtime = ["claude", "codex", "antigravity"][index % 3];
     let model = ["claude-opus-5-5", "gpt-6.2-astra", "gemini-4-neon-high"][index % 3];
@@ -545,7 +564,11 @@ fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
 }
 
 fn agents_list(served: &Served, _: &[&str], _: &Query) -> (u16, Value) {
-    let tick = served.poll_tick.fetch_add(1, Ordering::Relaxed);
+    let tick = if served.workload.freeze {
+        0
+    } else {
+        served.poll_tick.fetch_add(1, Ordering::Relaxed)
+    };
     let items: Vec<Value> = (0..served.workload.agents)
         .map(|index| agent_record(served, index, tick))
         .collect();
@@ -995,7 +1018,13 @@ fn conversation_read(served: &Served, _: &[&str], _: &Query) -> (u16, Value) {
     )
 }
 
-fn stream_sse(served: &Served, target: &str, mut stream: UnixStream) -> io::Result<()> {
+fn stream_sse(
+    served: &Served,
+    target: &str,
+    mut stream: UnixStream,
+    log: &Mutex<File>,
+    record: &mut Value,
+) -> io::Result<()> {
     let (_, query_str) = target.split_once('?').unwrap_or((target, ""));
     let query = Query(query_str);
     let once = query.get("once") == Some("1");
@@ -1008,6 +1037,12 @@ fn stream_sse(served: &Served, target: &str, mut stream: UnixStream) -> io::Resu
     );
     stream.write_all(hello.as_bytes())?;
     stream.flush()?;
+    if served.workload.freeze {
+        record["bytes"] = json!(hello.len());
+        append(log, record)?;
+        *record = json!({"closed": target, "profile": served.profile.id});
+        return frozen::hold(stream, log, served, target, once);
+    }
     let mut seq = 1u64;
     let states = ["busy", "idle", "waiting_for_human"];
     loop {
@@ -1092,20 +1127,30 @@ pub fn listen(served: Arc<Served>, path: &Path, log: File) -> io::Result<()> {
 fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<()> {
     // Every connection is logged, whatever became of it.
     let mut record = json!({"monotonic_ns": monotonic_ns()});
-    let result = exchange(served, stream, &mut record);
+    if served.workload.freeze {
+        record["profile"] = json!(served.profile.id);
+    }
+    let result = exchange(served, stream, &mut record, log);
     record["done_ns"] = json!(monotonic_ns());
     if let Err(error) = &result {
         record["error"] = json!(error.to_string());
     }
-    if let Ok(mut log) = log.lock() {
-        // One write, so a reader never sees half a line.
-        log.write_all(format!("{record}\n").as_bytes())?;
-    }
+    append(log, &record)?;
     result
 }
 
+fn append(log: &Mutex<File>, record: &Value) -> io::Result<()> {
+    let mut log = log.lock().map_err(|_| io::Error::other("request log"))?;
+    log.write_all(format!("{record}\n").as_bytes())
+}
+
 /// Reads one request, answers it, and notes what happened in `record`.
-fn exchange(served: &Served, stream: UnixStream, record: &mut Value) -> io::Result<()> {
+fn exchange(
+    served: &Served,
+    stream: UnixStream,
+    record: &mut Value,
+    log: &Mutex<File>,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?).take(64 * 1024);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -1143,11 +1188,14 @@ fn exchange(served: &Served, stream: UnixStream, record: &mut Value) -> io::Resu
     let (path, _) = target.split_once('?').unwrap_or((&target, ""));
     if method == "GET" && (path == "/api/stream" || (path == "/api/events" && wants_sse)) {
         record["status"] = json!(200);
-        return stream_sse(served, &target, stream);
+        return stream_sse(served, &target, stream, log, record);
     }
     let reply = served.respond_reply(&method, &target);
     record["status"] = json!(reply.status);
     record["bytes"] = json!(reply.body.len());
+    if served.workload.freeze {
+        record["sha256"] = json!(hex(&Sha256::digest(&reply.body)));
+    }
     let reason = if reply.status == 200 { "OK" } else { "Error" };
     let mut stream = stream;
     stream.write_all(

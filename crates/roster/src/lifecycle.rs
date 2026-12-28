@@ -11,6 +11,8 @@ pub enum Outcome {
     AlreadyRunning,
     /// Refused locally or by the provider.
     Refused(String),
+    /// Core refused because the name no longer identifies this registration.
+    RegistrationChanged(String),
     /// The request may have started the agent. Check before trying again.
     Unknown,
 }
@@ -19,7 +21,9 @@ impl Outcome {
     /// A short user-facing result for a terminal pane that connects automatically.
     pub fn message(&self) -> String {
         match self {
-            Self::Accepted(message) | Self::Refused(message) => message.clone(),
+            Self::Accepted(message)
+            | Self::Refused(message)
+            | Self::RegistrationChanged(message) => message.clone(),
             Self::AlreadyRunning => "Already running. Connecting to its terminal.".into(),
             Self::Unknown => {
                 "Could not confirm the launch. Check the agent's status before trying again.".into()
@@ -32,7 +36,7 @@ impl Outcome {
         match self {
             Self::Accepted(_) => "Starting…".into(),
             Self::AlreadyRunning => "Already running.".into(),
-            Self::Refused(message) => message.clone(),
+            Self::Refused(message) | Self::RegistrationChanged(message) => message.clone(),
             Self::Unknown => {
                 "Could not confirm the launch. Check the agent's status before trying again.".into()
             }
@@ -46,8 +50,17 @@ impl Outcome {
 pub enum ActionOutcome {
     /// Accepted or completed by Core.
     Done(String),
+    /// A restart that Core took.
+    Restarting {
+        /// What to say of it.
+        message: String,
+        /// Its number, if the answer says it, to ask how it ended.
+        id: Option<i64>,
+    },
     /// Refused locally or by the provider, carrying the provider's reason when available.
     Refused(String),
+    /// Core refused because the name no longer identifies this registration.
+    RegistrationChanged(String),
     /// Could not confirm whether the action took effect.
     Unknown,
 }
@@ -56,7 +69,10 @@ impl ActionOutcome {
     /// A short user-facing result, without private response diagnostics.
     pub fn message(&self) -> String {
         match self {
-            Self::Done(message) | Self::Refused(message) => message.clone(),
+            Self::Done(message)
+            | Self::Restarting { message, .. }
+            | Self::Refused(message)
+            | Self::RegistrationChanged(message) => message.clone(),
             Self::Unknown => {
                 "Could not confirm the request. Check the agent's status before trying again."
                     .into()
@@ -76,6 +92,7 @@ pub fn start_reason(reason: Option<&str>) -> Option<String> {
 /// `outcome_unknown` marker, or nothing readable.
 enum ServiceDetail {
     Refused(String),
+    RegistrationChanged(String),
     OutcomeUnknown,
     None,
 }
@@ -84,13 +101,13 @@ enum ServiceDetail {
 /// including any failed `detail.checks[].message` entries.
 #[cfg(test)]
 pub(crate) fn service_reason(body: &[u8]) -> Option<String> {
-    match service_detail(body) {
-        ServiceDetail::Refused(reason) => Some(reason),
+    match service_detail(409, body) {
+        ServiceDetail::Refused(reason) | ServiceDetail::RegistrationChanged(reason) => Some(reason),
         ServiceDetail::OutcomeUnknown | ServiceDetail::None => None,
     }
 }
 
-fn service_detail(body: &[u8]) -> ServiceDetail {
+fn service_detail(status: u16, body: &[u8]) -> ServiceDetail {
     if body.is_empty() || body.len() > crate::RESPONSE_LIMIT || !crate::within_depth(body) {
         return ServiceDetail::None;
     }
@@ -98,11 +115,10 @@ fn service_detail(body: &[u8]) -> ServiceDetail {
         return ServiceDetail::None;
     };
     let detail = value.get("detail");
-    if detail
-        .and_then(|detail| detail.get("code"))
-        .and_then(serde_json::Value::as_str)
-        == Some("outcome_unknown")
-    {
+    let code = detail
+        .and_then(|d| d.get("code"))
+        .and_then(serde_json::Value::as_str);
+    if code == Some("outcome_unknown") {
         return ServiceDetail::OutcomeUnknown;
     }
     let raw = detail
@@ -113,8 +129,11 @@ fn service_detail(body: &[u8]) -> ServiceDetail {
                 .or_else(|| detail.as_str())
         })
         .or_else(|| value.get("reason").and_then(serde_json::Value::as_str));
-    let Some(message) = start_reason(raw) else {
-        return ServiceDetail::None;
+    let changed = status == 409 && code == Some("registration_changed");
+    let mut message = match start_reason(raw) {
+        Some(message) => message,
+        None if changed => "This agent's registration changed. Refresh and try again.".into(),
+        None => return ServiceDetail::None,
     };
     let checks: Vec<String> = detail
         .and_then(|detail| detail.get("checks"))
@@ -124,10 +143,13 @@ fn service_detail(body: &[u8]) -> ServiceDetail {
         .filter_map(|check| check.get("message").and_then(serde_json::Value::as_str))
         .filter_map(|line| start_reason(Some(line)))
         .collect();
-    if checks.is_empty() {
-        ServiceDetail::Refused(message)
+    if !checks.is_empty() {
+        message = format!("{message} ({})", checks.join("; "));
+    }
+    if changed {
+        ServiceDetail::RegistrationChanged(message)
     } else {
-        ServiceDetail::Refused(format!("{message} ({})", checks.join("; ")))
+        ServiceDetail::Refused(message)
     }
 }
 
@@ -148,9 +170,10 @@ pub(crate) fn start_response(
 ) -> Outcome {
     match reply {
         Ok((status, body)) if (200..300).contains(&status) => start_outcome(name, resume, Ok(body)),
-        Ok((status, body)) => match service_detail(&body) {
+        Ok((status, body)) => match service_detail(status, &body) {
             ServiceDetail::OutcomeUnknown => Outcome::Unknown,
             ServiceDetail::Refused(reason) => Outcome::Refused(reason),
+            ServiceDetail::RegistrationChanged(reason) => Outcome::RegistrationChanged(reason),
             ServiceDetail::None if is_refusal_status(status) => {
                 start_outcome(name, resume, Err(Some(status)))
             }
@@ -170,9 +193,12 @@ fn action_response(
 ) -> ActionOutcome {
     match reply {
         Ok((status, body)) if (200..300).contains(&status) => success(&body),
-        Ok((status, body)) => match service_detail(&body) {
+        Ok((status, body)) => match service_detail(status, &body) {
             ServiceDetail::OutcomeUnknown => ActionOutcome::Unknown,
             ServiceDetail::Refused(reason) => ActionOutcome::Refused(reason),
+            ServiceDetail::RegistrationChanged(reason) => {
+                ActionOutcome::RegistrationChanged(reason)
+            }
             ServiceDetail::None if is_refusal_status(status) => {
                 ActionOutcome::Refused(fallback(status))
             }
@@ -223,7 +249,12 @@ pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> Ac
 pub(crate) fn restart_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
     action_response(
         reply,
-        |_| ActionOutcome::Done(format!("Restarting {name}…")),
+        |body| ActionOutcome::Restarting {
+            message: format!("Restarting {name}…"),
+            id: serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|taken| taken["id"].as_i64()),
+        },
         |status| match status {
             401 | 403 => "Agent Interface Core refused access to restart this agent.".into(),
             404 => format!("{name} is not a registered agent."),
@@ -522,9 +553,14 @@ mod tests {
     fn stop_and_restart_responses_distinguish_done_refusals_and_ambiguous_5xx() {
         assert!(matches!(
             restart_response("coder", Ok((202, b"{}".to_vec()))),
-            ActionOutcome::Done(_)
+            ActionOutcome::Restarting { id: None, .. }
         ));
 
+        let changed = br#"{"detail":{"code":"registration_changed"}}"#.to_vec();
+        assert!(matches!(
+            restart_response("coder", Ok((409, changed))),
+            ActionOutcome::RegistrationChanged(reason) if !reason.is_empty()
+        ));
         assert_eq!(
             stop_response(
                 "coder",
