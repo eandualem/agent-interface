@@ -1044,7 +1044,9 @@ impl Model {
 
     /// A verification can finish after yet another list. Combine them in
     /// request order only if that exact list is still the one shown. Never
-    /// promote the older detail on its own or unlock an incomplete record.
+    /// promote the older detail on its own. Two complete replies that agree
+    /// also restore an incomplete record, as a slow detail may never arrive
+    /// before the next list, but not one of a registration known to be gone.
     pub fn replay_overview(&self, detail: &mut AgentAccess, list: &Overview, seq: u64) -> bool {
         let Some(shown) = self.agent(&detail.name) else {
             return false;
@@ -1059,7 +1061,7 @@ impl Model {
             || listed.access.revision != detail.revision
             || shown.access.revision != detail.revision
             || !listed.access.writable()
-            || !shown.access.writable()
+            || self.mismatched_registrations.contains_key(&detail.name)
             || !detail.writable()
         {
             return false;

@@ -1001,9 +1001,13 @@ impl LiveAgents {
             .cloned()
     }
 
-    /// The write can outlive the Access pane that asked for the next list.
-    pub fn ignore_listings_before(&self, seq: u64) {
+    /// Drop every list asked for before now, in every pane, and read again.
+    /// The first sequence that counts. A write can outlive its pane.
+    pub fn outdate_listings(&self) -> u64 {
+        let seq = crate::roster::next_read_seq();
         self.0.current.borrow_mut().min_listing_seq = seq;
+        self.read_now();
+        seq
     }
 
     /// Ask for one read of the roster now, not only when the next is due.

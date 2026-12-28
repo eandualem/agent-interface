@@ -1620,7 +1620,9 @@ nonempty ID before using the combined reply. A change calls for a fresh
 verification because launch settings may have changed too. Otherwise Access
 replays the accepted list over the verification reply, even if the grants
 changed order. This keeps the list's newer fields and any retained grant warnings
-while filling in settings only the agent's own record supplies. Incompatible
+while filling in settings only the agent's own record supplies. The two
+together also restore a record that a lost answer had left read-only, unless
+its registration is known to be gone. Incompatible
 replies wait for the next poll or change. A change announced during a read
 still gets a fresh read.
 Core's restart-context and guarded-restart fixtures are vendored byte for byte
@@ -1630,7 +1632,9 @@ with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Access takes its overview from the
 verified connection's roster worker. Each settled edit asks that worker
 for a new list. `LiveAgents` excludes lists requested before the edit settled
-across all panes on that connection, even after the writer closes. A manual
+across all panes on that connection, even if the writer closed before its
+answer came. When a name gets another registration, Access forgets the sites
+it had read, which name agents by name alone, and reads the browsers again. A manual
 refresh sets the same cutoff only in the requesting pane. A failed read
 leaves the last rows visible and marks the overview stale. While visible,
 the pane polls every three seconds for browsers and open browser requests,

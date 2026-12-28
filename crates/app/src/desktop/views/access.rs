@@ -1785,6 +1785,7 @@ impl Pane {
                     .map(|()| Applied::Settled),
             }
         });
+        let agents = self.agents.clone();
         #[cfg(test)]
         let gate = self.change_gate.take();
         cx.spawn(async move |this, cx| {
@@ -1793,6 +1794,12 @@ impl Pane {
             #[cfg(test)]
             if let Some(gate) = gate {
                 let _ = gate.await;
+            }
+            // Access may have closed meanwhile. One opened since must not take
+            // a list from before the change.
+            if this.upgrade().is_none() {
+                agents.outdate_listings();
+                return;
             }
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();

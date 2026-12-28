@@ -21,8 +21,7 @@ impl Pane {
     /// a roster started on the worker before this write settled.
     pub(super) fn wrote(&mut self) {
         self.writes += 1;
-        self.request_listing();
-        self.agents.ignore_listings_before(self.min_listing_seq);
+        self.min_listing_seq = self.agents.outdate_listings();
     }
 
     pub(super) fn request_listing(&mut self) {
@@ -94,6 +93,13 @@ impl Pane {
                 changed |= read || !replaced.is_empty();
                 changed |= replace(&mut model.overview_fresh, true);
                 changed |= self.error.take().is_some();
+                // Sites name their agents by name alone. Those read before say
+                // nothing of an agent registered under one since.
+                let sites_doubted = !replaced.is_empty();
+                if sites_doubted {
+                    model.sites.clear();
+                    self.browsers_changed += 1;
+                }
                 for name in replaced {
                     self.forget_forms(&name);
                 }
@@ -108,6 +114,9 @@ impl Pane {
                 }
                 for name in verify {
                     self.read_record(name, cx);
+                }
+                if sites_doubted {
+                    self.poll_browsers(cx);
                 }
             }
         }
