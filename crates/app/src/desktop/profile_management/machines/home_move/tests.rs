@@ -160,6 +160,17 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
     });
     assert!(cx.debug_bounds("home-move-start-again").is_some());
 
+    // Nor does a home that this one try didn't reach.
+    let detail = json!({"code": "home_unreachable", "message": "The home can't be reached."});
+    server.enqueue(
+        "POST",
+        MOVE,
+        FakeReply::json(503, json!({"detail": detail})),
+    );
+    press("home-move-start-again", cx);
+    assert_eq!(sent(&server, "POST", MOVE).len(), 3);
+    assert!(cx.debug_bounds("home-move-start-again").is_some());
+
     server.route("GET", MOVE, FakeReply::ok(fixture!("home-move")));
     section.update(cx, |section, cx| section.reload(cx));
     drawn(cx);
@@ -169,7 +180,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
         assert_eq!(section.home_move.note, None, "it was of the start");
     });
     assert!(cx.debug_bounds("home-move-start-again").is_none());
-    assert_eq!(sent(&server, "POST", MOVE).len(), 2);
+    assert_eq!(sent(&server, "POST", MOVE).len(), 3);
 }
 
 #[test]

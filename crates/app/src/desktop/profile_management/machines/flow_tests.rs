@@ -1692,7 +1692,11 @@ fn a_moving_home_settles_only_a_share_never_sent_before(cx: &mut gpui::TestAppCo
     cx.executor().allow_parking();
     cx.run_until_parked();
     assert_eq!(share(&moving, cx), None);
+    let said = |cx: &gpui::VisualTestContext| section.read_with(cx, |s, _| s.note.clone().unwrap());
+    assert!(said(cx).contains("didn\u{2019}t go through"));
     let lost = share(&FakeReply::raw(500, ""), cx);
     assert!(lost.is_some());
     assert_eq!(share(&moving, cx), lost);
+    let said = said(cx);
+    assert!(said.contains("isn\u{2019}t known yet"), "{said}");
 }

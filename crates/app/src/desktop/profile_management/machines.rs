@@ -670,7 +670,13 @@ impl Section {
                         section.held = Some(way);
                         pro::session(cx).update(cx, |s, cx| s.refresh(cx));
                     }
-                    Err(error) => section.note = Some(failure(error)),
+                    Err(error) => {
+                        let again = match &error {
+                            AddError::Connection(away) if repeated => away.home_repeated(),
+                            _ => None,
+                        };
+                        section.note = Some(again.map_or_else(|| failure(error), str::to_owned));
+                    }
                 }
                 cx.notify();
             });

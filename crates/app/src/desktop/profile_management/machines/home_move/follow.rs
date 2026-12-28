@@ -67,7 +67,7 @@ struct Read {
 
 impl HomeMoveFlow {
     /// The latest move once it ended.
-    fn ended(&self) -> Option<&HomeMove> {
+    pub(super) fn ended(&self) -> Option<&HomeMove> {
         match &self.latest {
             Some(HomeMoves::Latest(latest)) => Some(&**latest).filter(|m| !m.under_way()),
             _ => None,
@@ -228,8 +228,11 @@ impl Section {
     /// The one door for how a move stands, whoever brought it.
     pub(super) fn show_home_moves(&mut self, moves: HomeMoves, cx: &mut Context<Self>) {
         let profile = &self.profile_id;
+        // On its way, only its own answer settles a start: it can be refused because
+        // of the move read, or still take that one's place.
         if let Some(start) = self.pending_start(cx)
-            && start.asked.settled_by(&moves)
+            && !start.in_flight
+            && start.asked.settled_by(&moves, self.local_machine_id())
         {
             forget(cx, |kept| &mut kept.starts, profile, &start.request_id);
         }
@@ -457,10 +460,12 @@ impl Section {
             ui::info_card()
                 .child(ui::text(div().text_color(c.text), &t.text.group_title).child(title))
                 .children(more.into_iter().map(|text| line(text, c.muted)))
+                // With a start not known it is of that one, and said there.
                 .children(
                     self.home_move
                         .note
                         .clone()
+                        .filter(|_| self.pending_start(cx).is_none())
                         .map(|note| line(note, c.attention_text)),
                 )
                 .child(div().flex().child(button(

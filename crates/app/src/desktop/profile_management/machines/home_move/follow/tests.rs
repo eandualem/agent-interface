@@ -323,6 +323,117 @@ fn a_move_this_page_never_saw_leaves_no_offer_on_the_old_home(cx: &mut TestAppCo
     assert!(cx.debug_bounds("home-move-dismiss").is_some());
 }
 
+/// The page at rest doesn't ask, so a move that another client began and gave up
+/// meanwhile is read only after a start whose reply was lost. It says nothing of
+/// that start, which is kept until Core's answer to the same request; nor does one
+/// that brought the home here. One that took the home away leaves nothing to start.
+#[gpui::test]
+fn an_ended_move_settles_a_start_not_known_only_if_the_home_left(cx: &mut TestAppContext) {
+    for (label, name, settles) in [
+        ("others-failed", "failed", false),
+        ("others-came", "came", false),
+        ("others-left", "left", true),
+        ("known-before", "before", false),
+    ] {
+        let server = two_machines(label, &["home_moves_v1"]);
+        let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+        server.enqueue("POST", MOVE, lost);
+        let ended = match name {
+            "failed" => from_here(label, fixture!("home-move-failed")),
+            "came" => {
+                let mut came = fixture!("home-move-done");
+                came["move"]["to"]["id"] = json!(format!("machine-{label}"));
+                came
+            }
+            _ => from_here(label, fixture!("home-move-done")),
+        };
+        let ended = FakeReply::ok(just_ended(ended));
+        if name == "before" {
+            server.route("GET", MOVE, ended.clone());
+        }
+        let (section, cx) = page(&server, cx);
+        press("machine-move-home-1", cx);
+        server.route("GET", MOVE, ended);
+        press("home-move-start", cx);
+        after(3, cx);
+        let kept = section.read_with(cx, |section, cx| section.pending_start(cx));
+        assert_eq!(kept.is_none(), settles, "{name}");
+        let again = cx.debug_bounds("home-move-start-again");
+        assert_eq!(again.is_none(), settles, "{name}");
+        // How it ended is told either way, below the start, unless it was before.
+        let told = cx.debug_bounds("home-move-dismiss");
+        assert_eq!(told.is_none(), name == "before", "{name}");
+        if let (Some(again), Some(told)) = (again, told) {
+            assert!(again.bottom() < told.top(), "{name}");
+        }
+        if let Some(kept) = kept {
+            server.route("POST", MOVE, FakeReply::json(202, fixture!("home-move")));
+            server.route("GET", MOVE, FakeReply::ok(fixture!("home-move")));
+            press("home-move-start-again", cx);
+            let started = sent(&server, "POST", MOVE);
+            assert_eq!(request_id(&started[1]), kept.request_id);
+            assert!(under_way(&section, cx));
+        }
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// Another client's move is read while the start is on its way: only the start's
+/// own answer settles it, and what that says is told.
+#[gpui::test]
+fn a_start_on_its_way_is_settled_by_its_own_answer_alone(cx: &mut TestAppContext) {
+    let label = "on-its-way";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (section, cx) = page(&server, cx);
+    let start = Sent::first(super::super::Start {
+        machine: DESKTOP.into(),
+        check_id: "019a7e1f4c207b118a203c40d5e6f702".into(),
+        before: None,
+    });
+    let others = from_here(label, fixture!("home-move"));
+    server.route("GET", MOVE, FakeReply::ok(others));
+    let pending = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |section, cx| section.pending_start(cx).is_some())
+    };
+    let kept: super::super::Kept<super::super::Start> = |kept| &mut kept.starts;
+    let on_its_way = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| keep(cx, kept, server.profile_id(), &start));
+        section.update(cx, |section, cx| section.read_home_move(cx));
+        drawn(cx);
+        assert!(under_way(&section, cx));
+        assert!(pending(cx), "a read settled it");
+    };
+
+    // Its reply is lost: a read begun after that tells, none before.
+    on_its_way(cx);
+    let begun = section.read_with(cx, |section, _| section.home_move.reads);
+    cx.update(|_, cx| {
+        let lost = Err(ActionError::Unknown);
+        assert!(settle(cx, kept, server.profile_id(), &start, &lost));
+    });
+    assert!(section.read_with(cx, |section, _| section.home_move.reads) > begun);
+    drawn(cx);
+    assert!(!pending(cx));
+
+    // It is refused because of the other one, which the person is told.
+    on_its_way(cx);
+    let active = fixture!("error-home-move-active");
+    server.enqueue("POST", MOVE, FakeReply::json(409, active.clone()));
+    let connection = section.read_with(cx, |section, _| section.connection.clone().unwrap());
+    let asked = &start.asked;
+    let refused = connection.start_home_move(&asked.machine, &asked.check_id, &start.request_id);
+    assert!(cx.update(|_, cx| settle(cx, kept, server.profile_id(), &start, &refused)));
+    section.update(cx, |section, cx| {
+        section.started(start.clone(), refused, cx)
+    });
+    drawn(cx);
+    assert!(!pending(cx));
+    section.read_with(cx, |section, _| {
+        let said = section.home_move.note.as_deref();
+        assert_eq!(said, active["detail"]["message"].as_str());
+    });
+}
+
 /// Core has one move at a time, so a new one to anywhere tells that the start
 /// without an answer isn't on its way any more.
 #[gpui::test]

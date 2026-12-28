@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_interface_roster::profiles::{
-    home_move::{Conflict, HomeAway, HomeCheck, HomeMove, HomeMoves, Paused},
+    home_move::{Conflict, HomeAway, HomeCheck, HomeMove, HomeMoves, Paused, Phase},
     machines::ActionError,
 };
 use gpui::{App, Context, Div, SharedString, Stateful, div, prelude::*, px};
@@ -62,11 +62,17 @@ struct Start {
 }
 
 impl Start {
-    /// Whether `read` shows another move than the one known before: this start's
-    /// own, or one that took its place, as Core has one at a time.
-    fn settled_by(&self, read: &HomeMoves) -> bool {
-        matches!(read, HomeMoves::Latest(latest)
-            if self.before.as_ref() != Some(&latest.move_id))
+    /// Whether `read` proves that nothing is left to send on this machine, `here`:
+    /// it shows another move than the one known before that is under way, this
+    /// start's own or one that keeps it out, as Core has one at a time, or that took
+    /// the home to another machine, as only the home starts one. One that failed or
+    /// came here may be another's and proves nothing.
+    fn settled_by(&self, read: &HomeMoves, here: Option<&str>) -> bool {
+        let HomeMoves::Latest(latest) = read else {
+            return false;
+        };
+        let left = latest.phase == Phase::Done && here.is_some_and(|here| here != latest.to.id);
+        self.before.as_ref() != Some(&latest.move_id) && (latest.under_way() || left)
     }
 }
 
@@ -331,38 +337,43 @@ impl Section {
                     "Starting the move of the home to {to}\u{2026}"
                 ))));
             }
-            return Some(
-                ui::info_card()
-                    .child(title(format!(
-                        "Whether the home has begun to move to {to} isn\u{2019}t known yet."
-                    )))
-                    .children(note)
-                    // Without a connection only reading can tell.
-                    .when(self.connection.is_some(), |card| {
-                        let text = "If it hasn\u{2019}t begun, sending the start again begins it. \
+            // It may be this start's own or another's: the person sees how it ended.
+            let ended = flow
+                .ended()
+                .is_some_and(|ended| start.asked.before.as_ref() != Some(&ended.move_id));
+            let ended = ended.then(|| self.ended_card(cx)).flatten();
+            let card = ui::info_card()
+                .child(title(format!(
+                    "Whether the home has begun to move to {to} isn\u{2019}t known yet."
+                )))
+                .children(note)
+                // Without a connection only reading can tell.
+                .when(self.connection.is_some(), |card| {
+                    let text = "If it hasn\u{2019}t begun, sending the start again begins it. \
                                     It never begins twice.";
-                        card.child(line(text.into(), c.muted))
-                    })
-                    .child(
-                        row()
-                            .children(self.connection.is_some().then(|| {
-                                button(
-                                    "home-move-start-again",
-                                    "Send the start again",
-                                    ui::Button::Secondary,
-                                    Self::repeat_start,
-                                    cx,
-                                )
-                            }))
-                            .child(button(
-                                "home-start-dismiss",
-                                "Dismiss",
-                                ui::Button::Quiet,
-                                Self::dismiss_start,
+                    card.child(line(text.into(), c.muted))
+                })
+                .child(
+                    row()
+                        .children(self.connection.is_some().then(|| {
+                            button(
+                                "home-move-start-again",
+                                "Send the start again",
+                                ui::Button::Secondary,
+                                Self::repeat_start,
                                 cx,
-                            )),
-                    ),
-            );
+                            )
+                        }))
+                        .child(button(
+                            "home-start-dismiss",
+                            "Dismiss",
+                            ui::Button::Quiet,
+                            Self::dismiss_start,
+                            cx,
+                        )),
+                );
+            let both = div().flex().flex_col().gap(px(t.space.s8));
+            return Some(both.child(card).children(ended));
         }
         if let Some(movement) = flow.under_way() {
             return Some(self.under_way_card(movement, cx));

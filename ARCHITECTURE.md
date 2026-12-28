@@ -6954,10 +6954,15 @@ generation pinning:
   findings stay in the page's own state. **Move home** sends the check's ID.
   `UnansweredMoves` keeps the start by profile while the app runs (IDs only, with
   the move known before it), so a page opened again repeats it unchanged. It is
-  settled by its answer, by a `409` of its own, or by a read that shows another
-  move than the one known before, wherever it goes: Core has one at a time. A
-  repeat refused for any other reason, a moving home included, says nothing of the
-  first try and settles nothing. Only the person's **Dismiss** drops it unsettled,
+  settled by its answer, by a `409` of its own, or, once its outcome is unknown,
+  by a read begun after that which proves that nothing is left to send. Another
+  move than the one known before does so while it is under way, wherever it
+  goes, as Core has one at a time, and once it took the home to another machine,
+  as only the home starts one. One that failed, or came here, may be another
+  client's: the start stays unknown, with how that one ended below it, and
+  Core's answer to the same request tells. A repeat refused for any other
+  reason, a moving home included, says nothing of the first try and settles
+  nothing. Only the person's **Dismiss** drops it unsettled,
   which sends nothing and reads the move once more. `stale_check` and
   `check_changed` lead to a new check, never to a new start. An open check, and an
   open question about a copy, is closed once the latest move is another or stands
