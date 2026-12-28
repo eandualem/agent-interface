@@ -6959,13 +6959,18 @@ generation pinning:
   it go on asks until `Connection::home` is as the move left it, and then reads the
   machines again. Once their list shows that this machine became the home, or is
   it no more, its offline status is read again too: the one known was of before,
-  or was held against the old list. **Cancel the move** needs `can_cancel` and a move
-  that began on this machine. Its ID is kept as the start's is, and is settled by
-  its answer or by a read in which that move ended or another is the latest; Core
-  can take minutes to answer, so the reads go on meanwhile. A page opened in the
-  pause has no connection: it reads and cancels through `Paused`, and connects
-  anew once the move has left the pause. How a move ended is shown for seven
-  days, or until it is dismissed in this run of the app.
+  or was held against the old list. **Cancel the move** needs `can_cancel` and a
+  move that began on this machine. Its ID is kept as the start's is, and is
+  settled by its answer or by a read in which that move ended or another is the
+  latest; Core can take minutes to answer, so the reads go on meanwhile. A page
+  opened in the pause has no connection: it reads and cancels through `Paused`,
+  and connects anew once the move has left the pause. How a move ended is shown
+  for seven days, or until it is dismissed in this run of the app.
+  `machines/home_move/copies.rs` lists what moves left on each machine.
+  **Delete** is there under the same condition as a new move (`home_at_rest`),
+  for one copy at a time, and only for the very copy still listed when it is
+  confirmed. Each press has a new request ID. Whatever the answer, the machines
+  are read again, and what is said of it stays until the next press or Refresh.
 
 ### Approving join requests
 

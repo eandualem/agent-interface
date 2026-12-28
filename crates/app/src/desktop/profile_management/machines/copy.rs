@@ -98,15 +98,20 @@ pub(in crate::desktop::profile_management) fn check_error(
     action_error(error, action)
 }
 
-/// What leaving the profile on `machine` deletes beside the profile.
-pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str) -> String {
-    let what = match copy.kind {
+/// What a copy that a move left on `machine` goes by in a sentence.
+pub(super) fn copy_called(copy: &HomeCopy, machine: &str) -> String {
+    match copy.kind {
         CopyKind::SetAside => format!("the finished copy that an ended move left on {machine}"),
         CopyKind::BeforeMove => format!("what {machine} kept when the home moved"),
         CopyKind::Other(_) => format!("a copy that a move of the home left on {machine}"),
-    };
+    }
+}
+
+/// What leaving the profile on `machine` deletes beside the profile.
+pub(super) fn leaving_deletes(copy: &HomeCopy, machine: &str) -> String {
     format!(
-        "Leaving also deletes {what}, {}. This can\u{2019}t be undone.",
+        "Leaving also deletes {}, {}. This can\u{2019}t be undone.",
+        copy_called(copy, machine),
         byte_size(copy.bytes)
     )
 }

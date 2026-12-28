@@ -93,6 +93,7 @@ impl HomeMoveFlow {
         self.moved = None;
         self.poll = None;
         self.note = None;
+        self.copies.note = None;
     }
 
     /// Whether the page says that the home is where this machine can't follow.
@@ -183,6 +184,7 @@ impl Section {
             }
             Err(ProfileError::HomeMoving { retry_after }) => {
                 self.home_move.following = true;
+                cx.notify();
                 POLL.max(Duration::from_secs(retry_after))
             }
             Err(ProfileError::HomeMoved) => return self.home_is_elsewhere(read.away, cx),

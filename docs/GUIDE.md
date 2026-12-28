@@ -1477,7 +1477,9 @@ on disk always stay where they are:
   home, cancels pending home launch requests for that machine, and reports
   whether remote stop was confirmed (offline machines cannot be confirmed
   stopped). If membership changes meanwhile, the list refreshes so you can
-  confirm again.
+  confirm again. A copy that the machine still holds from a move of the
+  profile's home is named with its size. It stays on that machine and can be
+  deleted only once the machine has joined the profile again.
 - **Move home here** (shown on home for each member row, once Agent Interface
   Core can move a home): first checks whether the profile's home can move to that
   machine, and shows everything the check found, how much is copied and about how
@@ -1493,6 +1495,14 @@ on disk always stay where they are:
   began on for as long as Core can still cancel it, also while the profile is
   closed. How the move ended, and why if it failed, stays there for seven days or
   until you choose **Dismiss**.
+- **Copies left by a move** (listed under the machine that holds them, with
+  their size, on every machine): the old home keeps what it had when the home
+  moved, and a move that failed can leave its finished copy. On home, **Delete**
+  beside a copy asks first and says how much it frees; it can't be undone. If it
+  isn't known whether a copy was deleted, the list is read again: a copy still
+  there can be deleted again. A finished copy of a failed move may be the only
+  copy of the profile's records, and the question says so. Under a machine that
+  can't be asked, offline or not, nothing is listed.
 - **Continue offline** (shown on a member machine only while disconnected from
   home and allowed by Core): lets you keep working locally without leaving the
   profile, and returns to connected automatically when home is reachable again.

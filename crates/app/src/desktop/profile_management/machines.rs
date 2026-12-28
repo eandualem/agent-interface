@@ -313,6 +313,7 @@ impl Section {
     /// `service.sock` offline status, and if the initial connection failed,
     /// reconnects through a fresh `Client::show` verified against `expected_identity`.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.copies_refreshed();
         self.read_offline(cx);
         if self.reading {
             self.reload_again = true;
@@ -488,6 +489,7 @@ impl Section {
             || self.leave.saving()
             || self.offline.saving()
             || self.replace.saving()
+            || self.deleting_copy()
     }
 
     /// Close the open folder field or replace folder field.
@@ -915,7 +917,8 @@ impl Render for Section {
                                 )
                                 .min_w_0()
                                 .child(line)
-                            })),
+                            }))
+                            .children(self.copy_lines(index, entry, cx)),
                     )
                     .child({
                         let (id, name) = (
@@ -1010,6 +1013,7 @@ impl Render for Section {
             .children(self.upgrade_guide_card(cx))
             .children(self.disconnect_card(cx))
             .children(self.home_move_card(cx))
+            .children(self.copy_card(cx))
             .children(self.leave_card(cx))
             .children(self.offline_card(cx))
             .children(replace_card)

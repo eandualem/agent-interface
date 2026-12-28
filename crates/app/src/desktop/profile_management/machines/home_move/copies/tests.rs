@@ -1,0 +1,238 @@
+use gpui::TestAppContext;
+use serde_json::{Value, json};
+
+use super::super::tests::{
+    DESKTOP, MOVE, drawn, fixture, page, press, request_id, sent, two_machines,
+};
+use super::*;
+use crate::desktop::tests::{FakeCore, FakeReply};
+
+const DELETE: &str = "/api/profile/home/copies/delete";
+const MACHINES: &str = "/api/profile/machines";
+const FIRST: &str = "019a7e1f4c207b118a203c40d5e6f700";
+const SECOND: &str = "019a7e1f4c207b118a203c40d5e6f704";
+
+/// `server`'s machines from now on, with `copies` on `desktop`.
+fn left(server: &FakeCore, label: &str, home: bool, state: &str, copies: Value) {
+    let mut desktop = json!({"id": DESKTOP, "name": "desktop", "home": !home, "state": state});
+    if !copies.is_null() {
+        desktop["home_copies"] = copies;
+    }
+    let machines = json!({"machines": [
+        {"id": format!("machine-{label}"), "name": "laptop", "home": home, "state": "online"},
+        desktop
+    ]});
+    server.route("GET", MACHINES, FakeReply::ok(machines));
+}
+
+fn a_copy(move_id: &str, kind: &str) -> Value {
+    json!({"move_id": move_id, "kind": kind, "bytes": 5_304_000_000_u64})
+}
+
+/// Home and back leaves two copies of one kind on the same machine.
+#[gpui::test]
+fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
+    let label = "copies";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
+    let odd = a_copy("019a7e1f4c207b118a203c40d5e6f705", "snapshot");
+    left(&server, label, true, "online", json!([first, second, odd]));
+    let (section, cx) = page(&server, cx);
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_some());
+    assert!(
+        cx.debug_bounds("machine-copy-delete-1-2").is_none(),
+        "not known"
+    );
+    assert!(cx.debug_bounds("machine-copies-elsewhere-1").is_none());
+
+    let lists = || sent(&server, "GET", MACHINES).len();
+    let note = |section: &Section| section.home_move.copies.note.clone();
+    let said = "desktop didn\u{2019}t say whether the copy is gone.";
+    let unknown = json!({"detail": {"code": "outcome_unknown", "message": said}});
+    let changed = fixture!("error-home-copy-changed");
+    let offline = fixture!("error-home-copy-offline");
+    // Part of the copy may be gone, which Core's sentence doesn't say.
+    let broken = json!({"detail": {"code": "unavailable", "message": "input/output error"}});
+    let ours = "Whether the copy on desktop was deleted isn\u{2019}t known. If it is still \
+                listed, you can delete it again.";
+    for (status, reply, ours) in [
+        (504, unknown, None),
+        (503, broken, Some(ours)),
+        (409, changed, None),
+        (409, offline, None),
+    ] {
+        let theirs = reply["detail"]["message"].as_str().unwrap().to_owned();
+        server.enqueue("POST", DELETE, FakeReply::json(status, reply));
+        let before = lists();
+        press("machine-copy-delete-1-1", cx);
+        press("copy-delete-confirm", cx);
+        assert_eq!(lists(), before + 1);
+        let expected = ours.map_or(theirs, str::to_owned);
+        section.read_with(cx, |section, _| assert_eq!(note(section), Some(expected)));
+    }
+    let asked = sent(&server, "POST", DELETE);
+    assert_eq!(asked.len(), 4, "one for each press");
+    for request in &asked {
+        let named = json!({"machine": DESKTOP, "kind": "before_move", "move_id": SECOND});
+        assert_eq!(request.json(), named);
+    }
+    let ids: std::collections::HashSet<_> = asked.iter().map(request_id).collect();
+    assert_eq!(ids.len(), 4);
+    section.update(cx, |section, cx| section.reload(cx));
+    drawn(cx);
+    section.read_with(cx, |section, _| assert_eq!(note(section), None));
+
+    // Gone while the question was read.
+    press("machine-copy-delete-1-1", cx);
+    left(
+        &server,
+        label,
+        true,
+        "online",
+        json!([a_copy(FIRST, "before_move")]),
+    );
+    section.update(cx, |section, cx| section.reload_machines_only(cx));
+    drawn(cx);
+    press("copy-delete-confirm", cx);
+    assert_eq!(sent(&server, "POST", DELETE).len(), 4);
+    section.read_with(cx, |section, _| assert!(note(section).is_some()));
+
+    server.enqueue("POST", DELETE, FakeReply::ok(fixture!("home-copy-deleted")));
+    press("machine-copy-delete-1-0", cx);
+    left(&server, label, true, "online", Value::Null);
+    press("copy-delete-confirm", cx);
+    section.read_with(cx, |section, _| assert_eq!(note(section), None));
+    assert!(cx.debug_bounds("machine-copy-delete-1-0").is_none());
+}
+
+#[gpui::test]
+fn copies_are_deleted_only_on_a_home_at_rest(cx: &mut TestAppContext) {
+    let label = "copies-away";
+    let server = two_machines(label, &["home_moves_v1"]);
+    left(
+        &server,
+        label,
+        true,
+        "online",
+        json!([a_copy(FIRST, "set_aside")]),
+    );
+    let (section, vcx) = page(&server, cx);
+    assert!(vcx.debug_bounds("machine-copy-delete-1-0").is_some());
+    // Closed for a pause that this page didn't see coming.
+    let moving = FakeReply::json(503, fixture!("error-home-moving"));
+    server.route("GET", MOVE, moving);
+    section.update(vcx, |section, cx| section.read_home_move(cx));
+    drawn(vcx);
+    assert!(vcx.debug_bounds("machine-copy-delete-1-0").is_none());
+    server.route("GET", MOVE, FakeReply::ok(json!({"move": null})));
+
+    let mut joined = server.identity_json();
+    joined["home"] = json!(false);
+    server.route("GET", "/api/profile", FakeReply::ok(joined));
+    for (kind, told) in [("set_aside", true), ("snapshot", false)] {
+        left(
+            &server,
+            label,
+            false,
+            "online",
+            json!([a_copy(FIRST, kind)]),
+        );
+        let (_, vcx) = page(&server, cx);
+        assert!(vcx.debug_bounds("machine-copy-delete-1-0").is_none());
+        let line = vcx.debug_bounds("machine-copies-elsewhere-1");
+        assert_eq!(line.is_some(), told, "{kind}");
+    }
+}
+
+#[gpui::test]
+fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) {
+    let moved = fixture!("home-move-done");
+    let going = fixture!("home-move");
+    let none = json!({"move": null});
+    let before_move = a_copy(FIRST, "before_move");
+    let set_aside = a_copy(SECOND, "set_aside");
+    let both = json!([before_move, set_aside]);
+    let current: &[&str] = &["home_moves_v1"];
+    let older: &[&str] = &[];
+    let untold = "desktop may keep copies from a move of the home that can\u{2019}t be seen now.";
+    let again = "on desktop after the disconnect and can be deleted only once desktop has joined \
+                 this profile again.";
+    for (nth, (capabilities, latest, state, copies, ends)) in [
+        (
+            current,
+            &moved,
+            "online",
+            both,
+            vec![
+                "it kept when the home moved, 4.9 GB. Delete it first if you don\u{2019}t need it."
+                    .to_owned(),
+                "on it, 4.9 GB. It may be the only copy of the profile\u{2019}s records. Delete it \
+                 first if you don\u{2019}t need it."
+                    .to_owned(),
+                format!("They stay {again}"),
+            ],
+        ),
+        // Not to be deleted now, or never.
+        (
+            current,
+            &going,
+            "online",
+            json!([set_aside]),
+            vec![
+                "profile\u{2019}s records.".to_owned(),
+                format!("It stays {again}"),
+            ],
+        ),
+        (
+            current,
+            &moved,
+            "online",
+            json!([a_copy(FIRST, "snapshot")]),
+            vec![
+                "left on it, 4.9 GB.".to_owned(),
+                format!("It stays {again}"),
+            ],
+        ),
+        (
+            current,
+            &moved,
+            "offline",
+            Value::Null,
+            vec![untold.to_owned()],
+        ),
+        (
+            current,
+            &moved,
+            "online",
+            Value::Null,
+            vec![untold.to_owned()],
+        ),
+        (current, &moved, "online", json!([]), vec![]),
+        (current, &none, "offline", Value::Null, vec![]),
+        (older, &moved, "offline", Value::Null, vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let label = format!("copies-disconnect-{nth}");
+        let server = two_machines(&label, capabilities);
+        server.route("GET", MOVE, FakeReply::ok(latest.clone()));
+        left(&server, &label, true, state, copies);
+        let (section, vcx) = page(&server, cx);
+        let lines = section.read_with(vcx, |section, cx| {
+            section.copies_before_disconnect(DESKTOP, cx)
+        });
+        assert_eq!(lines.len(), ends.len(), "{nth}: {lines:?}");
+        for (line, end) in lines.iter().zip(ends) {
+            assert!(line.ends_with(&end), "{nth}: {line}");
+        }
+    }
+
+    for (copy, last) in [
+        (before_move, "The profile as it is now stays."),
+        (set_aside, ONLY_COPY),
+    ] {
+        let copy = serde_json::from_value(copy).unwrap();
+        assert!(consequence(&copy, "desktop").ends_with(last));
+    }
+}

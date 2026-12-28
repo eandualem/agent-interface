@@ -1,7 +1,7 @@
 //! Moving the profile's home to another of its machines, from the page on the
 //! home itself: the check, which the owner reads, and the start they agree to.
 //! [`follow`] has the rest, on every machine: how the move goes, its
-//! cancellation and its end.
+//! cancellation and its end. [`copies`] has what moves left behind.
 //!
 //! A start and a cancellation go out under a request ID that is kept until the
 //! outcome is known, also while the page is closed, so asking again never does
@@ -22,6 +22,7 @@ use crate::desktop::{
     views::byte_size,
 };
 
+mod copies;
 mod follow;
 
 /// What was sent and has no answer yet, exactly as it was asked for.
@@ -120,6 +121,7 @@ pub(super) struct HomeMoveFlow {
     /// Why the owner is to look at a check again.
     again: Option<String>,
     note: Option<String>,
+    copies: copies::CopiesFlow,
 }
 
 impl HomeMoveFlow {
@@ -130,7 +132,9 @@ impl HomeMoveFlow {
         }
     }
 
+    /// One question at a time: that of a copy is closed too.
     fn close_check(&mut self) {
+        self.copies.asked = None;
         self.asked += 1;
         self.checking = None;
         self.check = None;
@@ -144,14 +148,12 @@ impl Section {
         starts.starts.get(&self.profile_id).cloned()
     }
 
-    /// Whether the home can move to `machine` from here, as far as the page knows.
-    pub(super) fn offers_home_move(&self, machine: &str, cx: &App) -> bool {
+    /// Whether this machine is the home, and no move is known or feared to be
+    /// under way.
+    fn home_at_rest(&self, cx: &App) -> bool {
         self.connection
             .as_ref()
             .is_some_and(|connection| connection.home() && connection.home_moves_listed())
-            && self
-                .machine_entry(machine)
-                .is_some_and(|entry| entry.machine.home == Some(false))
             && matches!(
                 self.home_move.latest,
                 Some(HomeMoves::NoneYet | HomeMoves::Latest(_))
@@ -159,6 +161,14 @@ impl Section {
             && self.home_move.under_way().is_none()
             && !self.home_move.following
             && self.pending_start(cx).is_none()
+    }
+
+    /// Whether the home can move to `machine` from here, as far as the page knows.
+    pub(super) fn offers_home_move(&self, machine: &str, cx: &App) -> bool {
+        self.home_at_rest(cx)
+            && self
+                .machine_entry(machine)
+                .is_some_and(|entry| entry.machine.home == Some(false))
     }
 
     /// Check whether the home can move to `machine`, for the owner to read.
