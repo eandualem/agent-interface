@@ -99,8 +99,11 @@ fn idle_lists_authors_show_before_the_roster_and_gain_choices_without_a_page_rea
     cx: &mut gpui::TestAppContext,
 ) {
     let core = FakeCore::start("late-roster");
-    let configured =
-        json!({"items":[{"name":"worker", "runtime":"codex", "registration_id":"a".repeat(32)}]});
+    let configured = json!({"items":[
+        {"name":"worker", "runtime":"codex", "registration_id":"b".repeat(32)},
+        {"name":"helper", "role":"swarm_member", "configured":null},
+        {"name":"session", "configured":false}
+    ]});
     let held = core.enqueue_held("GET", "/api/agents", FakeReply::ok(&configured));
     cx.executor().allow_parking();
     let live = cx.update(|cx| start_bound(core.connection(), cx)).unwrap();
@@ -127,13 +130,21 @@ fn idle_lists_authors_show_before_the_roster_and_gain_choices_without_a_page_rea
     assert_eq!(shown.writers[0].0.name, "builder");
     h.update(|pane, window, cx| pane.open_section(Section::Responses, window, cx));
     h.wait_until(|pane, _| pane.reports.agents == ["writer"]);
+    let has_badge = |pane: &super::ViewPane, _: &gpui::App| {
+        let Some(Data::Reports(page)) = &pane.data else {
+            unreachable!()
+        };
+        runtime(pane, &page.items[0]).is_some()
+    };
+    assert!(!h.read(has_badge));
     let since = h.core.request_cursor();
     h.core
         .route("GET", "/api/agents", FakeReply::ok(configured));
     held.release();
     h.wait_until(|_, _| live.freshly_registered("worker"));
     drop(live);
-    h.read(|pane, _| assert_eq!(pane.reports.agents, ["worker", "writer"]));
+    h.read(|pane, _| assert_eq!(pane.reports.agents, ["helper", "worker", "writer"]));
+    assert!(h.read(has_badge), "the same registration has a new name");
     assert!(
         !h.core.requests()[since..]
             .iter()

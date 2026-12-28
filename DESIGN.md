@@ -589,6 +589,8 @@ toolbar as a second row under a full-width bar. Escape goes up one level,
 and at a view's top level it does what the grid button does.
 A view keeps its last data when Agent Interface Core stops answering and says so in a
 band at the bottom.
+The Responses filter offers the authors on the page while the roster loads.
+Configured agents join those choices as the roster arrives.
 
 Views follow five rules:
 

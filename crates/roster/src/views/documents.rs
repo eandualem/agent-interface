@@ -385,10 +385,6 @@ pub(super) fn read_list(
         page.agents.extend(more.agents);
         page.next = more.next;
     }
-    if let Ok(agents) = super::library::agents(api) {
-        page.agents
-            .extend(agents.into_iter().map(|agent| agent.name));
-    }
     page.agents.sort_unstable();
     page.agents.dedup();
     Ok(page)
@@ -487,7 +483,6 @@ fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'sta
         items,
         next,
         agents,
-        runtimes: Default::default(),
     })
 }
 
@@ -1399,7 +1394,6 @@ mod tests {
         };
         let replies = vec![
             ok_reply(page_body.clone()),
-            ok_reply(serde_json::json!({"items": []})),
             ok_reply(page_body),
             ok_reply(newest_body),
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
@@ -1444,16 +1438,15 @@ mod tests {
         assert_eq!(newest(&api, "not-a-uuid"), Err(UNREADABLE));
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 5);
+        assert_eq!(requests.len(), 4);
         assert!(requests[0].starts_with(&format!("GET /api/documents?limit={PAGE} HTTP/1.1\r\n")));
-        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
-        assert!(requests[2].starts_with(&format!(
+        assert!(requests[1].starts_with(&format!(
             "GET /api/documents?limit={PAGE}&before_id=10 HTTP/1.1\r\n"
         )));
-        assert!(requests[3].starts_with(&format!(
+        assert!(requests[2].starts_with(&format!(
             "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
         )));
-        assert!(requests[4].starts_with(&format!(
+        assert!(requests[3].starts_with(&format!(
             "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
         )));
         // Non-object positional arrays must be rejected rather than decoded as empty pages.

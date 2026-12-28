@@ -1842,7 +1842,7 @@ impl ViewPane {
     }
 
     fn follow_listing(&mut self, cx: &mut Context<Self>) {
-        if self.view.kind != ViewKind::Team {
+        if !matches!(self.view.kind, ViewKind::Team | ViewKind::Reports) {
             return;
         }
         let Some(listing) = self
@@ -1856,6 +1856,23 @@ impl ViewPane {
             return;
         }
         self.listing_seq = listing.seq;
+        if self.view.kind == ViewKind::Reports {
+            let authors = listing.views.ok().map(|views| views.authors.clone());
+            if self.reports.authors != authors {
+                self.reports.authors = authors;
+                if matches!(self.reports.query, views::ReportQuery::Responses(_)) {
+                    let page = match &self.data {
+                        Some(Data::Reports(page)) => Some(page),
+                        _ => None,
+                    };
+                    self.reports.choices(page);
+                    if self.visible.get() {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
         let changed = match listing.views {
             Err(error) if error.home_is_away() => self.error.take().is_some(),
             result => {
@@ -2557,6 +2574,7 @@ impl ViewPane {
         self.reports.pin_check_again = false;
         if clear {
             self.reports.waiting.drop_links();
+            self.reports.choices(None);
             self.data = None;
             self.data_rev = self.data_rev.wrapping_add(1);
             // Without a worker nothing will arrive, so keep saying why.
@@ -4001,6 +4019,9 @@ fn apply_read(
                 _ => false,
             };
             let changed = observed || error.is_some() || data.as_ref() != Some(&new);
+            if changed && let Data::Reports(page) = &new {
+                reports.choices(Some(page));
+            }
             *data = Some(new);
             *error = None;
             *read_at = Some(std::time::Instant::now());

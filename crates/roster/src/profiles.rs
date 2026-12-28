@@ -451,6 +451,18 @@ pub struct RosterViews {
     pub team: Result<crate::views::Team, &'static str>,
     /// Access records with the overview's read-only defaults.
     pub access: Result<access::Overview, Error>,
+    /// Filters and CLI badges for the Responses reader.
+    pub authors: Arc<ResponseAuthors>,
+}
+
+/// Configured authors, including agents in swarms. A reused name never
+/// gives a new registration's CLI to an older answer.
+#[derive(Debug, Default, PartialEq)]
+pub struct ResponseAuthors {
+    /// Registered names in display order.
+    pub names: Vec<String>,
+    /// CLI by durable registration ID.
+    pub runtimes: std::collections::BTreeMap<String, String>,
 }
 
 /// Immutable identity and endpoint snapshot for one connection's work. Only
@@ -635,9 +647,26 @@ impl Connection {
     /// Read once for the sidebar and the views sharing its roster worker.
     pub fn roster_with_views(&self) -> Result<(Snapshot, RosterViews), Error> {
         let (snapshot, body) = self.roster_response()?;
+        let members = crate::views::Team::members(&body);
+        let mut authors = ResponseAuthors::default();
+        if let Ok(members) = &members {
+            for agent in members {
+                authors.names.push(agent.name.clone());
+                if let Some(id) = agent
+                    .registration_id
+                    .as_ref()
+                    .filter(|id| crate::is_uuid(id))
+                {
+                    authors.runtimes.insert(id.clone(), agent.runtime.clone());
+                }
+            }
+            authors.names.sort_unstable();
+            authors.names.dedup();
+        }
         let views = RosterViews {
-            team: crate::views::Team::standing(&body),
+            team: members.map(crate::views::Team::standing_members),
             access: access::overview(&body),
+            authors: Arc::new(authors),
         };
         Ok((snapshot, views))
     }
