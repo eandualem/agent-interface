@@ -712,6 +712,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn idle_roster_team_keeps_its_rows_and_names_a_refused_binding(cx: &mut gpui::TestAppContext) {
+        let mut h = open_team("team-binding", |_| {}, cx);
+        let prior = h.read(|pane, _| pane.data.clone());
+        for code in ["binding_mismatch", "binding_required"] {
+            h.core.route(
+                "GET",
+                "/api/agents",
+                FakeReply::refused(409, code, "Reconnect."),
+            );
+            let previous = h.read(|pane, _| pane.listing_seq);
+            h.update(|pane, _, cx| pane.refetch(false, cx));
+            h.wait_until(|pane, _| pane.listing_seq > previous);
+            h.read(|pane, _| {
+                assert_eq!(pane.data, prior);
+                assert_eq!(
+                    pane.error,
+                    Some("The original profile binding was refused. Reconnect to that profile.")
+                );
+            });
+        }
+        h.finish();
+    }
+
+    #[gpui::test]
     fn agents_are_carded_under_the_agent_they_answer_to(cx: &mut gpui::TestAppContext) {
         let agent = |name: &str, superior: Option<&str>, state: &str| {
             json!({

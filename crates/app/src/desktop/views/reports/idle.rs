@@ -142,7 +142,6 @@ fn idle_lists_authors_show_before_the_roster_and_gain_choices_without_a_page_rea
         .route("GET", "/api/agents", FakeReply::ok(configured));
     held.release();
     h.wait_until(|_, _| live.freshly_registered("worker"));
-    drop(live);
     h.read(|pane, _| assert_eq!(pane.reports.agents, ["helper", "worker", "writer"]));
     assert!(h.read(has_badge), "the same registration has a new name");
     assert!(
@@ -150,6 +149,14 @@ fn idle_lists_authors_show_before_the_roster_and_gain_choices_without_a_page_rea
             .iter()
             .any(|r| r.path.starts_with("/api/responses?"))
     );
+    // A move pauses reads of this profile. Keep both the answer and
+    // what the last good list told us about its author.
+    h.core.set_away(true);
+    live.read_now();
+    h.wait_until(|_, _| live.away().is_some());
+    h.read(|pane, _| assert_eq!(pane.reports.agents, ["helper", "worker", "writer"]));
+    assert!(h.read(has_badge));
+    drop(live);
     h.finish();
 }
 
