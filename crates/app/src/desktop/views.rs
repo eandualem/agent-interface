@@ -980,6 +980,9 @@ impl ViewPane {
         if let Some(interactions) = &self.interactions {
             interactions.read(cx).set_pane_visible(visible);
         }
+        if !visible && let Some(access) = &self.access {
+            access.read(cx).hide();
+        }
         let appeared = show_source(
             &self.visible,
             self.source.as_ref(),

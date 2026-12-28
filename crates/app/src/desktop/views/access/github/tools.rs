@@ -114,12 +114,17 @@ impl GitHub {
                     }
                     return;
                 }
-                tools.working = None;
+                let mut changed = tools.working.take().is_some();
                 // One that fails keeps what was there.
                 if let Ok(health) = health {
+                    let before = (tools.ask, tools.failed);
+                    changed |= tools.missing != health.tools_missing;
                     tools.show(health.tools_missing);
+                    changed |= before != (tools.ask, tools.failed);
                 }
-                cx.notify();
+                if changed {
+                    cx.notify();
+                }
             });
         })
         .detach();

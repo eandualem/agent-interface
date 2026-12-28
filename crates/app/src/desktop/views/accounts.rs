@@ -2037,6 +2037,25 @@ impl Pane {
                         .as_ref()
                         .is_none_or(|shown| shown.revision <= read.revision)
                 });
+                let changed = fresh && read.as_ref().ok() != held.snapshot.as_ref();
+                // A reply can release controls or finish a restart even
+                // when it brings the same snapshot.
+                let status = |pane: &Self| {
+                    let held = pane.held_of(&machine);
+                    (
+                        held.current(),
+                        held.stale(),
+                        held.owed(),
+                        held.awaiting.is_some(),
+                        held.error.clone(),
+                        held.unreadable,
+                        pane.menu.is_some(),
+                        pane.pinning.is_some(),
+                        pane.restarts.len(),
+                        pane.untracked.clone(),
+                    )
+                };
+                let before = status(pane);
                 let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
@@ -2050,7 +2069,9 @@ impl Pane {
                 }
                 pane.sync_dialog(&machine, fresh, cx);
                 pane.pin_next(cx);
-                cx.notify();
+                if changed || before != status(pane) {
+                    cx.notify();
+                }
                 let held = pane.held.entry(machine.clone()).or_default();
                 if std::mem::take(&mut held.again) {
                     pane.read(machine.clone(), cx);

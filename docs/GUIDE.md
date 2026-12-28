@@ -925,7 +925,8 @@ when opened or refreshed. Reviews are read when shown and when Agent Interface
 Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access is read every three seconds while shown,
-except while an agent's own record is still being read.
+except while an agent's own record is still being read. Hiding Access
+pauses its browser updates. Showing it again reconnects and refreshes the list.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document checks for a newer
 revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open

@@ -27,7 +27,7 @@ use gpui::{
     prelude::*, px,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
@@ -323,12 +323,12 @@ pub(super) struct Pane {
     /// The GitHub view, read while it is shown.
     github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
-    _stream: BrowserStream,
+    stream: RefCell<Option<BrowserStream>>,
     _fields: [Subscription; 7],
     _orders: [Subscription; 3],
 }
 
-/// The worker that follows `browser.changed`, stopped when the pane goes.
+/// The worker that follows browser changes while Access is visible.
 struct BrowserStream {
     live: agent_interface_roster::StreamCancel,
     _changes: Task<()>,
@@ -617,7 +617,6 @@ impl Pane {
         );
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
-        let stream = BrowserStream::start(connection.clone(), cx);
         let github =
             cx.new(|_| github::GitHub::new(connection.clone(), visible.clone(), agents.clone()));
         let orders = BrowserOrders::shared(&connection, cx);
@@ -703,7 +702,7 @@ impl Pane {
             site_field,
             github,
             _poll: None,
-            _stream: stream,
+            stream: RefCell::default(),
             _fields: [changed, added, into_find, into_add, named, opened, sited],
             _orders: [ordered, settled, closed],
         };
@@ -728,8 +727,18 @@ impl Pane {
         pane
     }
 
+    pub(super) fn hide(&self) {
+        self.stream.borrow_mut().take();
+    }
+
     fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if !self.visible.get() || self._poll.is_some() {
+        if !self.visible.get() {
+            return;
+        }
+        self.stream
+            .get_mut()
+            .get_or_insert_with(|| BrowserStream::start(self.connection.clone(), cx));
+        if self._poll.is_some() {
             return;
         }
         self._poll = Some(cx.spawn(async move |this, cx| {
@@ -1132,7 +1141,7 @@ impl Pane {
         if !self.records_reading.insert(name.clone()) {
             return;
         }
-        if self.visible.get() && self.settings_missing(&name) {
+        if self.visible.get() && self.reading_settings(&name) {
             cx.notify();
         }
         let connection = self.connection.clone();
@@ -1152,6 +1161,26 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let record = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = this.update(cx, |pane, cx| {
+                // The sequence advances on every accepted record. Only its
+                // contents and the controls it releases can change the view.
+                let shown = |pane: &Self| {
+                    let agent = pane.model.as_ref().and_then(|model| {
+                        let agent = model.agent(&name)?;
+                        Some((agent.access.clone(), model.has_pending_revocation(agent)))
+                    });
+                    (
+                        agent,
+                        pane.revoking.is_some(),
+                        pane.revocation_notice_agent.is_some(),
+                        pane.restart.confirming.is_some(),
+                        pane.restart
+                            .operations
+                            .get(&name)
+                            .map(|op| (op.generation, op.refresh_min_seq)),
+                        pane.reading_settings(&name),
+                    )
+                };
+                let before = shown(pane);
                 pane.records_reading.remove(&name);
                 let again = pane.records_again.remove(&name);
                 // Read before a change settled, or for a registration the name
@@ -1281,7 +1310,7 @@ impl Pane {
                 if again {
                     pane.read_record(name.clone(), cx);
                 }
-                if pane.visible.get() && (applied || pane.settings_missing(&name)) {
+                if pane.visible.get() && before != shown(pane) {
                     cx.notify();
                 }
             });
@@ -1306,6 +1335,15 @@ impl Pane {
         self.connection.runtime_extras_listed()
             || self.connection.development_access_listed()
             || self.connection.swarm_access_running_listed()
+    }
+
+    fn reading_settings(&self, name: &str) -> bool {
+        self.records_reading.contains(name)
+            && !self
+                .record_retry
+                .as_ref()
+                .is_some_and(|(retry, _)| retry == name)
+            && self.settings_missing(name)
     }
 
     fn settings_missing(&self, name: &str) -> bool {
@@ -3069,7 +3107,7 @@ impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
     /// Follow `browser.changed`, `browser.request.changed` and
-    /// `agent.access` on an I/O worker of its own while the pane lives: a
+    /// `agent.access` on an I/O worker of its own while the pane shows: a
     /// browser's change replaces it in the list, or drops a deleted one, and
     /// the pane reads again, which reads the shown browser and the requests
     /// anew; an agent's newer record is read and applied.

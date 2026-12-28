@@ -836,7 +836,8 @@ impl Sheets {
                 if current(s) && (s.shelf_failed || s.error.is_none()) {
                     s.shelf_failed = true;
                     match shelf_error(&error) {
-                        Some(said) => s.fail(said, cx),
+                        Some(said) if s.error.as_deref() != Some(said) => s.fail(said, cx),
+                        Some(_) => {}
                         None if s.error.take().is_some() => cx.notify(),
                         None => {}
                     }
@@ -880,8 +881,10 @@ impl Sheets {
                 let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
                 if let Some(records) = records {
                     s.shelf_whole_at = Some(std::time::Instant::now());
-                    s.catalog = records;
-                    changed = true;
+                    if s.catalog != records {
+                        s.catalog = records;
+                        changed = true;
+                    }
                 }
                 if let Some(sheet) = s.linked.take() {
                     s.open_linked(sheet, cx);

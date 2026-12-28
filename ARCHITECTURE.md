@@ -1621,7 +1621,8 @@ with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
 polls every three seconds for the agents, browsers and open
 browser requests, plus the selected browser's detail when the Browsers tab
-is open. It skips a poll while
+is open. Hiding Access closes its browser stream. Showing it again opens a
+new stream and reads the lists again. It skips a poll while
 an agent's own record is still being read, which the list would overtake. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open
@@ -1985,7 +1986,9 @@ still open keeps its full wait. Writes are never stopped this way, since a
 write stopped in flight would leave its outcome unknown. Its wake callback
 belongs to the original owner. Dropping the source waits for its in-flight
 request to stop, so UI owners must drop it off the UI thread. A view redraws when a read changes what it
-draws, not after every read. Hiding its source drops a read still pending and
+draws. The Sheets shelf, Accounts, GitHub and the selected agent's SSH
+record compare completed reads, including changes in errors, freshness and
+pending actions. Hiding its source drops a read still pending and
 discards one that lands, keeping the last data shown; showing it again starts
 a fresh read. Work a view started that finishes while it is hidden, such as
 a send, an agent action or an older page, is kept and drawn when it shows.

@@ -193,7 +193,7 @@ impl View {
 }
 
 /// A tab's dimensions and saved view at one revision.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Tab {
     /// Immutable identifier.
     pub tab_id: Id,
@@ -207,7 +207,7 @@ pub struct Tab {
     pub view: View,
 }
 /// Immutable revision metadata with a separately reported current pointer.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Record {
     /// Workbook identity.
     pub sheet_id: Id,

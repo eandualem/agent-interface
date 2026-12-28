@@ -772,7 +772,8 @@ headed in a `menu_heading` and the chosen audience checked. The
 reviews and reviewer sessions.
 
 If the Access tabs are wider than the line below the title, they wrap whole
-inside the same well.
+inside the same well. Hiding Access pauses its browser updates. On return,
+the browser list refreshes in place.
 
 Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's

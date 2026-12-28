@@ -114,7 +114,18 @@ fn idle_roster_access_releases_its_stream_while_hidden(cx: &mut gpui::TestAppCon
     let path = h
         .drive_until_request_prefix(0, "GET", "/api/stream?kinds=browser.changed")
         .path;
-    let live = h.read(|pane, cx| pane.access.as_ref().unwrap().read(cx)._stream.live.clone());
+    let live = h.read(|pane, cx| {
+        pane.access
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .stream
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .live
+            .clone()
+    });
     h.update(|pane, _, cx| pane.set_visible(false, false, cx));
     assert!(!live.is_live());
     let since = h.core.request_cursor();
