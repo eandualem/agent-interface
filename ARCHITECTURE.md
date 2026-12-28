@@ -1851,9 +1851,10 @@ for a read behind it, which corrects the row's issue number. The opening
 read each ask the roster worker for a read at once. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
-No cursor is kept, so a stream opened again starts with a read. `agent.place`
-is not followed on the roster stream because the sidebar roster does not show
-role or superior (Access reads them from the agents endpoint). A stream that
+No cursor is kept, so a stream opened again starts with a read. Both
+`agent.place` and `agent.access` ask the same worker for a fresh list. It
+combines requests pending at the start of a read and keeps requests that
+arrive during it for the next pass. A stream that
 breaks, or stays silent for 45 seconds against the
 service's 15-second heartbeat, is opened again two seconds later; a 404
 stops the worker. Without the stream, the roster is polled as before. While
@@ -1961,7 +1962,12 @@ No global selected source supplies
 status to readers. Authored records and historical events never update this model.
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,
-Team, Policies, Skills and Activity reads to `roster::views::bound`.
+Team, Policies, Skills and Activity requests to `roster::views::bound`.
+The Team pane takes its standing members directly from the verified
+connection's roster worker. Each full response has a sequence assigned at
+request start, so a change in lead or role reaches Team even when sidebar
+status stays the same. The worker decodes the Team and Access records
+separately from the sidebar and shares them across windows.
 The connection knows whether the Core that runs now lists `document_streams_v1`
 in `/api/profile`. Without it, and for any peer-shared revision (`origin`
 present), Document reads use the single-JSON route with its wire limit and

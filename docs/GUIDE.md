@@ -914,8 +914,9 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team
-and the answer and document lists are read again three seconds after
+workspace window can be seen. Team uses this same list. A change in an agent's
+role, lead or access prompts a fresh read when Core announces it.
+The answer and document lists are read again three seconds after
 each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
 10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three

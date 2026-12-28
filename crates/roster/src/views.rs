@@ -344,7 +344,7 @@ impl Team {
 
     /// The agents that stand on their own, not those a swarm brought: they
     /// come and go with its work.
-    fn standing(agents: &[u8]) -> Result<Self, &'static str> {
+    pub(crate) fn standing(agents: &[u8]) -> Result<Self, &'static str> {
         let mut members = Self::members(agents)?;
         members.retain(|member| !crate::is_swarm_agent(member.role.as_deref(), &member.tags));
         Ok(Self { members })

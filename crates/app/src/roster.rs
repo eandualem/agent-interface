@@ -3,6 +3,7 @@
 use agent_interface_roster::views;
 
 mod bound;
+pub(crate) use bound::{Listing, next_read_seq};
 mod finished_runs;
 pub use bound::{BoundRosterSource, BoundRosterUpdate};
 pub(crate) mod content;

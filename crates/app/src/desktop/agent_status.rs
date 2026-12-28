@@ -193,6 +193,7 @@ pub(super) struct Activity {
 
 struct Current {
     snapshot: Option<Snapshot>,
+    listing: Option<crate::roster::Listing>,
     statuses: HashMap<String, Rc<Status>>,
     /// The registered names, sorted, once asked for; cleared when the
     /// agents change.
@@ -252,6 +253,7 @@ impl Default for Current {
     fn default() -> Self {
         Self {
             snapshot: None,
+            listing: None,
             statuses: HashMap::new(),
             names: None,
             active: None,
@@ -981,6 +983,16 @@ impl LiveAgents {
         self.0.current.borrow().snapshot.as_ref()?.asked_at
     }
 
+    /// The latest full list request on this verified connection.
+    pub fn listing(&self, connection: &Connection) -> Option<crate::roster::Listing> {
+        if self.0.connection_key.as_ref() != Some(&connection.connection_key())
+            || !self.belongs_to(connection.identity())
+        {
+            return None;
+        }
+        self.0.current.borrow().listing.clone()
+    }
+
     /// Ask for one read of the roster now, not only when the next is due.
     pub fn read_now(&self) {
         if let Some(roster) = &self.0.roster.0 {
@@ -1604,6 +1616,7 @@ impl LiveAgents {
         let (runs, restarted) = {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
+            current.listing = update.listing;
             let restarted = current.core_run != update.core_run;
             current.core_run = update.core_run;
             let changed = current.runs != update.runs;
@@ -1771,6 +1784,7 @@ mod tests {
         );
         crate::roster::BoundRosterUpdate {
             identity: identity.clone(),
+            listing: None,
             snapshot,
             error: None,
             away: None,

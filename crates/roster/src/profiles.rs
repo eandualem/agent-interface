@@ -443,6 +443,16 @@ impl Hash for ConnectionKey {
     }
 }
 
+/// Views of the same verified agents response. Each keeps its own decoder
+/// and can fail independently of the sidebar or the other view.
+#[derive(Debug)]
+pub struct RosterViews {
+    /// Standing members, without the agents a swarm brought.
+    pub team: Result<crate::views::Team, &'static str>,
+    /// Access records with the overview's read-only defaults.
+    pub access: Result<access::Overview, Error>,
+}
+
 /// Immutable identity and endpoint snapshot for one connection's work. Only
 /// what Core says it can do follows a restart, for all clones at once.
 #[derive(Clone)]
@@ -619,6 +629,20 @@ impl Connection {
     /// Runs on an I/O worker. Refusals retain their typed category; malformed
     /// roster data returns `Invalid` without exposing the response body.
     pub fn roster(&self) -> Result<Snapshot, Error> {
+        self.roster_response().map(|(snapshot, _)| snapshot)
+    }
+
+    /// Read once for the sidebar and the views sharing its roster worker.
+    pub fn roster_with_views(&self) -> Result<(Snapshot, RosterViews), Error> {
+        let (snapshot, body) = self.roster_response()?;
+        let views = RosterViews {
+            team: crate::views::Team::standing(&body),
+            access: access::overview(&body),
+        };
+        Ok((snapshot, views))
+    }
+
+    fn roster_response(&self) -> Result<(Snapshot, Vec<u8>), Error> {
         let asked_at = Some(Instant::now());
         let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
         successful(&response)?;
@@ -663,7 +687,7 @@ impl Connection {
         snapshot.update_swarms(swarms?.as_deref());
         snapshot.update_machines(services?.as_deref());
         snapshot.presence = presence?;
-        Ok(snapshot)
+        Ok((snapshot, response.body))
     }
 
     /// Ask the provider to ensure this pane's shell and return its session name,

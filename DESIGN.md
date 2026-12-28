@@ -631,7 +631,8 @@ Views follow five rules:
   and one line per row. Descriptions belong in the reader, not the list.
   Team groups agents by lead: a card for each agent others answer to, itself
   first and those agents beneath it on a guide, the card that most needs a
-  look first. Swarms are short teams of an agent, and a person manages the
+  look first. A change of lead moves the row as the shared roster refreshes,
+  even when the agent's state stays the same. Swarms are short teams of an agent, and a person manages the
   agent, so a swarm and its agents stand under that agent in the navigation
   panel and in Activity, never in Team, Access or Plans. A row is a state, a name and a CLI; Resume sits on a stopped
   agent's row, the rest (its card, a new session, both ways to Restart, Stop) in the menu

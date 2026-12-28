@@ -1130,7 +1130,7 @@ impl Pane {
 
     /// Next monotonic request start sequence for per-agent freshness ordering.
     pub(super) fn next_fetch_seq(&mut self) -> u64 {
-        self.fetch_seq += 1;
+        self.fetch_seq = crate::roster::next_read_seq();
         self.fetch_seq
     }
 

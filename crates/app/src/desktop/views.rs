@@ -414,6 +414,8 @@ pub(super) struct ViewPane {
     folders: Folders,
     pub view: View,
     source: Option<Source>,
+    /// Last full roster applied, independent of sidebar status changes.
+    listing_seq: u64,
     connections: Option<Entity<connections::Pane>>,
     access: Option<Entity<access::Pane>>,
     /// The Usage view's Accounts and Agents tabs, with a profile.
@@ -1075,6 +1077,7 @@ impl ViewPane {
             return;
         }
         cx.notify();
+        self.follow_listing(cx);
         // Its chat may have been opened or closed in another pane meanwhile.
         let mut conversation_refreshed = false;
         if let Some(conversation) = &self.conversation {
@@ -1375,6 +1378,7 @@ impl ViewPane {
             agents,
             folders,
             source: None,
+            listing_seq: 0,
             connections: None,
             access: None,
             accounts: None,
@@ -1515,6 +1519,7 @@ impl ViewPane {
         let mut was_away = pane.agents.away().is_some();
         pane._search
             .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
+                pane.follow_listing(cx);
                 if let Some(card) = &pane.bound_agent {
                     card.update(cx, |card, _| card.follow_stop());
                 }
@@ -1605,6 +1610,10 @@ impl ViewPane {
             pane.error = Some("Choose a profile for this workspace to show this view.");
             return pane;
         };
+        if pane.view.kind == ViewKind::Team {
+            pane.follow_listing(cx);
+            return pane;
+        }
         if pane.view.kind == ViewKind::Connections {
             let visible = pane.visible.clone();
             let agents = pane.agents.clone();
@@ -1830,6 +1839,49 @@ impl ViewPane {
             }
         }));
         pane
+    }
+
+    fn follow_listing(&mut self, cx: &mut Context<Self>) {
+        if self.view.kind != ViewKind::Team {
+            return;
+        }
+        let Some(listing) = self
+            .connection
+            .as_ref()
+            .and_then(|connection| self.agents.listing(connection))
+        else {
+            return;
+        };
+        if self.listing_seq == listing.seq {
+            return;
+        }
+        self.listing_seq = listing.seq;
+        let changed = match listing.views {
+            Err(error) if error.home_is_away() => self.error.take().is_some(),
+            result => {
+                let update = result
+                    .map_err(|error| match error {
+                        agent_interface_roster::profiles::Error::Unavailable => NOT_ANSWERING,
+                        agent_interface_roster::profiles::Error::Invalid => views::UNREADABLE,
+                        _ => views::UNAVAILABLE,
+                    })
+                    .and_then(|views| views.team.clone().map(Data::Team));
+                apply_read(
+                    &mut self.data,
+                    &mut self.error,
+                    &mut self.read_at,
+                    &mut self.reports,
+                    update,
+                )
+            }
+        };
+        if changed {
+            self.follow_team_menu();
+            self.data_rev = self.data_rev.wrapping_add(1);
+            if self.visible.get() {
+                cx.notify();
+            }
+        }
     }
 
     fn request(&self) -> Request {
@@ -2496,6 +2548,10 @@ impl ViewPane {
     /// Ask the worker for the current request now. `clear` drops data that
     /// would be wrong under the new request, such as another range's totals.
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
+        if self.view.kind == ViewKind::Team {
+            self.agents.read_now();
+            return;
+        }
         // A pinned-Document check made before is not for what is read next.
         self.reports.pin_check = None;
         self.reports.pin_check_again = false;
