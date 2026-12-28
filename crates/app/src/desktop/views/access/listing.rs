@@ -115,12 +115,12 @@ impl Pane {
                 if sites_doubted {
                     model.sites.clear();
                     self.browsers_changed += 1;
-                    // The open card names them by name alone too, and may be
+                    // The open card names them by name alone too, and would be
                     // kept through failed reads.
-                    if let Some(detail) = &mut self.browsing.detail
-                        && model::leave_out(detail, |name| replaced.iter().any(|r| r == name))
-                    {
-                        self.browsing.detail_fresh = false;
+                    if self.browsing.detail.as_ref().is_some_and(|detail| {
+                        model::names(detail, |name| replaced.iter().any(|r| r == name))
+                    }) {
+                        self.browsing.drop_detail();
                     }
                 }
                 for name in replaced {

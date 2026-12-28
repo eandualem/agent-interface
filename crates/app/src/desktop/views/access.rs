@@ -1569,6 +1569,13 @@ impl Pane {
         for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
         }
+        // Nor does Retry give the browser to the replacement.
+        for list in browsers::AddTo::ALL {
+            let errors = self.browsing.add_errors(list);
+            errors.retain(|_, (agent, _)| other(agent));
+            let pending = self.browsing.pending_add(list);
+            *pending = pending.take().filter(|(_, agent)| other(agent));
+        }
         // An add still in flight for it keeps no draft when it ends.
         self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
@@ -1732,6 +1739,7 @@ impl Pane {
             _ => None,
         };
         let started_seq = self.next_fetch_seq();
+        let listed = self.listing_seq;
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -1813,9 +1821,12 @@ impl Pane {
                 // Every change settled, made or not, outdates reads started
                 // before it.
                 pane.wrote(cx);
+                // A list accepted meanwhile may be of a later placement.
+                let overtaken = placing && pane.listing_seq != listed;
                 // A placement Core may have made: the role and the superior
                 // shown are sent together no more until a list has them.
                 let unsure = match &result {
+                    _ if overtaken => true,
                     Err(Failure::Connection(_)) => true,
                     Err(Failure::Refused(refused)) => model::outcome_unknown(refused),
                     _ => false,
@@ -1849,6 +1860,7 @@ impl Pane {
                     Ok(Applied::Placed(_) | Applied::GitHub(..)) if !moved.is_empty() => {
                         Err(Failure::Refused(registered_again(&moved[0])))
                     }
+                    Ok(Applied::Placed(_)) if overtaken => Ok(Applied::Settled),
                     // Only one row for each agent asked about counts; one
                     // with none is shown read-only below until read again.
                     Ok(Applied::Bulk(results)) => {

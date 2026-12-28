@@ -2363,6 +2363,29 @@ fn save_refused_for_a_replaced_agent_keeps_the_sheet_and_names_it(cx: &mut gpui:
     h.finish();
 }
 
+/// Retry sends an add again by the agent's name, which another has now.
+#[gpui::test]
+fn a_replaced_agent_leaves_no_add_to_retry(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "add-replaced");
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            for list in browsers::AddTo::ALL {
+                *pane.browsing.pending_add(list) = Some(("youtube".into(), "worker".into()));
+                let errors = pane.browsing.add_errors(list);
+                errors.insert("youtube".into(), ("worker".into(), "Refused.".into()));
+                errors.insert("other".into(), ("reviewer".into(), "Refused.".into()));
+            }
+            pane.forget_forms("worker");
+            for list in browsers::AddTo::ALL {
+                assert!(pane.browsing.pending_add(list).is_none());
+                let left: Vec<_> = pane.browsing.add_errors(list).keys().cloned().collect();
+                assert_eq!(left, ["other"]);
+            }
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-user-refused");
@@ -3380,6 +3403,27 @@ fn choosing_who_agents_act_as_outdates_the_list_without_its_pane(cx: &mut gpui::
     close_window(&mut h.visual, h.window);
     h.visual.run_until_parked();
     assert!(live.listing_cutoff() > before);
+}
+
+/// A sign-in to GitHub ends in a read, not in the answer to a change.
+#[gpui::test]
+fn another_identity_read_outdates_the_list(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-read-anew", FakeReply::raw(404, ""));
+    let cutoff = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
+            .unwrap()
+    };
+    let before = cutoff(&h);
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    let reply = FakeReply::raw(200, personal);
+    h.core.route("GET", "/api/github/identity", reply);
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
+    assert!(cutoff(&h) > before);
+    h.finish();
 }
 
 #[gpui::test]

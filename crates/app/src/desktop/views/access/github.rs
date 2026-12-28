@@ -434,6 +434,16 @@ impl GitHub {
                         view.replacing = None;
                     }
                     view.open_on_ending(read.setup.as_ref());
+                    // The list says whom each agent acts as. A sign-in ends in
+                    // a read, not in the answer to a change.
+                    if read.identity.is_some()
+                        && view
+                            .read
+                            .as_ref()
+                            .is_some_and(|shown| shown.identity != read.identity)
+                    {
+                        view.agents.outdate_listings(cx);
+                    }
                     view.read = Some(read);
                     view.settle();
                     if changed || before != controls(view) {

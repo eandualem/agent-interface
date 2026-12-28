@@ -448,10 +448,11 @@ impl Pane {
     ) {
         let id = detail.browser.id.clone();
         // An agent replaced since the order was sent has none of what the
-        // reply says of its name.
-        let doubted = self.model.as_ref().is_some_and(|model| {
-            model::leave_out(&mut detail, |name| model.replaced_since(name, asked))
-        });
+        // reply says of its name: who may use the browser is read again.
+        let doubted = self
+            .model
+            .as_ref()
+            .is_none_or(|model| model.doubts(&detail, asked));
         // Only a read gives the DevTools endpoint, so a change's reply keeps
         // the one read before it, unless it names a holder and that is not the
         // hold it was read in: an endpoint is its hold's alone. Saving closes
@@ -525,9 +526,10 @@ impl Pane {
                 _ => {}
             }
         }
-        self.browsing.read(Some(detail));
         if doubted {
             self.browsing.forget_detail(&id);
+        } else {
+            self.browsing.read(Some(detail));
         }
     }
 

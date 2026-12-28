@@ -151,6 +151,61 @@ fn reopen_after_a_role_change(cx: &mut gpui::TestAppContext, reopened: Reopened)
     );
 }
 
+/// Another window's later placement can be listed before the answer to this one.
+#[gpui::test]
+fn idle_roster_a_late_answer_does_not_undo_a_newer_placement(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-overtaken", r#"{"items":[]}"#);
+    h.select("reviewer");
+    let mut placed: Value = serde_json::from_str(ROLE_COORDINATOR_FIXTURE).unwrap();
+    placed["name"] = json!("reviewer");
+    placed["superior"] = Value::Null;
+    h.core
+        .enqueue("PUT", "/api/agents/reviewer/place", FakeReply::ok(placed));
+    let (reply, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.change_gate = Some(gate);
+            pane.send(
+                "access-role".into(),
+                Change::Place("reviewer".into(), Role::Coordinator, None),
+                cx,
+            );
+        })
+        .unwrap();
+    let superior = |pane: &Pane| {
+        let model = pane.model.as_ref().unwrap();
+        (
+            model.agent("reviewer").unwrap().superior.clone(),
+            model.overview_fresh,
+        )
+    };
+    h.agents_json["items"][1]["superior"] = json!("worker");
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    let newer = (Some("worker".to_owned()), true);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        superior(pane) == newer
+    });
+    let held = h.hold_roster();
+    reply.send(()).unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    let late = h
+        .window
+        .read_with(&h.visual, |pane, _| superior(pane))
+        .unwrap();
+    held.release();
+    assert_eq!(late, (Some("worker".to_owned()), false));
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        superior(pane) == newer
+    });
+    h.finish();
+}
+
 #[gpui::test]
 fn idle_roster_three_windows_share_one_agents_read(cx: &mut gpui::TestAppContext) {
     let core = FakeCore::start("shared-roster");
@@ -339,22 +394,16 @@ fn idle_roster_a_replaced_agent_shows_no_site_of_the_one_before(cx: &mut gpui::T
         let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
         worker.registration_id.as_deref() == Some(new)
     });
-    // What the open card says of the name, and whether it can be changed.
-    let card = |pane: &Pane| {
-        let detail = pane.browsing.detail.as_ref().unwrap();
-        let given: Vec<_> = detail.grants.iter().map(|g| g.agent.clone()).collect();
-        let on_site = detail.sites[0].agents.clone();
-        (given, on_site, pane.browsing.detail_fresh)
-    };
-    let gone = (vec!["reviewer".to_owned()], Vec::<String>::new(), false);
+    // The open card named it too, and is as one not read yet.
+    let card = |pane: &Pane| pane.browsing.detail.is_some();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            assert_eq!((sites(pane), card(pane)), (None, gone.clone()));
+            assert_eq!((sites(pane), card(pane)), (None, false));
             // An order's answer from before the replacement brings none back.
             let late = serde_json::from_value(detail.clone()).unwrap();
             let change = BrowserChange::Check(DEFAULT_ID.into());
             pane.browsed(&change, asked, None, late, cx);
-            assert_eq!((sites(pane), card(pane)), (None, gone));
+            assert_eq!((sites(pane), card(pane)), (None, false));
             // One sent since does say what the new agent has.
             let now = serde_json::from_value(detail).unwrap();
             pane.browsed(&change, crate::roster::next_read_seq(), None, now, cx);

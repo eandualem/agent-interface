@@ -10,7 +10,7 @@ use agent_interface_roster::{
             RepositoryAccess, Role, ScopeKind, Source,
             swarm_states::{Known, SwarmStates},
         },
-        browsers::{Browser, Browsers, Detail, Request, Session, Site},
+        browsers::{Browser, Browsers, Detail, Given, Request, Session, Site},
         github_identity::AgentGitHub,
     },
 };
@@ -54,24 +54,19 @@ pub(super) struct Model {
     /// When a list last showed that a name's agent was removed or registered
     /// again, in the order of the reads.
     replaced: std::collections::HashMap<String, u64>,
+    /// When the first list shown was asked for. Who was replaced before is not
+    /// known here.
+    first_list: Option<u64>,
 }
 
-/// Leave the agents that are `gone` out of what `detail` says of who may use or
-/// give the browser: it names them by name alone, which another can have since.
-/// Says whether there were any.
-pub(super) fn leave_out(detail: &mut Detail, gone: impl Fn(&str) -> bool) -> bool {
-    let mut any = false;
-    let mut kept = |name: &str| {
-        let gone = gone(name);
-        any |= gone;
-        !gone
-    };
-    detail.grants.retain(|given| kept(&given.agent));
-    detail.givers.retain(|giver| kept(&giver.agent));
-    for site in &mut detail.sites {
-        site.agents.retain(|agent| kept(agent));
-    }
-    any
+/// Whether `detail` names an agent that `is` one asked about, as one that may
+/// use or give the browser or that gave it. It names them by name alone, which
+/// another can have since.
+pub(super) fn names(detail: &Detail, is: impl Fn(&str) -> bool) -> bool {
+    let given = |g: &Given| is(&g.agent) || g.given_by.as_deref().is_some_and(&is);
+    detail.grants.iter().any(given)
+        || detail.givers.iter().any(|giver| is(&giver.agent))
+        || detail.sites.iter().flat_map(|s| &s.agents).any(|a| is(a))
 }
 
 /// A browser's sites as read, with the sites revision they were read at.
@@ -1253,6 +1248,7 @@ impl Model {
             }
             agent.access = access;
         }
+        self.first_list.get_or_insert(started_seq);
         let now = crate::roster::next_read_seq();
         self.replaced
             .extend(anew.iter().map(|name| (name.clone(), now)));
@@ -1261,9 +1257,13 @@ impl Model {
         (changed, anew, verify)
     }
 
-    /// Whether the agent `name` was removed or registered again after `asked`.
-    pub fn replaced_since(&self, name: &str, asked: u64) -> bool {
-        self.replaced.get(name).is_some_and(|at| *at > asked)
+    /// Whether `detail`, the answer to an order sent at `asked`, may name an
+    /// agent that was removed or registered again since.
+    pub fn doubts(&self, detail: &Detail, asked: u64) -> bool {
+        self.first_list.is_none_or(|first| first > asked)
+            || names(detail, |name| {
+                self.replaced.get(name).is_some_and(|at| *at > asked)
+            })
     }
 
     /// Show a browser as Core returned it, in its place or after the

@@ -1634,10 +1634,12 @@ verified connection's roster worker. Each settled edit asks that worker
 for a new list. `LiveAgents` excludes lists requested before the edit settled
 across all panes on that connection, even if the writer closed before its
 answer came. A pane that shows an older list marks it stale until the next one,
-so a placement never sends a role or superior from before another change.
+so a placement never sends a role or superior from before another change. The
+same holds for a placement whose answer a newer list overtook.
 Browsers, their grants and their sites name agents by name alone. When a name
-gets another registration, Access leaves it out of what it had read, and out of
-any answer to an order sent before that, and reads the browsers again. A manual
+gets another registration, Access drops the sites it had read, an open card and
+refused adds that name it, and any answer to an order sent before that. It then
+reads the browsers again. A manual
 refresh sets the same cutoff only in the requesting pane. A failed read
 leaves the last rows visible and marks the overview stale. While visible,
 the pane polls every three seconds for browsers and open browser requests,

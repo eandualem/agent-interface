@@ -809,3 +809,20 @@ fn an_order_outdates_the_list_of_agents_without_access(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     assert!(live.listing_cutoff() > before);
 }
+
+/// Who was replaced before Access opened is not known in it.
+#[gpui::test]
+fn an_answer_to_an_order_from_before_access_waits_for_a_read(cx: &mut gpui::TestAppContext) {
+    let mut h = open_in_use(cx, "order-before-access");
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let detail = pane.browsing.detail.clone().unwrap();
+            let change = BrowserChange::Check(detail.browser.id.clone());
+            pane.browsed(&change, 0, None, detail.clone(), cx);
+            assert!(!pane.browsing.detail_fresh);
+            pane.browsed(&change, crate::roster::next_read_seq(), None, detail, cx);
+            assert!(pane.browsing.detail_fresh);
+        })
+        .unwrap();
+    h.finish();
+}

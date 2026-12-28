@@ -211,11 +211,16 @@ impl Browsing {
         if self.chosen != id {
             self.chosen = id;
             self.closed = false;
-            self.detail = None;
-            self.detail_fresh = false;
-            self.older.clear();
-            self.older_before = None;
+            self.drop_detail();
         }
+    }
+
+    /// Show the open card as not read yet.
+    pub fn drop_detail(&mut self) {
+        self.detail = None;
+        self.detail_fresh = false;
+        self.older.clear();
+        self.older_before = None;
     }
 
     /// Whether the browser `id`'s card is open: it is the chosen one, the
