@@ -25,12 +25,13 @@ pub struct BoundContentUpdate {
 struct State {
     request: Request,
     generation: u64,
-    /// Bumped only by [`BoundContentSource::set_request`] (not hide/show via
+    /// Bumped by a new request or invalidation (not hide/show via
     /// [`BoundContentSource::set_active`]), so reopening a kept quick view can
     /// still probe reusable feeds via `read_knowing` instead of redownloading
     /// every page from scratch.
     request_generation: u64,
     active: bool,
+    streamed: bool,
     stopped: bool,
     #[cfg(test)]
     remaining: Option<Duration>,
@@ -110,6 +111,7 @@ impl BoundContentSource {
                 generation: 0,
                 request_generation: 0,
                 active,
+                streamed: false,
                 stopped: false,
                 #[cfg(test)]
                 remaining: None,
@@ -224,17 +226,28 @@ impl BoundContentSource {
                                 .unwrap_or_else(|e| e.into_inner()),
                         );
                     } else {
-                        drop(
-                            changed
-                                .wait_timeout_while(state, every, |state| {
+                        let current = |s: &State| {
+                            s.wants(generation) && s.request_generation == request_generation
+                        };
+                        let mut state = state;
+                        while current(&state) {
+                            state = changed
+                                .wait_while(state, |s| current(s) && s.streamed)
+                                .unwrap_or_else(|e| e.into_inner());
+                            let (waited, _) = changed
+                                .wait_timeout_while(state, every, |s| {
                                     #[cfg(test)]
-                                    if state.remaining == Some(Duration::ZERO) {
+                                    if s.remaining == Some(Duration::ZERO) {
                                         return false;
                                     }
-                                    state.wants(generation)
+                                    current(s) && !s.streamed
                                 })
-                                .unwrap_or_else(|e| e.into_inner()),
-                        );
+                                .unwrap_or_else(|e| e.into_inner());
+                            if !waited.streamed {
+                                break;
+                            }
+                            state = waited;
+                        }
                     }
                 }
             })?;
@@ -252,6 +265,9 @@ impl BoundContentSource {
         if !state.active {
             return true;
         }
+        if state.streamed {
+            return state.remaining.is_some() && state.update.is_none();
+        }
         let Some(left) = state.remaining.as_mut() else {
             return false;
         };
@@ -261,6 +277,27 @@ impl BoundContentSource {
             return false;
         }
         state.update.is_none()
+    }
+
+    /// While a stream supplies invalidations, only the view's safety timer polls.
+    pub(crate) fn streamed(&self, connected: bool) {
+        let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.streamed != connected {
+            state.streamed = connected;
+            self.state.1.notify_one();
+        }
+    }
+
+    /// Read whole, once the current read finishes. A burst cannot starve a
+    /// slow read, and its last change cannot be lost during that read.
+    pub(crate) fn invalidate(&self) {
+        let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.request_generation += 1;
+        #[cfg(test)]
+        {
+            state.remaining = None;
+        }
+        self.state.1.notify_one();
     }
 
     /// Select or refresh content on this connection, returning its new generation.

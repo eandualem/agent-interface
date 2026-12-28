@@ -65,6 +65,14 @@ impl Source {
         self.generation.set(self.worker.set_active(active));
     }
 
+    pub(super) fn streamed(&self, connected: bool) {
+        self.worker.streamed(connected);
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.worker.invalidate();
+    }
+
     pub fn set_request(&self, wanted: views::Request) {
         self.generation.set(self.worker.set_request(wanted));
     }

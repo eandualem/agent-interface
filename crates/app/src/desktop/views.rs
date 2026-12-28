@@ -82,6 +82,7 @@ mod documents;
 mod inbox;
 mod interactions;
 mod listing;
+mod lists;
 mod markdown;
 mod pictures;
 mod pins;
@@ -414,6 +415,7 @@ pub(super) struct ViewPane {
     folders: Folders,
     pub view: View,
     source: Option<Source>,
+    lists: RefCell<Option<lists::Watch>>,
     /// Last full roster applied, independent of sidebar status changes.
     listing_seq: u64,
     connections: Option<Entity<connections::Pane>>,
@@ -985,12 +987,29 @@ impl ViewPane {
         if !visible && let Some(access) = &self.access {
             access.read(cx).hide();
         }
+        // Reopening a visible list must not reuse the previous visit's
+        // answer page. The independent badge worker keeps its own cache.
+        if visible
+            && !self.visible.get()
+            && self.feeds_drawn()
+            && self.view.kind == ViewKind::Reports
+            && let Some(source) = &self.source
+            && let request @ Request::Reports(views::ReportQuery::Responses(_), _) = self.request()
+        {
+            source.set_request(request);
+        }
         let appeared = show_source(
             &self.visible,
             self.source.as_ref(),
             visible,
             self.feeds_drawn(),
         );
+        if !visible
+            && self.lists.take().is_some()
+            && let Some(source) = &self.source
+        {
+            source.streamed(false);
+        }
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();
         }
@@ -1077,6 +1096,7 @@ impl ViewPane {
             return;
         }
         cx.notify();
+        self.follow_list(cx);
         self.follow_listing(cx);
         // Its chat may have been opened or closed in another pane meanwhile.
         let mut conversation_refreshed = false;
@@ -1087,7 +1107,7 @@ impl ViewPane {
         match self.shown {
             Shown::Plans => {
                 if let Some(plans) = &self.plans {
-                    plans.update(cx, |plans, cx| plans.refresh(cx));
+                    plans.update(cx, |plans, cx| plans.reread(true, cx));
                 }
             }
             Shown::Interactions => {
@@ -1378,6 +1398,7 @@ impl ViewPane {
             agents,
             folders,
             source: None,
+            lists: RefCell::default(),
             listing_seq: 0,
             connections: None,
             access: None,
@@ -1831,7 +1852,7 @@ impl ViewPane {
                         {
                             documents::check_pins(pane, cx);
                         }
-                        pane.pace();
+                        pane.pace(cx);
                     }
                 });
                 if updated.is_err() {
@@ -1859,8 +1880,11 @@ impl ViewPane {
         self.listing_seq = listing.seq;
         if self.view.kind == ViewKind::Reports {
             let authors = match listing.views {
-                Ok(views) => Some(views.authors.clone()),
-                Err(_) => return,
+                Ok(views) if views.team.is_ok() => {
+                    self.names_changed(&views.authors, cx);
+                    Some(views.authors.clone())
+                }
+                _ => return,
             };
             if self.reports.authors != authors {
                 self.reports.authors = authors;
@@ -1980,7 +2004,7 @@ impl ViewPane {
         self.select_records(query, cx);
         self.keep_feed(cx);
         // Asked for while paused, the feed is read once, now.
-        self.pace();
+        self.pace(cx);
     }
 
     /// [`Self::show_records`], leaving the view source paused and the feed
@@ -2057,7 +2081,7 @@ impl ViewPane {
             source.set_active(false);
         }
         self.leave_reader(cx);
-        self.pace();
+        self.pace(cx);
         self.keep_feed(cx);
     }
 
@@ -2121,7 +2145,8 @@ impl ViewPane {
     }
 
     /// Read the view source only while the pane can be seen and draws it.
-    fn pace(&self) {
+    fn pace(&mut self, cx: &mut Context<Self>) {
+        self.follow_list(cx);
         if let Some(source) = &self.source {
             source.set_active(self.visible.get() && self.feeds_drawn());
         }
@@ -2216,8 +2241,10 @@ impl ViewPane {
                 let visible = self.visible.clone();
                 let agents = self.agents.clone();
                 let plans = cx.new(|cx| plans::Plans::new(source, agents, visible, cx));
-                self._search
-                    .push(cx.observe(&plans, |_, _, cx| cx.notify()));
+                self._search.push(cx.observe(&plans, |pane, _, cx| {
+                    pane.check_links(cx);
+                    cx.notify();
+                }));
                 self.plans = Some(plans);
             }
         }
@@ -2257,8 +2284,10 @@ impl ViewPane {
             let agents = self.agents.clone();
             let sheets = cx.new(|cx| sheets::Sheets::new(source, agents, visible, window, cx));
             // An opened workbook trades the section bar for its own.
-            self._search
-                .push(cx.observe(&sheets, |_, _, cx| cx.notify()));
+            self._search.push(cx.observe(&sheets, |pane, _, cx| {
+                pane.follow_list(cx);
+                cx.notify();
+            }));
             self._search
                 .push(cx.subscribe(&sheets, |pane, _, _: &Leave, cx| pane.leave(cx)));
             let share = sheets.read(cx).share.clone();
@@ -2269,6 +2298,7 @@ impl ViewPane {
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
+        self.follow_list(cx);
         cx.notify();
     }
 
@@ -2470,7 +2500,7 @@ impl ViewPane {
         self.read_at = Some(std::time::Instant::now());
         // Follow the opened record so its updates are kept.
         self.refetch(false, cx);
-        self.pace();
+        self.pace(cx);
         true
     }
 
@@ -2589,6 +2619,7 @@ impl ViewPane {
                 self.documents.pending_reveal_validation = false;
             }
         }
+        self.follow_list(cx);
         if let Some(source) = &self.source {
             source.set_request(self.request());
         }
@@ -2832,6 +2863,7 @@ impl ViewPane {
                 self.code_shown(false, cx);
                 self.switch_section(Shown::Sheets, cx);
                 self.sheets_shown(true, cx);
+                self.follow_list(cx);
             }
             cx.notify();
             return;

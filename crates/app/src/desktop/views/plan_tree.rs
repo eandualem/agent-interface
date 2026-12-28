@@ -314,6 +314,15 @@ fn lines<'a>(plan: &'a Plan, focus: &Focus, unfolded: &Unfolded) -> (Vec<Line<'a
     (lines, at)
 }
 
+/// A remembered detail can be hidden by folding its containing work.
+pub(super) fn detail_visible(plan: &Plan, focus: &Focus, unfolded: &Unfolded, id: &str) -> bool {
+    lines(plan, focus, unfolded).0.iter().any(|line| {
+        matches!(line,
+            Line::Direction(n) | Line::Work(n, true) | Line::Step(n) if n.node_id == id
+        )
+    })
+}
+
 /// "9 finished", with how many were dropped.
 fn ended(closed: &[&Node]) -> String {
     let dropped = closed
@@ -467,7 +476,7 @@ fn decide(
 pub(super) fn refresh(cx: &mut Context<ViewPane>) -> Stateful<Div> {
     ui::icon_button("plans-refresh", "refresh-cw").on_click(cx.listener(|pane, _, _, cx| {
         if let Some(plans) = &pane.plans {
-            plans.update(cx, |plans, cx| plans.refresh(cx));
+            plans.update(cx, |plans, cx| plans.reread(true, cx));
         }
     }))
 }

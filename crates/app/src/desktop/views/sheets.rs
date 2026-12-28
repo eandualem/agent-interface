@@ -221,11 +221,8 @@ pub(super) struct Sheets {
     previews: std::collections::HashMap<(String, String), PreviewRead>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
-    _poll: gpui::Task<()>,
+    again: bool,
 }
-
-/// How often the shown shelf checks for new and changed workbooks.
-const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How often the shown shelf is read whole, whatever its first page says.
 const SHELF_WHOLE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -290,14 +287,6 @@ impl Sheets {
                 }
             },
         );
-        let poll = cx.spawn(async move |sheets, cx| {
-            loop {
-                cx.background_executor().timer(SHELF_EVERY).await;
-                if sheets.update(cx, |sheets, cx| sheets.poll(cx)).is_err() {
-                    return;
-                }
-            }
-        });
         let share = cx
             .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
         let saved = cx.subscribe(&share, |sheets, _, super::share_menu::Save(format), cx| {
@@ -361,7 +350,7 @@ impl Sheets {
             previews: Default::default(),
             _input: input,
             _inputs: vec![opened, pinned, archived, searched, saved, shared],
-            _poll: poll,
+            again: false,
         };
         // Made in a hidden window, it reads the shelf once it shows.
         if state.visible.get() {
@@ -370,11 +359,13 @@ impl Sheets {
         state
     }
 
-    /// Its pane shows again: read the shelf if it never was, and the open
+    /// Its pane shows again: read the shelf, and the open
     /// workbook's conversation, then draw.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if self.shelf_reads == 0 {
             self.catalog(cx);
+        } else if self.on_shelf() {
+            self.reread(true, cx);
         }
         self.conversation
             .update(cx, |conversation, cx| conversation.read_now(cx));
@@ -383,7 +374,11 @@ impl Sheets {
     /// Whether its section is selected; another section's drop its clock,
     /// and selecting it again draws it afresh.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let returning = shown && !self.shown;
         self.shown = shown;
+        if returning && self.shelf_shown() {
+            self.reread(true, cx);
+        }
         if !shown {
             // The menus left open do not reopen on return.
             self.share.update(cx, |share, cx| {
@@ -674,6 +669,7 @@ impl Sheets {
                     }
                 }
                 s.sync_conversation(cx);
+                s.follow_changes(cx);
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }
@@ -798,9 +794,29 @@ impl Sheets {
                         s.fail(e.message(), cx);
                     }
                 }
+                s.follow_changes(cx);
             });
         })
         .detach();
+    }
+
+    pub(super) fn on_shelf(&self) -> bool {
+        self.open.is_none()
+    }
+
+    pub(super) fn names(&self, named: &impl Fn(&str) -> bool) -> bool {
+        self.catalog.iter().any(|s| named(&s.author_id))
+    }
+
+    pub(super) fn reread(&mut self, whole: bool, cx: &mut Context<Self>) {
+        self.again |= whole;
+        self.poll(cx);
+    }
+
+    fn follow_changes(&mut self, cx: &mut Context<Self>) {
+        if self.again {
+            self.poll(cx);
+        }
     }
 
     /// While the shelf is shown and can be seen, read its first page and,
@@ -815,9 +831,10 @@ impl Sheets {
         let (client, source) = (self.client.clone(), self.source.clone());
         let shelf = self.catalog.clone();
         let reads = self.shelf_reads;
-        let due = self
-            .shelf_whole_at
-            .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
+        let due = std::mem::take(&mut self.again)
+            || self
+                .shelf_whole_at
+                .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
         let first = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             let client = client.unwrap_or_else(|| source.connect());
             // Due for a whole read, the first page tells nothing more.
@@ -833,6 +850,7 @@ impl Sheets {
             let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
             let failed = |s: &mut Self, error: api::Error, cx: &mut Context<Self>| {
                 s.polling = false;
+                s.follow_changes(cx);
                 if current(s) {
                     s.keep_link_over(&error);
                 }
@@ -855,7 +873,10 @@ impl Sheets {
                 }
             };
             if !this.read_with(cx, |s, _| current(s)).unwrap_or(false) {
-                let _ = this.update(cx, |s, _| s.polling = false);
+                let _ = this.update(cx, |s, cx| {
+                    s.polling = false;
+                    s.follow_changes(cx);
+                });
                 return;
             }
             let records = if same {
@@ -877,6 +898,7 @@ impl Sheets {
             };
             let _ = this.update(cx, |s, cx| {
                 s.polling = false;
+                s.follow_changes(cx);
                 if !current(s) {
                     return;
                 }
@@ -1050,6 +1072,7 @@ impl Sheets {
                             s.sync_conversation(cx);
                         }
                     }
+                    s.follow_changes(cx);
                     if s.shown && s.visible.get() {
                         cx.notify();
                     }

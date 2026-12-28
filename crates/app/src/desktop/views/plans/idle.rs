@@ -7,6 +7,7 @@ use crate::desktop::views::{
 use agent_interface_model::{View, ViewKind};
 use gpui::WindowHandle;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const STREAM: &str = "/api/stream?kinds=documents.changed,sheets.changed,responses.changed,decisions.changed,plans.changed,videos.changed,resync";
 const DOCS: &str = "/api/documents?limit=100";
@@ -77,8 +78,11 @@ fn counts(core: &FakeCore, since: usize) -> [usize; 5] {
     reads
 }
 
-fn event(h: &Pane, kind: &str, data: Value) {
+fn event(h: &mut Pane, kind: &str, data: Value) {
+    // A socket write alone doesn't say whether GPUI has handled the frame.
+    let before = h.read(ViewPane::list_frames);
     h.core.push_event_on(STREAM, kind, &data);
+    h.wait_until(|pane, cx| pane.list_frames(cx) > before);
 }
 
 fn advance(h: &mut Pane, seconds: u64) {
@@ -186,7 +190,7 @@ fn idle_lists_one_minute_before_and_after_hello(cx: &mut gpui::TestAppContext) {
     let before = minute(&mut h);
     assert_eq!(before, [20, 20, 20, 20, 3]);
     let since = h.core.request_cursor();
-    event(&h, "hello", json!({"cursor":"c1"}));
+    event(&mut h, "hello", json!({"cursor":"c1"}));
     for path in [DOCS, SHEETS, ANSWERS, QUEUE, PLANS] {
         h.drive_until_request(since, "GET", path);
     }
@@ -195,6 +199,21 @@ fn idle_lists_one_minute_before_and_after_hello(cx: &mut gpui::TestAppContext) {
     assert_eq!(counts(&h.core, since), [1; 5]);
     let after = minute(&mut h);
     assert_eq!((before, after), ([20, 20, 20, 20, 3], [1; 5]));
+    // Another window keeps the stream alive. Showing Plans during a
+    // previous read still needs its own fresh reply, without another hello.
+    let since = h.core.request_cursor();
+    h.update(|pane, _, cx| {
+        pane.plans
+            .as_ref()
+            .unwrap()
+            .update(cx, |plans, cx| plans.refresh(cx));
+        pane.set_visible(false, false, cx);
+        pane.set_visible(true, false, cx);
+        pane.wake(cx);
+    });
+    h.wait_until(settled);
+    assert_eq!(count(&h.core, since, PLANS), 2);
+    assert_eq!(count(&h.core, 0, STREAM), 1);
     drop(roots);
     for w in others {
         close_window(&mut h.visual, w);
@@ -212,11 +231,11 @@ fn idle_lists_plan_burst_keeps_same_revision_dependency(cx: &mut gpui::TestAppCo
     ))
     .unwrap();
     let change = json!({"author_id":AUTHOR,"revision_id":fleet["plans"][0]["revision_id"],"cause":"dependency"});
-    event(&h, "plans.changed", change.clone());
+    event(&mut h, "plans.changed", change.clone());
     h.drive_until_request(since, "GET", PLANS);
     h.wait_until(ready);
     for _ in 1..10 {
-        event(&h, "plans.changed", change.clone());
+        event(&mut h, "plans.changed", change.clone());
     }
     fleet["plans"][0]["directions"][0]["work"][0]["waits_on"][0]["title"] = json!("New wording");
     h.core.route("GET", PLANS, FakeReply::ok(fleet));
@@ -237,10 +256,10 @@ fn idle_lists_response_changed_during_read_bypasses_unchanged_head(cx: &mut gpui
     signal(&mut h, "hello", ANSWERS);
     let held = h.core.enqueue_held("GET", ANSWERS, answers("first"));
     let since = h.core.request_cursor();
-    event(&h, "responses.changed", json!({"id":2}));
+    event(&mut h, "responses.changed", json!({"id":2}));
     h.drive_until_request(since, "GET", ANSWERS);
     h.core.route("GET", ANSWERS, answers("last"));
-    event(&h, "responses.changed", json!({"id":3}));
+    event(&mut h, "responses.changed", json!({"id":3}));
     advance(&mut h, 2);
     assert_eq!(count(&h.core, since, ANSWERS), 1);
     held.release();
@@ -257,7 +276,7 @@ fn idle_lists_resync_supersedes_slow_reply(cx: &mut gpui::TestAppContext) {
     signal(&mut h, "hello", ANSWERS);
     let held = h.core.enqueue_held("GET", ANSWERS, answers("old"));
     let since = h.core.request_cursor();
-    event(&h, "responses.changed", json!({"id":2}));
+    event(&mut h, "responses.changed", json!({"id":2}));
     h.drive_until_request(since, "GET", ANSWERS);
     h.core.route("GET", ANSWERS, answers("new"));
     signal(&mut h, "resync", ANSWERS);
@@ -273,20 +292,25 @@ fn idle_lists_failed_roster_then_rename_and_disappearance(cx: &mut gpui::TestApp
     let mut h = open(Section::Responses, cx);
     h.wait_until(|pane, _| pane.agents.freshly_registered("builder"));
     let since = h.core.request_cursor();
-    for (reply, label) in [
-        (FakeReply::raw(500, "{}"), None),
-        (roster("renamed"), Some("renamed")),
-        (FakeReply::ok(json!({"items":[]})), Some("original")),
-        (FakeReply::ok(json!({"items":[]})), None),
+    for (reply, label, failed) in [
+        (FakeReply::raw(500, "{}"), None, true),
+        (roster("renamed"), Some("renamed"), false),
+        (FakeReply::ok(json!({"items":[]})), Some("original"), false),
+        (FakeReply::ok(json!({"items":[]})), None, false),
     ] {
-        let seq = h.read(|pane, _| pane.listing_seq);
         h.core.route("GET", "/api/agents", reply);
+        let seq = crate::roster::next_read_seq();
         if let Some(label) = label {
             h.core.route("GET", ANSWERS, answers(label));
         }
         h.read(|pane, _| pane.agents.read_now());
         h.wait_until(|pane, _| {
-            pane.listing_seq > seq && label.is_none_or(|name| author(pane) == Some(name))
+            pane.agents
+                .listing(pane.connection.as_ref().unwrap())
+                .is_some_and(|list| {
+                    list.seq > seq && pane.listing_seq == list.seq && list.views.is_err() == failed
+                })
+                && label.is_none_or(|name| author(pane) == Some(name))
         });
     }
     assert_eq!(count(&h.core, since, ANSWERS), 2);
@@ -297,9 +321,10 @@ fn idle_lists_failed_roster_then_rename_and_disappearance(cx: &mut gpui::TestApp
 fn idle_lists_hidden_release_and_reopen_once(cx: &mut gpui::TestAppContext) {
     let mut h = open(Section::Plans, cx);
     let window = h.window;
+    h.drive_until_request(0, "GET", STREAM);
     visible(&mut h, window, false);
     let since = h.core.request_cursor();
-    event(&h, "plans.changed", json!({}));
+    h.core.push_event_on(STREAM, "plans.changed", &json!({}));
     advance(&mut h, 61);
     assert_eq!(counts(&h.core, since), [0; 5]);
     h.core.end_streams(STREAM);
@@ -328,6 +353,7 @@ fn idle_lists_drop_polls_again_until_reconnected_hello(cx: &mut gpui::TestAppCon
     let since = h.core.request_cursor();
     for _ in 0..40 {
         advance(&mut h, 1);
+        h.wait_until(ready);
     }
     assert_eq!(count(&h.core, since, PLANS), 2);
     let since = h.core.request_cursor();
@@ -381,13 +407,13 @@ fn idle_lists_only_matching_expanded_plan_links_share_twenty_seconds(
         ("videos.changed", json!({"video_id":"other"})),
         ("sheets.changed", json!({})),
     ] {
-        event(&h, kind, data);
+        event(&mut h, kind, data);
     }
     advance(&mut h, 5);
     assert_eq!(count(&h.core, since, PLANS), 0);
     focused["directions"][0]["links"][0]["title"] = json!("New");
     h.core.route("GET", &path, FakeReply::ok(&focused));
-    event(&h, "documents.changed", json!({"document_id":DOC}));
+    event(&mut h, "documents.changed", json!({"document_id":DOC}));
     let title = |cx: &gpui::App, index: usize| {
         plans.read(cx).frame.plan.as_ref().unwrap().directions[0].links[index]
             .title
@@ -397,7 +423,7 @@ fn idle_lists_only_matching_expanded_plan_links_share_twenty_seconds(
     focused["directions"][0]["links"][1]["title"] = json!("After correction");
     h.core.route("GET", &path, FakeReply::ok(&focused));
     for id in 100..110 {
-        event(&h, "responses.changed", json!({"id":id}));
+        event(&mut h, "responses.changed", json!({"id":id}));
     }
     advance(&mut h, 19);
     assert_eq!(count(&h.core, since, PLANS), 1);
@@ -406,7 +432,7 @@ fn idle_lists_only_matching_expanded_plan_links_share_twenty_seconds(
     assert_eq!(count(&h.core, since, PLANS), 2);
     detail(&mut h);
     let since = h.core.request_cursor();
-    event(&h, "videos.changed", json!({"video_id":"two"}));
+    event(&mut h, "videos.changed", json!({"video_id":"two"}));
     advance(&mut h, 21);
     assert_eq!(count(&h.core, since, PLANS), 0);
     detail(&mut h);

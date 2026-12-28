@@ -4,7 +4,7 @@
 //! only reads them.
 
 use crate::desktop::components::Scrolling as _;
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use agent_interface_roster::{
     profiles::{Connection, Identity},
@@ -13,7 +13,7 @@ use agent_interface_roster::{
         content,
     },
 };
-use gpui::{AnyElement, Context, Entity, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Window, div, prelude::*, px};
 
 use super::{
     ViewPane, listing,
@@ -25,9 +25,6 @@ use crate::desktop::{
     components as ui,
     design::{colors, tokens},
 };
-
-/// How often the shown plans are read again.
-const REFRESH: Duration = Duration::from_secs(20);
 
 /// The profile whose plans a pane reads.
 #[derive(Clone)]
@@ -221,7 +218,7 @@ pub(super) struct Plans {
     /// a change of focus, and dropped with the section, it stops the last.
     search: Arc<()>,
     visible: Rc<Cell<bool>>,
-    _poll: Task<()>,
+    again: bool,
 }
 
 /// What the section shows, copied for each frame it draws.
@@ -476,21 +473,15 @@ impl Plans {
         visible: Rc<Cell<bool>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                if this
-                    .update(cx, |plans, cx| {
-                        if plans.shown && plans.visible.get() {
-                            plans.refresh(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
+        // The section can be opened in a pane that is already visible.
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |plans, cx| {
+                if plans.asked == 0 && plans.shown && plans.visible.get() {
+                    plans.refresh(cx);
                 }
-                cx.background_executor().timer(REFRESH).await;
-            }
-        });
+            });
+        })
+        .detach();
         Self {
             source,
             agents,
@@ -508,7 +499,7 @@ impl Plans {
             moves: 0,
             search: Arc::new(()),
             visible,
-            _poll: poll,
+            again: false,
         }
     }
 
@@ -525,8 +516,8 @@ impl Plans {
             self.frame.lost = None;
             self.search = Arc::new(());
         }
-        if returning {
-            self.refresh(cx);
+        if returning && self.visible.get() {
+            self.reread(true, cx);
         }
     }
 
@@ -955,6 +946,9 @@ impl Plans {
                 self.fail(error)
             }
         };
+        if self.again && self.shown && self.visible.get() {
+            self.refresh(cx);
+        }
         // A read landing while the plans are not shown is kept; showing
         // them draws it.
         if changed && self.shown && self.visible.get() {
@@ -968,11 +962,17 @@ impl Plans {
         std::mem::replace(&mut self.frame.error, error) != error
     }
 
+    pub(super) fn reread(&mut self, invalidated: bool, cx: &mut Context<Self>) {
+        self.again |= invalidated && self.reading;
+        self.refresh(cx);
+    }
+
     /// Read the plans now, as well as on the regular refresh.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             return;
         }
+        self.again = false;
         self.reading = true;
         self.asked += 1;
         let number = self.asked;
@@ -1318,6 +1318,8 @@ pub(super) fn body(
     )
 }
 
+mod changes;
+
 #[cfg(test)]
 mod idle;
 
@@ -1339,6 +1341,7 @@ mod tests {
     use agent_interface_roster::Snapshot;
     use gpui::{Keystroke, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
+    use std::time::Duration;
 
     const AGENT_PLANS_FIXTURE: &str =
         include_str!("../../../../roster/src/views/fixtures/agent-plans.json");
