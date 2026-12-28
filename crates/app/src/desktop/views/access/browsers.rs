@@ -22,7 +22,7 @@ use agent_interface_roster::profiles::{
 };
 use chrono::{DateTime, FixedOffset};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod orders;
 mod render;
@@ -646,6 +646,7 @@ impl Pane {
             opens_at: Some(self.opens_field.read(cx).value().trim().to_owned())
                 .filter(|opens| !opens.is_empty() && *opens != new.opens_given),
             grants: new.chosen.clone(),
+            registrations: self.registrations(&new.chosen),
             policies: Some(Policies {
                 keep_on_sites: new.keep_on_sites,
                 ..policies
@@ -658,6 +659,24 @@ impl Pane {
         }
         self.leave_field(window, cx);
         self.order(BrowserChange::Save(id, save), Some(draft_id), cx);
+    }
+
+    /// The registration each of the chosen `agents` is. A list that shows
+    /// another under a name has taken that name out of the choice.
+    fn registrations(&self, agents: &[String]) -> BTreeMap<String, String> {
+        let model = self.model.as_ref();
+        let id = |name: &String| model?.agent(name)?.registration_id.clone();
+        agents
+            .iter()
+            .filter_map(|name| Some((name.clone(), id(name)?)))
+            .collect()
+    }
+
+    /// Whether `name` is still the agent a menu showed as `registration`: the
+    /// menu can be of before the last read.
+    fn still_listed(&self, name: &str, registration: &Option<String>) -> bool {
+        let listed = self.model.as_ref().and_then(|model| model.agent(name));
+        listed.is_some_and(|agent| &agent.registration_id == registration)
     }
 
     /// Close the new browser sheet; once Core has made the browser, this
@@ -806,6 +825,8 @@ impl Pane {
             .detail
             .as_ref()
             .is_some_and(|d| d.browser.id == sign_in.browser && d.browser.is_default);
+        let chosen = self.browsing.done.get(&sign_in.id);
+        let registrations = self.registrations(chosen.map_or(&[][..], |done| &done.agents));
         let done = self.browsing.done_for(&sign_in.browser, &sign_in.id);
         done.error = None;
         let complete = if alone {
@@ -813,6 +834,7 @@ impl Pane {
         } else {
             Complete {
                 agents: done.agents.clone(),
+                registrations,
                 // As shown on the card, which starts as the site has it.
                 allow_all_agents: is_default.then(|| done.allow_all.unwrap_or(all_now)),
             }

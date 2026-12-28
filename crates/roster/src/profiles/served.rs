@@ -309,6 +309,8 @@ pub(super) struct LocalMachine {
     pub browser_handovers_listed: bool,
     /// Whether it listed `browser_release_expected_holder_v1` there.
     pub browser_release_holders_listed: bool,
+    /// Whether it listed `browser_grants_registration_v1` there.
+    pub browser_grants_registration_listed: bool,
     /// Whether it listed `agent_start_restart_registration_v1` there, as only a
     /// profile's home does.
     pub start_registration_listed: bool,
@@ -378,6 +380,7 @@ pub(super) fn verify(
         preview_browsers_listed: listed("preview_browsers_v1"),
         browser_handovers_listed: listed("browser_handover_v1"),
         browser_release_holders_listed: listed("browser_release_expected_holder_v1"),
+        browser_grants_registration_listed: listed("browser_grants_registration_v1"),
         start_registration_listed: listed("agent_start_restart_registration_v1"),
         swarm_preflight_listed: listed("swarm_preflight_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),

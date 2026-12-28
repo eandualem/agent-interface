@@ -1,12 +1,13 @@
 # The tests and the build of one platform, called by ci.yml once for macOS
 # and once for each Linux architecture. They run as two jobs side by side,
 # so neither waits for the other to compile the app. Compiling the tests and
-# running them all takes longer than the five minutes a job may take on Linux:
-# there the first job only compiles them, and two more run half of them each.
-# A pull request gets no macOS test job: GitHub has few Macs, and one takes
-# nine minutes for it. Clippy and the build compile the code for macOS there,
-# and the tests run on a developer's Mac before it lands (CONTRIBUTING.md). A
-# push to develop compiles them, for the cache the build starts from.
+# running them all takes longer than the five minutes a job may take: the first
+# job only compiles them, and more run a part of them each, two on Linux and
+# three on macOS.
+# A pull request for develop and a push to it get no macOS test job: GitHub has
+# few Macs, and the tests take four. Clippy and the build compile the code for
+# macOS there, and the tests run on a developer's Mac before it lands
+# (CONTRIBUTING.md).
 # Every Action is pinned by full commit SHA, with its tag and licence beside it.
 name: Build and test
 
@@ -16,8 +17,7 @@ on:
       os:
         required: true
         type: string
-      # Whether the tests run. Off, a push only compiles them and a pull
-      # request leaves them out. Linux always runs them.
+      # Whether the tests run. Linux always runs them.
       tests:
         default: true
         type: boolean
@@ -35,8 +35,8 @@ env:
 
 jobs:
   test:
-    name: ${{ (startsWith(inputs.os, 'ubuntu') || !inputs.tests) && 'Compile tests' || 'Tests' }}
-    if: inputs.tests || github.event_name != 'pull_request'
+    name: Compile tests
+    if: inputs.tests
     runs-on: ${{ inputs.os }}
     timeout-minutes: 15
     # Without the workspace's own line tables its test binaries compile about
@@ -75,22 +75,12 @@ jobs:
             libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth
             libegl1 libgl1-mesa-dri mesa-vulkan-drivers
 
-      - name: Install tmux (macOS)
-        if: runner.os == 'macOS'
-        # The runner's Homebrew is recent: updating it or cleaning up after
-        # the install only adds time.
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install tmux
-
       - name: Show tool versions
         run: |
           rustc -Vv
           cargo -V
           cargo nextest --version
           zig version
-          tmux -V
           cc --version
 
       - id: cargo-cache
@@ -107,7 +97,10 @@ jobs:
           # A new lockfile starts from the last build of this kind by the same Rust. A
           # new Rust starts from nothing: it could use none of that, and Cargo would
           # never remove it.
-          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
+          # On macOS few runs save an entry of this kind; the build's has most of it.
+          restore-keys: |
+            cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-build-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
 
       # The app's build script runs `git status`, which rewrites a fresh
       # checkout's index; that made the next Cargo command rebuild the app.
@@ -117,18 +110,12 @@ jobs:
           python3 scripts/prepare-native.py
           git update-index -q --refresh
 
-      - name: Test (macOS)
-        if: runner.os == 'macOS'
-        run: cargo nextest run --workspace --locked --timings ${{ !inputs.tests && '--no-run' || '' }}
-
       # Outside the checkout: the app's build script asks `git status`, and a
       # new file there would make the next Cargo command rebuild the app.
-      - name: Compile and pack the tests (Linux)
-        if: runner.os == 'Linux'
+      - name: Compile and pack the tests
         run: cargo nextest archive --workspace --locked --timings --archive-file "$RUNNER_TEMP/tests.tar.zst"
 
-      - name: Hand the tests on (Linux)
-        if: runner.os == 'Linux'
+      - name: Hand the tests on
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         with:
           name: agent-interface-tests-${{ inputs.os }}
@@ -178,16 +165,16 @@ jobs:
             .zig-cache
           key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}-failed-${{ github.run_id }}
 
-  # Runs the tests that the job above compiled. Every second test of each
-  # module goes to the other half, so both take about the same time.
-  half:
-    name: Tests, half ${{ matrix.half }}
-    if: startsWith(inputs.os, 'ubuntu')
+  # Runs the tests that the job above compiled. The tests of each module are
+  # dealt out in turn, so all parts take about the same time.
+  part:
+    name: Tests, part ${{ matrix.part }}
+    if: inputs.tests
     needs: test
     strategy:
       fail-fast: false
       matrix:
-        half: [1, 2]
+        part: ${{ fromJSON(startsWith(inputs.os, 'ubuntu') && '["1/2", "2/2"]' || '["1/3", "2/3", "3/3"]') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 15
     steps:
@@ -204,7 +191,8 @@ jobs:
           tool: cargo-nextest@0.9.146
 
       # The same set as above, so that both share its entry in the cache.
-      - name: Install tmux and GPUI's libraries
+      - name: Install tmux and GPUI's libraries (Linux)
+        if: runner.os == 'Linux'
         uses: ./.github/actions/linux-packages
         with:
           set: test
@@ -213,6 +201,18 @@ jobs:
             libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
             libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth
             libegl1 libgl1-mesa-dri mesa-vulkan-drivers
+
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        # The runner's Homebrew is recent: updating it or cleaning up after
+        # the install only adds time.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install tmux
+
+      - name: Show tmux's version
+        run: tmux -V
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, MIT
         with:
@@ -223,10 +223,11 @@ jobs:
       - name: Test
         run: >-
           cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst"
-          --extract-to . --extract-overwrite --partition slice:${{ matrix.half }}/2
+          --extract-to . --extract-overwrite --partition slice:${{ matrix.part }}
 
-  # Builds the app while the tests run. It starts from the test job's cache,
-  # whose dependencies the debug build shares, and saves none of its own.
+  # Builds the app while the tests run. On Linux it starts from the test job's
+  # cache and saves none of its own. On macOS a push saves one: the tests rarely
+  # run there, and they build GPUI with other features than the app.
   build:
     name: Build
     runs-on: ${{ inputs.os }}
@@ -255,7 +256,8 @@ jobs:
             libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
             libx11-xcb-dev libwebkit2gtk-4.1-dev
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
         with:
           path: |
             ~/.cargo/registry/index
@@ -264,14 +266,39 @@ jobs:
             target
             .native/zig-cache
             .zig-cache
-          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
-          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
+          key: ${{ runner.os == 'macOS' && 'cargo-build' || 'cargo-test' }}-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          restore-keys: |
+            ${{ runner.os == 'macOS' && 'cargo-build' || 'cargo-test' }}-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
 
+      # The index is refreshed for the pruning below: see the test job.
       - name: Prepare patched terminal source
-        run: python3 scripts/prepare-native.py
+        run: |
+          python3 scripts/prepare-native.py
+          git update-index -q --refresh
 
       - name: Build
         run: cargo build --workspace --locked
+
+      - name: Prune the build for a new cache entry (macOS)
+        id: prune
+        if: runner.os == 'macOS' && github.event_name == 'push' && steps.cargo-cache.outputs.cache-hit != 'true'
+        # Without it nothing is saved, and the build stands.
+        continue-on-error: true
+        run: python3 scripts/prune_ci_cache.py --build
+
+      - name: Save the build's dependencies (macOS)
+        if: steps.prune.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            .native/zig-cache
+            .zig-cache
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       # The graphical checks run this app on runners of their own.
       - name: Keep the debug app for the graphical checks (Linux)

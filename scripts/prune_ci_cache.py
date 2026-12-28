@@ -6,10 +6,11 @@ each run rebuilds the workspace's own crates whatever the cache holds: their
 artifacts only make the cache slower to restore. A new cache entry also
 starts from an older one, so the artifacts of every dependency version built
 since would pile up in it. This keeps in target/debug only the artifacts of
-the registry and git crates the workspace's test build uses.
+the registry and git crates the workspace's test build uses, or with --build
+those its plain build uses: the two need some crates with other features.
 
-CI runs it after the test job's builds, before a new cache entry is saved.
-Usage: python3 scripts/prune_ci_cache.py
+CI runs it after a job's builds, before a new cache entry is saved.
+Usage: python3 scripts/prune_ci_cache.py [--build]
 """
 
 import json
@@ -21,18 +22,21 @@ from sweep_target import LOCKS, remove, size, sweep, unit_hashes
 
 
 def main():
+    command = ["build"] if sys.argv[1:] == ["--build"] else ["test", "--no-run"]
     # Each run writes its own compile timings report.
     timings = Path("target/cargo-timings")
     if timings.is_dir():
         remove(timings)
     build = subprocess.run(
-        ["cargo", "test", "--workspace", "--locked", "--no-run", "--message-format=json"],
+        ["cargo", *command, "--workspace", "--locked", "--message-format=json"],
         stdout=subprocess.PIPE,
         text=True,
     )
     if build.returncode:
-        print("Build artifacts kept: the test build failed.", file=sys.stderr)
-        return 0
+        print("Build artifacts kept: the build failed.", file=sys.stderr)
+        # The test job saves what a failed run built under a key of its own.
+        # The build job has only the real key, so it must save nothing.
+        return build.returncode if command == ["build"] else 0
     kept = set()
     for line in build.stdout.splitlines():
         message = json.loads(line) if line.startswith("{") else {}
