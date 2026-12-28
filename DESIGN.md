@@ -590,7 +590,8 @@ and at a view's top level it does what the grid button does.
 A view keeps its last data when Agent Interface Core stops answering and says so in a
 band at the bottom.
 The Responses filter offers the authors on the page while the roster loads.
-Configured agents join those choices as the roster arrives. While the
+When the roster is already available, configured agents and matching CLI
+badges appear on the first page. Otherwise they join as the roster arrives. While the
 profile's home moves, the filter and CLI badges stay as last read.
 
 Views follow five rules:

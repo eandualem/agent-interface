@@ -2637,7 +2637,9 @@ a text over 2 MB, all code stays in one colour.
 **Responses** holds the answers agents gave to your questions: a list on the
 left, the answer you chose open beside it, each scrolling on its own.
 **All agents** lets you filter by the authors on the page and the agents
-in the profile. You can read answers while the list of agents loads.
+in the profile. If the agent list is ready, you see those choices and the
+authors' CLI badges as soon as you open Responses. You can read answers
+while the list of agents loads.
 **Unread** lists the answers you have not read, pinned ones first, and keeps
 those you open until you leave; **All** lists every answer not archived,
 newest first; **Archived** lists the ones you archived. A corrected answer is

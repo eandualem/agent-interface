@@ -1610,8 +1610,9 @@ impl ViewPane {
             pane.error = Some("Choose a profile for this workspace to show this view.");
             return pane;
         };
+        // A newly opened quick view can already be visible and never get a wake.
+        pane.follow_listing(cx);
         if pane.view.kind == ViewKind::Team {
-            pane.follow_listing(cx);
             return pane;
         }
         if pane.view.kind == ViewKind::Connections {
