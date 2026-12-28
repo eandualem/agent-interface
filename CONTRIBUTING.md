@@ -149,21 +149,22 @@ The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --al
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
-parallel in `.github/workflows/ci-test.yml`. A pull request for `develop` runs
-no tests on macOS: GitHub has few Macs, and one takes nine minutes to compile
-and run them. Clippy and the build compile the code for macOS there, so a green
-`Build and test (macos-15)` does not say that the tests pass on a Mac: run
-`cargo nextest run --workspace --locked` on one before the change lands. CI runs
-them on macOS for `main`, for pull requests to it, and in a run started by hand;
-a push to `develop` compiles them for the cache. On Linux one job compiles the
-tests (`cargo nextest archive`) and two more run half of them each
-(`--partition slice:1/2` and `slice:2/2`). Once both Linux targets finish,
+parallel in `.github/workflows/ci-test.yml`. A pull request for `develop` and a
+push to it run no tests on macOS: GitHub has few Macs, and one takes nine
+minutes to compile and run them. Clippy and the build compile the code for macOS
+there, so a green `Build and test (macos-15)` does not say that the tests pass
+on a Mac: run `cargo nextest run --workspace --locked` on one before the change
+lands. CI runs them on macOS for `main`, for pull requests to it, and in a run
+started by hand. On Linux one job compiles the tests (`cargo nextest archive`)
+and two more run half of them each (`--partition slice:1/2` and `slice:2/2`).
+Once both Linux targets finish,
 the graphical checks run in parallel using the debug apps from those builds.
 Each test job compiles without debug information and keeps Cargo's timings as the
 `cargo-timings-test-<runner>` artifact. A new entry of its cache keeps only
 the dependencies' artifacts (`scripts/prune_ci_cache.py`), since every run
 rebuilds the workspace's own crates, and holds Zig's package cache,
-`.zig-cache`, too. Linux jobs install
+`.zig-cache`, too. On macOS a push saves an entry like it from the build,
+since the tests rarely run there and need GPUI with other features. Linux jobs install
 their Ubuntu packages through `.github/actions/linux-packages`: it keeps apt's
 package lists and downloaded archives in the Actions cache, so a job usually
 installs offline. Once a week it renews them from the network; when a slow
