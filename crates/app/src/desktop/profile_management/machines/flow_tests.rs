@@ -23,7 +23,7 @@ use crate::desktop::tests::{FakeCore, FakeReply};
 const HOME_ID: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 const MEMBER_ID: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
 const DEST_MEMBER_ID: &str = "2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b";
-const GEN_1: &str = "019a7e1f4c207b118a203c40d5e6f701";
+pub(super) const GEN_1: &str = "019a7e1f4c207b118a203c40d5e6f701";
 const GEN_4: &str = "019a7e1f4c207b118a203c40d5e6f704";
 
 fn parse_json(text: &str) -> Json {
@@ -33,7 +33,7 @@ fn parse_json(text: &str) -> Json {
 /// Each request the test service received: its headers and its body.
 type Requests = Vec<(String, Vec<u8>)>;
 
-fn serve_local_service(
+pub(super) fn serve_local_service(
     replies: Vec<(u16, Json)>,
 ) -> (tempfile::TempDir, Machine, thread::JoinHandle<Requests>) {
     let dir = tempfile::tempdir().unwrap();

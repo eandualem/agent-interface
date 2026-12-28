@@ -6,7 +6,10 @@ use super::super::tests::{
 };
 use super::*;
 use crate::desktop::{
-    profile_management::tests::{fake_show_cli, serving_profile_json},
+    profile_management::{
+        machines::flow_tests::{GEN_1, serve_local_service},
+        tests::{fake_show_cli, serving_profile_json},
+    },
     tests::{FakeCore, FakeReply},
 };
 
@@ -86,6 +89,52 @@ fn a_move_is_followed_until_the_page_knows_its_new_home(cx: &mut TestAppContext)
     assert!(vcx.debug_bounds("home-move-dismiss").is_none());
     let (_, vcx) = page(&server, cx);
     assert!(vcx.debug_bounds("home-move-dismiss").is_none());
+}
+
+/// The old home is a member once the move is done, so whether it may replace an
+/// agent's machine is for its own service to say anew. Nobody presses Refresh.
+#[gpui::test]
+fn after_a_move_the_open_page_of_the_old_home_can_still_replace(cx: &mut TestAppContext) {
+    let label = "moved-offline";
+    let server = two_machines(label, &["home_moves_v1"]);
+    let going = from_here(label, fixture!("home-move"));
+    server.route("GET", MOVE, FakeReply::ok(going));
+    let here = format!("machine-{label}");
+    let mut member: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-offline-connected.json"
+    )))
+    .unwrap();
+    member["profile_id"] = json!(server.profile_id());
+    member["machine_id"] = json!(here);
+    let mut home = member.clone();
+    home["home"] = json!(true);
+    home["membership_generation"] = json!(null);
+    let (_dir, service, _served) = serve_local_service(vec![(200, home), (200, member)]);
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+    drawn(cx);
+    assert!(under_way(&section, cx));
+
+    let mut restarted = server.identity_json();
+    restarted["instance_id"] = json!("instance-after");
+    restarted["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(restarted));
+    let machines = json!({"machines": [
+        {"id": here, "name": "laptop", "home": false, "state": "online",
+         "membership_generation": GEN_1},
+        {"id": DESKTOP, "name": "desktop", "home": true, "state": "online"}
+    ]});
+    server.route("GET", MACHINES, FakeReply::ok(machines));
+    let done = from_here(label, fixture!("home-move-done"));
+    server.route("GET", MOVE, FakeReply::ok(done));
+    after(3, cx);
+    section.read_with(cx, |section, _| {
+        let local = section.local_machine_record().unwrap();
+        assert_eq!(local.machine.home, Some(false));
+        assert_eq!(section.replace_availability(), Some(true));
+        assert_eq!(section.offline.note, None);
+    });
 }
 
 /// The page has no connection: it cancels through what still answers, and has a

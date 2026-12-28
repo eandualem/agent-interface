@@ -292,7 +292,13 @@ impl Section {
             self.reload_machines_only(cx);
             return;
         }
+        let home = |section: &Self| Some(section.local_machine_record()?.machine.home);
+        let before = home(self);
         self.apply_machines_list(machines);
+        // The offline status known is of before, or was held against that list.
+        if before.is_some() && home(self).is_some_and(|now| Some(now) != before) {
+            self.read_offline(cx);
+        }
         if let (List::Shown(entries), Some(connection)) = (&self.list, &self.connection) {
             cx.emit(Listed {
                 connection: connection.clone(),

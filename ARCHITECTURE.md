@@ -6943,8 +6943,8 @@ generation pinning:
   move than the one known before, wherever it goes: Core has one at a time. A
   repeat refused for any other reason, a moving home included, says nothing of the
   first try and settles nothing. Only the person's **Dismiss** drops it unsettled,
-  which sends nothing and reads the move once more. `stale_check` and `check_changed` lead to a new check, never to a new
-  start.
+  which sends nothing and reads the move once more. `stale_check` and
+  `check_changed` lead to a new check, never to a new start.
   `machines/home_move/follow.rs` has the rest, on every machine's page. The move
   is read again three seconds after each answer, or when Core says so with
   `home_moving`, while one is under way, a request ID is kept or the page was
@@ -6953,7 +6953,9 @@ generation pinning:
   `Connection::verify` too, as another client's move can begin and end between two
   reads. An ended move can be read before the service restarts, so a page that saw
   it go on asks until `Connection::home` is as the move left it, and then reads the
-  machines again. **Cancel the move** needs `can_cancel` and a move
+  machines again. Once their list shows that this machine became the home, or is
+  it no more, its offline status is read again too: the one known was of before,
+  or was held against the old list. **Cancel the move** needs `can_cancel` and a move
   that began on this machine. Its ID is kept as the start's is, and is settled by
   its answer or by a read in which that move ended or another is the latest; Core
   can take minutes to answer, so the reads go on meanwhile. A page opened in the
