@@ -2215,6 +2215,38 @@ mod tests {
             harness
         }
 
+        #[gpui::test]
+        fn idle_roster_sheets_notify_only_when_the_whole_shelf_changes(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::desktop::views::test_core::notifications;
+            const LIST: &str = "/api/sheets?limit=50";
+            let mut list = sheets_api_fixture()["list"].clone();
+            let mut h = open_sheets_shelf(
+                "idle-sheets",
+                |core| core.route("GET", LIST, FakeReply::ok(&list)),
+                cx,
+            );
+            let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+            let changes = h.update(|_, _, cx| notifications(&sheets, cx));
+            for changed in [false, true] {
+                if changed {
+                    list["items"][0]["title"] = json!("Updated title");
+                    h.core.route("GET", LIST, FakeReply::ok(&list));
+                }
+                h.update(|_, _, cx| {
+                    sheets.update(cx, |s, cx| {
+                        s.shelf_whole_at = None;
+                        s.poll(cx);
+                        assert!(s.polling);
+                    })
+                });
+                h.wait_until(|_, cx| !sheets.read(cx).polling);
+                assert_eq!(changes.replace(0), usize::from(changed));
+            }
+            h.finish();
+        }
+
         fn open_first_workbook(harness: &mut BoundViewHarness) {
             choose_first_workbook(harness);
             // Open, and Core has said whether it keeps the conversation.

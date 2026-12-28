@@ -1,0 +1,265 @@
+//! Count reads and notifications after the views have accepted their replies.
+use super::*;
+use crate::desktop::{
+    agent_status::start_bound,
+    views::{
+        Data, Section, ViewPane,
+        test_core::{BoundViewHarness, notifications, test_folders},
+    },
+};
+use agent_interface_model::{View, ViewKind};
+
+#[gpui::test]
+fn idle_roster_three_windows_share_one_agents_read(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("shared-roster");
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    core.route(
+        "GET",
+        "/api/agents/worker/access",
+        FakeReply::ok(agent_access_from_fixture(&agents, "worker")),
+    );
+    core.route("GET", "/api/browsers", FakeReply::ok(json!({"items": []})));
+    let doc: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/views/fixtures/document-summary.json"
+    ))
+    .unwrap();
+    core.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(json!({"items": [doc], "has_more": false})),
+    );
+
+    let mut open = |kind| {
+        open_window(cx, |window, cx| {
+            let connection = core.connection();
+            let live = start_bound(connection.clone(), cx).unwrap();
+            let mut pane =
+                ViewPane::new_bound(View::of(kind), connection, live, test_folders(), window, cx);
+            if kind == ViewKind::Reports {
+                pane.open_section(Section::Documents, window, cx);
+            }
+            pane
+        })
+    };
+    let (team, mut team_cx) = open(ViewKind::Team);
+    wait_until(&mut team_cx, team, TEST_TIMEOUT, |pane, _| {
+        pane.agents.freshly_registered("worker")
+    });
+
+    // Hold the next roster read while the three views load. Any further
+    // requests during this interval come from independent readers.
+    agents["items"][0]["superior"] = json!("reviewer");
+    let held = core.enqueue_held("GET", "/api/agents", FakeReply::ok(&agents));
+    team.read_with(&team_cx, |pane, _| pane.agents.read_now())
+        .unwrap();
+    held.wait_arrived();
+    let since = core.request_cursor();
+    let (docs, mut docs_cx) = open(ViewKind::Reports);
+    let (access, mut access_cx) = open(ViewKind::Access);
+    for (handle, visual) in [
+        (team, &mut team_cx),
+        (docs, &mut docs_cx),
+        (access, &mut access_cx),
+    ] {
+        handle
+            .update(visual, |pane, _, cx| {
+                pane.set_visible(true, false, cx);
+                pane.wake(cx);
+            })
+            .unwrap();
+    }
+    let reports_to = |pane: &ViewPane, lead: &str| {
+        matches!(&pane.data, Some(Data::Team(team)) if team.members.iter().any(
+            |member| member.name == "worker" && member.superior.as_deref() == Some(lead)))
+    };
+    wait_until(&mut team_cx, team, TEST_TIMEOUT, |pane, _| {
+        reports_to(pane, "lead")
+    });
+    wait_until(
+        &mut docs_cx,
+        docs,
+        TEST_TIMEOUT,
+        |pane, _| matches!(&pane.data, Some(Data::Reports(page)) if page.agents == ["builder", "reviewer", "worker"]),
+    );
+    wait_until(&mut access_cx, access, TEST_TIMEOUT, |pane, cx| {
+        pane.access_agent("worker", cx)
+            .is_some_and(|record| !record.consequences.is_empty())
+    });
+    let extra = core.requests()[since..]
+        .iter()
+        .filter(|r| r.path == "/api/agents")
+        .count();
+    held.release();
+    assert_eq!(extra, 0, "the views already had the verified roster");
+    // This changes Team grouping without changing a sidebar field.
+    wait_until(&mut team_cx, team, TEST_TIMEOUT, |pane, _| {
+        reports_to(pane, "reviewer")
+    });
+    close_window(&mut access_cx, access);
+    close_window(&mut docs_cx, docs);
+    close_window(&mut team_cx, team);
+}
+
+#[gpui::test]
+fn idle_roster_access_releases_its_stream_while_hidden(cx: &mut gpui::TestAppContext) {
+    let mut h = BoundViewHarness::open(
+        "access-hidden",
+        View::of(ViewKind::Access),
+        |core| {
+            core.enable_peer_stream();
+            core.route("GET", "/api/agents", FakeReply::raw(200, AGENTS_FIXTURE));
+            core.route("GET", "/api/browsers", FakeReply::ok(json!({"items": []})));
+        },
+        cx,
+    );
+    let path = h
+        .drive_until_request_prefix(0, "GET", "/api/stream?kinds=browser.changed")
+        .path;
+    let live = h.read(|pane, cx| pane.access.as_ref().unwrap().read(cx)._stream.live.clone());
+    h.update(|pane, _, cx| pane.set_visible(false, false, cx));
+    assert!(!live.is_live());
+    let since = h.core.request_cursor();
+    h.update(|pane, _, cx| {
+        pane.set_visible(true, false, cx);
+        pane.wake(cx);
+    });
+    h.drive_until_request(since, "GET", &path);
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_roster_ssh_notifies_only_when_the_refusal_changes(cx: &mut gpui::TestAppContext) {
+    let ssh: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
+    ))
+    .unwrap();
+    let mut h = AccessHarness::open_with(cx, "idle-ssh", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["ssh_last_refusal"] = ssh["ssh_last_refusal"].clone();
+    });
+    h.open_fold(agents::Fold::Docker);
+    h.settle();
+    let changes = h
+        .window
+        .update(&mut h.visual, |_, _, cx| notifications(&cx.entity(), cx))
+        .unwrap();
+    for changed in [false, true] {
+        if changed {
+            h.worker_access["ssh_last_refusal"]["message"] = json!("Another sign-in refused");
+            h.core.route(
+                "GET",
+                "/api/agents/worker/access",
+                FakeReply::ok(&h.worker_access),
+            );
+        }
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.read_record("worker".into(), cx)
+            })
+            .unwrap();
+        h.settle();
+        assert_eq!(changes.replace(0), usize::from(changed));
+    }
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_roster_github_notifies_only_when_setup_changes(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(
+        cx,
+        "idle-github",
+        FakeReply::raw(
+            200,
+            include_str!(
+                "../../../../../../roster/src/profiles/github_setup/fixtures/github-bot-setup-connected.json"
+            ),
+        ),
+    );
+    let ready = |github: &github::GitHub| !github.reading && !github.tools.reading();
+    h.wait_github(ready);
+    let changes = h.github(|_, cx| notifications(&cx.entity(), cx));
+    for changed in [false, true] {
+        if changed {
+            h.core
+                .route("GET", "/api/github/bot-setup", FakeReply::raw(404, ""));
+        }
+        h.github(|github, cx| github.read(cx));
+        h.wait_github(ready);
+        assert_eq!(changes.replace(0), usize::from(changed));
+    }
+    h.finish();
+}
+
+#[gpui::test]
+fn idle_roster_place_and_access_during_a_read_prompt_one_more(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::agent_status::AgentState;
+
+    let agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    let mut h = BoundViewHarness::open(
+        "roster-events",
+        View::of(ViewKind::Team),
+        |core| {
+            core.enable_peer_stream();
+            core.route("GET", "/api/agents", FakeReply::ok(&agents));
+            for path in ["/api/swarms", "/api/runs"] {
+                core.route("GET", path, FakeReply::ok(json!({"items": []})));
+            }
+            core.route(
+                "GET",
+                "/api/status/services",
+                FakeReply::ok(json!({"machines": []})),
+            );
+        },
+        cx,
+    );
+    let path = h
+        .drive_until_request_prefix(0, "GET", "/api/stream?kinds=agent.state")
+        .path;
+    let kinds = path
+        .split_once('=')
+        .unwrap()
+        .1
+        .split(',')
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&"agent.place") && kinds.contains(&"agent.access"),
+        "{path}"
+    );
+    h.wait_until(|pane, _| pane.agents.freshly_registered("worker") && pane.data.is_some());
+    let held = h
+        .core
+        .enqueue_held("GET", "/api/agents", FakeReply::ok(&agents));
+    h.read(|pane, _| pane.agents.read_now());
+    held.wait_arrived();
+    let since = h.core.request_cursor();
+    let mut next = agents.clone();
+    next["items"][0]["superior"] = json!("reviewer");
+    h.core.route("GET", "/api/agents", FakeReply::ok(next));
+    for kind in ["agent.place", "agent.access"] {
+        h.core
+            .push_event_on(&path, kind, &json!({"agent":"worker", "revision":2}));
+    }
+    // Seeing this state means both earlier frames reached the roster worker.
+    h.core.push_event_on(
+        &path,
+        "agent.state",
+        &json!({
+            "agent":"worker", "registration_id": agents["items"][0]["registration_id"],
+            "state":"busy", "current_issue":12
+        }),
+    );
+    h.wait_until(|pane, _| pane.agents.get("worker").state == AgentState::Working);
+    held.release();
+    h.wait_until(|pane, _| {
+        matches!(&pane.data, Some(Data::Team(team))
+        if team.members[0].superior.as_deref() == Some("reviewer"))
+    });
+    assert_eq!(
+        h.core.requests()[since..]
+            .iter()
+            .filter(|r| r.path == "/api/agents")
+            .count(),
+        1
+    );
+    h.finish();
+}

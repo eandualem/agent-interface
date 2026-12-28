@@ -6,6 +6,7 @@ mod answers;
 mod development;
 #[cfg(debug_assertions)]
 mod extras;
+mod idle;
 #[cfg(debug_assertions)]
 mod orders;
 #[cfg(debug_assertions)]

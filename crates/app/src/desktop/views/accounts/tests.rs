@@ -6490,3 +6490,38 @@ fn a_remove_is_confirmed_and_refused_under_the_row_it_was_asked_from(
 
     harness.finish();
 }
+
+#[gpui::test]
+fn idle_roster_accounts_notify_only_when_the_snapshot_changes(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::{BoundViewHarness, FakeReply, notifications};
+    use agent_interface_model::{View, ViewKind};
+
+    let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = "machine-idle-accounts".into();
+    let path = "/api/runtime-accounts?machine=machine-idle-accounts";
+    let mut h = BoundViewHarness::open(
+        "idle-accounts",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", path, FakeReply::ok(&snapshot)),
+        cx,
+    );
+    let accounts = h.read(|pane, _| pane.accounts.clone().unwrap());
+    h.wait_until(|_, cx| {
+        accounts.read(cx).snapshot().is_some() && !accounts.read(cx).shown().reading
+    });
+    h.draw();
+    let changes = h.update(|_, _, cx| notifications(&accounts, cx));
+    for changed in [false, true] {
+        if changed {
+            snapshot["runtimes"][0]["items"][0]["quota"]["week_used_pct"] = 95.into();
+            h.core.route("GET", path, FakeReply::ok(&snapshot));
+        }
+        h.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+        h.wait_until(|_, cx| !accounts.read(cx).shown().reading);
+        assert_eq!(changes.replace(0), usize::from(changed));
+    }
+    h.finish();
+}
