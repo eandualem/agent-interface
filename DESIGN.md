@@ -646,6 +646,8 @@ Views follow five rules:
   without an answer the line says that the start goes on, as does the status
   row's for a start from the agent menu. The line goes away
   once the agent runs or shows Core's reason if the CLI exits first.
+  A refusal because the registration changed stays visible when the name
+  disappears or another agent takes it.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):

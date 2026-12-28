@@ -6048,7 +6048,10 @@ to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
 whose agent it no longer lists under that name, so also that of a stopped agent that was
-renamed. A restart's line keeps the number that Core answered with. While the pane
+renamed. The exception is a `409 registration_changed` refusal. It keeps the
+registration for dismissal on the card and stays across roster reads until
+dismissed or replaced by another action on that name.
+A restart's line keeps the number that Core answered with. While the pane
 tracks that number, including during the history lookup, Team hides both Restart
 choices for that agent and ignores a Restart from an earlier menu. A restart
 listed only in the roster leaves both choices available. The roster lists a
