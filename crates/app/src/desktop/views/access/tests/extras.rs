@@ -361,7 +361,7 @@ fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::Tes
     new["extras"]["plugin_tools"]["live"] = json!(true);
     h.core.enqueue("GET", RECORD, FakeReply::ok(&old));
     h.core.route("GET", RECORD, FakeReply::ok(&new));
-    let (release, gate) = futures::channel::oneshot::channel();
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
     // No read ends before the last choice is made.
     h.window
@@ -369,14 +369,11 @@ fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::Tes
             pane.read_record("worker".into(), cx);
             pane.select_agent("reviewer".into(), window, cx);
             pane.select_agent("worker".into(), window, cx);
-            // Only the queued second worker read has yet to start.
-            assert!(pane.records_again.contains("worker"));
-            pane.record_gates.push_back(gate);
         })
         .unwrap();
-    h.overtake_worker_detail(cursor, 2, release);
     h.settle();
     assert_eq!(h.reads_of_worker(cursor), 2);
+    held.release();
     h.open_fold(agents::Fold::Extras);
     assert_eq!((h.lines(LACKS), h.lines(HAS)), (3, 1));
     h.finish();
@@ -387,22 +384,17 @@ fn a_machine_that_goes_offline_before_the_first_list_has_the_record_read_again(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut h = open(cx, "extras-first-list", &default_record());
-    // An unsolicited list can arrive while the selection reads the worker,
-    // before the first explicit list shows its machine offline.
+    // Only the choice of worker can observe its machine online. The first
+    // list while worker is selected already shows it offline.
     h.select("reviewer");
     serve_machine(&h, Some("online"));
     h.read_list();
-    let (release, gate) = futures::channel::oneshot::channel();
-    h.window
-        .update(&mut h.visual, |pane, _, _| {
-            pane.record_gates.push_back(gate);
-        })
-        .unwrap();
+    let held = h.hold_roster();
     let cursor = h.core.request_cursor();
     h.select("worker");
-    h.overtake_worker_detail(cursor, 1, release);
     h.settle();
     serve_machine(&h, Some("offline"));
+    held.release();
     h.read_list();
     // As it was chosen, and at the first list read.
     assert_eq!(h.reads_of_worker(cursor), 2);

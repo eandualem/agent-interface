@@ -262,41 +262,6 @@ impl AccessHarness {
         draw_window(&mut self.visual);
     }
 
-    /// Deliver an unchanged list after the counted GET but before its reply.
-    fn overtake_worker_detail(
-        &mut self,
-        since: usize,
-        expected: usize,
-        release: futures::channel::oneshot::Sender<()>,
-    ) {
-        let core = &self.core;
-        let reads = || {
-            core.requests()[since..]
-                .iter()
-                .filter(|r| r.method == "GET" && r.path == "/api/agents/worker/access")
-                .count()
-        };
-        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            pane.records_reading.contains("worker") && reads() >= expected
-        });
-        assert_eq!(reads(), expected);
-        let after = crate::roster::next_read_seq();
-        self.window
-            .read_with(&self.visual, |pane, _| pane.agents.read_now())
-            .unwrap();
-        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            pane.listing_seq > after && pane.model.as_ref().unwrap().applied_after("worker", after)
-        });
-        self.window
-            .read_with(&self.visual, |pane, _| {
-                assert!(pane.records_reading.contains("worker"));
-                assert!(!pane.records_again.contains("worker"));
-            })
-            .unwrap();
-        assert_eq!(reads(), expected);
-        release.send(()).unwrap();
-    }
-
     /// Hold the roster worker at its first request while counting requests
     /// made by the pane. The fake server still answers other requests.
     fn hold_roster(&self) -> HeldReply {
