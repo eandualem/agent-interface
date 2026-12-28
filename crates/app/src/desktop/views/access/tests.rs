@@ -3426,6 +3426,46 @@ fn another_identity_read_outdates_the_list(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
+/// It can end while another tab is shown, which keeps no earlier read.
+#[gpui::test]
+fn a_sign_in_finished_between_visits_outdates_the_list(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-between", FakeReply::raw(404, ""));
+    let pending = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-signin-pending.json"
+    );
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.core
+        .enqueue("POST", "/api/github/sign-in", FakeReply::raw(200, pending));
+    h.core.route("GET", path, FakeReply::raw(200, pending));
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some() && !github.reading());
+    let show = |h: &mut AccessHarness, shown| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.show(shown, window, cx);
+            })
+            .unwrap();
+    };
+    show(&mut h, Shown::Agents);
+    let connected = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-signin-connected.json"
+    );
+    h.core.route("GET", path, FakeReply::raw(200, connected));
+    let cutoff = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
+            .unwrap()
+    };
+    let before = cutoff(&h);
+    show(&mut h, Shown::GitHub);
+    h.wait_github(|github| {
+        let sign_in = github.sign_in.as_ref();
+        sign_in.is_some_and(|sign_in| sign_in.state == SignInState::Connected)
+    });
+    assert!(cutoff(&h) > before);
+    h.finish();
+}
+
 #[gpui::test]
 fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppContext) {
     use agent_interface_roster::profiles::github_identity::Choice;

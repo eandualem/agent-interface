@@ -1,7 +1,8 @@
 //! What waits while Core carries out an order to a browser, and where its
 //! answer is said.
 use super::*;
-use crate::desktop::browser_orders::THIS_MACHINE;
+use crate::desktop::browser_orders::{Settled, THIS_MACHINE};
+use agent_interface_roster::profiles::browsers::Complete;
 
 /// Said of an order that may have been carried out.
 const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
@@ -585,6 +586,47 @@ fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext
     h.finish();
 }
 
+/// Discard deletes only a browser that is not saved yet, which its detail alone
+/// tells. A replaced agent drops the detail: until it is read again the sheet
+/// stays, rather than close and leave the browser signed in.
+#[gpui::test]
+fn discard_waits_until_its_browser_is_read_again(cx: &mut gpui::TestAppContext) {
+    let mut made = unsaved();
+    made["grants"] = json!([{ "agent": "worker" }]);
+    let mut h = open_sheet(cx, "orders-sheet-replaced", &made);
+    h.core
+        .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
+    h.core.route("GET", DEFAULT_PATH, FakeReply::raw(500, "{}"));
+    register_again(&h);
+    read_again(h.window, &mut h.visual);
+    let cursor = h.core.request_cursor();
+    let discard = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.cancel_new(window, cx);
+            })
+            .unwrap();
+        h.settle();
+        h.window
+            .read_with(&h.visual, |pane, _| pane.browsing.new.is_some())
+            .unwrap()
+    };
+    let unread = (discard(&mut h), sent(&h.core, cursor));
+    h.core.route("GET", DEFAULT_PATH, FakeReply::ok(&made));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing.detail.is_some()
+    });
+    let read = (discard(&mut h), sent(&h.core, cursor));
+    assert_eq!(
+        (unread, read),
+        ((true, vec![]), (false, vec![DEFAULT_PATH.to_owned()]))
+    );
+    h.finish();
+}
+
 /// A Save can take minutes. Refused once the person went on to the agents, it is
 /// counted beside Access until the sheet, in sight again, says why. Once the
 /// browser was saved from another window, its card says it in the sheet's place.
@@ -822,6 +864,31 @@ fn an_answer_to_an_order_from_before_access_waits_for_a_read(cx: &mut gpui::Test
             assert!(!pane.browsing.detail_fresh);
             pane.browsed(&change, crate::roster::next_read_seq(), None, detail, cx);
             assert!(pane.browsing.detail_fresh);
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// Core confirmed the sign-in's end, even if who may use the browser since has
+/// to be read again.
+#[gpui::test]
+fn a_confirmed_done_ends_its_sign_in_before_the_card_is_read(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "done-doubted", SIGNING_IN_FIXTURE);
+    h.core.route("GET", DEFAULT_PATH, FakeReply::raw(500, "{}"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let sign_in = pane.browsing.detail.as_ref().unwrap().sign_in.clone();
+            let done = Settled {
+                number: u64::MAX,
+                // Before the first list: who was replaced since is not known.
+                asked: 0,
+                change: BrowserChange::Complete(sign_in.unwrap(), Complete::default()),
+                result: Ok(Some(serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap())),
+            };
+            pane.settled(&done, cx);
+            let detail = pane.browsing.detail.as_ref().unwrap();
+            assert!(!pane.browsing.detail_fresh);
+            assert!(detail.sign_in.is_none());
         })
         .unwrap();
     h.finish();
