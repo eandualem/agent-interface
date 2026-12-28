@@ -155,10 +155,10 @@ minutes to compile and run them. Clippy and the build compile the code for macOS
 there, so a green `Build and test (macos-15)` does not say that the tests pass
 on a Mac: run `cargo nextest run --workspace --locked` on one before the change
 lands. CI runs them on macOS for `main`, for pull requests to it, and in a run
-started by hand. On Linux one job compiles the tests (`cargo nextest archive`)
-and two more run half of them each (`--partition slice:1/2` and `slice:2/2`).
-Once both Linux targets finish,
-the graphical checks run in parallel using the debug apps from those builds.
+started by hand. One job compiles the tests (`cargo nextest archive`) and more
+run a part of them each, two on Linux (`--partition slice:1/2` and `slice:2/2`)
+and three on macOS. Once both Linux targets finish, the graphical checks run in
+parallel using the debug apps from those builds.
 Each test job compiles without debug information and keeps Cargo's timings as the
 `cargo-timings-test-<runner>` artifact. A new entry of its cache keeps only
 the dependencies' artifacts (`scripts/prune_ci_cache.py`), since every run
