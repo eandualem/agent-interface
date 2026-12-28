@@ -152,6 +152,53 @@ fn idle_lists_change_during_first_whole_plan_read(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn idle_lists_change_during_first_finished_direction_read(cx: &mut gpui::TestAppContext) {
+    let mut h = open(Section::Plans, cx);
+    signal(&mut h, "hello", PLANS);
+    let path = format!("{PLANS}/{AUTHOR}");
+    h.core.route(
+        "GET",
+        &format!("{path}?limit=20"),
+        FakeReply::raw(200, PLAN),
+    );
+    let plans = h.read(|pane, _| pane.plans.clone().unwrap());
+    h.update(|_, _, cx| plans.update(cx, |p, cx| p.open(AUTHOR.into(), cx)));
+    h.wait_until(|_, cx| plans.read(cx).frame.plan.is_some());
+
+    // The plan lists this finished direction without the work linking to the video.
+    let mut detail: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/views/fixtures/agent-plan-node.json"
+    ))
+    .unwrap();
+    let id = detail["node"]["node_id"].as_str().unwrap().to_owned();
+    let node = format!("{path}/nodes/{id}");
+    detail["node"]["work"][0]["links"] =
+        json!([{"kind":"video","video_id":"two","title":"Before"}]);
+    h.core.enqueue("GET", &node, FakeReply::ok(&detail));
+    detail["node"]["work"][0]["links"][0]["title"] = json!("After");
+    h.core.route("GET", &node, FakeReply::ok(detail));
+    let since = h.core.request_cursor();
+    h.update(|pane, _, cx| {
+        plans.update(cx, |p, cx| {
+            p.go_to(AUTHOR.into(), id.clone(), cx);
+            assert_eq!(p.frame.unread_detail(), Some(id));
+        });
+        pane.during_read(ListChange::Videos(Some("two".into())), cx);
+    });
+    h.wait_until(ready);
+    advance(&mut h, 20);
+    h.wait_until(ready);
+    let title = h.read(|_, cx| {
+        plans.read(cx).frame.direction().unwrap().below()[0].links[0]
+            .title
+            .clone()
+    });
+    assert_eq!((count(&h.core, since, &node), title.as_str()), (2, "After"));
+    drop(plans);
+    h.finish();
+}
+
+#[gpui::test]
 fn idle_lists_rename_before_first_rows(cx: &mut gpui::TestAppContext) {
     let core = FakeCore::start("first-rows");
     let held = core.enqueue_held("GET", ANSWERS, answers("builder"));
