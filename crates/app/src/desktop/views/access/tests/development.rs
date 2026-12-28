@@ -155,6 +155,70 @@ fn unavailable_explains_why_and_allows_only_turning_off(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn repeated_same_revision_lists_cannot_starve_the_selected_record(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start_listing("development-overtaken", &["development_access_v1"]);
+    let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.settle();
+    let on = own_record(fixture!("agent-access-development-on.json"));
+    h.worker_access["development_access"] = on["development_access"].clone();
+    h.core.route("GET", RECORD, FakeReply::ok(&h.worker_access));
+
+    // Deliver up to three replies. Keep a fourth, if requested, parked so
+    // the test cannot pass just because we stopped sending newer lists.
+    let (releases, gates): (Vec<_>, _) =
+        (0..4).map(|_| futures::channel::oneshot::channel()).unzip();
+    let cursor = h.core.request_cursor();
+    let revision = h
+        .window
+        .update(&mut h.visual, |pane, _, _| {
+            let shown = pane.agent_access("worker").unwrap();
+            assert!(shown.complete() && shown.development_access.is_none());
+            pane.record_gates = gates;
+            shown.revision
+        })
+        .unwrap();
+    let mut releases = releases.into_iter();
+    h.click(ROW);
+    h.visual.run_until_parked();
+    for (index, release) in releases.by_ref().take(3).enumerate() {
+        if !h
+            .window
+            .read_with(&h.visual, |pane, _| pane.records_reading.contains("worker"))
+            .unwrap()
+        {
+            break;
+        }
+        assert_eq!(h.reads_of_worker(cursor), index + 1);
+        let after = crate::roster::next_read_seq();
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.read_now())
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.listing_seq > after
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let shown = pane.agent_access("worker").unwrap();
+                assert!(pane.model.as_ref().unwrap().overview_fresh && shown.complete());
+                assert_eq!(shown.revision, revision);
+            })
+            .unwrap();
+        release.send(()).unwrap();
+        h.visual.run_until_parked();
+    }
+    draw_window(&mut h.visual);
+    let shown = h.lines("Saved on. On in the running session.");
+    let reads = h.reads_of_worker(cursor);
+    h.finish();
+    assert_eq!(
+        (reads, shown),
+        (2, 1),
+        "(detail GETs, lines showing Development Access on)"
+    );
+}
+
+#[gpui::test]
 fn only_the_selected_agents_detail_supplies_the_folders_and_switch(cx: &mut gpui::TestAppContext) {
     let mut record = own_record(fixture!("agent-access-development-on.json"));
     let state = &mut record["development_access"];

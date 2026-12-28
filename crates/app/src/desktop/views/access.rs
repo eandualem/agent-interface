@@ -211,6 +211,8 @@ pub(super) struct Pane {
     reading: bool,
     /// The agents whose own records are being read.
     records_reading: HashSet<String>,
+    #[cfg(test)]
+    record_gates: std::collections::VecDeque<futures::channel::oneshot::Receiver<()>>,
     /// Those of them to read once more when that read ends, as something
     /// changed while it was under way.
     records_again: HashSet<String>,
@@ -652,6 +654,8 @@ impl Pane {
             error: None,
             reading: false,
             records_reading: HashSet::new(),
+            #[cfg(test)]
+            record_gates: Default::default(),
             records_again: HashSet::new(),
             record_retry: None,
             machine_seen: None,
@@ -1072,8 +1076,15 @@ impl Pane {
         let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             connection.agent_access(&asked)
         });
+        #[cfg(test)]
+        let gate = self.record_gates.pop_front();
         cx.spawn(async move |this, cx| {
             let record = read.await.unwrap_or(Err(Error::Unavailable));
+            // Park delivery without blocking the simulated executor or the roster.
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |pane, cx| {
                 // The sequence advances on every accepted record. Only its
                 // contents and the controls it releases can change the view.
