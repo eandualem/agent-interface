@@ -485,6 +485,37 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
     h.finish();
 }
 
+/// What a role starts with is only read, and no refusal shows a code.
+#[gpui::test]
+fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-moves", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let defaults = "/api/roles/coordinator/defaults";
+    h.core.route("GET", defaults, moving);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let placing = pane.placing.as_ref();
+        placing.is_some_and(|placing| placing.defaults.is_some())
+    });
+    let error = Error::HomeMoving { retry_after: 1 };
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            let read = pane.placing.as_ref().unwrap().defaults.as_ref().unwrap();
+            let said = read.as_ref().err().map(String::as_str);
+            assert_eq!(said, error.home_unread());
+        })
+        .unwrap();
+    let changed = super::refusal(Failure::Connection(error));
+    assert_eq!(Some(changed.as_str()), error.home_refusal());
+    h.finish();
+}
+
 #[gpui::test]
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);

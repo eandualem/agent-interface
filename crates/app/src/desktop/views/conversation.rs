@@ -383,6 +383,9 @@ pub(super) struct Conversation {
     interaction_roles: HashMap<String, (String, String)>,
     /// Why the latest read failed, shown while nothing has been read.
     read_error: Option<stored::Error>,
+    /// An image was refused because the profile's home is away, and no messages
+    /// were read since.
+    images_refused: bool,
     /// Why the last read of an earlier page failed, until one works.
     earlier_error: Option<stored::Error>,
     /// Whether the pane holding it is visible.
@@ -1422,6 +1425,7 @@ impl Conversation {
             candidates: Vec::new(),
             interaction_roles: HashMap::new(),
             read_error: None,
+            images_refused: false,
             earlier_error: None,
             visible: Rc::new(Cell::new(true)),
             bounds: Rc::new(Cell::new(None)),
@@ -2753,6 +2757,9 @@ impl Conversation {
                 let mut text_changed = Vec::new();
                 conversation.read_error = result.as_ref().err().copied();
                 let read = result.is_ok();
+                if read && std::mem::take(&mut conversation.images_refused) {
+                    conversation.read_images(cx);
+                }
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };

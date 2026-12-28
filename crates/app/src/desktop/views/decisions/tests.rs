@@ -315,6 +315,41 @@ mod view_tests {
         harness.finish();
     }
 
+    /// The profile's line says that its home is away: no list beside it does, and
+    /// nothing is said to wait, or not to.
+    #[gpui::test]
+    fn no_list_complains_while_the_home_is_away(cx: &mut gpui::TestAppContext) {
+        let mut h = BoundViewHarness::open(
+            "waits-away",
+            View::of(ViewKind::Reports),
+            |core| {
+                let empty = json!({"items": [], "older": null});
+                core.route("GET", "/api/decisions", FakeReply::ok(empty));
+                let none = FakeReply::ok(json!({"requests": []}));
+                core.route("GET", "/api/profile/join-requests", none);
+            },
+            cx,
+        );
+        h.update(|pane, _, cx| pane.make_quick(cx));
+        h.draw();
+        h.wait_until(|pane, cx| {
+            let joins = pane.reports.waiting.joins.as_ref();
+            joins.is_some_and(|(requests, _)| requests.read(cx).current == Some(true))
+        });
+        h.core.set_away(true);
+        h.wait_until(|pane, _| pane.agents.away().is_some());
+        h.update(|pane, _, cx| {
+            let (requests, _) = pane.reports.waiting.joins.as_ref().unwrap();
+            requests.clone().update(cx, |r, _| r.current = Some(false));
+            cx.notify();
+        });
+        h.draw();
+        for selector in ["waiting-unread", "waiting-stale", "waiting-none"] {
+            assert!(h.visual.debug_bounds(selector).is_none(), "{selector}");
+        }
+        h.finish();
+    }
+
     /// Who asks to join shows while the decisions can't be read, and nothing
     /// is said to wait only once everything that may was read.
     #[gpui::test]

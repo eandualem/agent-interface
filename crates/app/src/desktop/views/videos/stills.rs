@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use agent_interface_roster::{
     StreamCancel,
-    videos::{Record, Source},
+    videos::{Error, Record, Source},
 };
 use gpui::{Context, RenderImage, Task, Window};
 
@@ -60,6 +60,9 @@ pub(super) struct Stills {
     /// By the version they stand for.
     held: HashMap<u64, Held>,
     reading: HashMap<u64, Reading>,
+    /// One was refused because the profile's home is away: none is asked for until
+    /// [`Self::home_is_back`].
+    refused: bool,
     /// What this frame's cards want, those in sight first, with the side they
     /// want.
     wants: Vec<(Arc<Record>, u32)>,
@@ -100,6 +103,11 @@ impl Stills {
             }
             None => Still::Awaited,
         }
+    }
+
+    /// Read again, with the list, what the home was away for.
+    pub(super) fn home_is_back(&mut self) {
+        self.refused = false;
     }
 
     pub(super) fn count(&self) -> Count {
@@ -204,7 +212,7 @@ pub(super) fn settle(
     stills.frame += 1;
     for (record, side) in wants {
         let id = record.id;
-        if stills.reading.len() >= AT_ONCE {
+        if stills.refused || stills.reading.len() >= AT_ONCE {
             break;
         }
         let known = stills
@@ -218,25 +226,29 @@ pub(super) fn settle(
         let task = cx.spawn({
             let (source, cancel) = (source.clone(), cancel.clone());
             async move |view, cx| {
-                let image = super::apart(move || {
-                    let bytes = source.still(&record, &cancel).ok()?;
-                    cancel.is_live().then_some(())?;
-                    super::super::image_still(&bytes, side)
+                let read = super::apart(move || match source.still(&record, &cancel) {
+                    Err(Error::HomeAway(error)) => Err(error),
+                    Ok(bytes) if cancel.is_live() => Ok(super::super::image_still(&bytes, side)),
+                    _ => Ok(None),
                 })
                 .await
-                .ok()
-                .flatten();
+                .unwrap_or(Ok(None));
                 let _ = view.update(cx, |view, cx| {
                     let stills = &mut view.stills;
-                    let Some(read) = stills.reading.remove(&id) else {
+                    let Some(reading) = stills.reading.remove(&id) else {
                         return;
                     };
                     // Cancelled, it only makes room for the next: its card
                     // left, or came back and reads it anew.
-                    if read.cancel.is_live()
-                        && let Some(old) = stills.take(id, image, side)
-                    {
-                        cx.drop_image(old, None);
+                    if reading.cancel.is_live() {
+                        match read {
+                            Ok(image) => {
+                                if let Some(old) = stills.take(id, image, side) {
+                                    cx.drop_image(old, None);
+                                }
+                            }
+                            Err(_) => stills.refused = true,
+                        }
                     }
                     cx.notify();
                 });
@@ -265,6 +277,7 @@ pub(super) fn release(stills: &mut Stills, cx: &mut gpui::App) {
         reading.cancel.stop();
     }
     stills.wants.clear();
+    stills.refused = false;
     stills.bytes = 0;
     for held in std::mem::take(&mut stills.held).into_values() {
         if let Some(image) = held.image {

@@ -209,6 +209,8 @@ pub(super) struct Plans {
     reveal: Option<(String, Option<String>)>,
     /// The node to focus once the plan holding it is read whole.
     pending: Option<String>,
+    /// The profile's home was away, and nothing was answered since.
+    away: bool,
     /// A read of older finished directions is under way.
     reading_older: bool,
     /// Reads numbered below this were asked for an earlier focus.
@@ -500,6 +502,7 @@ impl Plans {
             shown: true,
             reveal: None,
             pending: None,
+            away: false,
             reading_older: false,
             since: 0,
             moves: 0,
@@ -881,6 +884,7 @@ impl Plans {
         // An unchanged read must not redraw the window.
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
+                self.away = false;
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
                 let partly = self.frame.plan.is_none();
@@ -936,9 +940,18 @@ impl Plans {
                 self.fail(Error::Refused)
             }
             Err(error) => {
-                // A failed read opens no plan or node later.
-                self.reveal = None;
-                self.pending = None;
+                // A failed read opens no plan or node later, but for one refused
+                // while the profile's home is away, and those that Core doesn't
+                // answer right after that, as when it restarts.
+                self.away = match error {
+                    Error::Away => true,
+                    Error::Unreachable => self.away,
+                    _ => false,
+                };
+                if !self.away {
+                    self.reveal = None;
+                    self.pending = None;
+                }
                 self.fail(error)
             }
         };
@@ -1596,6 +1609,42 @@ mod tests {
             plans.frame.unfolded.detail = Some("gone".into());
             assert!(plans.out(cx));
             assert_eq!(plans.frame.focus, None);
+        });
+        h.finish();
+    }
+
+    /// A link followed while the home is away opens with the next good read, over
+    /// Core's restart too. After any other failure the person asks again.
+    #[gpui::test]
+    fn a_link_followed_while_the_home_is_away_opens_once_it_is_back(cx: &mut gpui::TestAppContext) {
+        let mut h = PlansHarness::open(cx, "plans-link-moves", |_| {});
+        let failed = |h: &mut PlansHarness, errors: &[Error]| {
+            let kept = h.window.update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().unwrap();
+                plans.update(cx, |plans, cx| {
+                    plans.frame.read = false;
+                    plans.reveal(BUILDER_ID.into(), Some(STEP_RUN.into()), cx);
+                    for error in errors {
+                        plans.asked += 1;
+                        plans.receive(plans.asked, Err(*error), cx);
+                    }
+                    plans.reveal.is_some()
+                })
+            });
+            kept.unwrap()
+        };
+        assert!(!failed(&mut h, &[Error::Unreachable]));
+        assert!(!failed(&mut h, &[Error::Away, Error::Unavailable]));
+        assert!(failed(&mut h, &[Error::Away, Error::Unreachable]));
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let plans = pane.plans.clone().unwrap();
+                plans.update(cx, |plans, cx| plans.refresh(cx));
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let plans = pane.plans.as_ref().unwrap().read(cx);
+            plans.frame.key.as_deref() == Some(STEP_RUN)
         });
         h.finish();
     }

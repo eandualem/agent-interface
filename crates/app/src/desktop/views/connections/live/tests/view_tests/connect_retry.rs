@@ -158,3 +158,34 @@ fn while_the_home_moves_the_records_are_as_last_read(cx: &mut gpui::TestAppConte
     });
     harness.finish();
 }
+
+/// 'Older messages' pressed in the pause is answered where the person pressed it. It
+/// is no word on the stream, so the pane doesn't say that its updates stopped.
+#[gpui::test]
+fn older_messages_asked_for_while_the_home_moves_say_why(cx: &mut gpui::TestAppContext) {
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let older = format!("/api/peer-connections/{GEN_ID}/history?");
+    let setup = |core: &FakeCore| core.route_prefix("GET", &older, moving);
+    let mut harness = open_connections("conn-older-moves", setup, cx);
+    select_example_peer(&mut harness);
+    harness.update(|pane, _, cx| {
+        let conn = pane.connections.clone().unwrap();
+        conn.update(cx, |p, cx| {
+            let history = p.live.snapshot.as_mut().unwrap().history.as_mut();
+            history.unwrap().older = Some("cursor".into());
+            p.live_older(cx);
+            assert!(p.live.older_loading);
+        });
+    });
+    harness.wait_until(|pane, cx| {
+        let live = &pane.connections.as_ref().unwrap().read(cx).live;
+        !live.older_loading
+    });
+    harness.read(|pane, cx| {
+        let live = &pane.connections.as_ref().unwrap().read(cx).live;
+        assert_eq!(live.status, None);
+        let said = live.notice.as_ref().map(|notice| notice.text.as_str());
+        assert!(said.is_some_and(|said| said.contains("can\u{2019}t be shown now")));
+    });
+    harness.finish();
+}

@@ -635,6 +635,10 @@ impl Pane {
                             }
                             *history = page;
                         }
+                        // Said of the press alone: the records stay as last read.
+                        Err(error) if let Some(said) = error.home_unread() => {
+                            pane.live.notice = Some(Notice::refused(said.into()));
+                        }
                         _ => pane.live.status = Some("Could not read older history".into()),
                     }
                 }

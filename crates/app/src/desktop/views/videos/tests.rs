@@ -717,6 +717,44 @@ fn a_page_refused_while_the_home_moves_leaves_the_list_as_it_is(cx: &mut gpui::T
     pane.finish();
 }
 
+/// The still of a card is not taken for unreadable, nor asked for at each draw, and
+/// it comes with the list once the home is back.
+#[gpui::test]
+fn a_still_refused_while_the_home_moves_is_read_once_it_is_back(cx: &mut gpui::TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 9)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = FakeReply::bytes(png.into_inner());
+    let mut page: serde_json::Value = serde_json::from_str(&page_of(1).body).unwrap();
+    page["items"][0]["still"] =
+        serde_json::json!({ "media_type": "image/png", "bytes": 70, "sha256": png.digest() });
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let setup = |core: &FakeCore| {
+        core.route_prefix("GET", "/api/videos?", FakeReply::ok(page));
+        core.route_prefix("GET", "/api/videos/0", moving);
+    };
+    let mut pane = BoundViewHarness::open_section("videos-still-moves", Section::Videos, setup, cx);
+    listed(&mut pane, 1);
+    pane.drive_until_request_prefix(0, "GET", "/api/videos/0");
+    let count = |pane: &crate::desktop::views::ViewPane, cx: &gpui::App| {
+        pane.videos.as_ref().unwrap().read(cx).stills.count()
+    };
+    pane.wait_until(|pane, cx| count(pane, cx).reading == 0);
+    waits(&mut pane);
+    assert_eq!(pane.read(|pane, cx| count(pane, cx).held), 0);
+    let requests = pane.core.requests();
+    let asked = requests.iter().filter(|one| one.path.ends_with("/still"));
+    assert_eq!(asked.count(), 1, "asked again at a draw");
+
+    pane.core.route_prefix("GET", "/api/videos/0", png);
+    let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
+    videos.update(&mut pane.visual, |videos, cx| videos.changed(cx));
+    drop(videos);
+    pane.wait_until(|pane, cx| count(pane, cx).bytes > 0);
+    pane.finish();
+}
+
 #[gpui::test]
 fn a_list_hears_of_videos_only_while_it_is_on_screen(cx: &mut gpui::TestAppContext) {
     let mut pane = listening("videos-news-on-screen", cx);

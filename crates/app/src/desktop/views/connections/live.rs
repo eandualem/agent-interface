@@ -621,7 +621,7 @@ pub(super) struct Notice {
 }
 
 impl Notice {
-    fn refused(text: String) -> Self {
+    pub(super) fn refused(text: String) -> Self {
         Self { text, calm: false }
     }
 }

@@ -6920,14 +6920,18 @@ generation pinning:
   once, is asked for again until the home is back, and while Core restarts right
   after that. A decision's picture is read again with the next answer that brings
   the decisions, a workbook a link chose opens with the shelf's next good read
-  (over Core's restart too), and Connections says when it was last read
-  (`Inbox::is_current`) and sends nothing. A refused write always says so where it
-  was made (`Error::home_refusal`), and so does what a person asks to see and
-  nothing reads again (`Error::home_unread`). A repeat after a lost reply says
-  that the earlier try isn't known (`Error::home_repeated`). A stream's refusal
-  holds its status alone, so the Connections inbox asks `GET /api/profile` whether
-  the home is away. What a view failed to read just before is hidden where it is
-  drawn while `LiveAgents::away` holds, and stays unread, never shown as empty.
+  (over Core's restart too), and so does a plan a link chose. The images of a chat
+  wait for its next messages, the still of a video's card for its list, and why an
+  agent asks for a browser for the next list of those held: one refusal stops them
+  all, so none is asked for at each draw. The lists of Waiting on You say nothing
+  of their own, and Connections says when it was last read (`Inbox::is_current`)
+  and sends nothing. A refused write always says so where it was made
+  (`Error::home_refusal`), and so does what a person asks to see and nothing reads
+  again (`Error::home_unread`). A repeat after a lost reply says that the earlier
+  try isn't known (`Error::home_repeated`). A stream's refusal holds its status
+  alone, so the Connections inbox asks `GET /api/profile` whether the home is
+  away. What a view failed to read just before is hidden where it is drawn while
+  `LiveAgents::away` holds, and stays unread, never shown as empty.
 - **Moving the home** (`profiles::home_move`):
   `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
   machine lists for itself. `GET /api/profile/home/move` keeps three answers

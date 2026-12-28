@@ -343,6 +343,7 @@ impl Videos {
     /// was away for.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
+        self.stills.home_is_back();
         if let Next::Away(before) = self.next {
             self.next = Next::again(before);
         }

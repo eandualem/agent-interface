@@ -757,6 +757,67 @@ mod view_tests {
         harness.finish();
     }
 
+    /// One refusal says that the home is away: no image is taken for unreadable, none
+    /// is asked for at each draw, and all come with the next messages read.
+    #[gpui::test]
+    fn images_wait_while_the_home_moves(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let mut entry = entry_json(10, true, "Look at these", Some("delivered"));
+        let image =
+            |id: &str| json!({ "attachment_id": id, "media_type": "image/png", "bytes": 70 });
+        entry["attachments"] = json!([image("att-1"), image("att-2")]);
+        let page = conversation_page(vec![entry], Some(10), None);
+        let images = format!("{base}/attachments/");
+        let mut harness = ConvHarness::open(
+            "conv-images-move",
+            |core| {
+                core.route("GET", &format!("{base}?limit=50"), FakeReply::ok(page));
+                let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+                core.route_prefix("GET", &images, moving);
+            },
+            cx,
+        );
+        let asked = |core: &FakeCore| {
+            let requests = core.requests();
+            let images = requests.iter().filter(|one| one.path.starts_with(&images));
+            images.count()
+        };
+        let core = &harness.core;
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            asked(core) > 0 && !c.reading_image
+        });
+        for _ in 0..3 {
+            harness
+                .window
+                .update(&mut harness.visual, |_, _, cx| cx.notify())
+                .unwrap();
+            harness.visual.run_until_parked();
+        }
+        assert_eq!(asked(&harness.core), 1);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                assert!(c.shown_images.is_empty());
+            })
+            .unwrap();
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(16, 9)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = FakeReply::bytes(png.into_inner());
+        harness.core.route_prefix("GET", &images, png);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.refresh(cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            let ready = |shown: &images::Shown| matches!(shown, images::Shown::Ready(_));
+            c.shown_images.len() == 2 && c.shown_images.values().all(ready)
+        });
+        harness.finish();
+    }
+
     #[gpui::test]
     fn a_reply_read_after_a_failed_read_shows_where_it_begins(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
