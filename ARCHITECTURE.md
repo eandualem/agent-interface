@@ -4099,8 +4099,9 @@ states its scope. Export uses an occluding deferred menu above the grid.
 No spreadsheet widget or formula engine is added. An explicitly bound Reports
 pane opens Sheets with the same verified connection. List refreshes, navigation,
 exports and prepared feedback keep that original source and connection.
-The shelf reads all pages on `sheets.changed`. When polling instead,
-it reads its first page every three seconds and
+The shelf reads all pages on `sheets.changed`. Returning from a workbook
+also reads all pages, covering changes received before that read began.
+When polling, it reads its first page every three seconds and
 reads the whole list again when that page's workbooks or revisions differ
 from what it shows, since Agent Interface Core lists the most recently changed first, and
 at least once a minute, so a change that moves nothing on the first page,
@@ -5151,7 +5152,8 @@ same authenticated local transport as Sheets. Any `plans.changed` can
 change a dependency in another plan. Expanded links follow Document,
 Decision and Video IDs and any `responses.changed`, since a correction
 names the new answer. Those changes share one read per twenty seconds.
-A changed link in folded detail is checked on expansion. The worker reads
+A changed link in folded detail is checked on expansion unless a successful
+read of that node began after the change. The worker reads
 `/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,

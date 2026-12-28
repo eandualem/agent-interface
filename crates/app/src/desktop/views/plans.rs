@@ -195,6 +195,9 @@ pub(super) struct Plans {
     /// Reads are numbered; a result older than one applied is dropped.
     asked: u64,
     applied: u64,
+    /// Last read already started when a link in each node changed.
+    dirty_links: std::collections::HashMap<String, u64>,
+    scheduled_link: Option<String>,
     /// A read is in flight; another waits for it rather than pile up.
     reading: bool,
     /// Held for the read under way; another in its place ends it.
@@ -320,16 +323,18 @@ impl Frame {
         }
     }
 
-    /// The direction shown of the opened agent.
-    fn direction(&self) -> Option<&Node> {
+    fn focused(&self) -> Option<&Plan> {
         let focus = self.focus.as_ref()?;
-        let plan = self
-            .plan
+        self.plan
             .as_deref()
             .into_iter()
             .chain(&self.fleet.plans)
-            .find(|plan| plan.author_id == focus.author)?;
-        focus.direction_in(plan)
+            .find(|plan| plan.author_id == focus.author)
+    }
+
+    /// The direction shown of the opened agent.
+    fn direction(&self) -> Option<&Node> {
+        self.focus.as_ref()?.direction_in(self.focused()?)
     }
 
     /// Keep the focus to what the plans still hold.
@@ -488,6 +493,8 @@ impl Plans {
             frame: Frame::default(),
             asked: 0,
             applied: 0,
+            dirty_links: Default::default(),
+            scheduled_link: None,
             reading: false,
             wanted: Arc::default(),
             shown: true,
@@ -533,6 +540,8 @@ impl Plans {
         let shown = |frame: &Frame| frame.direction().map(|d| d.node_id.clone());
         let before = shown(&self.frame);
         if other {
+            self.dirty_links.clear();
+            self.scheduled_link = None;
             self.frame.plan = None;
             self.frame.older = None;
             self.frame.unfolded = Unfolded::default();
@@ -876,6 +885,7 @@ impl Plans {
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
                 self.away = false;
+                self.cover_links(number, &read);
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
                 let partly = self.frame.plan.is_none();

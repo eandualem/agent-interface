@@ -2242,7 +2242,7 @@ impl ViewPane {
                 let agents = self.agents.clone();
                 let plans = cx.new(|cx| plans::Plans::new(source, agents, visible, cx));
                 self._search.push(cx.observe(&plans, |pane, _, cx| {
-                    pane.check_links(cx);
+                    pane.check_links(None, cx);
                     cx.notify();
                 }));
                 self.plans = Some(plans);
@@ -2277,7 +2277,6 @@ impl ViewPane {
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.code_shown(false, cx);
-        self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
             let visible = self.visible.clone();
@@ -2297,8 +2296,8 @@ impl ViewPane {
                 }));
             self.sheets = Some(sheets);
         }
+        self.switch_section(Shown::Sheets, cx);
         self.sheets_shown(true, cx);
-        self.follow_list(cx);
         cx.notify();
     }
 
@@ -2863,7 +2862,6 @@ impl ViewPane {
                 self.code_shown(false, cx);
                 self.switch_section(Shown::Sheets, cx);
                 self.sheets_shown(true, cx);
-                self.follow_list(cx);
             }
             cx.notify();
             return;

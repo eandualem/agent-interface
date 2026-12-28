@@ -103,7 +103,6 @@ pub(super) struct Watch {
     poll: Option<Task<()>>,
     events: Gate,
     links: Gate,
-    folded: HashSet<String>,
 }
 
 impl ViewPane {
@@ -113,7 +112,7 @@ impl ViewPane {
         }
         match self.shown {
             Shown::Plans => Some(Section::Plans),
-            Shown::Sheets if self.sheets.as_ref()?.read(cx).on_shelf() => Some(Section::Sheets),
+            Shown::Sheets if !self.sheets.as_ref()?.read(cx).is_open() => Some(Section::Sheets),
             Shown::Records if self.feeds_drawn() => match self.request() {
                 Request::Reports(ReportQuery::Documents(..), _) => Some(Section::Documents),
                 Request::Reports(ReportQuery::Responses(_), _) => Some(Section::Responses),
@@ -161,7 +160,6 @@ impl ViewPane {
             poll: None,
             events: Gate::default(),
             links: Gate::default(),
-            folded: HashSet::new(),
         });
         // Hold the stream across a direct switch between lists.
         drop(previous);
@@ -210,8 +208,6 @@ impl ViewPane {
         match (watch.section, change) {
             (_, ListChange::Hello | ListChange::Resync) => {
                 watch.events = Gate::default();
-                watch.links = Gate::default();
-                watch.folded.clear();
                 self.list_timer(cx);
                 self.read_list(true, true, cx);
             }
@@ -220,21 +216,16 @@ impl ViewPane {
             | (Section::Responses, ListChange::Responses)
             | (Section::Waiting, ListChange::Decisions(_))
             | (Section::Sheets, ListChange::Sheets) => self.throttle(false, cx),
-            (Section::Plans, _) => {
-                if let Some(plans) = &self.plans {
-                    plans.read(cx).changed_links(change, &mut watch.folded);
-                    self.check_links(cx);
-                }
-            }
+            (Section::Plans, _) => self.check_links(Some(change), cx),
             _ => {}
         }
     }
 
-    pub(super) fn check_links(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn check_links(&mut self, change: Option<&ListChange>, cx: &mut Context<Self>) {
         if let Some(watch) = self.lists.get_mut()
-            && !watch.folded.is_empty()
-            && let Some(id) = self.plans.as_ref().and_then(|p| p.read(cx).expanded())
-            && watch.folded.remove(id)
+            && watch.section == Section::Plans
+            && let Some(plans) = &self.plans
+            && plans.update(cx, |plans, _| plans.check_links(change))
         {
             self.throttle(true, cx);
         }
@@ -260,7 +251,14 @@ impl ViewPane {
             });
             return;
         }
-        gate.pending = None;
+        // An intervening full read may already have refreshed the link.
+        if gate.pending.take().is_some()
+            && linked
+            && let Some(plans) = &self.plans
+            && plans.read(cx).dirty_link().is_none()
+        {
+            return;
+        }
         gate.next = Some(
             now + Duration::from_secs(if linked {
                 20
