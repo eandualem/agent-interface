@@ -348,6 +348,9 @@ impl Section {
             }
             ProfileError::HomeMoving { .. } => {
                 self.home_move.let_go();
+                // The refusal says that a move goes on, which may have ended before
+                // the first read of it.
+                self.home_move.follow();
                 self.home_move.paused = self.profile.paused(error);
                 self.read_home_move(cx);
             }

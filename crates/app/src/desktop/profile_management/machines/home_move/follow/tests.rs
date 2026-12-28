@@ -473,6 +473,44 @@ fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
     }
 }
 
+/// The first read of the move that comes shows it ended already. The page knows from
+/// the refusal alone that there was one, and asks until the list names the new home.
+#[gpui::test]
+fn a_page_opened_in_the_pause_follows_a_move_first_read_as_ended(cx: &mut TestAppContext) {
+    let label = "pause-ended";
+    let server = two_machines(label, &["home_moves_v1"]);
+    in_the_pause(&server);
+    let done = from_here(label, fixture!("home-move-done"));
+    server.route("GET", MOVE, FakeReply::ok(done));
+    let dir = tempfile::tempdir().unwrap();
+    let client = fake_show_cli(dir.path(), &serving_profile_json(&server, label));
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_client(server.profile(), Some(client), cx));
+    drawn(cx);
+    section.read_with(cx, |section, _| assert!(section.connection.is_none()));
+
+    // Connected, but the list is still of before.
+    let mut member = server.identity_json();
+    member["home"] = json!(false);
+    server.route("GET", PROFILE, FakeReply::ok(member));
+    after(10, cx);
+    let here = format!("machine-{label}");
+    section.read_with(cx, |section, _| {
+        assert!(section.connection.is_some());
+        assert_eq!(section.listed_home(), Some(here.as_str()));
+    });
+
+    server.route("GET", MACHINES, now_at_desktop(label));
+    after(3, cx);
+    section.read_with(cx, |section, _| {
+        assert_eq!(section.listed_home(), Some(DESKTOP));
+        assert!(!section.home_move.following);
+    });
+    let settled = sent(&server, "GET", MOVE).len();
+    after(60, cx);
+    assert_eq!(sent(&server, "GET", MOVE).len(), settled);
+}
+
 /// Core waits for a machine that stays silent, so the list can take longer than the
 /// next answer on the move: it is waited for, not thrown away for a new one.
 #[gpui::test]

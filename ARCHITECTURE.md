@@ -6985,7 +6985,8 @@ generation pinning:
   ID is kept as the start's is, and is settled by its answer or by a read in which
   that move ended or another is the latest; Core can take minutes to answer, so the
   reads go on meanwhile. A page opened in the pause has no connection: it reads and
-  cancels through `Paused`, and connects anew once the move has left the pause. If
+  cancels through `Paused`, and connects anew once the move has left the pause. It
+  follows the move from the refusal on, also one that it first reads as ended. If
   Core restarts between the read of the profile's entry and the handshake, that is
   tried again up to three times; an entry of another profile or machine never is. That
   connection then also starts what the page could not: its connections ID, its agents
