@@ -161,6 +161,71 @@ fn a_take_back_names_its_hold_to_a_core_that_takes_it() {
     assert_eq!(body(&server.join().unwrap()[1]), "");
 }
 
+/// Save and Done carry the registrations of the agents chosen, only to a Core
+/// that lists that it takes them and only with agents, and its refusal names
+/// those replaced.
+#[test]
+fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
+    use super::swarm_access::connect;
+    use crate::profiles::{
+        access::Failure,
+        browsers::{Complete, Save},
+    };
+
+    let agents = vec!["poster".to_owned(), "reader".to_owned()];
+    let registrations = [("poster", "reg-1"), ("reader", "reg-2")]
+        .map(|(name, id)| (name.to_owned(), id.to_owned()))
+        .into();
+    let save = Save {
+        grants: agents.clone(),
+        registrations,
+        ..Save::default()
+    };
+    let done = Complete {
+        agents,
+        registrations: save.registrations.clone(),
+        ..Complete::default()
+    };
+    let body = |request: &str| -> Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let changed = json!({"detail": {
+        "code": "registration_changed", "message": "Registered again.", "agents": ["reader"],
+    }});
+
+    let (_dir, c, server) = connect(
+        "browser_grants_registration_v1",
+        vec![
+            (200, fixture("browser")),
+            (409, changed),
+            (200, fixture("browser")),
+        ],
+    );
+    c.save_browser("youtube", &save).unwrap();
+    match c.complete_sign_in("one", &done) {
+        Err(Failure::Refused(refused)) => {
+            assert_eq!(refused.code, "registration_changed");
+            assert_eq!(refused.agents, ["reader"]);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    c.save_browser("youtube", &Save::default()).unwrap();
+    let requests = server.join().unwrap();
+    let expected = json!({ "poster": "reg-1", "reader": "reg-2" });
+    for (request, list) in [(&requests[1], "grants"), (&requests[2], "agents")] {
+        let sent = json!({ list: ["poster", "reader"], "expected_registration_ids": expected });
+        assert_eq!(body(request), sent);
+    }
+    assert_eq!(body(&requests[3]), json!({}));
+
+    let (_dir, c, server) = connect("browser_handover_v1", vec![(200, fixture("browser"))]);
+    c.save_browser("youtube", &save).unwrap();
+    assert_eq!(
+        body(&server.join().unwrap()[1]),
+        json!({ "grants": ["poster", "reader"] })
+    );
+}
+
 #[test]
 fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     use crate::profiles::{
@@ -372,6 +437,7 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         &Complete {
             agents: vec!["reader".into()],
             allow_all_agents: Some(false),
+            ..Complete::default()
         },
     )
     .unwrap();

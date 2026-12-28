@@ -25,7 +25,7 @@ impl Pane {
         self.agents.ignore_listings_before(self.min_listing_seq);
     }
 
-    fn request_listing(&mut self) {
+    pub(super) fn request_listing(&mut self) {
         self.min_listing_seq = crate::roster::next_read_seq();
         self.agents.read_now();
     }

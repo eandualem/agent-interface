@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 const AGENTS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agents.json");
+const GRANTS_REGISTRATION: &str = "browser_grants_registration_v1";
 const ROLE_COORDINATOR_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agent-role-coordinator.json");
 const BROWSERS_FIXTURE: &str =
@@ -85,6 +86,14 @@ fn list_as(row: &mut Value, record: &Value) {
     if let Some(grants) = row["execution_access"]["grants"].as_array_mut() {
         grants.retain(|entry| entry["grant"]["kind"] != "ssh_destination");
     }
+}
+
+/// Core's refusal of Save or Done because `agent` was replaced.
+fn registration_changed(agent: &str) -> FakeReply {
+    let detail = json!({
+        "code": "registration_changed", "message": "Registered again.", "agents": [agent],
+    });
+    FakeReply::raw(409, json!({ "detail": detail }).to_string())
 }
 
 fn coordinator_defaults_json() -> Value {
@@ -2271,6 +2280,78 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// As for Done: the sheet stays open without the agent replaced, says who, and
+/// Save goes again at once.
+#[gpui::test]
+fn save_refused_for_a_replaced_agent_keeps_the_sheet_and_names_it(cx: &mut gpui::TestAppContext) {
+    const SAVE: &str = "/api/browsers/billing/save";
+    let address = "https://billing.example/";
+    let signing_in = browser_detail_for("billing", "Billing", "signing_in", address);
+    let core = FakeCore::start_listing("save-replaced", &[GRANTS_REGISTRATION]);
+    core.route("GET", "/api/browsers/billing", FakeReply::ok(&signing_in));
+    let list = json!({ "items": [signing_in["browser"]] }).to_string();
+    let mut h = AccessHarness::open_on(cx, core, &list, |agents| {
+        agents["items"][0]["registration_id"] = json!("reg-worker");
+    });
+    h.core
+        .enqueue("POST", "/api/browsers", FakeReply::ok(&signing_in));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+            pane.start_new(window, cx);
+            pane.set_browser_name_field("Billing", cx);
+            pane.set_browser_opens_field(address, cx);
+            pane.create_browser(cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.is_sending()
+            && pane.browsing.detail_fresh
+            && pane.browsing.new.as_ref().and_then(|n| n.id.as_deref()) == Some("billing")
+    });
+
+    h.core.enqueue("POST", SAVE, registration_changed("worker"));
+    let press = |h: &mut AccessHarness, chosen: &[&str]| {
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                let new = pane.browsing.new.as_mut().expect("sheet open");
+                new.chosen = chosen.iter().map(|&name| name.to_owned()).collect();
+                pane.save_new(window, cx);
+            })
+            .unwrap();
+        let sent = drive_until_request(&h.core, &mut h.visual, cursor, "POST", SAVE, TEST_TIMEOUT);
+        h.settled();
+        sent.json()
+    };
+    let sent = press(&mut h, &["worker"]);
+    assert_eq!(sent["grants"], json!(["worker"]));
+    assert_eq!(
+        sent["expected_registration_ids"],
+        json!({ "worker": "reg-worker" })
+    );
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            let new = pane.browsing.new.as_ref().expect("the sheet stays open");
+            assert!(new.chosen.is_empty());
+            let about = browsers::About::Browser("billing".into());
+            assert_eq!(
+                pane.orders.read(cx).said(&about),
+                Some("worker was replaced. Choose again and save.")
+            );
+        })
+        .unwrap();
+
+    let saved = browser_detail_for("billing", "Billing", "nobody", address);
+    h.core.enqueue("POST", SAVE, FakeReply::ok(&saved));
+    let sent = press(&mut h, &[]);
+    assert!(sent.get("expected_registration_ids").is_none());
+    h.window
+        .read_with(&h.visual, |pane, _| assert!(pane.browsing.new.is_none()))
+        .unwrap();
     h.finish();
 }
 
@@ -4575,8 +4656,17 @@ impl AccessHarness {
         detail: &str,
         listed: &Value,
     ) -> Self {
+        Self::open_listed_browser_on(cx, FakeCore::start(label), detail, listed)
+    }
+
+    fn open_listed_browser_on(
+        cx: &mut gpui::TestAppContext,
+        core: FakeCore,
+        detail: &str,
+        listed: &Value,
+    ) -> Self {
         let list = json!({ "items": [listed] }).to_string();
-        let mut h = Self::open(cx, label, &list);
+        let mut h = Self::open_on(cx, core, &list, |_| {});
         h.core.route(
             "GET",
             "/api/browser-requests?state=open",
@@ -5123,6 +5213,79 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// Core finds an agent replaced that the app still shows as chosen: the choice
+/// loses it, the card says who, and Done goes again with who is left.
+#[gpui::test]
+fn done_refused_for_a_replaced_agent_names_it_and_can_be_pressed_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start_listing("done-replaced", &[GRANTS_REGISTRATION]);
+    let held: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    let mut h =
+        AccessHarness::open_listed_browser_on(cx, core, SIGNING_IN_FIXTURE, &held["browser"]);
+    let sign_in = "019a7c105c407a108b203c40d5e60006";
+    let complete = format!("/api/browser-sign-ins/{sign_in}/complete");
+    let id = |name: &str| {
+        let agents = h.agents_json["items"].as_array().unwrap();
+        let agent = agents.iter().find(|a| a["name"] == name).unwrap();
+        agent["registration_id"].clone()
+    };
+    let (worker, reviewer) = (id("worker"), id("reviewer"));
+    assert!(worker.is_string() && reviewer.is_string());
+    let press = |h: &mut AccessHarness| {
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let detail = pane.browsing.detail.clone().unwrap();
+                pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+            })
+            .unwrap();
+        let sent = drive_until_request(
+            &h.core,
+            &mut h.visual,
+            cursor,
+            "POST",
+            &complete,
+            TEST_TIMEOUT,
+        );
+        h.settled();
+        sent.json()
+    };
+
+    h.core
+        .enqueue("POST", &complete, registration_changed("reviewer"));
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            let done = pane.browsing.done_for(DEFAULT_ID, sign_in);
+            done.agents = vec!["worker".into(), "reviewer".into()];
+        })
+        .unwrap();
+    assert_eq!(
+        press(&mut h)["expected_registration_ids"],
+        json!({ "worker": worker, "reviewer": reviewer })
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let done = &pane.browsing.done[sign_in];
+            assert_eq!(done.agents, ["worker"]);
+            assert_eq!(
+                done.error.as_deref(),
+                Some("reviewer was replaced. Choose again and press Done.")
+            );
+        })
+        .unwrap();
+
+    h.core
+        .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
+    let sent = press(&mut h);
+    assert_eq!(sent["agents"], json!(["worker"]));
+    assert_eq!(
+        sent["expected_registration_ids"],
+        json!({ "worker": worker })
+    );
     h.finish();
 }
 

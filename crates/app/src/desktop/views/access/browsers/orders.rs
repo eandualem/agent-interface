@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::desktop::{
-    browser_orders::{Order, Settled, not_known},
+    browser_orders::{Order, Settled, not_known, replaced},
     views::selection,
 };
 use agent_interface_roster::profiles::access::Failure;
@@ -322,6 +322,25 @@ impl Pane {
             // None of its sites is changed again before the read that follows
             // shows them as they are.
             (BrowserChange::Site(id, ..), Failure::StaleSites) => self.browsing.forget_detail(id),
+            // The agents replaced are chosen anew, from a list that has them.
+            (_, Failure::Refused(refused)) if replaced(refused) => {
+                let sheet = self.is_of_sheet(change, pressed);
+                let kept = |agent: &String| !refused.agents.contains(agent);
+                match change {
+                    BrowserChange::Save(..) if sheet => {
+                        if let Some(new) = &mut self.browsing.new {
+                            new.chosen.retain(kept);
+                        }
+                    }
+                    BrowserChange::Complete(sign_in, _) => {
+                        if let Some(done) = self.browsing.done.get_mut(&sign_in.id) {
+                            done.agents.retain(kept);
+                        }
+                    }
+                    _ => {}
+                }
+                self.request_listing();
+            }
             _ => {}
         }
         // A first site's browser can be listed before its refusal comes, and

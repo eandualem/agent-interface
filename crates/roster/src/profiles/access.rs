@@ -1443,6 +1443,10 @@ pub struct Refusal {
     /// Why a mode switch cannot be made, each written for the person.
     #[serde(default, deserialize_with = "crate::lenient_strings")]
     pub reasons: Vec<String>,
+    /// The agents a `registration_changed` refusal is about: each was replaced
+    /// by another under its name.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub agents: Vec<String>,
 }
 
 /// What a cleanup notice says was left on disk.
@@ -1510,6 +1514,7 @@ impl From<Error> for Failure {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
+                agents: Vec::new(),
             }),
             _ => Self::Connection(error),
         }
@@ -1706,6 +1711,7 @@ impl Connection {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
+                agents: Vec::new(),
             })
         };
         let name = &access.name;
@@ -1781,6 +1787,7 @@ impl Connection {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
+                agents: Vec::new(),
             }));
         }
         match refusal(&response) {
