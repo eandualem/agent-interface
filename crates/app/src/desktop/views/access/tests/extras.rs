@@ -453,7 +453,11 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     assert_eq!(h.lines(LACKS), 4);
 
     // A change's reply without them has the record read.
-    let mut reply = record.clone();
+    let mut saved = record;
+    saved["revision"] = json!(6);
+    saved["restart_context"]["access_revision"] = json!(6);
+    saved["extras"]["plugin_tools"]["enabled"] = json!(true);
+    let mut reply = saved.clone();
     reply.as_object_mut().unwrap().remove("extras");
     let path = "/api/agents/worker/extras/plugin_tools";
     h.core.enqueue("PUT", path, FakeReply::ok(&reply));
@@ -477,10 +481,12 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.listing_seq > after
     });
+    serve(&mut h, &saved);
     release.send(()).unwrap();
     h.settle();
     assert!(h.reads_of_worker(cursor) >= 1);
     assert!(h.drawn("access-extra-plugin_tools"));
+    assert!(h.choices().contains(&(Extra::PluginTools, true)));
     h.finish();
 }
 
