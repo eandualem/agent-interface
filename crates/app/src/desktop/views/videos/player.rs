@@ -370,6 +370,13 @@ impl Videos {
             Told::Said(page::Word::Undecoded) => {
                 self.end(Some("This system can't decode H.264 video"), cx);
             }
+            #[cfg(target_os = "linux")]
+            Told::Said(page::Word::Playback(active)) => {
+                crate::desktop::views::web_placing::dispatch::playback(
+                    &self.placing.borrow().parked(),
+                    active,
+                );
+            }
             Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
             Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
             Told::Said(page::Word::Escape) => self.back(window, cx),
