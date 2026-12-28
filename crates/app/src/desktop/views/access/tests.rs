@@ -5289,6 +5289,113 @@ fn done_refused_for_a_replaced_agent_names_it_and_can_be_pressed_again(
     h.finish();
 }
 
+const SIGN_IN_ID: &str = "019a7c105c407a108b203c40d5e60006";
+
+/// The card of a sign-in on the machine of the agents listed, over a Core that
+/// checks who was chosen, and where Done goes.
+fn open_done(cx: &mut gpui::TestAppContext, label: &str) -> (AccessHarness, String) {
+    let core = FakeCore::start_listing(label, &[GRANTS_REGISTRATION]);
+    let mut detail: Value = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    detail["browser"]["machine"] = json!("5f2c9e0d1b7a4e38");
+    let listed = detail["browser"].clone();
+    let h = AccessHarness::open_listed_browser_on(cx, core, &detail.to_string(), &listed);
+    (h, format!("/api/browser-sign-ins/{SIGN_IN_ID}/complete"))
+}
+
+/// The registration `agents` lists the worker as.
+fn registered(agents: &Value) -> String {
+    let agents = agents["items"].as_array().unwrap();
+    let worker = agents.iter().find(|agent| agent["name"] == "worker");
+    worker.unwrap()["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// From now on Core lists another agent under the worker's name.
+fn register_again(h: &AccessHarness) {
+    let mut again = h.agents_json.clone();
+    let agents = again["items"].as_array_mut().unwrap();
+    let worker = agents.iter_mut().find(|agent| agent["name"] == "worker");
+    worker.unwrap()["registration_id"] = json!("reg-worker-2");
+    h.core.route("GET", "/api/agents", FakeReply::ok(&again));
+}
+
+/// A press on an agent in Done's menu that ends once another has its name chooses
+/// nobody. The one listed then can be chosen, and Done names it.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn dones_menu_never_chooses_an_agent_it_did_not_show(cx: &mut gpui::TestAppContext) {
+    const WORKER: &str = "access-sign-in-agent-019a7c105c407a108b203c40d5e60006-add-worker";
+    let (mut h, complete) = open_done(cx, "browser-done-menu");
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(2400.0)));
+    let open_menu = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.menu = Some(Menu::SignInAgent);
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.visual
+            .debug_bounds(WORKER)
+            .expect("the worker is offered")
+    };
+    let chosen = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let done = pane.browsing.done.get(SIGN_IN_ID);
+                done.map(|done| done.agents.clone()).unwrap_or_default()
+            })
+            .unwrap()
+    };
+
+    let (at, left) = (open_menu(&mut h).center(), gpui::MouseButton::Left);
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+    register_again(&h);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let worker = pane.model.as_ref().and_then(|model| model.agent("worker"));
+        worker.is_some_and(|worker| worker.registration_id.as_deref() == Some("reg-worker-2"))
+    });
+    draw_window(&mut h.visual);
+    let now = h.visual.debug_bounds(WORKER).expect("the menu stays open");
+    assert!(now.contains(&at), "{now:?} is not where the press began");
+    h.visual
+        .simulate_mouse_up(at, left, gpui::Modifiers::none());
+    assert_eq!(chosen(&h), Vec::<String>::new());
+
+    let at = open_menu(&mut h).center();
+    h.visual.simulate_click(at, gpui::Modifiers::none());
+    assert_eq!(chosen(&h), ["worker"]);
+    h.core
+        .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        &complete,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(
+        sent.json()["expected_registration_ids"],
+        json!({ "worker": "reg-worker-2" })
+    );
+    h.settled();
+    h.finish();
+}
+
 #[gpui::test]
 fn dones_choices_drop_an_agent_registered_again_under_its_name(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_default_browser(cx, "browser-done-again", SIGNING_IN_FIXTURE);

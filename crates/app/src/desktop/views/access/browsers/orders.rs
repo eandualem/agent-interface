@@ -325,19 +325,26 @@ impl Pane {
             // The agents replaced are chosen anew, from a list that has them.
             (_, Failure::Refused(refused)) if replaced(refused) => {
                 let sheet = self.is_of_sheet(change, pressed);
-                let kept = |agent: &String| !refused.agents.contains(agent);
-                match change {
-                    BrowserChange::Save(..) if sheet => {
-                        if let Some(new) = &mut self.browsing.new {
-                            new.chosen.retain(kept);
-                        }
+                let browsing = &mut self.browsing;
+                let choice = match change {
+                    BrowserChange::Save(_, save) if sheet => {
+                        let new = browsing.new.as_mut();
+                        new.map(|new| (&mut new.chosen, &save.registrations))
                     }
-                    BrowserChange::Complete(sign_in, _) => {
-                        if let Some(done) = self.browsing.done.get_mut(&sign_in.id) {
-                            done.agents.retain(kept);
-                        }
+                    BrowserChange::Complete(sign_in, complete) => {
+                        let done = browsing.done.get_mut(&sign_in.id);
+                        done.map(|done| (&mut done.agents, &complete.registrations))
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some((chosen, sent)) = choice {
+                    let model = self.model.as_ref();
+                    // Another window can have chosen the one listed since.
+                    let anew = |agent: &String| {
+                        let now = model.and_then(|model| model.agent(agent));
+                        now.is_some_and(|now| now.registration_id.as_ref() != sent.get(agent))
+                    };
+                    chosen.retain(|agent| !refused.agents.contains(agent) || anew(agent));
                 }
                 self.request_listing();
             }

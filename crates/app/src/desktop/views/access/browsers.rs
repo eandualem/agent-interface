@@ -672,6 +672,13 @@ impl Pane {
             .collect()
     }
 
+    /// Whether `name` is still the agent a menu showed as `registration`: the
+    /// menu can be of before the last read.
+    fn still_listed(&self, name: &str, registration: &Option<String>) -> bool {
+        let listed = self.model.as_ref().and_then(|model| model.agent(name));
+        listed.is_some_and(|agent| &agent.registration_id == registration)
+    }
+
     /// Close the new browser sheet; once Core has made the browser, this
     /// signs it out and deletes it, but not one saved elsewhere since.
     pub(super) fn cancel_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
