@@ -5258,8 +5258,12 @@ Terminals and all navigation remain native GPUI rendering.
 
 GTK initializes on the main thread with the X11 backend. A foreground task
 services its events beside GPUI's loop, bounded to 64 iterations or 2 ms per
-turn. It wakes every 16 ms with shown document views, otherwise every 250 ms;
-a view parked with its hidden pane does not count.
+turn. Each native page registers its window and shares its parking state with
+the loop. An unparked page in a visible window keeps the 16 ms step. With
+only parked pages or hidden windows the loop waits 250 ms. Showing a window,
+creating a page or returning to its tab interrupts that wait as soon as a page
+needs foreground dispatch. Minimizing keeps the native page and its controls
+in place.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke

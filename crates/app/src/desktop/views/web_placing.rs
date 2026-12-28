@@ -4,17 +4,17 @@
 
 use gpui::{Bounds, Pixels, Window};
 
+#[cfg(target_os = "linux")]
+pub(super) mod dispatch;
 mod native;
 
+#[cfg(target_os = "linux")]
+pub(super) use native::LinuxXErrorTrap;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use native::NativeView;
 pub(super) use native::Parked;
-#[cfg(all(test, target_os = "linux"))]
-pub(super) use native::simulate_page;
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) use native::window_of_focused_page;
-#[cfg(target_os = "linux")]
-pub(super) use native::{LinuxXErrorTrap, any_live};
 #[cfg(target_os = "linux")]
 use native::{give_keys_once_pressed, has_focus, take_keys};
 
@@ -583,7 +583,14 @@ impl Placing {
         }
         let view = std::rc::Rc::new(NativeView::new(view, self.parked.clone()));
         #[cfg(target_os = "linux")]
-        give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
+        {
+            dispatch::register(
+                window.window_handle().window_id(),
+                window.is_visible(),
+                self.parked.clone(),
+            );
+            give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
+        }
         #[cfg(target_os = "macos")]
         let _ = window;
         self.view = Some(view);

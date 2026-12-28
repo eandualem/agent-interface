@@ -3,22 +3,10 @@
 
 #[cfg(target_os = "linux")]
 thread_local! {
-    static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The page pressed last, with its [`Placing::focused`](super::Placing::focused) and its window.
     static PRESSED: std::cell::RefCell<
         Option<(std::rc::Weak<NativeView>, Parked, gpui::AnyWindowHandle)>,
     > = const { std::cell::RefCell::new(None) };
-}
-
-/// Whether any view is neither parked nor gone.
-#[cfg(target_os = "linux")]
-pub(in crate::desktop::views) fn any_live() -> bool {
-    LIVE_VIEWS.with(|count| count.get() != 0)
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(in crate::desktop::views) fn simulate_page(live: bool) {
-    LIVE_VIEWS.with(|count| count.set(usize::from(live)));
 }
 
 /// A page's view, and whether it is parked: a parked view is not live.
@@ -28,23 +16,15 @@ pub(super) struct NativeView(Option<wry::WebView>, Parked);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl NativeView {
     pub fn new(view: wry::WebView, parked: Parked) -> Self {
-        #[cfg(target_os = "linux")]
-        LIVE_VIEWS.with(|count| count.set(count.get() + 1));
         Self(Some(view), parked)
     }
 
     /// Hide or show it again for its parking.
     pub fn park(&self, parked: bool) {
-        if self.1.get() != parked {
-            self.1.set(parked);
-            #[cfg(target_os = "linux")]
-            LIVE_VIEWS.with(|count| {
-                count.set(if parked {
-                    count.get() - 1
-                } else {
-                    count.get() + 1
-                })
-            });
+        self.1.set(parked);
+        #[cfg(target_os = "linux")]
+        if !parked {
+            super::dispatch::resume();
         }
     }
 }
@@ -111,9 +91,7 @@ impl Drop for NativeView {
             let _ = self.focus_parent();
         }
         drop(self.0.take());
-        if !self.1.get() {
-            LIVE_VIEWS.with(|count| count.set(count.get() - 1));
-        }
+        super::dispatch::forget(&self.1);
     }
 }
 

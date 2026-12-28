@@ -13,9 +13,9 @@ use gpui::{Bounds, Pixels, Window};
 use super::web_placing::Place;
 use super::web_placing::Placing;
 #[cfg(target_os = "linux")]
-pub(in crate::desktop) use super::web_placing::window_of_focused_page;
+use super::web_placing::{LinuxXErrorTrap, dispatch};
 #[cfg(target_os = "linux")]
-use super::web_placing::{LinuxXErrorTrap, any_live};
+pub(in crate::desktop) use super::web_placing::{dispatch::window_shown, window_of_focused_page};
 pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
 
 /// One replacement or insertion applied to a Document's original HTML bytes
@@ -935,10 +935,14 @@ fn pump_with(cx: &mut gpui::App, dispatch: impl Fn() + 'static) -> gpui::Task<()
     let executor = cx.background_executor().clone();
     cx.spawn(async move |_| {
         loop {
-            let delay = if any_live() { 16 } else { 250 };
-            executor
-                .timer(std::time::Duration::from_millis(delay))
-                .await;
+            let resume = dispatch::idle_wait();
+            let delay = if resume.is_some() { 250 } else { 16 };
+            let timer = executor.timer(std::time::Duration::from_millis(delay));
+            if let Some(resume) = resume {
+                let _ = futures::future::select(std::pin::pin!(timer), resume).await;
+            } else {
+                timer.await;
+            }
             dispatch();
         }
     })
@@ -1353,15 +1357,19 @@ mod tests {
         let (h, mut visual) = BrowserHarness::start(None, true, Default::default(), cx);
         let wakes = Rc::new(Cell::new(0));
         let counter = wakes.clone();
+        let parked = Rc::new(Cell::new(false));
         let task = h
             .window
             .update(&mut visual, |browser, window, cx| {
-                super::super::web_placing::simulate_page(true);
+                dispatch::register(window.window_handle().window_id(), true, parked.clone());
                 browser.window_shown(gpui::WindowVisibility::Hidden, window, cx);
                 pump_with(cx, move || counter.set(counter.get() + 1))
             })
             .unwrap();
         visual.run_until_parked();
+        // Another window with only a parked page must not speed up the loop.
+        let other = Rc::new(Cell::new(true));
+        dispatch::register(gpui::WindowId::from(42u64), true, other.clone());
         for _ in 0..100 {
             visual.executor().advance_clock(Duration::from_millis(10));
             visual.run_until_parked();
@@ -1378,7 +1386,8 @@ mod tests {
         visual.run_until_parked();
         assert_eq!(wakes.get(), 6);
         drop(task);
-        super::super::web_placing::simulate_page(false);
+        dispatch::forget(&parked);
+        dispatch::forget(&other);
         h.close(&mut visual);
     }
 

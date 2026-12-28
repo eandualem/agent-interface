@@ -1172,6 +1172,8 @@ impl Browser {
     ) {
         self.window_hidden = !visibility.is_visible();
         let id = window.window_handle().window_id();
+        #[cfg(target_os = "linux")]
+        super::views::artifact_web::window_shown(id, visibility.is_visible());
         agent_status::window_shown(id, Some(visibility.is_visible()), cx);
         if let Some(attaching) = &self.chooser {
             attaching.view.read(cx).set_active(!self.window_hidden);
