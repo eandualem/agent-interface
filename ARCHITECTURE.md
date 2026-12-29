@@ -4305,7 +4305,10 @@ player and the keyboard from the press on, while its record is read
 - `player::page` is a system web view with one `<video>` and WebKit's own
   controls. Its scheme `clip` serves the page and the file. The view is configured
   as a Document's and its policy allows that file alone. The page's script is
-  `assets/video/player.js`, which can say five words to the app.
+  `assets/video/player.js`, which can say six words to the app. One is the time
+  the video stands at, a few times a second while it plays: the player keeps
+  it and draws nothing for it. The app can have the video stand paused at a
+  time, once the page is ready.
 - `page::macos` answers a range with the range the blocks gave. A request without
   one gets the whole file or is refused, never a part that looks like the whole.
 - `page::linux` answers with a stream of all that was asked for, since WebKitGTK

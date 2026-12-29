@@ -72,11 +72,25 @@ struct Player {
     /// Whether it starts by itself once loaded: not when a Document opened it
     /// or it was put away before.
     starts: Cell<bool>,
+    /// Whether the page can start the video and move it.
+    ready: bool,
+    /// The second it stands at, or is to stand at once `ready`.
+    at: f64,
     _reads: Reads,
     /// Hears what is [`Told`].
     _hears: Task<()>,
     /// Waits for the page to be back from filling the screen.
     lands: Task<()>,
+}
+
+impl Player {
+    /// What the page is to do once it is ready.
+    fn begins(&self) -> Option<String> {
+        if self.starts.get() {
+            return Some(page::PLAY.into());
+        }
+        (self.at > 0.).then(|| page::stand_at(self.at))
+    }
 }
 
 /// What a player hears.
@@ -317,6 +331,8 @@ impl Videos {
             page: Rc::new(page::Page::new(record.bytes, ask, tell.clone())),
             found: false,
             starts: Cell::new(starts),
+            ready: false,
+            at: 0.,
             _reads: Reads::start(self.source.clone(), record.clone(), asks, tell),
             _hears: Self::hear(told, window, cx),
             lands: Task::ready(()),
@@ -357,14 +373,21 @@ impl Videos {
             // play before, WebKitGTK keeps the whole file in memory.
             Told::Loaded => {
                 if cfg!(target_os = "macos") {
-                    self.start();
+                    self.ready();
                 }
             }
             Told::Said(page::Word::Length(seconds)) => {
                 if self.fits(seconds) {
-                    self.start();
+                    self.ready();
                 } else {
                     self.end(Some("This system can't play a video stored this way"), cx);
+                }
+            }
+            // Nothing drawn shows it, and it comes a few times a second. Before
+            // the page is ready it would undo where the video is to stand.
+            Told::Said(page::Word::At(seconds)) => {
+                if player.ready {
+                    player.at = seconds;
                 }
             }
             Told::Said(page::Word::Undecoded) => {
@@ -401,10 +424,40 @@ impl Videos {
         }
     }
 
-    /// Start the video, unless it is to stand there paused.
-    fn start(&self) {
-        if self.player().is_some_and(|player| player.starts.get()) {
-            run(&self.placing.borrow(), page::PLAY);
+    /// Start the video, or have it stand paused where it is to.
+    fn ready(&mut self) {
+        let Some(player) = self.player_mut() else {
+            return;
+        };
+        player.ready = true;
+        if let Some(script) = player.begins() {
+            run(&self.placing.borrow(), &script);
+        }
+    }
+
+    /// The version that is open and the millisecond of it that is on screen.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the chat will ask for it"))]
+    pub(in crate::desktop::views) fn moment(&self) -> Option<(u64, u64)> {
+        let record = self.open.as_ref()?.record.as_ref()?;
+        let at_ms = (self.player()?.at * 1_000.).round() as u64;
+        Some((record.id, at_ms.min(record.duration_ms)))
+    }
+
+    /// Have the open video stand paused at `at_ms`, as soon as it can.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the chat will move it"))]
+    pub(in crate::desktop::views) fn stand_at(&mut self, at_ms: u64) {
+        let record = self.open.as_ref().and_then(|open| open.record.as_ref());
+        let Some(end) = record.map(|record| record.duration_ms) else {
+            return;
+        };
+        let Some(player) = self.player_mut() else {
+            return;
+        };
+        player.starts.set(false);
+        player.at = at_ms.min(end) as f64 / 1_000.;
+        if player.ready {
+            let script = page::stand_at(player.at);
+            run(&self.placing.borrow(), &script);
         }
     }
 

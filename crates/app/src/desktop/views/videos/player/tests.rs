@@ -310,6 +310,66 @@ fn a_video_put_away_while_it_opens_stands_there_paused(cx: &mut TestAppContext) 
     }
 }
 
+/// The page tells it a few times a second, which must not draw the pane anew.
+#[gpui::test]
+fn a_video_tells_its_moment_and_draws_nothing_for_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    let moment = |cx: &mut TestAppContext| videos.read_with(cx, |v, _| v.moment()).unwrap();
+    assert_eq!(moment(cx), None);
+    open(cx, videos, "boats");
+    assert_eq!(moment(cx), Some((1, 0)));
+    videos.update(cx, |videos, _, _| videos.ready()).unwrap();
+    cx.run_until_parked();
+
+    let draws = Rc::new(Cell::new(0));
+    let counter = draws.clone();
+    let entity = videos.root(cx).unwrap();
+    let _seen = cx.update(|cx| cx.observe(&entity, move |_, _| counter.set(counter.get() + 1)));
+    // The last is past the 1,000 ms that Core names.
+    for (seconds, at_ms) in [(0.4564, 456), (0.25, 250), (1.02, 1_000)] {
+        videos
+            .update(cx, |videos, window, cx| {
+                videos.heard(Told::Said(page::Word::At(seconds)), window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(moment(cx), Some((1, at_ms)), "{seconds}");
+    }
+    assert_eq!(draws.get(), 0);
+}
+
+#[gpui::test]
+fn a_video_moved_before_its_page_is_ready_stands_there_paused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    open(cx, videos, "boats");
+    videos
+        .update(cx, |videos, window, cx| {
+            let begins = |videos: &Videos| videos.player().unwrap().begins();
+            assert_eq!(begins(videos).as_deref(), Some(page::PLAY));
+            videos.stand_at(700);
+            // What the page says of its start doesn't undo it.
+            videos.heard(Told::Said(page::Word::At(0.)), window, cx);
+            assert_eq!(videos.moment(), Some((1, 700)));
+            let script = begins(videos).unwrap();
+            assert!(script.contains("video.currentTime = 0.7;"), "{script}");
+            assert!(script.contains("video.pause()"), "{script}");
+            videos.ready();
+            videos.heard(Told::Said(page::Word::At(0.7)), window, cx);
+            assert_eq!(videos.moment(), Some((1, 700)));
+
+            // Never past its end; at its start it only doesn't begin.
+            videos.stand_at(5_000);
+            assert_eq!(videos.moment(), Some((1, 1_000)));
+            videos.stand_at(0);
+            assert_eq!(begins(videos), None);
+        })
+        .unwrap();
+}
+
 /// A second more or less may be a rounding.
 #[gpui::test]
 fn a_video_the_system_takes_to_be_of_another_length_is_not_played(cx: &mut TestAppContext) {
