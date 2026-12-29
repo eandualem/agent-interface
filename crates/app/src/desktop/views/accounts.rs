@@ -2689,8 +2689,9 @@ impl Pane {
         machine: String,
         expected: u64,
     ) -> Task<Result<Sent, Failure>> {
+        let restart = matches!(change, Change::Restart { .. });
         let request = uuid::Uuid::now_v7().simple().to_string();
-        executor.spawn(async move {
+        let send = move || {
             let id = request.as_str();
             match change {
                 Change::MakeDefault(account) => connection
@@ -2757,6 +2758,21 @@ impl Pane {
                     .rename_account(&machine, &account, &label, expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
             }
+        };
+        if !restart {
+            return executor.spawn(async move { send() });
+        }
+        // Keep the live selection check and the guarded restart on the same thread.
+        let Some(reply) = super::apart("agent-lifecycle", send) else {
+            return Task::ready(Err(Failure::Refused(Box::new(Refusal {
+                message: super::NOT_SENT.into(),
+                ..Refusal::default()
+            }))));
+        };
+        executor.spawn(async move {
+            reply
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)))
         })
     }
 

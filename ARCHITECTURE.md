@@ -6131,10 +6131,12 @@ roster entry alone cannot explain a launch failure. The navigation panel menu
 and terminal pane keep `wait: false`.
 
 Core can take minutes to answer a start, stop, restart or removal. Each one
-runs on its own thread through `views::apart`, whether it comes from Team, Plans, an agent
-card, the navigation panel menu or a terminal pane, so waiting for Core leaves GPUI's
-shared workers available. `TeamAgentAction::dispatch` sends the result and reply
-time together.
+runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
+shared workers available. This covers Team, Plans, agent cards, the navigation
+panel menu, terminal panes and **Restart now** in Access and Usage. In Usage
+the same thread checks the current account selection before asking for the
+restart. Other account changes stay on GPUI's background executor.
+`TeamAgentAction::dispatch` sends the result and reply time together.
 
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. Each pane

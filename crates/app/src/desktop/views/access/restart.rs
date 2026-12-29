@@ -5,7 +5,7 @@
 //! changes, an unknown launch state, or a pending revocation. Live changes
 //! need no restart. A restart finishes SSH revocation, but Core blocks it
 //! while any other revocation is pending.
-use super::super::selection;
+use super::super::{NOT_SENT, apart, selection};
 use super::{Pane, Shown, inline_error, model};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
@@ -32,11 +32,18 @@ mod dispatch_tests;
 
 fn dispatch_restart(
     executor: &gpui::BackgroundExecutor,
-    connection: agent_interface_roster::profiles::Connection,
+    connection: super::Connection,
     access: AgentAccess,
     typed: String,
-) -> gpui::Task<Result<RestartJob, RestartFailure>> {
-    executor.spawn(async move { connection.restart_with_context(&access, &typed) })
+) -> Option<gpui::Task<Result<RestartJob, RestartFailure>>> {
+    let reply = apart("agent-lifecycle", move || {
+        connection.restart_with_context(&access, &typed)
+    })?;
+    Some(executor.spawn(async move {
+        reply
+            .await
+            .unwrap_or(Err(RestartFailure::Unknown(super::Error::Unavailable)))
+    }))
 }
 
 /// Default message sent by "Ask agent to restart" (matches Core's
@@ -1215,6 +1222,18 @@ impl Pane {
             cx.notify();
             return;
         };
+        let Some(sent) = dispatch_restart(
+            cx.background_executor(),
+            self.connection.clone(),
+            access,
+            typed,
+        ) else {
+            if let Some(confirming) = self.restart.confirming.as_mut() {
+                confirming.error = Some(NOT_SENT.into());
+            }
+            cx.notify();
+            return;
+        };
         if let Some(confirming) = self.restart.confirming.as_mut() {
             confirming.sending = true;
             confirming.error = None;
@@ -1233,12 +1252,6 @@ impl Pane {
         );
         cx.notify();
 
-        let sent = dispatch_restart(
-            cx.background_executor(),
-            self.connection.clone(),
-            access,
-            typed,
-        );
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {

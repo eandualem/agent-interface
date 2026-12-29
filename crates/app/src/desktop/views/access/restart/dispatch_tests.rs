@@ -10,6 +10,7 @@ fn restart_reply_from_access_leaves_linux_workers_available() {
         .unwrap();
         access.name = name.into();
         dispatch_restart(executor, core.connection(), access, "Apply changes".into())
+            .expect("start the restart request")
     });
     for answer in answers {
         assert!(matches!(answer, Err(RestartFailure::Refused(_))));
