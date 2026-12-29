@@ -801,6 +801,40 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
     h.finish();
 }
 
+/// Nothing is switched before it is confirmed, so a failed read of what the
+/// switch does is not called a change. Core's own reason stays.
+#[gpui::test]
+fn a_switch_whose_effect_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "mode-unread", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Runs);
+    let preflight = "/api/agents/reviewer/mode/preflight?mode=unsandboxed";
+    let refused = FakeReply::refused(403, "forbidden", "Only the owner may ask.");
+    for (reply, expected) in [
+        (FakeReply::raw(200, "not json"), "The mode was not changed"),
+        (refused, "Only the owner may ask."),
+    ] {
+        h.core.route("GET", preflight, reply);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.start_switch(pane.chosen("reviewer"), Mode::Unsandboxed, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            let switching = pane.switching.as_ref();
+            switching.is_some_and(|switching| switching.preflight.is_some())
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let read = pane.switching.as_ref().unwrap().preflight.as_ref().unwrap();
+                let said = read.as_ref().unwrap_err();
+                assert!(said.contains(expected), "{said}");
+            })
+            .unwrap();
+    }
+    h.finish();
+}
+
 #[gpui::test]
 fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "mode-switch", r#"{"items":[]}"#);
