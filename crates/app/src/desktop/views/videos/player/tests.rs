@@ -556,6 +556,48 @@ fn opens_as_a_card_does(label: &str, revision: Option<u64>, cx: &mut TestAppCont
     pane.finish();
 }
 
+/// Its list hears no news then, by which a listed one knows that it is on screen.
+#[gpui::test]
+fn a_moment_of_another_version_opens_over_the_document_too(cx: &mut TestAppContext) {
+    let version = |id| Record {
+        id,
+        video_id: BOATS.into(),
+        sha256: "a".repeat(64),
+        ..(*record("boats", "video/mp4")).clone()
+    };
+    let label = "videos-moment-document";
+    let mut pane = BoundViewHarness::open_section(label, Section::Documents, |_| (), cx);
+    let video = format!("/api/videos/{BOATS}");
+    let none = || FakeReply::ok(serde_json::json!({}));
+    let _files = [7, 9].map(|id| {
+        let file = format!("{video}/revisions/{id}/file");
+        pane.core.enqueue_held("HEAD", &file, none())
+    });
+    let page = Page {
+        items: vec![version(7)],
+        ..Page::default()
+    };
+    let page = FakeReply::ok(serde_json::to_value(page).unwrap());
+    let path = format!("{video}/revisions?limit=1&before_id=8");
+    pane.core.route("GET", &path, page);
+    let videos = pane.update(|pane, window, cx| {
+        let videos = pane.videos(window, cx).unwrap();
+        videos.update(cx, |videos, _| videos.lacks = None);
+        pane.open_card_for_test(version(9), window, cx);
+        videos
+    });
+    pane.draw();
+    pane.update(|_, window, cx| {
+        videos.update(cx, |videos, cx| videos.show_at(BOATS, 7, 700, window, cx));
+    });
+    pane.wait_until(|_, cx| videos.read(cx).moment() == Some((7, 700)));
+    assert_eq!(starts(&pane, &videos), Some(false));
+    let listed = pane.read(|_, cx| videos.read(cx).open.as_ref().unwrap().listed);
+    assert!(!listed, "back to the Document");
+    drop(videos);
+    pane.finish();
+}
+
 /// Neither its record nor its file can be read then: why is said, as only the
 /// person opens it again.
 #[gpui::test]

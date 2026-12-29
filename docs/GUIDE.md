@@ -3649,8 +3649,11 @@ goes back to the list.
 **Chat** at the right end of the bar, or **C**, opens a conversation about the video
 with the agent that made it, beside the video or, in a narrow pane, over it. It works
 as in a [Document](#documents) and goes on over all versions of the video. Each message
-says which version was open. A video opened from a Document has its own conversation;
-the Document's is there again when you go back.
+says which version was open and points at the moment at which you began to write, such
+as `0:09`, even if the video plays on. Press **×** beside it in the message box to
+send the message without it. Press the moment on a message to see it: that version
+opens there, paused. A video opened from a Document has its own conversation; the
+Document's is there again when you go back.
 
 One video plays at a time: opening another one, also in another window, closes the
 one before. If its chat is open, the chat stays and only the video stops. A video pauses when you go to another tab or minimise the window, and

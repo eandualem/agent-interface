@@ -51,8 +51,8 @@ pub(in crate::desktop::views) fn toggle_pill(
 }
 
 impl Conversation {
-    /// What a sent message points at. Cells in a workbook and places in code show on
-    /// click.
+    /// What a sent message points at. Cells in a workbook, places in code and moments of
+    /// a video show on click.
     fn reference(
         id: String,
         label: Option<String>,
@@ -60,7 +60,9 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let label = label?;
-        let can_show = |anchor: &&stored::Anchor| anchor.sheet.is_some() || anchor.code.is_some();
+        let can_show = |anchor: &&stored::Anchor| {
+            anchor.sheet.is_some() || anchor.code.is_some() || anchor.video.is_some()
+        };
         let Some(anchor) = anchor.filter(can_show) else {
             return Some(ui::message_reference(label));
         };
@@ -1386,7 +1388,8 @@ impl Conversation {
         self.read_images(cx);
         let agent = self.agent();
         let chooser = self.chooser(cx);
-        let reference = self.anchor.clone().map(ui::composer_reference);
+        let reference = self.moment_chip(cx);
+        let reference = reference.or_else(|| self.anchor.clone().map(ui::composer_reference));
         let save_offer = self.save_offer(cx);
         let mut notices = Vec::new();
         if self.has_unresolved_refused() {

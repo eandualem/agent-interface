@@ -22,7 +22,7 @@ use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
-use gpui::{Context, SharedString, Task, WeakEntity, Window, div, prelude::*};
+use gpui::{Context, SharedString, Task, WeakEntity, Window, prelude::*};
 
 use super::{Placing, Videos, apart, listing};
 
@@ -61,6 +61,8 @@ enum State {
 struct Sought {
     /// Whether it starts by itself: not when it was put away before.
     starts: Cell<bool>,
+    /// The millisecond that it is to stand at, paused.
+    at_ms: Option<u64>,
     _reads: Reads,
     _hears: Task<()>,
 }
@@ -212,6 +214,46 @@ impl Videos {
     ) {
         window.focus(&self.focus, cx);
         self.end(None, cx);
+        self.look_for(video_id, revision_id, true, None, cx);
+    }
+
+    /// Show the version `revision_id` of `video_id`, the video that is open, paused at
+    /// `at_ms`. The conversation about it stays, and so does the keyboard.
+    pub(super) fn show_at(
+        &mut self,
+        video_id: &str,
+        revision_id: u64,
+        at_ms: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let listed = open.listed;
+        let is_sought = matches!(open.state, State::Sought(_));
+        let here = open.record.clone().filter(|_| !is_sought);
+        let Some(record) = here.filter(|record| record.id == revision_id) else {
+            return self.look_for(video_id, Some(revision_id), listed, Some(at_ms), cx);
+        };
+        if self.player().is_none() {
+            // As after another pane took it.
+            self.begin(record, listed, false, window, cx);
+        }
+        self.stand_at(at_ms);
+    }
+
+    /// Read the record of a version, to open it in place of what is open now: `listed`,
+    /// the way back is to the list.
+    fn look_for(
+        &mut self,
+        video_id: &str,
+        revision_id: Option<u64>,
+        listed: bool,
+        at_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placing.borrow_mut().clear();
         Self::claim(cx);
         let cancel = StreamCancel::new();
         let read = apart({
@@ -225,9 +267,10 @@ impl Videos {
         });
         self.open = Some(Open {
             record: None,
-            listed: true,
+            listed,
             state: State::Sought(Sought {
-                starts: Cell::new(true),
+                starts: Cell::new(at_ms.is_none()),
+                at_ms,
                 _reads: Reads(cancel),
                 _hears: hears,
             }),
@@ -261,18 +304,22 @@ impl Videos {
             .open
             .as_ref()
             .is_some_and(|open| matches!(open.state, State::Sought(_)) && open.record.is_some());
-        if !found || self.news.get_mut().is_none() {
+        if !found || !self.is_on_screen() {
             return;
         }
         cx.defer_in(window, |videos, window, cx| {
             if let Some(Open {
                 record: Some(record),
+                listed,
                 state: State::Sought(sought),
-                ..
             }) = &videos.open
             {
-                let (record, starts) = (record.clone(), sought.starts.get());
-                videos.begin(record, true, starts, window, cx);
+                let (record, listed) = (record.clone(), *listed);
+                let (starts, at_ms) = (sought.starts.get(), sought.at_ms);
+                videos.begin(record, listed, starts, window, cx);
+                if let Some(at_ms) = at_ms {
+                    videos.stand_at(at_ms);
+                }
             }
         });
     }
@@ -441,7 +488,6 @@ impl Videos {
     }
 
     /// The version that is open and the millisecond of it that is on screen.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the chat will ask for it"))]
     pub(in crate::desktop::views) fn moment(&self) -> Option<(u64, u64)> {
         let record = self.open.as_ref()?.record.as_ref()?;
         let at_ms = (self.player()?.at * 1_000.).round() as u64;
@@ -449,7 +495,6 @@ impl Videos {
     }
 
     /// Have the open video stand paused at `at_ms`, as soon as it can.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the chat will move it"))]
     pub(in crate::desktop::views) fn stand_at(&mut self, at_ms: u64) {
         let record = self.open.as_ref().and_then(|open| open.record.as_ref());
         let Some(end) = record.map(|record| record.duration_ms) else {

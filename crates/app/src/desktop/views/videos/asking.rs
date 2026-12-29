@@ -1,20 +1,22 @@
 //! The chat about the open video, beside it or, in a pane too narrow for both, over
 //! it. Core keeps one for all versions of a video. A message names the version that is
-//! open as it is written.
+//! open as it is written, and the moment at which that began.
 
 use std::{cell::Cell, rc::Rc};
 
 use agent_interface_roster::{
-    conversations::{Anchor, Kind},
+    conversations::{Anchor, Kind, Moment},
     profiles::Connection,
     videos::Record,
 };
 use gpui::{AnyElement, App, Bounds, Context, Entity, Pixels, Window, div, prelude::*};
 
-use super::Videos;
+use super::{Videos, length};
 use crate::desktop::{
     agent_status::LiveAgents,
-    views::conversation::{Conversation, RETAINED_CONVERSATION_CAP, RetainedConversations},
+    views::conversation::{
+        Conversation, ConversationEvent, RETAINED_CONVERSATION_CAP, RetainedConversations,
+    },
 };
 
 pub(super) struct Asking {
@@ -60,6 +62,13 @@ impl Videos {
         self.asking.chat.as_ref()
     }
 
+    /// Whether the pane can be seen, also with a video that a Document opened: only the
+    /// list hears news.
+    pub(super) fn is_on_screen(&self) -> bool {
+        let core = self.asking.core.as_ref();
+        self.news.borrow().is_some() || core.is_some_and(|(_, _, visible)| visible.get())
+    }
+
     /// Whether the conversation has the keyboard.
     pub(super) fn is_in_chat(&self, window: &Window, cx: &App) -> bool {
         self.chat()
@@ -89,15 +98,27 @@ impl Videos {
             Some(chat) => chat,
             None => {
                 let (id, cover) = (video.clone(), self.asking.cover.clone());
+                let videos = cx.weak_entity();
+                let now = Box::new(move |cx: &App| videos.upgrade()?.read(cx).stands());
                 let chat = cx.new(|cx| {
-                    Conversation::about_video(agents, connection, id, visible, window, cx)
+                    Conversation::about_video(agents, connection, id, now, visible, window, cx)
                         .with_document_cover(cover)
                 });
+                let id = video.clone();
+                let heard = cx.subscribe_in(
+                    &chat,
+                    window,
+                    move |videos, _, event: &ConversationEvent, window, cx| {
+                        if let ConversationEvent::Show(anchor) = event {
+                            videos.go_to(&id, anchor, window, cx);
+                        }
+                    },
+                );
                 let new = chat.clone();
                 self.asking.chats.insert(
                     video.clone(),
                     chat.clone(),
-                    None,
+                    Some(heard),
                     |chat| *chat == new,
                     cx,
                 );
@@ -124,6 +145,35 @@ impl Videos {
             chat.set_active(true, cx);
         });
         self.asking.chat = Some(chat);
+    }
+
+    /// Where the open video stands, as a message points at it.
+    fn stands(&self) -> Option<Anchor> {
+        let (revision, at_ms) = self.moment()?;
+        Some(Anchor {
+            revision_id: Some(revision.to_string()),
+            video: Some(Moment { at_ms }),
+            label: Some(length(at_ms)),
+            ..Anchor::default()
+        })
+    }
+
+    /// Show the moment of `video` that a message points at. A conversation that lies over
+    /// the video makes room for it.
+    fn go_to(&mut self, video: &str, anchor: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        let revision = anchor.revision_id.as_ref();
+        let revision = revision.and_then(|id| id.parse::<u64>().ok());
+        let (Some(revision), Some(Moment { at_ms })) = (revision, anchor.video) else {
+            return;
+        };
+        let over = self.chat().filter(|chat| {
+            let chat = chat.read(cx);
+            chat.panel_is_open() && chat.covers()
+        });
+        if let Some(chat) = over.cloned() {
+            chat.update(cx, |chat, cx| chat.toggle(window, cx));
+        }
+        self.show_at(video, revision, at_ms, window, cx);
     }
 
     /// The video was closed: its conversation reads Core no more, and keeps its draft.

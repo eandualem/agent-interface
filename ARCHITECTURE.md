@@ -4299,7 +4299,11 @@ player and the keyboard from the press on, while its record is read
 - `videos::asking` holds the conversations about videos, one for each `video_id`,
   as Core keeps them. Every Core that has videos keeps these too, so no capability
   is read for them. The one about the open video reads Core; closing the video lets
-  it rest with its draft. A message names the version that is open. While its
+  it rest with its draft. A message names the version that is open and the moment
+  at which writing began, which `conversation::video` asks for as the first letter
+  comes and keeps with the draft, as code keeps its place. A press on a message's
+  moment has the video stand there, paused; for another version `Videos::look_for`
+  reads its record first, and the conversation stays meanwhile. While its
   panel is open and another pane takes the player, the video ends but the
   conversation stays. A panel over the video is cut out of the page, as over a
   Document's. The pane asks these conversations, like those about code, before it

@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, px, size};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::desktop::{
+    drafts,
     tests::HeldReply,
     views::{
         Section,
@@ -18,6 +19,7 @@ const BOATS: &str = "019b4a10c2f07d138e5a6b7c8d9e2b01";
 const KITE: &str = "019b4a10c2f07d138e5a6b7c8d9e2b02";
 const CHAT: &str = "/api/conversations/video/019b4a10c2f07d138e5a6b7c8d9e2b01";
 const PILL: &str = "conversation-open";
+const TAKE_OFF: &str = "conversation-moment-off";
 
 fn record(video: &str, id: u64, number: u64) -> Arc<Record> {
     Arc::new(Record {
@@ -29,7 +31,7 @@ fn record(video: &str, id: u64, number: u64) -> Arc<Record> {
         agent_name: Some("north".into()),
         title: "boats".into(),
         created_at: "2026-01-03T08:00:00Z".into(),
-        duration_ms: 1_000,
+        duration_ms: 60_000,
         width: 1920,
         height: 1080,
         media_type: "video/mp4".into(),
@@ -41,18 +43,23 @@ fn record(video: &str, id: u64, number: u64) -> Arc<Record> {
     })
 }
 
+/// What a message points at that was written at `at_ms` of a version.
+fn moment(revision: &str, at_ms: u64, label: &str) -> Value {
+    json!({"revision_id": revision, "label": label, "video": {"at_ms": at_ms}})
+}
+
 /// What Core has of the conversation, and what it says to a message.
-fn answers(core: &FakeCore) {
+fn answers(core: &FakeCore, entries: &[Value]) {
     let north = json!({"agent_id": "id-north", "name": "north", "status": "active"});
     let page = json!({
         "kind": "video",
         "artifact_id": BOATS,
         "responsible": north,
         "participants": [north],
-        "total": 0,
+        "total": entries.len(),
         "unread": 0,
-        "read_through": null,
-        "entries": [],
+        "read_through": entries.last().map(|entry| &entry["id"]),
+        "entries": entries,
         "older": null,
         "newer": null
     });
@@ -80,7 +87,13 @@ struct Desk {
 
 impl Desk {
     fn new(label: &str, cx: &mut TestAppContext) -> Self {
-        let mut harness = BoundViewHarness::open_section(label, Section::Videos, answers, cx);
+        Self::with(label, &[], cx)
+    }
+
+    /// The same, where `entries` were said before.
+    fn with(label: &str, entries: &[Value], cx: &mut TestAppContext) -> Self {
+        let setup = |core: &FakeCore| answers(core, entries);
+        let mut harness = BoundViewHarness::open_section(label, Section::Videos, setup, cx);
         let videos = harness.update(|pane, window, cx| {
             window.activate_window();
             let videos = pane.videos(window, cx).unwrap();
@@ -160,8 +173,18 @@ impl Desk {
         self.update(|_, _, cx| chat.read(cx).draft(cx).to_owned())
     }
 
-    /// The version that a message sent now names.
-    fn ask(&mut self, text: &str) -> (String, String) {
+    fn stand_at(&mut self, at_ms: u64) {
+        self.update(|videos, _, _| videos.stand_at(at_ms));
+    }
+
+    /// Whether the message box points at a moment.
+    fn has_moment(&mut self) -> bool {
+        self.harness.draw();
+        self.harness.visual.debug_bounds(TAKE_OFF).is_some()
+    }
+
+    /// What a message sent now points at.
+    fn ask(&mut self, text: &str) -> Value {
         let since = self.harness.core.requests().len();
         let chat = self.chat().unwrap();
         self.update(|_, _, cx| chat.update(cx, |chat, cx| chat.submit_draft(text, cx)));
@@ -171,8 +194,7 @@ impl Desk {
         assert_eq!(sent["text"], text);
         self.harness
             .wait_until(|_, cx| !chat.read(cx).unfinished(cx));
-        let named = |field: &str| sent["anchor"][field].as_str().unwrap().to_owned();
-        (named("revision_id"), named("label"))
+        sent["anchor"].clone()
     }
 }
 
@@ -182,12 +204,12 @@ fn a_message_about_a_video_names_the_version_that_is_open(cx: &mut TestAppContex
     assert_eq!(desk.stands(), [true, false, false]);
     desk.harness.click(PILL);
     assert_eq!(desk.stands(), [true, true, true]);
-    assert_eq!(desk.ask("It jumps"), ("7".into(), "rev 1".into()));
+    assert_eq!(desk.ask("It jumps"), moment("7", 0, "0:00"));
 
     let chat = desk.chat();
     desk.open(9, 2);
     assert_eq!(desk.chat(), chat, "one conversation for all versions");
-    assert_eq!(desk.ask("Better"), ("9".into(), "rev 2".into()));
+    assert_eq!(desk.ask("Better"), moment("9", 0, "0:00"));
     drop((chat, desk.videos));
     desk.harness.finish();
 }
@@ -292,5 +314,141 @@ fn a_chat_over_the_video_says_what_it_covers(cx: &mut TestAppContext) {
     desk.keys("escape");
     assert_eq!(cover(&mut desk), None, "closed");
     drop(desk.videos);
+    desk.harness.finish();
+}
+
+#[gpui::test]
+fn a_message_points_at_the_moment_at_which_it_was_begun(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-moment", cx);
+    desk.keys("c");
+    desk.stand_at(4_000);
+    assert!(!desk.has_moment(), "nothing is written");
+    desk.keys("h");
+    desk.keys("backspace");
+    assert!(!desk.has_moment(), "nothing is written any more");
+
+    desk.stand_at(9_200);
+    desk.keys("h");
+    assert!(desk.has_moment());
+    // It plays on while they write.
+    desk.stand_at(20_000);
+    desk.keys("i");
+    assert_eq!(desk.ask("hi"), moment("7", 9_200, "0:09"));
+    assert!(!desk.has_moment(), "it was sent");
+    assert_eq!(desk.ask("And here"), moment("7", 20_000, "0:20"));
+    drop(desk.videos);
+    desk.harness.finish();
+}
+
+#[gpui::test]
+fn a_moment_taken_off_stays_off(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-no-moment", cx);
+    desk.keys("c");
+    desk.stand_at(9_200);
+    desk.keys("h");
+    desk.harness.click(TAKE_OFF);
+    assert!(!desk.has_moment());
+    assert_eq!(desk.stands(), [true, true, true], "to write on");
+    desk.keys("i");
+    assert!(!desk.has_moment());
+    assert_eq!(desk.written(), "hi");
+    let version = json!({"revision_id": "7", "label": "rev 1"});
+    assert_eq!(desk.ask("hi"), version);
+    drop(desk.videos);
+    desk.harness.finish();
+}
+
+#[gpui::test]
+fn a_draft_keeps_its_moment_over_a_restart_and_beside_another_version(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-kept-moment", cx);
+    desk.keys("c");
+    desk.stand_at(9_200);
+    desk.keys("h i");
+    // Closed, and read from the disk again as by an app that was started again.
+    desk.update(|videos, window, cx| {
+        videos.back(window, cx);
+        videos.asking.chats = RetainedConversations::new(RETAINED_CONVERSATION_CAP);
+    });
+    drafts::reload_profile_for_test(desk.harness.core.profile_id());
+    desk.open(9, 2);
+    assert_eq!(desk.written(), "hi");
+    assert!(desk.has_moment());
+    desk.stand_at(20_000);
+    assert_eq!(desk.ask("hi there"), moment("7", 9_200, "0:09"));
+    drop(desk.videos);
+    desk.harness.finish();
+}
+
+/// Its label names the moment, not the version, which is what is left without it.
+#[gpui::test]
+fn a_refused_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-refused", cx);
+    desk.keys("c");
+    desk.stand_at(9_200);
+    let path = format!("{CHAT}/messages");
+    let refused = FakeReply::refused(400, "invalid_request", "No.");
+    desk.harness.core.enqueue("POST", &path, refused);
+    let chat = desk.chat().unwrap();
+    desk.update(|_, _, cx| chat.update(cx, |chat, cx| chat.submit_draft("hi", cx)));
+    desk.harness
+        .wait_until(|_, cx| chat.read(cx).has_unresolved_refused());
+    desk.stand_at(20_000);
+    desk.update(|_, window, cx| chat.update(cx, |chat, cx| chat.edit(0, window, cx)));
+    assert_eq!(desk.written(), "hi");
+    assert!(desk.has_moment());
+    desk.harness.click(TAKE_OFF);
+    let version = json!({"revision_id": "7", "label": "rev 1"});
+    assert_eq!(desk.ask("hi"), version);
+    drop((chat, desk.videos));
+    desk.harness.finish();
+}
+
+#[gpui::test]
+fn a_press_on_a_moment_shows_it_in_its_version(cx: &mut TestAppContext) {
+    let said = json!({
+        "id": 10,
+        "kind": "message",
+        "created_at": "2026-12-24T09:00:00Z",
+        "author": {"type": "owner"},
+        "text": "It jumps",
+        "delivery": "delivered",
+        "anchor": moment("7", 9_200, "0:09")
+    });
+    let mut desk = Desk::with("video-chat-show", &[said], cx);
+    let shows = |desk: &mut Desk| desk.update(|videos, _, _| videos.moment());
+    desk.keys("c");
+    desk.stand_at(20_000);
+    desk.harness.click("conversation-reference");
+    assert_eq!(shows(&mut desk), Some((7, 9_200)));
+
+    // Another version is open, and something is written about it.
+    desk.open(9, 2);
+    desk.stand_at(3_000);
+    let chat = desk.chat().unwrap();
+    desk.update(|_, window, cx| chat.update(cx, |chat, cx| chat.take_keys(window, cx)));
+    desk.keys("o k");
+    let version = json!({"items": [&*record(BOATS, 7, 1)], "has_more": false});
+    let read = format!("/api/videos/{BOATS}/revisions?limit=1&before_id=8");
+    let core = &desk.harness.core;
+    core.route("GET", &read, FakeReply::ok(version));
+    let file = format!("/api/videos/{BOATS}/revisions/7/file");
+    let file = core.enqueue_held("HEAD", &file, FakeReply::ok(json!({})));
+    desk.files.push(file);
+    desk.harness.click("conversation-reference");
+    let videos = desk.videos.clone();
+    desk.harness
+        .wait_until(|_, cx| videos.read(cx).moment() == Some((7, 9_200)));
+    let [is_open, is_chatting, _] = desk.stands();
+    assert!(is_open && is_chatting);
+    assert_eq!(desk.chat().as_ref(), Some(&chat));
+    assert_eq!(desk.ask("ok"), moment("9", 3_000, "0:03"));
+
+    // Where the conversation lies over the video it makes room.
+    desk.resize(414.);
+    desk.stand_at(0);
+    desk.harness.click("conversation-reference");
+    assert_eq!(shows(&mut desk), Some((7, 9_200)));
+    assert_eq!(desk.stands(), [true, false, false]);
+    drop((chat, videos, desk.videos));
     desk.harness.finish();
 }

@@ -165,10 +165,11 @@ impl Conversation {
 
 impl Conversation {
     /// Point at `place`, or at nothing, as the text in the message box does, was sent
-    /// or came back. Only for code: other conversations go by what is on the screen.
+    /// or came back. Only for code and the moment of a video: other conversations go by
+    /// what is on the screen.
     pub(super) fn put_place(&mut self, place: Option<stored::Anchor>) {
         let Some(about) = &mut self.code else {
-            return;
+            return self.put_moment(place);
         };
         about.unsaved = None;
         self.draft_revision = None;
@@ -181,12 +182,13 @@ impl Conversation {
         self.messages[index].stored_anchor.clone()
     }
 
-    /// `place` as the draft keeps it: only for code, as the others keep a revision.
+    /// `place` as the draft keeps it: only for code and the moment of a video, as the
+    /// others keep a revision.
     pub(super) fn place_to_keep(
         &self,
         place: Option<&stored::Anchor>,
     ) -> Option<Box<stored::Anchor>> {
-        self.code.as_ref()?;
+        let place = place.filter(|place| self.code.is_some() || place.video.is_some());
         place.cloned().map(Box::new)
     }
 

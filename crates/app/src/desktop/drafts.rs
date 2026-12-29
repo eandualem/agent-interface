@@ -244,7 +244,7 @@ pub(in crate::desktop) enum DraftData {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dropped_images: Vec<String>,
         /// About code: the file in the worktree, or the lines of it, that the
-        /// text is about. Never what stands there.
+        /// text is about. Never what stands there. About a video: the moment.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         place: Option<Box<StoredAnchor>>,
     },
