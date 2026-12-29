@@ -546,12 +546,14 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
-# How this terminal finds Core's command: by its name, or else by its whole path.
+# How this terminal finds Core's command: by its name, or else by its whole path,
+# also where the name finds another program first.
 core_command() {
-    case ":${PATH:-}:" in
-        *":$HOME/.local/bin:"*) printf agent-interface ;;
-        *) printf "'%s'" "$(printf '%s' "$HOME/.local/bin/agent-interface" | sed "s/'/'\\\\''/g")" ;;
-    esac
+    if [ "$(command -v agent-interface)" = "$HOME/.local/bin/agent-interface" ]; then
+        printf agent-interface
+    else
+        printf "'%s'" "$(printf '%s' "$HOME/.local/bin/agent-interface" | sed "s/'/'\\\\''/g")"
+    fi
 }
 
 # Say why agents may not start here. Only a note: it changes nothing.
@@ -648,7 +650,7 @@ install_core() {
     if version=$("$app" core-install install --target "$target" "$manifest" "$manifest.minisig" "$core/$name"); then
         printf 'Installed Agent Interface Core %s in %s\n' "$version" "$placed"
         [ "$(core_command)" = agent-interface ] ||
-            printf 'Your terminal does not find agent-interface by its name; this works at once: %s doctor\n' "$(core_command)"
+            printf 'Your terminal does not find this agent-interface by its name; this works at once: %s doctor\n' "$(core_command)"
     else
         printf '%s\n' "$retry" >&2
     fi

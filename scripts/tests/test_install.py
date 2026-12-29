@@ -950,8 +950,19 @@ if '--write-out' in args:
         command = self.install(None).stdout.split(said, 1)[1].splitlines()[0]
         ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
         self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
-        self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
+        self.env["PATH"] = f"{self.core_cli.parent}{os.pathsep}{self.env['PATH']}"
         self.assertNotIn(said, self.install(None).stdout)
+
+    def test_core_behind_another_of_its_name_is_named_with_its_whole_path(self):
+        self.core_releases()
+        self.publish_core("0.2.0")
+        self.command("agent-interface", "echo another program")
+        self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
+        said = self.install(None).stdout
+        self.assertIn("this works at once: ", said)
+        command = said.split("this works at once: ", 1)[1].splitlines()[0]
+        ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
 
     def test_core_command_of_the_sandbox_note_works(self):
         self.home_with_every_quote()
