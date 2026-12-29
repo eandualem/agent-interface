@@ -227,6 +227,11 @@ exec "$@"
         self.assertNotIn("sandbox check", result.stderr)
         self.assertTrue(self.destination.exists())
         self.assertNotIn("sysctl", Path(self.env["TEST_SYSTEM_ACTIONS"]).read_text())
+        # A link of the person's own to the app is kept, and is no Core either.
+        link = self.home / ".local/bin/agent-interface"
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(self.desktop_bin)
+        self.assertNotIn("sandbox check", self.install(self.package("0.0.1")).stderr)
         (self.root / "restrict-userns").write_text("0\n")
         self.assertNotIn(note, self.install(self.package("0.0.2")).stderr)
 
