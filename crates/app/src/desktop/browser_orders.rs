@@ -10,7 +10,7 @@ use agent_interface_roster::profiles::{
     access::{Failure, Refusal},
     browsers::{Browser, Complete, Create, Detail, Policies, Save, SignIn, SignInTo, Site},
 };
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global};
+use gpui::{App, AppContext as _, BackgroundExecutor, Context, Entity, EventEmitter, Global, Task};
 use std::collections::{HashMap, HashSet};
 
 /// What the person reads of an order that may have been carried out: Core
@@ -240,9 +240,7 @@ impl BrowserOrders {
         self.under_way.insert(turn.clone(), order);
         let asked = crate::roster::next_read_seq();
         let identity = connection.identity().clone();
-        let answer = cx
-            .background_executor()
-            .spawn(async move { send(&connection, change) });
+        let answer = dispatch(connection, change, cx.background_executor());
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |orders, cx| {
@@ -493,6 +491,15 @@ fn words(change: &BrowserChange, failure: &Failure) -> String {
     }
 }
 
+/// Send `change` off the UI thread.
+fn dispatch(
+    connection: Connection,
+    change: BrowserChange,
+    executor: &BackgroundExecutor,
+) -> Task<Result<Answer, Failure>> {
+    executor.spawn(async move { send(&connection, change) })
+}
+
 /// Ask Core for `change`. Runs on an I/O worker.
 fn send(connection: &Connection, change: BrowserChange) -> Result<Answer, Failure> {
     let browser = |detail: Detail| Answer::Browser(Box::new(detail));
@@ -529,5 +536,26 @@ fn send(connection: &Connection, change: BrowserChange) -> Result<Answer, Failur
         BrowserChange::Decline(id) => connection
             .decline_browser_request(&id)
             .map(|()| Answer::Done),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{BrowserChange, Failure, dispatch};
+    use crate::desktop::views::dispatch_tests::two_slow_answers;
+
+    #[test]
+    fn two_slow_browser_orders_leave_linux_workers_available() {
+        let answers = two_slow_answers(
+            "POST",
+            |name| format!("/api/browsers/{name}/check"),
+            |executor, core, name| {
+                let check = BrowserChange::Check(name.into());
+                dispatch(core.connection(), check, executor)
+            },
+        );
+        for answer in answers {
+            assert!(matches!(answer, Err(Failure::Refused(_))));
+        }
     }
 }
