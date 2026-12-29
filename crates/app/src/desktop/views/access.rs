@@ -1582,7 +1582,7 @@ impl Pane {
         {
             self.reg_mismatch_reread = None;
         }
-        self.add_drafts.retain(|(agent, _), _| other(agent));
+        self.add_drafts.retain(|(agent, _), _| keep(agent));
         // Save and Done grant by name. A replacement must be chosen again, and
         // only from the agents listed: the chip of one that is gone goes too.
         if let Some(new) = &mut self.browsing.new {
@@ -1605,6 +1605,13 @@ impl Pane {
             bulk.agents.retain(|a| keep(&a.name));
         }
         if self.selected.as_deref() == Some(name) {
+            if matches!(
+                self.menu,
+                Some(Menu::Role | Menu::Superior | Menu::ScopeAgent)
+            ) {
+                self.menu = None;
+                cancelled = true;
+            }
             cancelled |=
                 self.revoking.is_some() || self.adding.is_some() || self.ssh_field().is_some();
             self.revoking = None;

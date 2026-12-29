@@ -88,7 +88,7 @@ fn the_home_checks_the_registration_on_each_access_route() {
             .0
             .starts_with("DELETE /api/agents/worker/grants/grant-id ")
     );
-    for ((method, action), pair) in routes.into_iter().zip(sent.chunks_exact(2)) {
+    for ((method, action), pair) in routes.into_iter().zip(sent.as_chunks::<2>().0) {
         assert!(pair[0].0.starts_with("GET /api/profile/home "));
         let (line, _, bytes) = &pair[1];
         let target = if action == "scope/agents/helper" {
