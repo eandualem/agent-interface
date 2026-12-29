@@ -184,6 +184,96 @@ fn clearing_an_old_revocation_keeps_the_replacement_notice(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn a_late_browser_grant_warning_survives_the_new_agents_detail(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "late-browser-grant");
+    home_checks_access(&h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx);
+            pane.notice = Some(Notice {
+                text: "Revocation pending.".into(),
+                refused: false,
+            });
+            pane.revocation_notice_agent = Some("worker".into());
+        })
+        .unwrap();
+    h.select("reviewer");
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx)
+        })
+        .unwrap();
+    h.settle();
+
+    let path = format!("/api/agents/worker/grant?expected_registration_id={WORKER}");
+    h.core.route("POST", &path, FakeReply::ok(&h.worker_access));
+    let (reply, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.change_gate = Some(gate);
+            let browser = &pane.browsing.detail.as_ref().unwrap().browser;
+            let grant = browsers::browser_grant(browser);
+            pane.browsing.pending_browser_user = Some((browser.id.clone(), "worker".into()));
+            pane.send(
+                "access-browser-user-add-worker".into(),
+                Change::Grant(pane.chosen("worker"), grant),
+                cx,
+            );
+        })
+        .unwrap();
+    drive_until_request(&h.core, &mut h.visual, 0, "POST", &path, TEST_TIMEOUT);
+
+    let mut fresh = worker_access_with_restart_context();
+    fresh["restart_context"]["registration_id"] = json!(NEW);
+    extras::serve(&mut h, &fresh);
+    h.window
+        .read_with(&h.visual, |pane, _| pane.agents.read_now())
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.chosen("worker").registration_id.as_deref() == Some(NEW)
+    });
+
+    // Keep the next poll from overtaking the detail triggered by the old
+    // success. Deliver that detail once the warning has been drawn.
+    let roster = h.hold_roster();
+    let (detail, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.record_gates.push_back(gate)
+        })
+        .unwrap();
+    let cursor = h.core.request_cursor();
+    reply.send(()).unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        extras::RECORD,
+        TEST_TIMEOUT,
+    );
+    draw_window(&mut h.visual);
+    let warning = registered_again("worker").message;
+    assert_eq!(h.lines(&warning), 1);
+    detail.send(()).unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.records_reading.contains("worker")
+    });
+    roster.release();
+    h.settle();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let access = pane.agent_access("worker").unwrap();
+            let context = access.restart_context.unwrap();
+            assert_eq!(context.registration_id, NEW);
+            assert_eq!(context.revocation_pending, Some(false));
+        })
+        .unwrap();
+    assert_eq!(h.lines(&warning), 1);
+    h.finish();
+}
+
+#[gpui::test]
 fn scope_removal_checks_the_other_agent_too(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     let path = "/api/agents/worker/scope/agents/reviewer";
