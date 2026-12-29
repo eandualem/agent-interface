@@ -2337,6 +2337,17 @@ mod tests {
             .unwrap();
     }
 
+    /// Let commands wait for a writer that never takes them. Put back what this
+    /// returns before `panes` goes, so that its real writer ends too.
+    fn hold_commands(panes: &mut Panes) -> (Arc<Control>, mpsc::Receiver<WriteRequest>) {
+        let (commands, held) = mpsc::channel();
+        let control = Arc::new(Control {
+            commands,
+            pending: Mutex::new(VecDeque::new()),
+        });
+        (std::mem::replace(&mut panes.control, control), held)
+    }
+
     #[test]
     fn a_timed_out_input_terminates_its_client_before_returning() {
         let server = TmuxServer::start().unwrap();
@@ -2344,14 +2355,7 @@ mod tests {
         let (mut panes, _woken) = start_panes(&server, &layout);
         // Hold the command before acknowledgement, independent of the OS
         // pipe capacity or the server resuming a stopped control client.
-        let (commands, _pending) = mpsc::channel();
-        let original = std::mem::replace(
-            &mut panes.control,
-            Arc::new(Control {
-                commands,
-                pending: Mutex::new(VecDeque::new()),
-            }),
-        );
+        let (original, _pending) = hold_commands(&mut panes);
         let pane = layout.panes[0].id;
         let error = panes.send_input(pane, b"timed-out input").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -2363,6 +2367,29 @@ mod tests {
         server
             .run(&["has-session", "-t", TmuxServer::SESSION])
             .unwrap();
+    }
+
+    #[test]
+    fn typed_input_that_timed_out_may_have_arrived_in_part() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (mut panes, _woken) = start_panes(&server, &layout);
+        let (original, _held) = hold_commands(&mut panes);
+        let pane = layout.panes[0].id;
+        // Neither the next key nor a wheel says that it was not sent.
+        let said = [
+            Input::Paste("typed".into()),
+            Input::Paste("later".into()),
+            Input::Wheel(Default::default(), -1),
+        ]
+        .map(|input| panes.send_reserved_input(pane, input, None));
+        panes.control = original;
+        for said in said {
+            assert_eq!(
+                said.unwrap_err().to_string(),
+                crate::view::remote::SENT_IN_PART
+            );
+        }
     }
 
     #[test]
