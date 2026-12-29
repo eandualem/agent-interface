@@ -85,6 +85,7 @@ jobs:
       # checkout's index; that made the next Cargo command rebuild the app.
       # Refreshing the index first, seconds after the checkout, settles it.
       - name: Prepare patched terminal source
+        timeout-minutes: 3
         run: |
           python3 scripts/prepare-native.py
           git update-index -q --refresh
