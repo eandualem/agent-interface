@@ -312,12 +312,9 @@ impl TerminalView {
                     || !route.same_upload(&view.destination(cx))
                 {
                     errors.push(NOT_PASTED.into());
-                } else if let Some(text) = clipboard::paths(&paths)
-                    && !view.send_input(pane, Input::Paste(text), cx)
-                {
-                    // Refused as a key is, which says so by itself, or there
-                    // was no room for it.
-                    errors.extend(view.input_rejection.take());
+                } else if let Some(text) = clipboard::paths(&paths) {
+                    // Refused, it says so by itself, as a key does.
+                    view.send_input(pane, Input::Paste(text), cx);
                 }
                 view.input_rejection =
                     (!errors.is_empty()).then(|| until_clicked(&errors.join(" · ")));

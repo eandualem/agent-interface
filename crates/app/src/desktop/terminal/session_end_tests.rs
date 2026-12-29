@@ -208,6 +208,7 @@ fn a_lost_shell_waits_for_the_answer_to_its_last_input(cx: &mut TestAppContext) 
     let core = FakeCore::start_with_tmux("shell-end", Some(server.socket().unwrap()));
     let mut shell = core.identity_json();
     core.route("GET", "/api/profile", FakeReply::ok(shell.clone()));
+    shell["schema_version"] = 1.into();
     shell["shell_id"] = "123456abcdef".into();
     shell["session"] = "shell".into();
     core.route("POST", "/api/profile/shells", FakeReply::ok(shell));

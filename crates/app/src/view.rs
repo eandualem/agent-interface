@@ -1359,8 +1359,14 @@ impl TerminalView {
         if self.input_queue.try_send((input, operation)).is_err() {
             // A scroll that is not taken is no loss worth a word, least of all
             // over what is said of typed input.
-            if !scroll {
-                self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
+            if typed {
+                // That a part may have arrived says more, and stays.
+                if self.typed_lost != Some(remote::SENT_IN_PART) {
+                    self.typed_lost = Some(NOT_TAKEN);
+                }
+                cx.notify();
+            } else if !scroll {
+                self.input_rejection = Some(until_clicked(NOT_TAKEN));
                 cx.notify();
             }
             false
@@ -2015,6 +2021,9 @@ fn unsent_in(message: Option<&str>) -> Option<&'static str> {
     let message = message?;
     UNSENT.into_iter().find(|said| message.starts_with(said))
 }
+
+/// What is said of input the view's own queue did not take.
+const NOT_TAKEN: &str = "Input was not sent: terminal queue is busy or disconnected.";
 
 /// What is said while files are on their way to the agent (`files.rs`).
 const SENDING_FILES: &str = "Sending files to the agent…";
