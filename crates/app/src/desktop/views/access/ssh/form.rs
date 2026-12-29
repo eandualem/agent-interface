@@ -472,10 +472,10 @@ impl Pane {
                     if current.as_ref() == Some(&target) {
                         pane.ssh.form = None;
                     }
-                    pane.revocation_notice_agent = None;
                     pane.notice = Some(Notice {
                         text: super::super::replacement(&[target.agent]),
                         refused: true,
+                        revocation_for: None,
                     });
                 } else if current.as_ref() == Some(&target) {
                     pane.settle_ssh(&target.agent, seq, started, request, outcome, cx);
@@ -552,6 +552,7 @@ impl Pane {
                     address(&request.grant.server)
                 ),
                 refused: true,
+                revocation_for: None,
             });
         }
         if let Some(form) = form {

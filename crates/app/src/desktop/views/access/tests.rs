@@ -374,6 +374,7 @@ fn selecting_an_agent_resets_open_menus_draft_state_and_notice(cx: &mut gpui::Te
             pane.notice = Some(Notice {
                 text: "stale notice".into(),
                 refused: true,
+                revocation_for: None,
             });
         })
         .unwrap();
@@ -527,6 +528,7 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
                 Some(Notice {
                     text: "Only the profile's owner can change this.".into(),
                     refused: true,
+                    revocation_for: None,
                 })
             );
             let reviewer = pane
@@ -760,6 +762,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
                 Some(Notice {
                     text: "Not allowed: an agent can't appoint or manage an agent of its own role or above.".into(),
                     refused: true,
+                    revocation_for: None,
                 })
             );
         })
@@ -871,6 +874,7 @@ fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppCont
                 Some(Notice {
                     text: "CLI session reset for unsandboxed launch.".into(),
                     refused: false,
+                    revocation_for: None,
                 })
             );
         })
@@ -955,6 +959,7 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
                 Some(Notice {
                     text: "Permission prompts are disabled for reviewer.".into(),
                     refused: false,
+                    revocation_for: None,
                 })
             );
         })
@@ -1353,6 +1358,7 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
                 Some(Notice {
                     text: "Revocation pending: Active launch holds this grant.".into(),
                     refused: false,
+                    revocation_for: Some("worker".into()),
                 })
             );
             let worker = pane
@@ -4046,6 +4052,7 @@ fn copying_a_github_notice_takes_precedence_over_the_child_selection(
             pane.notice = Some(Notice {
                 text: "Check the installation".into(),
                 refused: true,
+                revocation_for: None,
             });
             cx.notify();
         })
@@ -7184,8 +7191,8 @@ fn revocation_preserved_across_denied_detail_then_clears_and_drops_stale_notice(
             pane.notice = Some(Notice {
                 text: "Revocation pending: stopping launch.".into(),
                 refused: false,
+                revocation_for: Some("worker".into()),
             });
-            pane.revocation_notice_agent = Some("worker".into());
         })
         .unwrap();
 

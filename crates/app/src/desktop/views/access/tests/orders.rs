@@ -232,8 +232,8 @@ fn each_refusal_is_said_at_its_own_browser(cx: &mut gpui::TestAppContext) {
             pane.notice = Some(Notice {
                 text: REVOKING.into(),
                 refused: false,
+                revocation_for: Some("reviewer".into()),
             });
-            pane.revocation_notice_agent = Some("reviewer".into());
         })
         .unwrap();
     press(&mut h, "access-browser-take-back-instagram");

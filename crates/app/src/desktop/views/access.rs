@@ -160,6 +160,8 @@ enum Applied {
 struct Notice {
     text: String,
     refused: bool,
+    /// Clear this notice when a fresh detail confirms the agent's revocation is over.
+    revocation_for: Option<String>,
 }
 
 /// A mode the person is weighing for an agent, with what switching to it
@@ -293,9 +295,6 @@ pub(super) struct Pane {
     /// What a new member of each agent's swarms gets, as far as the person
     /// asked, by the agent's name.
     swarm_checks: HashMap<String, preflight::Check>,
-    /// Agent whose DELETE grant produced the active `Revocation pending` notice,
-    /// cleared automatically once a fresh detail read confirms revocation cleared.
-    revocation_notice_agent: Option<String>,
     /// Agent + obsolete overview registration where a detail read already saw a
     /// newer registration; prevents recursive detail/overview hot loops until
     /// overview brings the new registration.
@@ -709,7 +708,6 @@ impl Pane {
             cancelled_choices: Vec::new(),
             swarm_error: None,
             swarm_checks: HashMap::new(),
-            revocation_notice_agent: None,
             reg_mismatch_reread: None,
             suppress_add_changes: 0,
             suppress_browser_changes: 0,
@@ -1130,7 +1128,9 @@ impl Pane {
                     (
                         agent,
                         pane.revoking.is_some(),
-                        pane.revocation_notice_agent.is_some(),
+                        pane.notice
+                            .as_ref()
+                            .is_some_and(|n| n.revocation_for.is_some()),
                         pane.restart.confirming.is_some(),
                         pane.restart
                             .operations
@@ -1239,10 +1239,13 @@ impl Pane {
                                             .any(|g| g.status == GrantStatus::RevocationPending)
                                 });
                             if cleared
-                                && pane.revocation_notice_agent.as_deref() == Some(name.as_str())
+                                && pane
+                                    .notice
+                                    .as_ref()
+                                    .and_then(|n| n.revocation_for.as_deref())
+                                    == Some(name.as_str())
                             {
                                 pane.notice = None;
-                                pane.revocation_notice_agent = None;
                             }
                         }
                         applied
@@ -1702,6 +1705,7 @@ impl Pane {
             self.notice = Some(Notice {
                 text: message,
                 refused: true,
+                revocation_for: None,
             });
         }
     }
@@ -1884,7 +1888,6 @@ impl Pane {
                         pane.placing = None;
                     }
                     pane.cancelled_choices.retain(|name| !names.contains(name));
-                    pane.revocation_notice_agent = None;
                     pane.notice = Some(Notice {
                         text: if replaced(why) {
                             replacement(&names)
@@ -1892,6 +1895,7 @@ impl Pane {
                             why.message.clone()
                         },
                         refused: true,
+                        revocation_for: None,
                     });
                     cx.notify();
                     return;
@@ -2183,6 +2187,7 @@ impl Pane {
                                     pane.notice = Some(Notice {
                                         text: message,
                                         refused: true,
+                                        revocation_for: None,
                                     });
                                 } else if active_same_slot {
                                     let current_text = pane.add_field.read(cx).value().to_owned();
@@ -2209,6 +2214,7 @@ impl Pane {
                                         pane.notice = Some(Notice {
                                             text: message,
                                             refused: true,
+                                            revocation_for: None,
                                         });
                                     }
                                 } else {
@@ -2238,12 +2244,14 @@ impl Pane {
                                     pane.notice = Some(Notice {
                                         text: message,
                                         refused: true,
+                                        revocation_for: None,
                                     });
                                 }
                             } else {
                                 pane.notice = Some(Notice {
                                     text: message,
                                     refused: true,
+                                    revocation_for: None,
                                 });
                             }
                         }
@@ -2291,6 +2299,7 @@ impl Pane {
                         Some(Notice {
                             text: crate::desktop::command_requests::core_text(&reason.message),
                             refused: true,
+                            revocation_for: None,
                         })
                     }
                     (result, Some(model)) => settle(model, result, started_seq),
@@ -2305,11 +2314,12 @@ impl Pane {
                 if ssh_revoke && let Some(notice) = &mut pane.notice {
                     notice.text = crate::desktop::command_requests::core_text(&notice.text);
                 }
-                pane.revocation_notice_agent = revoked_agent.filter(|_| {
-                    pane.notice.as_ref().is_some_and(|n| {
-                        !n.refused && (ssh_revoke || n.text.starts_with("Revocation "))
-                    })
-                });
+                if let Some(notice) = &mut pane.notice
+                    && !notice.refused
+                    && (ssh_revoke || notice.text.starts_with("Revocation "))
+                {
+                    notice.revocation_for = revoked_agent;
+                }
                 pane.sync_restart_selected();
                 if let Some(name) = pane.selected.clone()
                     && record_for.contains(&name)
@@ -2816,7 +2826,6 @@ impl Pane {
                     |pane, _, _, cx| {
                         pane.notice = None;
                         pane.cancelled_choices.clear();
-                        pane.revocation_notice_agent = None;
                         cx.notify();
                     },
                 )),
@@ -2946,12 +2955,14 @@ fn settle_browser_add(
                     pane.notice = Some(Notice {
                         text: message,
                         refused: true,
+                        revocation_for: None,
                     });
                 }
             } else {
                 pane.notice = Some(Notice {
                     text: message,
                     refused: true,
+                    revocation_for: None,
                 });
             }
         }
@@ -2975,6 +2986,7 @@ fn settle(
     let refused = |failure| Notice {
         text: refusal(failure),
         refused: true,
+        revocation_for: None,
     };
     let warning = match result {
         Err(failure) => return Some(refused(failure)),
@@ -3032,6 +3044,7 @@ fn settle(
                 return Some(Notice {
                     text: said.join(" "),
                     refused: true,
+                    revocation_for: None,
                 });
             }
             None
@@ -3041,6 +3054,7 @@ fn settle(
     warning.map(|text| Notice {
         text,
         refused: false,
+        revocation_for: None,
     })
 }
 

@@ -152,8 +152,8 @@ fn clearing_an_old_revocation_keeps_the_replacement_notice(cx: &mut gpui::TestAp
             pane.notice = Some(Notice {
                 text: "Revocation pending.".into(),
                 refused: false,
+                revocation_for: Some("worker".into()),
             });
-            pane.revocation_notice_agent = Some("worker".into());
             pane.send(
                 "access-capability-docker".into(),
                 Change::Capability(pane.chosen("worker"), Capability::Docker, true),
@@ -193,8 +193,8 @@ fn a_late_browser_grant_warning_survives_the_new_agents_detail(cx: &mut gpui::Te
             pane.notice = Some(Notice {
                 text: "Revocation pending.".into(),
                 refused: false,
+                revocation_for: Some("worker".into()),
             });
-            pane.revocation_notice_agent = Some("worker".into());
         })
         .unwrap();
     h.select("reviewer");
@@ -431,6 +431,7 @@ fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppCo
             pane.notice = Some(Notice {
                 text: "The previous change was refused.".into(),
                 refused: true,
+                revocation_for: None,
             });
         })
         .unwrap();
