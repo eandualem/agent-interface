@@ -129,8 +129,8 @@ pub(super) fn apart<T: Send + 'static>(
     Some(told)
 }
 
-/// What is said of an agent's start, stop, restart or removal when `apart`
-/// could not begin it.
+/// What is said of an agent's start, stop, restart or removal, or of a change
+/// in Access, when `apart` could not begin it.
 pub(super) const NOT_SENT: &str = "Could not send the request. Nothing was changed.";
 
 /// How many of the newest responses on `page`, read through `identity`'s

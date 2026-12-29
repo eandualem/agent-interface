@@ -7,7 +7,7 @@ use super::{
 };
 use crate::desktop::{
     Browser,
-    profile_management::Management,
+    profile_management::{Management, setup::tests::until_page_answered},
     scenarios::{close_browser, open_browser},
     settings_profiles::Origin,
     tests::{FakeReply, click_unanswered},
@@ -82,6 +82,7 @@ impl InSettings {
     }
 
     fn settle(&mut self) {
+        until_page_answered(&mut self.cx, &self.page);
         for _ in 0..3 {
             self.cx.run_until_parked();
             self.cx.update(|window, _| window.refresh());
