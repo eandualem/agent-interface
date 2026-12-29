@@ -42,6 +42,8 @@ fn restart_while_failure_queued(
                 browser.workspace_profiles.expire_connection(key);
                 *key = fresh.connection_key();
                 assert!(browser.workspace_profiles.bind(space, fresh));
+                // Finish the binding change before the menu replaces its notice.
+                browser.retire_profile_panes();
             })
             .unwrap();
     }

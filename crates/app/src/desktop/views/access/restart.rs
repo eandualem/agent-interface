@@ -37,12 +37,15 @@ fn dispatch_restart(
     typed: String,
 ) -> Option<gpui::Task<Result<RestartJob, RestartFailure>>> {
     let reply = apart("agent-lifecycle", move || {
-        connection.restart_with_context(&access, &typed)
+        connection
+            .restart_with_context(&access, &typed)
+            .map_err(Box::new)
     })?;
     Some(executor.spawn(async move {
-        reply
-            .await
-            .unwrap_or(Err(RestartFailure::Unknown(super::Error::Unavailable)))
+        match reply.await {
+            Ok(result) => result.map_err(|error| *error),
+            Err(_) => Err(RestartFailure::Unknown(super::Error::Unavailable)),
+        }
     }))
 }
 
