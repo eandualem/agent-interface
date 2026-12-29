@@ -1860,6 +1860,8 @@ impl Pane {
                 // Every change settled, made or not, outdates reads started
                 // before it.
                 pane.wrote(cx);
+                let sent_for = |agent: &Chosen| target.as_ref() == Some(agent);
+                let confirming_role = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
                 // A replaced agent's form goes away on refresh. Keep the
                 // reason on the page, including when that list arrived first.
                 if let Err(Failure::Refused(why)) = &result
@@ -1878,10 +1880,11 @@ impl Pane {
                             pane.forget_forms(name);
                         }
                     }
-                    if key == "access-role" {
+                    if key == "access-role" && confirming_role {
                         pane.placing = None;
                     }
                     pane.cancelled_choices.retain(|name| !names.contains(name));
+                    pane.revocation_notice_agent = None;
                     pane.notice = Some(Notice {
                         text: if replaced(why) {
                             replacement(&names)
@@ -2037,12 +2040,10 @@ impl Pane {
                     }
                     (result, _) => result,
                 };
-                let sent_for = |agent: &Chosen| target.as_ref() == Some(agent);
                 let switching = pane.switching.as_ref().is_some_and(|s| sent_for(&s.agent));
-                let placing = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
                 match (key.as_str(), &result) {
                     ("access-mode", Ok(_)) if switching => pane.switching = None,
-                    ("access-role", Ok(_)) if placing => pane.placing = None,
+                    ("access-role", Ok(_)) if confirming_role => pane.placing = None,
                     _ => {}
                 }
                 // Each agent's result shows in the form, which keeps what
@@ -2765,12 +2766,22 @@ impl Pane {
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let notice = self.notice.as_ref();
-        let cancelled = (!self.cancelled_choices.is_empty())
-            .then(|| format!("{} Choose again.", were_replaced(&self.cancelled_choices)));
-        let (fill, tint) = if cancelled.is_some() || notice?.refused {
+        let (fill, tint) = if !self.cancelled_choices.is_empty() || notice?.refused {
             (c.attention_soft, c.attention_text)
         } else {
             (c.accent_soft, c.accent_text)
+        };
+        let (listed, removed): (Vec<_>, Vec<_>) = self
+            .cancelled_choices
+            .iter()
+            .cloned()
+            .partition(|name| self.model.as_ref().is_some_and(|m| m.agent(name).is_some()));
+        let replaced =
+            (!listed.is_empty()).then(|| format!("{} Choose again.", were_replaced(&listed)));
+        let gone = match removed.as_slice() {
+            [] => None,
+            [name] => Some(format!("{name} is no longer listed.")),
+            names => Some(format!("{} are no longer listed.", names.join(", "))),
         };
         Some(
             ui::text(
@@ -2797,7 +2808,8 @@ impl Pane {
                     .min_w_0()
                     .py(px(t.space.s2))
                     .children(notice.map(|n| super::selection::text(self, &n.text, cx)))
-                    .children(cancelled.map(|text| super::selection::text(self, &text, cx))),
+                    .children(replaced.map(|text| super::selection::text(self, &text, cx)))
+                    .children(gone.map(|text| super::selection::text(self, &text, cx))),
             )
             .child(
                 ui::icon_button("access-notice-dismiss", "x").on_click(cx.listener(

@@ -2411,9 +2411,10 @@ an override.
 
 If the list shows a replacement while you press a control, releasing it
 won't change the new agent's access. When a refresh removes a pending
-choice, Access tells you whom to choose again. Check the remaining names
-before you press **Apply** again. If the agent shown under **Answers to**
-was replaced, choose the role again.
+choice, Access tells you which agents are no longer listed and which
+were replaced. Choose any replacements you want to include and check the
+remaining names before you press **Apply** again. If the agent shown
+under **Answers to** was replaced, choose the role again.
 
 If another agent takes a name you chose, a profile home that checks
 registrations refuses to give it the access you meant for the previous

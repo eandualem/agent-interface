@@ -472,6 +472,7 @@ impl Pane {
                     if current.as_ref() == Some(&target) {
                         pane.ssh.form = None;
                     }
+                    pane.revocation_notice_agent = None;
                     pane.notice = Some(Notice {
                         text: super::super::replacement(&[target.agent]),
                         refused: true,
