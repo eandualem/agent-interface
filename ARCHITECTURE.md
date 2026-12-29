@@ -4296,6 +4296,14 @@ player and the keyboard from the press on, while its record is read
   one claims that place before Core is asked for anything and ends the one
   before, whose pane is back at its list or Document. What isn't `video/mp4` is refused
   before.
+- `videos::asking` holds the conversations about videos, one for each `video_id`,
+  as Core keeps them. Every Core that has videos keeps these too, so no capability
+  is read for them. The one about the open video reads Core; closing the video lets
+  it rest with its draft. A message names the version that is open. While its
+  panel is open and another pane takes the player, the video ends but the
+  conversation stays. A panel over the video is cut out of the page, as over a
+  Document's. The pane asks these conversations, like those about code, before it
+  is closed or let go of.
 - One thread looks for the file and reads the ranges the page asks for. Each
   opening has a channel of its own, on which that thread and the page tell what
   happened. The channel goes with the player, so a late answer reaches nobody.

@@ -294,10 +294,11 @@ impl Videos {
             State::Plays(self.play(&record, starts, window, cx))
         };
         self.open = Some(Open {
-            record: Some(record),
+            record: Some(record.clone()),
             listed,
             state,
         });
+        self.follow_open(&record, window, cx);
         cx.notify();
     }
 
@@ -311,7 +312,11 @@ impl Videos {
             before.update(cx, |videos, cx| {
                 let state = videos.open.as_ref().map(|open| &open.state);
                 if !matches!(state, Some(State::Refused(_))) {
-                    videos.end(None, cx);
+                    // Whoever reads or writes about it goes on doing so.
+                    let why = videos.is_chatting(cx).then_some(
+                        "Another video was opened, so this one stopped. Open it again to play it",
+                    );
+                    videos.end(why, cx);
                 }
             });
         }
@@ -497,6 +502,11 @@ impl Videos {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn plays(&self) -> bool {
+        self.player().is_some()
+    }
+
     fn player_mut(&mut self) -> Option<&mut Player> {
         match &mut self.open.as_mut()?.state {
             State::Plays(player) => Some(player),
@@ -557,7 +567,10 @@ impl Videos {
         self.placing.borrow_mut().clear();
         match why {
             Some(why) => open.state = State::Refused(why.into()),
-            None => self.open = None,
+            None => {
+                self.open = None;
+                self.rest_chat(cx);
+            }
         }
         cx.notify();
     }
@@ -566,14 +579,21 @@ impl Videos {
     /// whose video never took it: the list isn't drawn there to have it.
     pub(in crate::desktop::views) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self.open.as_ref().is_some_and(|open| open.listed);
+        let was_in_chat = self.is_in_chat(window, cx);
         self.end(None, cx);
         if listed {
             window.focus(&self.focus, cx);
+        } else if was_in_chat {
+            // Its message box is gone: without the keys the window takes no shortcut.
+            window.dispatch_action(Box::new(crate::desktop::GiveKeysBack), cx);
         }
     }
 
     /// What stands in the list's place while a video is open.
-    pub(super) fn draw_open(&self) -> Option<gpui::Div> {
+    pub(super) fn draw_open(&self, cx: &gpui::App) -> Option<gpui::Div> {
+        // Left by a frame that drew no page to take it.
+        let cover = self.chat_cover();
+        cover.set(None);
         let inside = match &self.open.as_ref()?.state {
             State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
             State::Plays(player) if player.found => {
@@ -581,7 +601,9 @@ impl Videos {
                 gpui::canvas(
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
-                        page.paint(&mut placing.borrow_mut(), bounds, window, cx)
+                        let mut placing = placing.borrow_mut();
+                        placing.set_menu(cover.take());
+                        page.paint(&mut placing, bounds, window, cx)
                     },
                 )
                 .size_full()
@@ -591,7 +613,7 @@ impl Videos {
                 listing::nothing("Opening video…").into_any_element()
             }
         };
-        Some(div().size_full().bg(listing::page_ground()).child(inside))
+        Some(self.beside_chat(inside, cx).bg(listing::page_ground()))
     }
 }
 

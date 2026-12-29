@@ -2654,6 +2654,18 @@ mod tests {
             });
             harness.draw();
             assert!(harness.read(|pane, cx| pane.open_video_title(cx)).is_some());
+            // The Chat is the one about the video, by its key too.
+            harness.update(|pane, window, cx| {
+                assert!(pane.conversation.is_none());
+                let chat = pane.videos.as_ref().unwrap().read(cx).chat().cloned();
+                let chat = chat.expect("the video's Chat");
+                for is_open in [true, false] {
+                    let key = gpui::Keystroke::parse("c").unwrap();
+                    assert!(pane.key(&key, window, cx));
+                    assert_eq!(chat.read(cx).panel_is_open(), is_open);
+                }
+            });
+            harness.draw();
             // Whatever the page says now changes nothing.
             assert!(!on_top(harness));
         };

@@ -1,0 +1,193 @@
+//! The chat about the open video, beside it or, in a pane too narrow for both, over
+//! it. Core keeps one for all versions of a video. A message names the version that is
+//! open as it is written.
+
+use std::{cell::Cell, rc::Rc};
+
+use agent_interface_roster::{
+    conversations::{Anchor, Kind},
+    profiles::Connection,
+    videos::Record,
+};
+use gpui::{AnyElement, App, Bounds, Context, Entity, Pixels, Window, div, prelude::*};
+
+use super::Videos;
+use crate::desktop::{
+    agent_status::LiveAgents,
+    views::conversation::{Conversation, RETAINED_CONVERSATION_CAP, RetainedConversations},
+};
+
+pub(super) struct Asking {
+    /// The Core to ask through, the agents there, and whether the pane can be seen.
+    core: Option<(Connection, LiveAgents, Rc<Cell<bool>>)>,
+    chats: RetainedConversations,
+    /// The one about the open video.
+    chat: Option<Entity<Conversation>>,
+    /// Where it lies over the page, measured in each frame.
+    cover: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Default for Asking {
+    fn default() -> Self {
+        Self {
+            core: None,
+            chats: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
+            chat: None,
+            cover: Rc::default(),
+        }
+    }
+}
+
+impl Videos {
+    /// Have agents asked through this Core, while the pane is `visible`.
+    pub(in crate::desktop::views) fn asking_through(
+        mut self,
+        connection: Connection,
+        agents: LiveAgents,
+        visible: Rc<Cell<bool>>,
+    ) -> Self {
+        self.asking.core = Some((connection, agents, visible));
+        self
+    }
+
+    /// The conversations that were opened here.
+    pub(in crate::desktop::views) fn chats(&self) -> impl Iterator<Item = &Entity<Conversation>> {
+        self.asking.chats.values()
+    }
+
+    /// The conversation about the open video.
+    pub(in crate::desktop::views) fn chat(&self) -> Option<&Entity<Conversation>> {
+        self.asking.chat.as_ref()
+    }
+
+    /// Whether the conversation has the keyboard.
+    pub(super) fn is_in_chat(&self, window: &Window, cx: &App) -> bool {
+        self.chat()
+            .is_some_and(|chat| chat.read(cx).has_focus(window, cx))
+    }
+
+    /// Whether the conversation about the open video is open.
+    pub(super) fn is_chatting(&self, cx: &App) -> bool {
+        self.chat()
+            .is_some_and(|chat| chat.read(cx).panel_is_open())
+    }
+
+    /// Have the conversation about `record`, which was just opened, at hand. Only that
+    /// one reads Core.
+    pub(super) fn follow_open(
+        &mut self,
+        record: &Record,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((connection, agents, visible)) = self.asking.core.clone() else {
+            return;
+        };
+        let identity = connection.identity().clone();
+        let video = &record.video_id;
+        let chat = match self.asking.chats.get(video, |_| false, cx) {
+            Some(chat) => chat,
+            None => {
+                let (id, cover) = (video.clone(), self.asking.cover.clone());
+                let chat = cx.new(|cx| {
+                    Conversation::about_video(agents, connection, id, visible, window, cx)
+                        .with_document_cover(cover)
+                });
+                let new = chat.clone();
+                self.asking.chats.insert(
+                    video.clone(),
+                    chat.clone(),
+                    None,
+                    |chat| *chat == new,
+                    cx,
+                );
+                chat
+            }
+        };
+        let (revision, label) = (record.id.to_string(), format!("rev {}", record.number));
+        chat.update(cx, |chat, cx| {
+            chat.bind_owner_draft(
+                identity,
+                Kind::Video,
+                video.clone(),
+                Some(revision.clone()),
+                Some(label.clone()),
+                cx,
+            );
+            let version = Anchor {
+                revision_id: Some(revision),
+                label: Some(label),
+                ..Anchor::default()
+            };
+            chat.set_context(record.author().to_owned(), Some(version), false, cx);
+            chat.follow_panel(cx);
+            chat.set_active(true, cx);
+        });
+        self.asking.chat = Some(chat);
+    }
+
+    /// The video was closed: its conversation reads Core no more, and keeps its draft.
+    pub(super) fn rest_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.asking.chat.take() {
+            chat.update(cx, |chat, cx| chat.set_active(false, cx));
+        }
+    }
+
+    /// The pane can be seen again. The chat may have been opened, closed or written in
+    /// elsewhere meanwhile.
+    pub(in crate::desktop::views) fn wake_chat(&self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat().cloned() {
+            chat.update(cx, |chat, cx| {
+                if !chat.follow_panel(cx) {
+                    chat.read_now(cx);
+                }
+            });
+        }
+    }
+
+    /// Open or close the conversation. Whether there is one.
+    pub(in crate::desktop::views) fn toggle_chat(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chat) = self.chat().cloned() else {
+            return false;
+        };
+        chat.update(cx, |chat, cx| chat.toggle(window, cx));
+        true
+    }
+
+    /// The Chat pill, for the end of the bar.
+    pub(in crate::desktop::views) fn chat_pill(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let chat = self.chat()?.clone();
+        Some(chat.update(cx, |chat, cx| chat.toggle_button(cx)))
+    }
+
+    /// Where a conversation over the page says which part of it is covered.
+    pub(super) fn chat_cover(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {
+        self.asking.cover.clone()
+    }
+
+    /// The video with its conversation beside it, or over it.
+    pub(super) fn beside_chat(&self, video: AnyElement, cx: &App) -> gpui::Div {
+        let row = div().relative().size_full().flex();
+        let video = div().flex_1().min_w_0().min_h_0().child(video);
+        let Some(chat) = self.chat() else {
+            return row.child(video);
+        };
+        let row = row.child(Conversation::measure_pane(chat, cx)).child(video);
+        if chat.read(cx).covers() {
+            row.child(div().absolute().inset_0().flex().child(chat.clone()))
+        } else {
+            row.child(chat.clone())
+        }
+    }
+}
+
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(all(test, debug_assertions))]
+mod tests;

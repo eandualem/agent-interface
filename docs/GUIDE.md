@@ -3646,8 +3646,14 @@ controls are the system's own: play and pause, the place in the video, sound and
 screen. Escape leaves full screen first; another Escape, or **Videos** in the bar,
 goes back to the list.
 
+**Chat** at the right end of the bar, or **C**, opens a conversation about the video
+with the agent that made it, beside the video or, in a narrow pane, over it. It works
+as in a [Document](#documents) and goes on over all versions of the video. Each message
+says which version was open. A video opened from a Document has its own conversation;
+the Document's is there again when you go back.
+
 One video plays at a time: opening another one, also in another window, closes the
-one before. A video pauses when you go to another tab or minimise the window, and
+one before. If its chat is open, the chat stays and only the video stops. A video pauses when you go to another tab or minimise the window, and
 stays paused until you play it again. While another window only covers it, it plays
 on. Choosing another section of the pane closes it.
 

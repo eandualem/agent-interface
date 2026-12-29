@@ -356,7 +356,7 @@ pub(super) struct Conversation {
     /// The document surface, which takes focus back when the panel closes.
     surface: Option<Rc<RefCell<super::artifact_web::Surface>>>,
     open: bool,
-    /// The document whose panels share whether they are open, by its origin.
+    /// The document or video whose panels share whether they are open, by its origin.
     document: Option<String>,
     /// A key asked to open or close the panel; done when it next renders.
     toggle_requested: bool,
@@ -1317,11 +1317,40 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::kept(agents, connection, Kind::Sheet, sheet, visible, window, cx)
+    }
+
+    /// A video's conversation, the one Core keeps over all its versions. Each Core that
+    /// has videos keeps them. In any pane it opens as its panel was last left.
+    pub fn about_video(
+        agents: crate::desktop::agent_status::LiveAgents,
+        connection: Connection,
+        video: String,
+        visible: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let key = document_key(connection.identity(), &video);
+        let kind = Kind::Video;
+        let mut conversation = Self::kept(agents, connection, kind, video, visible, window, cx);
+        conversation.document = Some(key);
+        conversation
+    }
+
+    fn kept(
+        agents: crate::desktop::agent_status::LiveAgents,
+        connection: Connection,
+        kind: Kind,
+        id: String,
+        visible: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut conversation = Self::unbound(visible, window, cx);
         conversation.agents = agents;
         let origin = connection.identity().clone();
-        if let Ok(bound) = stored::Client::new(connection, &origin, Kind::Sheet, sheet) {
-            conversation.stored = Some(Stored::new(bound, Kind::Sheet));
+        if let Ok(bound) = stored::Client::new(connection, &origin, kind, id) {
+            conversation.stored = Some(Stored::new(bound, kind));
         }
         conversation
     }
