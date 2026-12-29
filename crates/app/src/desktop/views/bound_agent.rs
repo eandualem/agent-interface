@@ -745,7 +745,7 @@ impl Card {
         if self.removal == Removal::Confirming {
             body = body
                 .child(ui::group_note(format!(
-                    "Remove {}? Its session stops and it leaves this profile. Its private folder is deleted on every machine: conversations, attachments, plugins and changes made there. A machine that is offline does it when it is back. This can't be undone. Your project folder and files stay.",
+                    "Remove {}? Its session stops and it leaves this profile. Its private folder, with its conversations, stays on its machines. Your project folder and files stay too: Agent Interface Core removes only the skill links it added there.",
                     self.name
                 )))
                 .child(
@@ -761,7 +761,7 @@ impl Card {
                 );
         }
         if self.removal == Removal::Done {
-            let done = "This agent was removed from the profile, and its private folder is deleted with it. Your project folder and files stay.";
+            let done = "This agent was removed from the profile. Its private folder stays on its machines. Your project folder and files stay too: Agent Interface Core removed only the skill links it added there.";
             body = body.child(
                 ui::text(div().text_color(c.muted), &t.text.row)
                     .child(super::selection::text(self, done, cx)),
