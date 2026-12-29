@@ -1,10 +1,12 @@
 use super::*;
-use crate::desktop::tests::FakeCore;
+use crate::desktop::tests::{FakeCore, allow_external_wakes};
 
 /// A home that moves took nothing of this answer. Whether an earlier try whose
 /// reply was lost was taken, it does not say.
 #[gpui::test]
 fn a_moving_home_ends_an_answer_only_when_no_try_before_it_was_lost(cx: &mut gpui::TestAppContext) {
+    // The entity reads its stream on a thread of its own, which wakes this test.
+    allow_external_wakes(cx);
     let server = FakeCore::start("join-moving");
     let requests = cx.update(|cx| Requests::shared(&server.connection(), cx));
     let after = |lost: bool, cx: &mut gpui::TestAppContext| {
