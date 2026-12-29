@@ -5,7 +5,7 @@
 //! changes, an unknown launch state, or a pending revocation. Live changes
 //! need no restart. A restart finishes SSH revocation, but Core blocks it
 //! while any other revocation is pending.
-use super::super::selection;
+use super::super::{NOT_SENT, apart, selection};
 use super::{Pane, Shown, inline_error, model};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
@@ -19,13 +19,35 @@ use agent_interface_roster::{
         access::{
             Agent, AgentAccess, Entry, ExtraControl, Grant, GrantStatus, LaunchState, Mode,
             PendingChange, PendingRevocation, RESTART_REASON_MAX_CHARS, RestartContext,
-            RestartFailure, valid_restart_reason,
+            RestartFailure, RestartJob, valid_restart_reason,
         },
         runtime_accounts::RestartStatus,
     },
 };
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, px};
 use std::collections::HashMap;
+
+#[cfg(all(test, target_os = "linux"))]
+mod dispatch_tests;
+
+fn dispatch_restart(
+    executor: &gpui::BackgroundExecutor,
+    connection: super::Connection,
+    access: AgentAccess,
+    typed: String,
+) -> Option<gpui::Task<Result<RestartJob, RestartFailure>>> {
+    let reply = apart("agent-lifecycle", move || {
+        connection
+            .restart_with_context(&access, &typed)
+            .map_err(Box::new)
+    })?;
+    Some(executor.spawn(async move {
+        match reply.await {
+            Ok(result) => result.map_err(|error| *error),
+            Err(_) => Err(RestartFailure::Unknown(super::Error::Unavailable)),
+        }
+    }))
+}
 
 /// Default message sent by "Ask agent to restart" (matches Core's
 /// `tell-expected-registration.json` fixture).
@@ -1204,6 +1226,18 @@ impl Pane {
             cx.notify();
             return;
         };
+        let Some(sent) = dispatch_restart(
+            cx.background_executor(),
+            self.connection.clone(),
+            access,
+            typed,
+        ) else {
+            if let Some(confirming) = self.restart.confirming.as_mut() {
+                confirming.error = Some(NOT_SENT.into());
+            }
+            cx.notify();
+            return;
+        };
         if let Some(confirming) = self.restart.confirming.as_mut() {
             confirming.sending = true;
             confirming.error = None;
@@ -1222,10 +1256,6 @@ impl Pane {
         );
         cx.notify();
 
-        let connection = self.connection.clone();
-        let sent = cx
-            .background_executor()
-            .spawn(async move { connection.restart_with_context(&access, &typed) });
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {

@@ -2682,34 +2682,17 @@ impl Pane {
         self.send_against(machine, change, expected, cx);
     }
 
-    /// Send `change` on `machine` against the configuration revision
-    /// `expected`, then read again whatever Core answered.
-    fn send_against(
-        &mut self,
-        machine: String,
+    fn dispatch_change(
         change: Change,
+        executor: &gpui::BackgroundExecutor,
+        connection: Connection,
+        machine: String,
         expected: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.writable(&machine) {
-            return;
-        }
-        let removed = match &change {
-            Change::Remove(account) => Some(account.clone()),
-            _ => None,
-        };
-        self.sending = Some((machine.clone(), change.clone()));
-        self.clear_notice();
-        self.failures.clear();
-        self.menu = None;
-        self.removing = None;
-        cx.notify();
-        let connection = self.connection.clone();
+    ) -> Task<Result<Sent, Failure>> {
+        let restart = matches!(change, Change::Restart { .. });
         let request = uuid::Uuid::now_v7().simple().to_string();
-        let on = machine.clone();
-        let sent = cx.background_executor().spawn(async move {
+        let send = move || {
             let id = request.as_str();
-            let machine = on;
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
@@ -2775,7 +2758,53 @@ impl Pane {
                     .rename_account(&machine, &account, &label, expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
             }
-        });
+        };
+        if !restart {
+            return executor.spawn(async move { send() });
+        }
+        // Keep the live selection check and the guarded restart on the same thread.
+        let Some(reply) = super::apart("agent-lifecycle", send) else {
+            return Task::ready(Err(Failure::Refused(Box::new(Refusal {
+                message: super::NOT_SENT.into(),
+                ..Refusal::default()
+            }))));
+        };
+        executor.spawn(async move {
+            reply
+                .await
+                .unwrap_or(Err(Failure::Connection(Error::Unavailable)))
+        })
+    }
+
+    /// Send `change` on `machine` against the configuration revision
+    /// `expected`, then read again whatever Core answered.
+    fn send_against(
+        &mut self,
+        machine: String,
+        change: Change,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.writable(&machine) {
+            return;
+        }
+        let removed = match &change {
+            Change::Remove(account) => Some(account.clone()),
+            _ => None,
+        };
+        self.sending = Some((machine.clone(), change.clone()));
+        self.clear_notice();
+        self.failures.clear();
+        self.menu = None;
+        self.removing = None;
+        cx.notify();
+        let sent = Self::dispatch_change(
+            change,
+            cx.background_executor(),
+            self.connection.clone(),
+            machine.clone(),
+            expected,
+        );
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             let _ = this.update(cx, |pane, cx| {

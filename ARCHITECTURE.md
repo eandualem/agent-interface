@@ -6165,10 +6165,12 @@ roster entry alone cannot explain a launch failure. The navigation panel menu
 and terminal pane keep `wait: false`.
 
 Core can take minutes to answer a start, stop, restart or removal. Each one
-runs on its own thread through `views::apart`, whether it comes from Team, Plans, an agent
-card, the navigation panel menu or a terminal pane, so waiting for Core leaves GPUI's
-shared workers available. `TeamAgentAction::dispatch` sends the result and reply
-time together.
+runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
+shared workers available. This covers Team, Plans, agent cards, the navigation
+panel menu, terminal panes and **Restart now** in Access and Usage. In Usage
+the same thread checks the current account selection before asking for the
+restart. Other account changes stay on GPUI's background executor.
+`TeamAgentAction::dispatch` sends the result and reply time together.
 
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. Each pane
@@ -6199,18 +6201,29 @@ of at most two fifths of the view, so that many leave the list its room. It scro
 agent's line when something is asked for that agent, when the answer comes, and when its
 line turns into why a restart failed.
 
+The navigation panel's agent menu allows one start, stop or restart at a time
+per profile ID and agent name in a window. The menu and its press handler
+check the same key across fresh connections. Opening another library clears
+the pending actions. A late reply checks `library_generation` before releasing
+the key or showing a notice, since the new library can use the same profile.
+
 A restart from the navigation panel's agent menu is followed by its number too, but
 not through the roster, since another workspace's may be shown by then. The window
 keeps each one (`Browser::restarts`) and asks Core's history every five seconds over
 the connection that the restart was asked through, for as long as Core lists it as
 pending. The status row's words come from the newest one kept, as it is drawn, so they name
 the profile once another workspace is shown and never replace a notice. A failure
-becomes a notice, always with the profile's name. Core takes an agent's next restart only
-when the last has ended, so the window then drops that one, whatever came of it, and
-asks nothing about it while the next request is out. A
-restart that worked or is no longer kept there says nothing. After 24 reads in a row that
-failed, a notice says that the restart could not be confirmed, unless another message is
-shown or a restart still under way. Opening another library ends the asking.
+becomes a notice, always with the profile's name. The window checks for an
+outstanding menu action when each history read returns. While a start, stop
+or restart for that profile and agent awaits a reply, the window ignores
+the read, including any error. Once Core takes the next
+restart and returns its number, the window drops the earlier one. If Core
+refuses or the outcome is unknown, the window shows that reply and asks again
+about the earlier restart on the next round. A fresh failure can then replace
+the reply. A restart that worked or is no longer kept there says nothing.
+After 24 consecutive failed reads, a notice says that the restart could not be
+confirmed, unless another message is shown or a restart is still under way.
+Opening another library ends the asking.
 
 An agent card follows Start, Resume and Restart through the same roster
 observer and looks up numbered restarts in the same history. The line replaces the
