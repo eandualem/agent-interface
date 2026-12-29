@@ -421,6 +421,8 @@ fn a_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) 
     assert_eq!(desk.written(), "hi");
     assert!(desk.has_moment());
     desk.harness.click(TAKE_OFF);
+    // While its version is open that names itself.
+    desk.open(9, 2);
     let version = json!({"revision_id": "7", "label": "rev 1"});
     assert_eq!(desk.ask("hi"), version);
     drop((chat, desk.videos));
