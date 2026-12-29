@@ -170,7 +170,7 @@ pub(super) fn problem_words(problem: &Problem) -> Option<String> {
 }
 
 /// What one read of the view returned.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct Read {
     /// Who agents act as and the App's state; none when it couldn't be read.
     pub identity: Option<Identity>,
@@ -380,7 +380,26 @@ impl GitHub {
                     || gone(sign_in.as_ref().and_then(|read| read.as_ref().err()));
                 if writes == view.writes && !away {
                     let read = read_of(identity, setup);
+                    // A poll can also finish a sign-in or dismiss a confirmation
+                    // even if the App and identity haven't changed.
+                    let controls = |view: &Self| (
+                        view.sign_in.clone(),
+                        view.sign_in_note.clone(),
+                        view.sign_in_unread.clone(),
+                        view.sign_in_off.is_some(),
+                        view.replacing.is_some(),
+                        view.replacing_token.is_some(),
+                        view.removing_token.is_some(),
+                        view.token_form.is_some(),
+                    );
+                    let before = controls(view);
+                    let changed = view.read.as_ref() != Some(&read);
                     view.sign_in_unread = None;
+                    // Only a pending sign-in is read, so this one just ended.
+                    let connected = matches!(
+                        &sign_in,
+                        Some(Ok(sign_in)) if sign_in.state == SignInState::Connected
+                    );
                     match sign_in {
                         Some(Ok(sign_in)) => {
                             view.sign_in_note = None;
@@ -420,13 +439,27 @@ impl GitHub {
                         view.replacing = None;
                     }
                     view.open_on_ending(read.setup.as_ref());
+                    // The list says whom each agent acts as. A sign-in ends in
+                    // a read, not in the answer to a change, and maybe in the
+                    // first one of a visit.
+                    if connected
+                        || read.identity.is_some()
+                            && view
+                                .read
+                                .as_ref()
+                                .is_some_and(|shown| shown.identity != read.identity)
+                    {
+                        view.agents.outdate_listings(cx);
+                    }
                     view.read = Some(read);
                     view.settle();
+                    if changed || before != controls(view) {
+                        cx.notify();
+                    }
                 }
                 if std::mem::take(&mut view.again) {
                     view.read(cx);
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -448,11 +481,15 @@ impl GitHub {
         self.form_error = None;
         self.writes += 1;
         let connection = self.connection.clone();
+        let agents = self.agents.clone();
         let task = cx
             .background_executor()
             .spawn(async move { work(connection) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // The list says whom each agent acts as. After a restart of the
+            // service the shared worker can also still report its failure.
+            cx.update(|cx| agents.outdate_listings(cx));
             let _ = this.update(cx, |view, cx| {
                 view.sending = false;
                 view.writes += 1;

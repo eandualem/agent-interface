@@ -193,6 +193,11 @@ pub(super) struct Sheets {
     polling: bool,
     /// Counts explicit shelf reads, so a check that began before one is dropped.
     shelf_reads: u64,
+    #[cfg(test)]
+    pub(super) catalog_gate: Option<futures::channel::oneshot::Receiver<()>>,
+    /// Full reads cover only changes known when they started.
+    changes: u64,
+    covered: u64,
     /// When the whole shelf was last read: a change on a later page moves
     /// nothing on the first, so the check reads it all again past
     /// [`SHELF_WHOLE`].
@@ -221,11 +226,7 @@ pub(super) struct Sheets {
     previews: std::collections::HashMap<(String, String), PreviewRead>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
-    _poll: gpui::Task<()>,
 }
-
-/// How often the shown shelf checks for new and changed workbooks.
-const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How often the shown shelf is read whole, whatever its first page says.
 const SHELF_WHOLE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -290,14 +291,6 @@ impl Sheets {
                 }
             },
         );
-        let poll = cx.spawn(async move |sheets, cx| {
-            loop {
-                cx.background_executor().timer(SHELF_EVERY).await;
-                if sheets.update(cx, |sheets, cx| sheets.poll(cx)).is_err() {
-                    return;
-                }
-            }
-        });
         let share = cx
             .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
         let saved = cx.subscribe(&share, |sheets, _, super::share_menu::Save(format), cx| {
@@ -349,6 +342,10 @@ impl Sheets {
             busy: false,
             polling: false,
             shelf_reads: 0,
+            #[cfg(test)]
+            catalog_gate: None,
+            changes: 0,
+            covered: 0,
             shelf_whole_at: None,
             shelf_failed: false,
             error: None,
@@ -361,7 +358,6 @@ impl Sheets {
             previews: Default::default(),
             _input: input,
             _inputs: vec![opened, pinned, archived, searched, saved, shared],
-            _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
         if state.visible.get() {
@@ -370,11 +366,13 @@ impl Sheets {
         state
     }
 
-    /// Its pane shows again: read the shelf if it never was, and the open
+    /// Its pane shows again: read the shelf, and the open
     /// workbook's conversation, then draw.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if self.shelf_reads == 0 {
             self.catalog(cx);
+        } else if !self.is_open() {
+            self.reread(true, cx);
         }
         self.conversation
             .update(cx, |conversation, cx| conversation.read_now(cx));
@@ -383,7 +381,11 @@ impl Sheets {
     /// Whether its section is selected; another section's drop its clock,
     /// and selecting it again draws it afresh.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let returning = shown && !self.shown;
         self.shown = shown;
+        if returning && self.visible.get() && !self.is_open() {
+            self.reread(true, cx);
+        }
         if !shown {
             // The menus left open do not reopen on return.
             self.share.update(cx, |share, cx| {
@@ -638,18 +640,27 @@ impl Sheets {
         }
         self.begin(cx);
         self.shelf_reads += 1;
+        let changes = self.changes;
         let source = self.source.clone();
         let work = cx.background_executor().spawn(async move {
             let client = source.connect();
             let records = client.list_all()?;
             Ok::<_, api::Error>((client, records))
         });
+        #[cfg(test)]
+        let gate = self.catalog_gate.take();
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                cx.emit(super::lists::ListRead(result.is_ok()));
                 match result {
                     Ok((client, records)) => {
+                        s.covered = changes;
                         s.client = Some(client);
                         s.shelf_failed = false;
                         s.shelf_whole_at = Some(std::time::Instant::now());
@@ -674,12 +685,21 @@ impl Sheets {
                     }
                 }
                 s.sync_conversation(cx);
+                s.follow_changes(changes, cx);
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+    #[cfg(test)]
+    pub(super) fn shelf_owner(&self) -> Option<&str> {
+        self.catalog.first().map(controls::who)
+    }
+    #[cfg(test)]
+    pub(super) fn shelf_idle(&self) -> bool {
+        !self.busy && !self.polling
     }
     #[cfg(test)]
     pub(super) fn catalog_ready(&self) -> bool {
@@ -794,9 +814,23 @@ impl Sheets {
                         s.fail(e.message(), cx);
                     }
                 }
+                s.follow_changes(0, cx);
             });
         })
         .detach();
+    }
+
+    pub(super) fn reread(&mut self, whole: bool, cx: &mut Context<Self>) {
+        self.changes += u64::from(whole);
+        self.poll(cx);
+    }
+
+    // A failure leaves the whole read due, but only a newer change
+    // starts another read immediately.
+    fn follow_changes(&mut self, attempted: u64, cx: &mut Context<Self>) {
+        if self.changes > attempted.max(self.covered) {
+            self.poll(cx);
+        }
     }
 
     /// While the shelf is shown and can be seen, read its first page and,
@@ -811,9 +845,11 @@ impl Sheets {
         let (client, source) = (self.client.clone(), self.source.clone());
         let shelf = self.catalog.clone();
         let reads = self.shelf_reads;
-        let due = self
-            .shelf_whole_at
-            .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
+        let changes = self.changes;
+        let due = changes > self.covered
+            || self
+                .shelf_whole_at
+                .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
         let first = crate::desktop::profile_reads::owned(cx, &self.source.0, move || {
             let client = client.unwrap_or_else(|| source.connect());
             // Due for a whole read, the first page tells nothing more.
@@ -830,17 +866,20 @@ impl Sheets {
             let failed = |s: &mut Self, error: api::Error, cx: &mut Context<Self>| {
                 s.polling = false;
                 if current(s) {
+                    cx.emit(super::lists::ListRead(false));
                     s.keep_link_over(&error);
                 }
                 // Another message showing stays; a later check says this again.
                 if current(s) && (s.shelf_failed || s.error.is_none()) {
                     s.shelf_failed = true;
                     match shelf_error(&error) {
-                        Some(said) => s.fail(said, cx),
+                        Some(said) if s.error.as_deref() != Some(said) => s.fail(said, cx),
+                        Some(_) => {}
                         None if s.error.take().is_some() => cx.notify(),
                         None => {}
                     }
                 }
+                s.follow_changes(changes, cx);
             };
             let (same, client) = match first {
                 Ok(read) => read,
@@ -850,7 +889,10 @@ impl Sheets {
                 }
             };
             if !this.read_with(cx, |s, _| current(s)).unwrap_or(false) {
-                let _ = this.update(cx, |s, _| s.polling = false);
+                let _ = this.update(cx, |s, cx| {
+                    s.polling = false;
+                    s.follow_changes(changes, cx);
+                });
                 return;
             }
             let records = if same {
@@ -873,19 +915,27 @@ impl Sheets {
             let _ = this.update(cx, |s, cx| {
                 s.polling = false;
                 if !current(s) {
-                    return;
+                    return s.follow_changes(changes, cx);
                 }
+                cx.emit(super::lists::ListRead(true));
+                // Until its first read succeeds an empty shelf says that it is read.
+                let first = s.client.is_none();
                 s.client.get_or_insert(client);
                 // A failed shelf read says so until a read of it succeeds.
-                let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
+                let mut changed =
+                    std::mem::take(&mut s.shelf_failed) && s.error.take().is_some() || first;
                 if let Some(records) = records {
+                    s.covered = changes;
                     s.shelf_whole_at = Some(std::time::Instant::now());
-                    s.catalog = records;
-                    changed = true;
+                    if s.catalog != records {
+                        s.catalog = records;
+                        changed = true;
+                    }
                 }
                 if let Some(sheet) = s.linked.take() {
                     s.open_linked(sheet, cx);
                 }
+                s.follow_changes(changes, cx);
                 if changed {
                     cx.notify();
                 }
@@ -1043,6 +1093,7 @@ impl Sheets {
                             s.sync_conversation(cx);
                         }
                     }
+                    s.follow_changes(0, cx);
                     if s.shown && s.visible.get() {
                         cx.notify();
                     }
@@ -2227,6 +2278,69 @@ mod tests {
             });
             harness.draw();
             harness
+        }
+
+        #[gpui::test]
+        fn idle_roster_sheets_notify_only_when_the_whole_shelf_changes(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::desktop::views::test_core::notifications;
+            const LIST: &str = "/api/sheets?limit=50";
+            let mut list = sheets_api_fixture()["list"].clone();
+            let mut h = open_sheets_shelf(
+                "idle-sheets",
+                |core| core.route("GET", LIST, FakeReply::ok(&list)),
+                cx,
+            );
+            let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+            let changes = h.update(|_, _, cx| notifications(&sheets, cx));
+            for changed in [false, true] {
+                if changed {
+                    list["items"][0]["title"] = json!("Updated title");
+                    h.core.route("GET", LIST, FakeReply::ok(&list));
+                }
+                h.update(|_, _, cx| {
+                    sheets.update(cx, |s, cx| {
+                        s.shelf_whole_at = None;
+                        s.poll(cx);
+                        assert!(s.polling);
+                    })
+                });
+                h.wait_until(|_, cx| !sheets.read(cx).polling);
+                assert_eq!(changes.replace(0), usize::from(changed));
+            }
+            h.finish();
+        }
+
+        /// Opened while the home moves, the shelf says that it is read. The read
+        /// that finds it empty draws it, though nothing listed has changed.
+        #[gpui::test]
+        fn an_empty_shelf_is_drawn_once_the_home_is_back(cx: &mut gpui::TestAppContext) {
+            use crate::desktop::views::test_core::notifications;
+            const LIST: &str = "/api/sheets?limit=50";
+            let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+            let mut h = BoundViewHarness::open_section(
+                "sheets-empty-moves",
+                Section::Sheets,
+                |core| core.route("GET", LIST, moving),
+                cx,
+            );
+            h.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && !s.polling && s.shelf_failed
+            });
+            let sheets = h.read(|pane, _| pane.sheets.clone().unwrap());
+            let changes = h.update(|_, _, cx| notifications(&sheets, cx));
+            let mut empty = sheets_api_fixture()["list"].clone();
+            empty["items"] = json!([]);
+            h.core.route("GET", LIST, FakeReply::ok(&empty));
+            h.update(|_, _, cx| sheets.update(cx, |s, cx| s.poll(cx)));
+            h.wait_until(|_, cx| {
+                let s = sheets.read(cx);
+                !s.polling && s.client.is_some()
+            });
+            assert_eq!(changes.get(), 1);
+            h.finish();
         }
 
         fn open_first_workbook(harness: &mut BoundViewHarness) {

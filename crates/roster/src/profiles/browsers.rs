@@ -23,7 +23,7 @@ use super::{
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 pub mod handover;
 mod take_back;
@@ -367,6 +367,10 @@ pub struct Complete {
     /// Agents the owner chose.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
+    /// The registration each of `agents` was chosen as, by name. Sent apart,
+    /// see [`Connection::complete_sign_in`].
+    #[serde(skip)]
+    pub registrations: BTreeMap<String, String>,
     /// Every agent of the profile on the machine, also later ones, or
     /// not; the site's setting stays when none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -528,6 +532,10 @@ pub struct Save {
     /// The agents given the browser.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<String>,
+    /// The registration each of `grants` was chosen as, by name. Sent apart,
+    /// see [`Connection::save_browser`].
+    #[serde(skip)]
+    pub registrations: BTreeMap<String, String>,
     /// Its policies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policies: Option<Policies>,
@@ -645,14 +653,33 @@ impl Connection {
         self.browser_change_within("POST", browser_path(id, "/window")?, None, WINDOW)
     }
 
-    /// Keep the browser `id` that is signing in. Runs on an I/O worker.
+    /// Keep the browser `id` that is signing in. A Core that takes the chosen
+    /// agents' registrations refuses it once one was replaced. Runs on an I/O
+    /// worker.
     pub fn save_browser(&self, id: &str, save: &Save) -> Result<Detail, Failure> {
+        let body = self.for_registrations(json(save)?, &save.grants, &save.registrations);
         self.browser_change_within(
             "POST",
             browser_path(id, "/save")?,
-            Some(json(save)?),
+            Some(body),
             SIGN_IN_FINISH,
         )
+    }
+
+    /// `body`, which names `agents`, with the registration each was chosen as,
+    /// for a Core that listed `browser_grants_registration_v1`. One before that
+    /// refuses the field or passes over it, and gives to whoever has the name.
+    fn for_registrations(
+        &self,
+        mut body: serde_json::Value,
+        agents: &[String],
+        registrations: &BTreeMap<String, String>,
+    ) -> serde_json::Value {
+        if !agents.is_empty() && self.answers.said().browser_grants_registration_listed {
+            // Core refuses a map that leaves one of them out.
+            body["expected_registration_ids"] = serde_json::json!(registrations);
+        }
+        body
     }
 
     /// Check the browser `id`'s sign-in now. Runs on an I/O worker.
@@ -764,10 +791,13 @@ impl Connection {
     }
 
     /// Done: the owner signed in, so approve the sign-in `id`'s site for
-    /// its requester and `complete`'s agents. Runs on an I/O worker.
+    /// its requester and `complete`'s agents, whose registrations it checks as
+    /// [`Self::save_browser`] does. Runs on an I/O worker.
     pub fn complete_sign_in(&self, id: &str, complete: &Complete) -> Result<Detail, Failure> {
         let path = request_path("/api/browser-sign-ins", id)? + "/complete";
-        self.browser_change_within("POST", path, Some(json(complete)?), SIGN_IN_FINISH)
+        let body =
+            self.for_registrations(json(complete)?, &complete.agents, &complete.registrations);
+        self.browser_change_within("POST", path, Some(body), SIGN_IN_FINISH)
     }
 
     /// Cancel the sign-in `id`, approving nothing. Runs on an I/O worker.

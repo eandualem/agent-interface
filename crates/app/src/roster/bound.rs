@@ -4,7 +4,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -34,11 +34,25 @@ const DROPPED: usize = 64;
 const RESTART: Duration = Duration::from_secs(30);
 
 use agent_interface_roster::profiles::{
-    Change, Connection, Error, Identity,
+    Change, Connection, Error, Identity, RosterViews,
     home_move::HomeAway,
     runs::{Book, Runs},
 };
 use agent_interface_roster::{Snapshot, StreamCancel};
+
+/// Order overview and detail reads by when they start, even when the
+/// roster worker finishes much later than a pane's own record read.
+pub(crate) fn next_read_seq() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Only a completed list request changes this, never a stream delta.
+#[derive(Clone, Debug)]
+pub(crate) struct Listing {
+    pub seq: u64,
+    pub views: Result<Arc<RosterViews>, Error>,
+}
 
 /// One complete observation, including the origin of retained stale metadata.
 #[derive(Clone, Debug)]
@@ -47,6 +61,7 @@ pub struct BoundRosterUpdate {
     pub identity: Identity,
     /// Last successful roster, marked stale after a failed read.
     pub snapshot: Snapshot,
+    pub(crate) listing: Option<Listing>,
     /// The latest failure category, without provider prose or credentials.
     pub error: Option<Error>,
     /// What Core says of the profile's home, while `error` is that it moves or
@@ -115,6 +130,7 @@ impl BoundRosterSource {
             update: BoundRosterUpdate {
                 identity: connection.identity().clone(),
                 snapshot: Snapshot::default(),
+                listing: None,
                 error: None,
                 away: None,
                 runs: Runs::default(),
@@ -170,7 +186,8 @@ impl BoundRosterSource {
                 loop {
                     let started = std::time::Instant::now();
                     lock(&worker_state).applied = Some(Vec::new());
-                    let read = connection.roster();
+                    let seq = next_read_seq();
+                    let read = connection.roster_with_views();
                     let away = read
                         .as_ref()
                         .err()
@@ -183,13 +200,14 @@ impl BoundRosterSource {
                         let mut shown = lock(&worker_state);
                         let applied = shown.applied.take().unwrap_or_default();
                         match read {
-                            Ok(mut snapshot) => {
+                            Ok((mut snapshot, views)) => {
                                 // The stream's changes during the read are at
                                 // least as new as what it read.
                                 for change in &applied {
                                     snapshot.apply(change);
                                 }
                                 shown.update.snapshot = snapshot;
+                                shown.update.listing = Some(Listing { seq, views: Ok(Arc::new(views)) });
                                 shown.update.error = None;
                                 shown.update.away = None;
                             }
@@ -198,6 +216,7 @@ impl BoundRosterSource {
                                 let unanswered = lost.map_or(Duration::ZERO, |at| at.elapsed());
                                 let error = standing(shown.update.error, error, unanswered);
                                 shown.update.error = Some(error);
+                                shown.update.listing = Some(Listing { seq, views: Err(error) });
                                 // It stands as long as its refusal does.
                                 if away.is_some() || error.home_refusal().is_none() {
                                     shown.update.away = away;

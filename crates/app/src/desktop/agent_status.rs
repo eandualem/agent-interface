@@ -193,6 +193,9 @@ pub(super) struct Activity {
 
 struct Current {
     snapshot: Option<Snapshot>,
+    listing: Option<crate::roster::Listing>,
+    /// A settled edit outdates both the cached list and any earlier read still in flight.
+    min_listing_seq: u64,
     statuses: HashMap<String, Rc<Status>>,
     /// The registered names, sorted, once asked for; cleared when the
     /// agents change.
@@ -252,6 +255,8 @@ impl Default for Current {
     fn default() -> Self {
         Self {
             snapshot: None,
+            listing: None,
+            min_listing_seq: 0,
             statuses: HashMap::new(),
             names: None,
             active: None,
@@ -981,6 +986,37 @@ impl LiveAgents {
         self.0.current.borrow().snapshot.as_ref()?.asked_at
     }
 
+    /// The latest full list request on this verified connection.
+    pub fn listing(&self, connection: &Connection) -> Option<crate::roster::Listing> {
+        if self.0.connection_key.as_ref() != Some(&connection.connection_key())
+            || !self.belongs_to(connection.identity())
+        {
+            return None;
+        }
+        let current = self.0.current.borrow();
+        current
+            .listing
+            .as_ref()
+            .filter(|list| list.seq >= current.min_listing_seq)
+            .cloned()
+    }
+
+    /// Drop every list asked for before now and read again. Each pane hears of
+    /// it, so one that shows an older list says so. Called where Core's answer
+    /// to a change arrives, as that can outlive the pane it was made in.
+    pub fn outdate_listings(&self, cx: &mut App) {
+        self.0.current.borrow_mut().min_listing_seq = crate::roster::next_read_seq();
+        self.read_now();
+        if cx.has_global::<Sources>() {
+            cx.update_global::<Sources, _>(|_, _| {});
+        }
+    }
+
+    /// The first request whose list still counts.
+    pub fn listing_cutoff(&self) -> u64 {
+        self.0.current.borrow().min_listing_seq
+    }
+
     /// Ask for one read of the roster now, not only when the next is due.
     pub fn read_now(&self) {
         if let Some(roster) = &self.0.roster.0 {
@@ -1478,6 +1514,23 @@ impl Sources {
     }
 }
 
+/// [`LiveAgents::outdate_listings`] for a change that outlives the view and the
+/// connection it was sent from.
+pub(super) fn outdate_listings(identity: &Identity, cx: &mut App) {
+    let Some(sources) = cx.try_global::<Sources>() else {
+        return;
+    };
+    let live: Vec<_> = sources
+        .0
+        .iter()
+        .filter(|((origin, _), _)| origin == identity)
+        .filter_map(|(_, source)| source.upgrade())
+        .collect();
+    for source in live {
+        LiveAgents(source).outdate_listings(cx);
+    }
+}
+
 /// Whether each open navigation window is visible. Only those windows show
 /// the roster.
 #[derive(Default)]
@@ -1604,6 +1657,7 @@ impl LiveAgents {
         let (runs, restarted) = {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
+            current.listing = update.listing;
             let restarted = current.core_run != update.core_run;
             current.core_run = update.core_run;
             let changed = current.runs != update.runs;
@@ -1771,6 +1825,7 @@ mod tests {
         );
         crate::roster::BoundRosterUpdate {
             identity: identity.clone(),
+            listing: None,
             snapshot,
             error: None,
             away: None,

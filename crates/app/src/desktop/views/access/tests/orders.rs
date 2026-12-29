@@ -1,7 +1,8 @@
 //! What waits while Core carries out an order to a browser, and where its
 //! answer is said.
 use super::*;
-use crate::desktop::browser_orders::THIS_MACHINE;
+use crate::desktop::browser_orders::{Settled, THIS_MACHINE};
+use agent_interface_roster::profiles::browsers::Complete;
 
 /// Said of an order that may have been carried out.
 const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
@@ -535,13 +536,19 @@ fn a_request_is_declined_while_its_machine_is_at_work(cx: &mut gpui::TestAppCont
     h.finish();
 }
 
-/// Core lists the browser of [`unsaved`] as saved, from another window.
-fn saved_elsewhere(h: &mut AccessHarness) {
+/// Core lists the browser of [`unsaved`] as saved, from another window, which
+/// this one has not read yet.
+fn save_elsewhere(h: &AccessHarness) {
     let opens = "https://billing.example/";
     let saved = browser_detail_for(DEFAULT_ID, "Billing", "nobody", opens);
     let listed = json!({ "items": [saved["browser"]] });
     h.core.route("GET", "/api/browsers", FakeReply::ok(&listed));
     h.core.route("GET", DEFAULT_PATH, FakeReply::ok(&saved));
+}
+
+/// As [`save_elsewhere`], and this window reads it.
+fn saved_elsewhere(h: &mut AccessHarness) {
+    save_elsewhere(h);
     h.window
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
@@ -581,6 +588,115 @@ fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext
     assert_eq!(
         (stayed, sent(&h.core, cursor), sheet(&h)),
         (true, vec![], false)
+    );
+    h.finish();
+}
+
+/// Hidden, Access hears of no change. A browser saved from another computer
+/// meanwhile is not deleted by a Discard pressed as soon as Access is in sight,
+/// or before it has read again, nor offered for it by a read from before.
+#[gpui::test]
+fn discard_after_hiding_keeps_a_browser_saved_meanwhile(cx: &mut gpui::TestAppContext) {
+    for (label, woken, read_before) in [
+        ("orders-hidden-shown", false, false),
+        ("orders-hidden-woken", true, false),
+        ("orders-hidden-read", true, true),
+    ] {
+        let made = unsaved();
+        let mut h = open_sheet(cx, label, &made);
+        h.core
+            .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
+        let cursor = h.core.request_cursor();
+        // No read or order runs before the test lets it, in `settle`.
+        if read_before {
+            let listed = json!({ "items": [made["browser"]] });
+            h.core
+                .enqueue("GET", "/api/browsers", FakeReply::ok(&listed));
+            h.core.enqueue("GET", DEFAULT_PATH, FakeReply::ok(&made));
+            h.window
+                .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+                .unwrap();
+        }
+        h.window
+            .read_with(&h.visual, |pane, _| pane.hide())
+            .unwrap();
+        save_elsewhere(&h);
+        let offered = Rc::new(Cell::new(false));
+        let seen = offered.clone();
+        h.window
+            .update(&mut h.visual, |_, _, cx| {
+                cx.observe_self(move |pane, _| {
+                    let offers = pane.browsing.new.is_some() && !pane.sheet_unread();
+                    seen.set(seen.get() || offers);
+                })
+                .detach();
+            })
+            .unwrap();
+        let discard = |h: &mut AccessHarness| {
+            h.window
+                .update(&mut h.visual, |pane, window, cx| {
+                    pane.cancel_new(window, cx)
+                })
+                .unwrap();
+        };
+        // The window wakes its views a frame after it shows them.
+        if !woken {
+            discard(&mut h);
+        }
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+            .unwrap();
+        if woken && !read_before {
+            discard(&mut h);
+        }
+        h.settle();
+        let open = h
+            .window
+            .read_with(&h.visual, |pane, _| pane.browsing.new.is_some())
+            .unwrap();
+        let found = (sent(&h.core, cursor), offered.get(), open);
+        assert_eq!(found, (vec![], false, false), "{label}");
+        h.finish();
+    }
+}
+
+/// Discard deletes only a browser that is not saved yet, which its detail alone
+/// tells. A replaced agent drops the detail: until it is read again the sheet
+/// stays, rather than close and leave the browser signed in.
+#[gpui::test]
+fn discard_waits_until_its_browser_is_read_again(cx: &mut gpui::TestAppContext) {
+    let mut made = unsaved();
+    made["grants"] = json!([{ "agent": "worker" }]);
+    let mut h = open_sheet(cx, "orders-sheet-replaced", &made);
+    h.core
+        .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
+    h.core.route("GET", DEFAULT_PATH, FakeReply::raw(500, "{}"));
+    register_again(&h);
+    read_again(h.window, &mut h.visual);
+    let cursor = h.core.request_cursor();
+    let discard = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.cancel_new(window, cx);
+            })
+            .unwrap();
+        h.settle();
+        h.window
+            .read_with(&h.visual, |pane, _| pane.browsing.new.is_some())
+            .unwrap()
+    };
+    let unread = (discard(&mut h), sent(&h.core, cursor));
+    h.core.route("GET", DEFAULT_PATH, FakeReply::ok(&made));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing.detail.is_some()
+    });
+    let read = (discard(&mut h), sent(&h.core, cursor));
+    assert_eq!(
+        (unread, read),
+        ((true, vec![]), (false, vec![DEFAULT_PATH.to_owned()]))
     );
     h.finish();
 }
@@ -780,4 +896,74 @@ fn cut(h: &mut AccessHarness, cards: &[(&'static str, &[&'static str])]) -> Vec<
         }
     }
     cut
+}
+
+/// Saving a browser gives it to agents, and the list says so.
+#[gpui::test]
+fn an_order_outdates_the_list_of_agents_without_access(cx: &mut gpui::TestAppContext) {
+    let mut h = open_in_use(cx, "order-outlives-access");
+    let (live, orders, connection) = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            (
+                pane.agents.clone(),
+                pane.orders.clone(),
+                pane.connection.clone(),
+            )
+        })
+        .unwrap();
+    h.visible.set(false);
+    close_window(&mut h.visual, h.window);
+    let before = live.listing_cutoff();
+    let change = BrowserChange::Check("instagram".into());
+    let sent = cx.update(|cx| {
+        orders.update(cx, |orders, cx| {
+            orders.order(connection, "here".into(), "Instagram".into(), change, cx)
+        })
+    });
+    assert!(sent.is_some());
+    cx.run_until_parked();
+    assert!(live.listing_cutoff() > before);
+}
+
+/// Who was replaced before Access opened is not known in it.
+#[gpui::test]
+fn an_answer_to_an_order_from_before_access_waits_for_a_read(cx: &mut gpui::TestAppContext) {
+    let mut h = open_in_use(cx, "order-before-access");
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let detail = pane.browsing.detail.clone().unwrap();
+            let change = BrowserChange::Check(detail.browser.id.clone());
+            pane.browsed(&change, 0, None, detail.clone(), cx);
+            assert!(!pane.browsing.detail_fresh);
+            pane.browsed(&change, crate::roster::next_read_seq(), None, detail, cx);
+            assert!(pane.browsing.detail_fresh);
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// Core confirmed the sign-in's end, even if who may use the browser since has
+/// to be read again.
+#[gpui::test]
+fn a_confirmed_done_ends_its_sign_in_before_the_card_is_read(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "done-doubted", SIGNING_IN_FIXTURE);
+    h.core.route("GET", DEFAULT_PATH, FakeReply::raw(500, "{}"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let sign_in = pane.browsing.detail.as_ref().unwrap().sign_in.clone();
+            let done = Settled {
+                number: u64::MAX,
+                // Before the first list: who was replaced since is not known.
+                asked: 0,
+                change: BrowserChange::Complete(sign_in.unwrap(), Complete::default()),
+                result: Ok(Some(serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap())),
+            };
+            pane.settled(&done, cx);
+            let detail = pane.browsing.detail.as_ref().unwrap();
+            assert!(!pane.browsing.detail_fresh);
+            assert!(detail.sign_in.is_none());
+        })
+        .unwrap();
+    h.finish();
 }

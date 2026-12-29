@@ -80,7 +80,7 @@ impl Whole {
     fn read(&mut self, pane: &Entity<Pane>) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |_, cx| {
             let pane = pane.read(cx);
-            pane.model.is_some() && !pane.reading && !pane.again
+            pane.model.is_some() && !pane.is_reading() && !pane.again
         });
         draw_window(&mut self.visual);
     }
@@ -266,13 +266,13 @@ fn beside(
 ) -> (WindowHandle<Pane>, VisualTestContext) {
     let (connection, visible) = (h.core.connection(), h.visible.clone());
     let (window, mut visual) = open_window(cx, |window, cx| {
-        let agents = crate::desktop::agent_status::LiveAgents::default();
+        let agents = crate::desktop::agent_status::start_bound(connection.clone(), cx).unwrap();
         let mut pane = Pane::new(connection, visible, agents, window, cx);
         pane.show(Shown::Browsers, window, cx);
         pane
     });
     wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
-        pane.model.is_some() && !pane.reading && !pane.again
+        pane.model.is_some() && !pane.is_reading() && !pane.again
     });
     draw_window(&mut visual);
     (window, visual)
@@ -359,5 +359,60 @@ fn a_sheet_says_what_was_refused_in_another_window(cx: &mut gpui::TestAppContext
         (sent(&h.core, cursor), unseen, said),
         (vec![DEFAULT_PATH.to_owned()], 0, vec![REFUSED.to_owned()])
     );
+    h.finish();
+}
+
+/// Two windows choose for one sign-in, and only one has read since that an agent
+/// was replaced. What Core refuses the other keeps the choice made here.
+#[gpui::test]
+fn a_refused_done_keeps_what_another_window_chose_since(cx: &mut gpui::TestAppContext) {
+    let (mut h, complete) = open_done(cx, "answers-done-replaced");
+    let first = registered(&h.agents_json);
+    register_again(&h);
+    let (second, mut second_visual) = beside(&h, cx);
+    // It opens with the list the windows share, which is of before.
+    read_again(second, &mut second_visual);
+    let choose = |pane: &mut Pane| {
+        let done = pane.browsing.done_for(DEFAULT_ID, SIGN_IN_ID);
+        done.agents = vec!["worker".into()];
+    };
+    second
+        .update(&mut second_visual, |pane, _, _| choose(pane))
+        .unwrap();
+    h.core
+        .enqueue("POST", &complete, registration_changed("worker"));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            // This window still shows the agent as it was.
+            let agents = &mut pane.model.as_mut().unwrap().overview.agents;
+            let worker = agents.iter_mut().find(|agent| agent.name == "worker");
+            worker.unwrap().registration_id = Some(first.clone());
+            choose(pane);
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        &complete,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(
+        sent.json()["expected_registration_ids"],
+        json!({ "worker": first })
+    );
+    h.settled();
+    let chosen = |pane: &Pane| pane.browsing.done[SIGN_IN_ID].agents.clone();
+    let here = h.window.read_with(&h.visual, |pane, _| chosen(pane));
+    let there = second.read_with(&second_visual, |pane, _| chosen(pane));
+    assert_eq!(
+        (here.unwrap(), there.unwrap()),
+        (vec![], vec!["worker".to_owned()])
+    );
+    close_window(&mut second_visual, second);
     h.finish();
 }

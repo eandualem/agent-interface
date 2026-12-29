@@ -22,7 +22,7 @@ use agent_interface_roster::profiles::{
 };
 use chrono::{DateTime, FixedOffset};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod orders;
 mod render;
@@ -211,11 +211,16 @@ impl Browsing {
         if self.chosen != id {
             self.chosen = id;
             self.closed = false;
-            self.detail = None;
-            self.detail_fresh = false;
-            self.older.clear();
-            self.older_before = None;
+            self.drop_detail();
         }
+    }
+
+    /// Show the open card as not read yet.
+    pub fn drop_detail(&mut self) {
+        self.detail = None;
+        self.detail_fresh = false;
+        self.older.clear();
+        self.older_before = None;
     }
 
     /// Whether the browser `id`'s card is open: it is the chosen one, the
@@ -391,7 +396,7 @@ impl Pane {
             self.menu = None;
             self.notice = None;
         }
-        self.read(cx);
+        self.poll_browsers(cx);
         cx.notify();
     }
 
@@ -488,7 +493,7 @@ impl Pane {
         self.menu = None;
         self.notice = None;
         self.leave_field(window, cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         cx.notify();
     }
 
@@ -611,8 +616,9 @@ impl Pane {
             cx.notify();
             return;
         };
-        // A recipient no longer listed, or whose record this version can't
-        // write, is named rather than left out, so the person decides.
+        // The overview clears a choice when its registration disappears or
+        // changes. Name any remaining recipient whose record we can't write
+        // so the person can decide whether to leave them out.
         let held: Vec<&str> = new
             .chosen
             .iter()
@@ -645,6 +651,7 @@ impl Pane {
             opens_at: Some(self.opens_field.read(cx).value().trim().to_owned())
                 .filter(|opens| !opens.is_empty() && *opens != new.opens_given),
             grants: new.chosen.clone(),
+            registrations: self.registrations(&new.chosen),
             policies: Some(Policies {
                 keep_on_sites: new.keep_on_sites,
                 ..policies
@@ -659,11 +666,46 @@ impl Pane {
         self.order(BrowserChange::Save(id, save), Some(draft_id), cx);
     }
 
+    /// The registration each of the chosen `agents` is. A list that shows
+    /// another under a name has taken that name out of the choice.
+    fn registrations(&self, agents: &[String]) -> BTreeMap<String, String> {
+        let model = self.model.as_ref();
+        let id = |name: &String| model?.agent(name)?.registration_id.clone();
+        agents
+            .iter()
+            .filter_map(|name| Some((name.clone(), id(name)?)))
+            .collect()
+    }
+
+    /// Whether `name` is still the agent a menu showed as `registration`: the
+    /// menu can be of before the last read.
+    fn still_listed(&self, name: &str, registration: &Option<String>) -> bool {
+        let listed = self.model.as_ref().and_then(|model| model.agent(name));
+        listed.is_some_and(|agent| &agent.registration_id == registration)
+    }
+
+    /// Whether the sheet's browser may be one not saved yet, or a saved one
+    /// signing in to a site: its detail, which alone tells, is not read, or not
+    /// since it may have changed. Without its stream Access hears of no change,
+    /// also for a moment once it is shown again.
+    pub(super) fn sheet_unread(&self) -> bool {
+        let Some(id) = self.browsing.new.as_ref().and_then(|new| new.id.as_ref()) else {
+            return false;
+        };
+        let detail = self.browsing.detail.as_ref();
+        let mut listed = self.model.iter().flat_map(|m| &m.browsers.items);
+        let read = self.stream.borrow().is_some()
+            && self.browsing.detail_fresh
+            && detail.is_some_and(|d| &d.browser.id == id);
+        !read && listed.any(|b| &b.id == id && b.state == State::SigningIn && !b.is_default)
+    }
+
     /// Close the new browser sheet; once Core has made the browser, this
     /// signs it out and deletes it, but not one saved elsewhere since.
     pub(super) fn cancel_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // While a browser sheet change is under way, wait for it to finish.
-        if self.browser_sheet_in_flight(cx) {
+        // While a browser sheet change is under way, wait for it to finish; and
+        // for the read that says whether there is a browser to delete.
+        if self.browser_sheet_in_flight(cx) || self.sheet_unread() {
             return;
         }
         let made = self
@@ -805,6 +847,8 @@ impl Pane {
             .detail
             .as_ref()
             .is_some_and(|d| d.browser.id == sign_in.browser && d.browser.is_default);
+        let chosen = self.browsing.done.get(&sign_in.id);
+        let registrations = self.registrations(chosen.map_or(&[][..], |done| &done.agents));
         let done = self.browsing.done_for(&sign_in.browser, &sign_in.id);
         done.error = None;
         let complete = if alone {
@@ -812,6 +856,7 @@ impl Pane {
         } else {
             Complete {
                 agents: done.agents.clone(),
+                registrations,
                 // As shown on the card, which starts as the site has it.
                 allow_all_agents: is_default.then(|| done.allow_all.unwrap_or(all_now)),
             }

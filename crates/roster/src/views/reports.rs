@@ -127,10 +127,15 @@ pub struct ReportPage {
     pub items: Vec<ReportItem>,
     /// Continue this same feed without changing its filters.
     pub next: Option<ReportQuery>,
-    /// Configured agents and this page's authors, for choosing a feed filter.
+    /// This page's authors, available even before the roster arrives.
     pub agents: Vec<String>,
-    /// The CLI each configured agent runs in, by agent name.
-    pub runtimes: BTreeMap<String, String>,
+}
+
+impl ReportPage {
+    /// A later Responses page can fail while the earlier rows still show.
+    pub(super) fn responses_complete(&self) -> bool {
+        self.next.is_none() || self.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES
+    }
 }
 
 #[derive(Deserialize)]
@@ -199,14 +204,6 @@ pub(super) fn read(
         // Waiting on You reads the Decisions routes: it has no feed to read.
         ReportQuery::Waiting => return Err(UNREADABLE),
     };
-    // An unavailable roster must not prevent reading answers. Authors on the
-    // current page still provide choices, including retained historical names.
-    if let Ok(agents) = super::library::agents(api) {
-        for agent in agents {
-            page.agents.push(agent.name.clone());
-            page.runtimes.insert(agent.name, agent.runtime);
-        }
-    }
     page.agents.sort_unstable();
     page.agents.dedup();
     Ok(page)
@@ -234,7 +231,7 @@ pub(super) fn read_knowing(
     // publication timestamp so restarted numbering within a profile never
     // reuses an obsolete cached feed.
     if let (ReportQuery::Responses(None), Some(known)) = (query, known)
-        && (known.next.is_none() || known.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES)
+        && known.responses_complete()
         && newest_response(api, query, agent)?
             == known
                 .items
@@ -413,7 +410,6 @@ fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
         items: vec![response_item(record)],
         next: None,
         agents: Vec::new(),
-        runtimes: BTreeMap::new(),
     })
 }
 
@@ -446,7 +442,6 @@ fn decode(body: &[u8]) -> Result<ReportPage, &'static str> {
         items,
         next,
         agents,
-        runtimes: BTreeMap::new(),
     })
 }
 

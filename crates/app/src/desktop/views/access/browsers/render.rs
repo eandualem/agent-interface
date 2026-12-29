@@ -1367,7 +1367,7 @@ impl Pane {
                     ui::text_action_if(false, "access-browser-cancel", "Discarding…")
                 } else {
                     // Nothing is made yet that Cancel would have to end.
-                    let ready = free || !made;
+                    let ready = (free && !self.sheet_unread()) || !made;
                     let action = ui::text_action_if(
                         ready,
                         "access-browser-cancel",
@@ -1469,11 +1469,9 @@ impl Pane {
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
                                     pane.menu = None;
-                                    // The menu can be of before the last read.
-                                    let listed = pane.model.as_ref().and_then(|m| m.agent(&name));
-                                    let same =
-                                        listed.is_some_and(|a| a.registration_id == registration);
-                                    if pane.is_saving(cx) || !same {
+                                    if pane.is_saving(cx)
+                                        || !pane.still_listed(&name, &registration)
+                                    {
                                         cx.notify();
                                         return;
                                     }

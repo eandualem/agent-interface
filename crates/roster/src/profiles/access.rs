@@ -1443,6 +1443,11 @@ pub struct Refusal {
     /// Why a mode switch cannot be made, each written for the person.
     #[serde(default, deserialize_with = "crate::lenient_strings")]
     pub reasons: Vec<String>,
+    /// The agents a `registration_changed` refusal is about: each was replaced
+    /// by another under its name. Boxed to keep the results that carry a
+    /// refusal small.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub agents: Box<[String]>,
 }
 
 /// What a cleanup notice says was left on disk.
@@ -1510,6 +1515,7 @@ impl From<Error> for Failure {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
+                agents: Box::default(),
             }),
             _ => Self::Connection(error),
         }
@@ -1524,8 +1530,7 @@ impl Connection {
     pub fn access_overview(&self) -> Result<Overview, Error> {
         let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        let agents = decode_agents(&response.body).ok_or(Error::Invalid)?;
-        Ok(Overview { agents })
+        overview(&response.body)
     }
 
     /// Read the agent `name`'s whole access record. Runs on an I/O worker.
@@ -1707,6 +1712,7 @@ impl Connection {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
+                agents: Box::default(),
             })
         };
         let name = &access.name;
@@ -1782,6 +1788,7 @@ impl Connection {
                 reason: None,
                 capability: None,
                 reasons: Vec::new(),
+                agents: Box::default(),
             }));
         }
         match refusal(&response) {
@@ -1979,6 +1986,11 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         Ok(refusal) if !refusal.message.trim().is_empty() => Err(Failure::Refused(refusal)),
         _ => Err(successful(response).unwrap_err().into()),
     }
+}
+
+pub(super) fn overview(body: &[u8]) -> Result<Overview, Error> {
+    let agents = decode_agents(body).ok_or(Error::Invalid)?;
+    Ok(Overview { agents })
 }
 
 /// Configured agents from an agents reply. An item that cannot be read or

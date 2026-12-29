@@ -275,7 +275,7 @@ impl Drop for HeldReply {
 }
 
 enum QueuedReply {
-    Immediate(FakeReply),
+    Immediate(FakeReply, Vec<(&'static str, FakeReply)>),
     Held {
         reply: FakeReply,
         arrived: std::sync::mpsc::Sender<()>,
@@ -294,6 +294,7 @@ struct ServerState {
     /// Whether the profile's home is away, which every request is then told.
     away: bool,
     peer_stream: bool,
+    manual_hello: Option<String>,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
     /// Who has each name now, by registration, where a test says so.
     registered: std::collections::HashMap<String, Option<String>>,
@@ -317,6 +318,7 @@ impl PeerFrame {
 #[derive(Default)]
 struct PeerStreams {
     frames: Vec<PeerFrame>,
+    closed_by_client: Vec<String>,
     stopped: bool,
 }
 
@@ -648,6 +650,12 @@ impl FakeCore {
         state.peer_stream = true;
     }
 
+    /// Hold this stream open before its hello until sent with push_event_on.
+    pub fn delay_hello(&self, path: &str) {
+        self.enable_peer_stream();
+        self.shared.0.lock().unwrap().manual_hello = Some(path.into());
+    }
+
     /// Move the profile's home away, which ends the held streams, or bring it back.
     pub fn set_away(&self, away: bool) {
         self.shared.0.lock().expect("lock fake core state").away = away;
@@ -673,6 +681,26 @@ impl FakeCore {
         self.push_frame(Some(path), None);
     }
 
+    /// Probe the held connection with SSE comments until a write observes
+    /// that the client closed its end. Never close it from the server.
+    pub fn wait_for_client_close(&self, path: &str) {
+        let until = std::time::Instant::now() + Self::WAIT_TIMEOUT;
+        loop {
+            let mut streams = self.peer_streams.0.lock().unwrap();
+            if streams.closed_by_client.iter().any(|p| p == path) {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "stream still open");
+            streams.frames.push(PeerFrame {
+                path: Some(path.into()),
+                text: Some(": probe\n\n".into()),
+            });
+            self.peer_streams.1.notify_all();
+            drop(streams);
+            std::thread::yield_now();
+        }
+    }
+
     fn push_frame(&self, path: Option<&str>, text: Option<String>) {
         let mut streams = self.peer_streams.0.lock().expect("lock fake core streams");
         streams.frames.push(PeerFrame {
@@ -685,12 +713,24 @@ impl FakeCore {
     /// One-shot reply consumed in FIFO order before any standing route for the
     /// same `(method, path)` key.
     pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
+        self.enqueue_with_gets(method, path, reply, Vec::new());
+    }
+
+    /// Replace these standing GET replies when the request arrives, so a
+    /// concurrent reader cannot see a change before the client sends it.
+    pub fn enqueue_with_gets(
+        &self,
+        method: &str,
+        path: &str,
+        reply: FakeReply,
+        gets: Vec<(&'static str, FakeReply)>,
+    ) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state
             .queues
             .entry(RouteKey::new(method, path))
             .or_default()
-            .push_back(QueuedReply::Immediate(reply));
+            .push_back(QueuedReply::Immediate(reply, gets));
     }
 
     /// One-shot reply held on its own server thread until [`HeldReply::release`]
@@ -901,7 +941,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             gate: ReplyGate,
         },
         Dynamic(RouteHandler),
-        HoldPeerStream(String),
+        HoldPeerStream(String, bool),
         UpgradeRemoteTerminal {
             agent: String,
             access: String,
@@ -958,7 +998,14 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
             let action = match queued {
-                QueuedReply::Immediate(reply) => Action::Reply(reply),
+                QueuedReply::Immediate(reply, gets) => {
+                    for (path, get) in gets {
+                        let key = RouteKey::new("GET", path);
+                        state.route_fns.remove(&key);
+                        state.routes.insert(key, get);
+                    }
+                    Action::Reply(reply)
+                }
                 QueuedReply::Held {
                     reply,
                     arrived,
@@ -990,7 +1037,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
         {
             if state.peer_stream {
-                (Action::HoldPeerStream(key.path.clone()), false)
+                (
+                    Action::HoldPeerStream(
+                        key.path.clone(),
+                        state.manual_hello.as_ref() != Some(&key.path),
+                    ),
+                    false,
+                )
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
@@ -1112,7 +1165,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     .push(handle);
             }
         }
-        Action::HoldPeerStream(path) => {
+        Action::HoldPeerStream(path, hello) => {
             let streams = std::sync::Arc::clone(peer_streams);
             let mut sent = streams
                 .0
@@ -1123,8 +1176,11 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                 .name("fake-peer-sse".into())
                 .spawn(move || {
                     let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
                     );
+                    if hello {
+                        let _ = stream.write_all(b"event: hello\ndata: {\"cursor\":\"c1\"}\n\n");
+                    }
                     let _ = stream.flush();
                     let mut held = streams.0.lock().expect("lock fake core streams");
                     while !held.stopped {
@@ -1132,7 +1188,10 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                             let Some(text) = &frame.text else {
                                 return;
                             };
-                            let _ = stream.write_all(text.as_bytes());
+                            if stream.write_all(text.as_bytes()).is_err() {
+                                held.closed_by_client.push(path.clone());
+                                return;
+                            }
                         }
                         sent = held.frames.len();
                         held = streams.1.wait(held).expect("wait on fake core streams");

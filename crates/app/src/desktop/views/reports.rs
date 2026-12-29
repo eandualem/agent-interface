@@ -1,5 +1,8 @@
 //! Read authored answers and documents in the same native pane as other views.
 
+#[cfg(test)]
+mod idle;
+
 use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{
     ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
@@ -18,8 +21,8 @@ pub(super) struct State {
     pub agent: Option<String>,
     choosing_agent: bool,
     pub(super) agents: Vec<String>,
-    /// The CLI each configured agent runs in, for the reader's badge.
-    runtimes: std::collections::BTreeMap<String, String>,
+    /// Shared independently of the page, which can arrive first.
+    pub(super) authors: Option<std::sync::Arc<agent_interface_roster::profiles::ResponseAuthors>>,
     pub(super) previous: Vec<ReportQuery>,
     /// Records are immutable: keep the opened answer through list refreshes.
     pub open: Option<ReportItem>,
@@ -83,15 +86,27 @@ impl State {
         self.choosing_agent = false;
     }
 
+    /// Responses offers configured agents even while loading, plus authors
+    /// retained on the page. Documents has its own list of stable writer IDs.
+    pub(super) fn choices(&mut self, page: Option<&ReportPage>) {
+        self.agents.clear();
+        if matches!(self.query, ReportQuery::Responses(_)) {
+            if let Some(authors) = &self.authors {
+                self.agents.extend_from_slice(&authors.names);
+            }
+            if let Some(page) = page {
+                self.agents.extend_from_slice(&page.agents);
+                self.agents.sort_unstable();
+                self.agents.dedup();
+            }
+        }
+    }
+
     /// Authored text is immutable; correction metadata can change after
     /// opening. Whether `page` changed anything the reader shows; each part
     /// is compared before it is copied, so an identical page copies nothing.
     pub fn observe(&mut self, page: &ReportPage) -> bool {
         let mut changed = false;
-        if !page.agents.is_empty() && self.agents != page.agents {
-            self.agents = page.agents.clone();
-            changed = true;
-        }
         let opening = self.pending_correction().map(|to| (self.open_id(), to));
         changed |= std::mem::replace(&mut self.opening, opening) != opening;
         if let Some(to) = self.pending_correction()
@@ -101,18 +116,11 @@ impl State {
             self.open = Some(item.clone());
             return true;
         }
-        // The open record's registration and the runtimes come from the same
-        // read, so a name re-registered meanwhile cannot lend its runtime; a
-        // read without the roster clears them rather than keep older ones.
-        if self.open.is_none() {
-            if self.runtimes != page.runtimes {
-                self.runtimes = page.runtimes.clone();
-                changed = true;
-            }
-            if self.feed.as_ref() != Some(page) {
-                self.feed = Some(page.clone());
-                changed = true;
-            }
+        // The roster may be newer than the page. Badges match the
+        // registration that answered, independently of the filter names.
+        if self.open.is_none() && self.feed.as_ref() != Some(page) {
+            self.feed = Some(page.clone());
+            changed = true;
         }
         let Some(open) = &mut self.open else {
             return changed;
@@ -553,11 +561,15 @@ fn reader_toolbar(
 /// The CLI the record's author runs in, while the provider resolves the
 /// author to a current agent: a retained name may since belong to another.
 fn runtime(pane: &ViewPane, item: &ReportItem) -> Option<gpui::Div> {
+    if !item.registered {
+        return None;
+    }
     let runtime = pane
         .reports
+        .authors
+        .as_ref()?
         .runtimes
-        .get(&item.author)
-        .filter(|_| item.registered)?;
+        .get(item.author_id.as_ref()?)?;
     (!runtime.is_empty()).then(|| ui::badge(runtime.clone()))
 }
 

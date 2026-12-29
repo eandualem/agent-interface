@@ -6,6 +6,7 @@ mod answers;
 mod development;
 #[cfg(debug_assertions)]
 mod extras;
+mod idle;
 #[cfg(debug_assertions)]
 mod orders;
 #[cfg(debug_assertions)]
@@ -15,7 +16,7 @@ mod tools;
 
 use super::browsers::BrowserChange;
 use super::*;
-use crate::desktop::tests::is_filled;
+use crate::desktop::tests::{HeldReply, is_filled};
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
@@ -29,6 +30,7 @@ use serde_json::{Value, json};
 
 const AGENTS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agents.json");
+const GRANTS_REGISTRATION: &str = "browser_grants_registration_v1";
 const ROLE_COORDINATOR_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agent-role-coordinator.json");
 const BROWSERS_FIXTURE: &str =
@@ -62,6 +64,36 @@ fn agent_access_from_fixture(agents_json: &Value, name: &str) -> Value {
         .unwrap_or_else(|| panic!("fixture missing agent {name}"));
     record["consequences"] = Value::Object(all_consequences());
     record
+}
+
+/// A roster read can follow any detail reply at the same revision. Keep
+/// their shared fields in step without putting detail-only settings on the list.
+fn list_as(row: &mut Value, record: &Value) {
+    row["registration_id"] = record["restart_context"]["registration_id"].clone();
+    row["access_schema_version"] = record["schema_version"].clone();
+    row["access_revision"] = record["revision"].clone();
+    for field in [
+        "mode",
+        "live_mode",
+        "mode_pending_until_restart",
+        "unsandboxed_skip_prompts",
+        "target_scope",
+        "capabilities",
+        "execution_access",
+    ] {
+        row[field] = record[field].clone();
+    }
+    if let Some(grants) = row["execution_access"]["grants"].as_array_mut() {
+        grants.retain(|entry| entry["grant"]["kind"] != "ssh_destination");
+    }
+}
+
+/// Core's refusal of Save or Done because `agent` was replaced.
+fn registration_changed(agent: &str) -> FakeReply {
+    let detail = json!({
+        "code": "registration_changed", "message": "Registered again.", "agents": [agent],
+    });
+    FakeReply::raw(409, json!({ "detail": detail }).to_string())
 }
 
 fn coordinator_defaults_json() -> Value {
@@ -119,6 +151,12 @@ struct AccessHarness {
     visual: VisualTestContext,
 }
 
+impl Pane {
+    fn is_reading(&self) -> bool {
+        self.reading || self.listing_seq < self.min_listing_seq
+    }
+}
+
 impl AccessHarness {
     fn open(cx: &mut gpui::TestAppContext, label: &str, browsers_body: &str) -> Self {
         Self::open_with(cx, label, browsers_body, |_| {})
@@ -162,13 +200,8 @@ impl AccessHarness {
         let pane_visible = visible.clone();
         let connection = core.connection();
         let (window, mut visual) = open_window(cx, |window, cx| {
-            Pane::new(
-                connection,
-                pane_visible,
-                crate::desktop::agent_status::LiveAgents::default(),
-                window,
-                cx,
-            )
+            let agents = crate::desktop::agent_status::start_bound(connection.clone(), cx).unwrap();
+            Pane::new(connection, pane_visible, agents, window, cx)
         });
 
         drive_until_request(
@@ -180,10 +213,12 @@ impl AccessHarness {
             TEST_TIMEOUT,
         );
         wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
-            pane.model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .is_some_and(|agent| !agent.access.consequences.is_empty())
+            !pane.is_reading()
+                && pane
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.agent("worker"))
+                    .is_some_and(|agent| !agent.access.consequences.is_empty())
         });
         draw_window(&mut visual);
 
@@ -228,9 +263,28 @@ impl AccessHarness {
     /// Wait until the pane neither reads nor sends.
     fn settle(&mut self) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            !pane.reading && !pane.again && !pane.is_sending() && pane.records_reading.is_empty()
+            !pane.is_reading()
+                && !pane.again
+                && !pane.is_sending()
+                && pane.records_reading.is_empty()
         });
         draw_window(&mut self.visual);
+    }
+
+    /// Hold the roster worker at its first request while counting requests
+    /// made by the pane. The fake server still answers other requests. The pane
+    /// has taken in the list from the read before it.
+    fn hold_roster(&mut self) -> HeldReply {
+        let held = self
+            .core
+            .enqueue_held("GET", "/api/agents", FakeReply::ok(&self.agents_json));
+        self.window
+            .read_with(&self.visual, |pane, _| pane.agents.read_now())
+            .unwrap();
+        held.wait_arrived();
+        // Left waiting, that list would arrive in the middle of the test's next step.
+        self.visual.run_until_parked();
+        held
     }
 
     /// Open the chosen agent's row `fold`, so its controls are drawn.
@@ -402,7 +456,7 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
+        !pane.is_reading()
     });
     assert_eq!(selected(&mut h), None);
 
@@ -558,6 +612,14 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
     updated_agents["items"][1]["role"] = json!("coordinator");
     updated_agents["items"][1]["superior"] = Value::Null;
 
+    // A read started before the edit is still in flight when it settles.
+    let held = h
+        .core
+        .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.window
+        .update(&mut h.visual, |pane, _, _| pane.agents.read_now())
+        .unwrap();
+    held.wait_arrived();
     h.core
         .enqueue("PUT", "/api/agents/reviewer/place", FakeReply::ok(&placed));
     h.core
@@ -590,7 +652,16 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.sending.is_none() && pane.placing.is_none()
     });
-    draw_window(&mut h.visual);
+    held.release();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    h.settle();
 
     h.window
         .read_with(&h.visual, |pane, _| {
@@ -1139,6 +1210,8 @@ fn a_grant_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::T
     let mut h = AccessHarness::open_with(cx, "grant-registered-again", r#"{"items":[]}"#, |a| {
         registered(a, "reg-worker-1")
     });
+    // A list read that lands before the reply would undo the swap below.
+    let held = h.hold_roster();
     // From now on the list names the new registration.
     let mut again = h.agents_json.clone();
     registered(&mut again, "reg-worker-2");
@@ -1205,6 +1278,7 @@ fn a_grant_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::T
             );
         })
         .unwrap();
+    held.release();
     h.finish();
 }
 
@@ -1425,7 +1499,7 @@ fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppCont
     };
     wake(&mut h);
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.cleanup.len() == 2 && !pane.reading
+        pane.cleanup.len() == 2 && !pane.is_reading()
     });
     draw_window(&mut h.visual);
     let words = h
@@ -1445,7 +1519,7 @@ fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppCont
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
+        !pane.is_reading()
     });
     assert!(
         h.core.requests()[cursor..]
@@ -1638,6 +1712,8 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
         agents["items"][0]["github"]["source"] = json!("override");
     });
     h.open_fold(agents::Fold::GitHub);
+    // A list read that lands before the reply would undo the swap below.
+    let held = h.hold_roster();
     h.core.enqueue(
         "DELETE",
         "/api/agents/worker/github-identity",
@@ -1685,6 +1761,7 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
             );
         })
         .unwrap();
+    held.release();
     h.finish();
 }
 
@@ -2215,6 +2292,101 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
     h.finish();
 }
 
+/// As for Done: the sheet stays open without the agent replaced, says who, and
+/// Save goes again at once.
+#[gpui::test]
+fn save_refused_for_a_replaced_agent_keeps_the_sheet_and_names_it(cx: &mut gpui::TestAppContext) {
+    const SAVE: &str = "/api/browsers/billing/save";
+    let address = "https://billing.example/";
+    let signing_in = browser_detail_for("billing", "Billing", "signing_in", address);
+    let core = FakeCore::start_listing("save-replaced", &[GRANTS_REGISTRATION]);
+    core.route("GET", "/api/browsers/billing", FakeReply::ok(&signing_in));
+    let list = json!({ "items": [signing_in["browser"]] }).to_string();
+    let mut h = AccessHarness::open_on(cx, core, &list, |agents| {
+        agents["items"][0]["registration_id"] = json!("reg-worker");
+    });
+    h.core
+        .enqueue("POST", "/api/browsers", FakeReply::ok(&signing_in));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+            pane.start_new(window, cx);
+            pane.set_browser_name_field("Billing", cx);
+            pane.set_browser_opens_field(address, cx);
+            pane.create_browser(cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.is_sending()
+            && pane.browsing.detail_fresh
+            && pane.browsing.new.as_ref().and_then(|n| n.id.as_deref()) == Some("billing")
+    });
+
+    h.core.enqueue("POST", SAVE, registration_changed("worker"));
+    let press = |h: &mut AccessHarness, chosen: &[&str]| {
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                let new = pane.browsing.new.as_mut().expect("sheet open");
+                new.chosen = chosen.iter().map(|&name| name.to_owned()).collect();
+                pane.save_new(window, cx);
+            })
+            .unwrap();
+        let sent = drive_until_request(&h.core, &mut h.visual, cursor, "POST", SAVE, TEST_TIMEOUT);
+        h.settled();
+        sent.json()
+    };
+    let sent = press(&mut h, &["worker"]);
+    assert_eq!(sent["grants"], json!(["worker"]));
+    assert_eq!(
+        sent["expected_registration_ids"],
+        json!({ "worker": "reg-worker" })
+    );
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            let new = pane.browsing.new.as_ref().expect("the sheet stays open");
+            assert!(new.chosen.is_empty());
+            let about = browsers::About::Browser("billing".into());
+            assert_eq!(
+                pane.orders.read(cx).said(&about),
+                Some("worker was replaced. Choose again and save.")
+            );
+        })
+        .unwrap();
+
+    let saved = browser_detail_for("billing", "Billing", "nobody", address);
+    h.core.enqueue("POST", SAVE, FakeReply::ok(&saved));
+    let sent = press(&mut h, &[]);
+    assert!(sent.get("expected_registration_ids").is_none());
+    h.window
+        .read_with(&h.visual, |pane, _| assert!(pane.browsing.new.is_none()))
+        .unwrap();
+    h.finish();
+}
+
+/// Retry sends an add again by the agent's name, which another has now.
+#[gpui::test]
+fn a_replaced_agent_leaves_no_add_to_retry(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "add-replaced");
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            for list in browsers::AddTo::ALL {
+                *pane.browsing.pending_add(list) = Some(("youtube".into(), "worker".into()));
+                let errors = pane.browsing.add_errors(list);
+                errors.insert("youtube".into(), ("worker".into(), "Refused.".into()));
+                errors.insert("other".into(), ("reviewer".into(), "Refused.".into()));
+            }
+            pane.forget_forms("worker");
+            for list in browsers::AddTo::ALL {
+                assert!(pane.browsing.pending_add(list).is_none());
+                let left: Vec<_> = pane.browsing.add_errors(list).keys().cloned().collect();
+                assert_eq!(left, ["other"]);
+            }
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-user-refused");
@@ -2287,10 +2459,15 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
 #[gpui::test]
 fn the_menu_of_who_may_give_browsers_opens_with_held_agents(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-givers-held");
+    h.core
+        .route("GET", "/api/agents", FakeReply::raw(500, "{}"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
     h.settle();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.model.as_mut().unwrap().overview_fresh = false;
+            assert!(!pane.model.as_ref().unwrap().overview_fresh);
             pane.menu = Some(Menu::BrowserGiver);
             cx.notify();
         })
@@ -2402,7 +2579,8 @@ fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppCo
         let detail = serde_json::from_value(reply.clone()).unwrap();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
-                pane.browsed(&BrowserChange::Check("youtube".into()), None, detail, cx);
+                let change = BrowserChange::Check("youtube".into());
+                pane.browsed(&change, crate::roster::next_read_seq(), None, detail, cx);
             })
             .unwrap();
     };
@@ -2905,7 +3083,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
         .unwrap();
     // Wait for any in-flight 500 reads to settle, then verify a later good read restores writability.
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading && pane.records_reading.is_empty()
+        !pane.is_reading() && pane.records_reading.is_empty()
     });
     h.core
         .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
@@ -2923,7 +3101,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
+        !pane.is_reading()
             && pane.records_reading.is_empty()
             && writable(pane, "worker")
             && writable(pane, "reviewer")
@@ -2973,7 +3151,7 @@ fn a_record_overtaken_by_a_list_read_is_read_again(cx: &mut gpui::TestAppContext
 #[gpui::test]
 fn a_slow_record_holds_the_poll_and_a_failed_one_is_read_again(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "record-slow", r#"{"items":[]}"#);
-    let idle = |pane: &Pane| !pane.reading && pane.records_reading.is_empty();
+    let idle = |pane: &Pane| !pane.is_reading() && pane.records_reading.is_empty();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| idle(pane));
     for held in [true, false] {
         h.window
@@ -3072,6 +3250,7 @@ fn access_and_github_stay_without_an_error_while_the_home_moves(cx: &mut gpui::T
     h.window
         .read_with(&h.visual, |pane, cx| {
             assert_eq!(pane.error, None);
+            assert!(!pane.model.as_ref().unwrap().overview_fresh);
             let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
             assert!(!worker.access.consequences.is_empty());
             let read = pane.github.read(cx).read.as_ref().unwrap();
@@ -3198,6 +3377,96 @@ fn github_says_what_is_wrong_with_the_app() {
         github::problem_words(&unknown).as_deref(),
         Some("GitHub is rate limiting. Try later.")
     );
+}
+
+/// The list says whom each agent acts as, so one opened later must not be of
+/// before the change.
+#[gpui::test]
+fn choosing_who_agents_act_as_outdates_the_list_without_its_pane(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_identity::Choice;
+    let mut h = AccessHarness::open_github(cx, "github-outlives", FakeReply::raw(404, ""));
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    for method in ["GET", "PUT"] {
+        let reply = FakeReply::raw(200, personal);
+        h.core.route(method, "/api/github/identity", reply);
+    }
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
+    let live = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.agents.clone())
+        .unwrap();
+    let before = live.listing_cutoff();
+    h.github(|github, cx| github.choose(Choice::Personal, cx));
+    h.visible.set(false);
+    close_window(&mut h.visual, h.window);
+    h.visual.run_until_parked();
+    assert!(live.listing_cutoff() > before);
+}
+
+/// A sign-in to GitHub ends in a read, not in the answer to a change.
+#[gpui::test]
+fn another_identity_read_outdates_the_list(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-read-anew", FakeReply::raw(404, ""));
+    let cutoff = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
+            .unwrap()
+    };
+    let before = cutoff(&h);
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    let reply = FakeReply::raw(200, personal);
+    h.core.route("GET", "/api/github/identity", reply);
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
+    assert!(cutoff(&h) > before);
+    h.finish();
+}
+
+/// It can end while another tab is shown, which keeps no earlier read.
+#[gpui::test]
+fn a_sign_in_finished_between_visits_outdates_the_list(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-between", FakeReply::raw(404, ""));
+    let pending = github_fixture!("github-signin-pending.json");
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.core
+        .enqueue("POST", "/api/github/sign-in", FakeReply::raw(200, pending));
+    h.core.route("GET", path, FakeReply::raw(200, pending));
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some() && !github.reading());
+    let show = |h: &mut AccessHarness, shown| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.show(shown, window, cx);
+            })
+            .unwrap();
+    };
+    show(&mut h, Shown::Agents);
+    let connected = github_fixture!("github-signin-connected.json");
+    h.core.route("GET", path, FakeReply::raw(200, connected));
+    // The sign-in stored a token.
+    let stored = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, stored));
+    let cutoff = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.agents.listing_cutoff())
+            .unwrap()
+    };
+    let before = cutoff(&h);
+    show(&mut h, Shown::GitHub);
+    h.wait_github(|github| {
+        let sign_in = github.sign_in.as_ref();
+        sign_in.is_some_and(|sign_in| sign_in.state == SignInState::Connected)
+    });
+    assert!(cutoff(&h) > before);
+    h.finish();
 }
 
 #[gpui::test]
@@ -3536,11 +3805,7 @@ fn access_detail_fits_beside_a_widened_sidebar(cx: &mut gpui::TestAppContext) {
     );
 
     h.visual.simulate_resize(gpui::size(width, px(301.)));
-    h.core.route(
-        "GET",
-        extras::RECORD,
-        FakeReply::ok(worker_access_with_restart_context()),
-    );
+    extras::serve(&mut h, &worker_access_with_restart_context());
     h.read_worker();
     let due = header(&h);
     let apply = h.visual.debug_bounds(APPLY);
@@ -4514,8 +4779,17 @@ impl AccessHarness {
         detail: &str,
         listed: &Value,
     ) -> Self {
+        Self::open_listed_browser_on(cx, FakeCore::start(label), detail, listed)
+    }
+
+    fn open_listed_browser_on(
+        cx: &mut gpui::TestAppContext,
+        core: FakeCore,
+        detail: &str,
+        listed: &Value,
+    ) -> Self {
         let list = json!({ "items": [listed] }).to_string();
-        let mut h = Self::open(cx, label, &list);
+        let mut h = Self::open_on(cx, core, &list, |_| {});
         h.core.route(
             "GET",
             "/api/browser-requests?state=open",
@@ -5065,6 +5339,189 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     h.finish();
 }
 
+/// Core finds an agent replaced that the app still shows as chosen: the choice
+/// loses it, the card says who, and Done goes again with who is left.
+#[gpui::test]
+fn done_refused_for_a_replaced_agent_names_it_and_can_be_pressed_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start_listing("done-replaced", &[GRANTS_REGISTRATION]);
+    let held: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    let mut h =
+        AccessHarness::open_listed_browser_on(cx, core, SIGNING_IN_FIXTURE, &held["browser"]);
+    let sign_in = "019a7c105c407a108b203c40d5e60006";
+    let complete = format!("/api/browser-sign-ins/{sign_in}/complete");
+    let id = |name: &str| {
+        let agents = h.agents_json["items"].as_array().unwrap();
+        let agent = agents.iter().find(|a| a["name"] == name).unwrap();
+        agent["registration_id"].clone()
+    };
+    let (worker, reviewer) = (id("worker"), id("reviewer"));
+    assert!(worker.is_string() && reviewer.is_string());
+    let press = |h: &mut AccessHarness| {
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let detail = pane.browsing.detail.clone().unwrap();
+                pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+            })
+            .unwrap();
+        let sent = drive_until_request(
+            &h.core,
+            &mut h.visual,
+            cursor,
+            "POST",
+            &complete,
+            TEST_TIMEOUT,
+        );
+        h.settled();
+        sent.json()
+    };
+
+    h.core
+        .enqueue("POST", &complete, registration_changed("reviewer"));
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            let done = pane.browsing.done_for(DEFAULT_ID, sign_in);
+            done.agents = vec!["worker".into(), "reviewer".into()];
+        })
+        .unwrap();
+    assert_eq!(
+        press(&mut h)["expected_registration_ids"],
+        json!({ "worker": worker, "reviewer": reviewer })
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let done = &pane.browsing.done[sign_in];
+            assert_eq!(done.agents, ["worker"]);
+            assert_eq!(
+                done.error.as_deref(),
+                Some("reviewer was replaced. Choose again and press Done.")
+            );
+        })
+        .unwrap();
+
+    h.core
+        .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
+    let sent = press(&mut h);
+    assert_eq!(sent["agents"], json!(["worker"]));
+    assert_eq!(
+        sent["expected_registration_ids"],
+        json!({ "worker": worker })
+    );
+    h.finish();
+}
+
+const SIGN_IN_ID: &str = "019a7c105c407a108b203c40d5e60006";
+
+/// The card of a sign-in on the machine of the agents listed, over a Core that
+/// checks who was chosen, and where Done goes.
+fn open_done(cx: &mut gpui::TestAppContext, label: &str) -> (AccessHarness, String) {
+    let core = FakeCore::start_listing(label, &[GRANTS_REGISTRATION]);
+    let mut detail: Value = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    detail["browser"]["machine"] = json!("5f2c9e0d1b7a4e38");
+    let listed = detail["browser"].clone();
+    let h = AccessHarness::open_listed_browser_on(cx, core, &detail.to_string(), &listed);
+    (h, format!("/api/browser-sign-ins/{SIGN_IN_ID}/complete"))
+}
+
+/// The registration `agents` lists the worker as.
+fn registered(agents: &Value) -> String {
+    let agents = agents["items"].as_array().unwrap();
+    let worker = agents.iter().find(|agent| agent["name"] == "worker");
+    worker.unwrap()["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// From now on Core lists another agent under the worker's name.
+fn register_again(h: &AccessHarness) {
+    let mut again = h.agents_json.clone();
+    let agents = again["items"].as_array_mut().unwrap();
+    let worker = agents.iter_mut().find(|agent| agent["name"] == "worker");
+    worker.unwrap()["registration_id"] = json!("reg-worker-2");
+    h.core.route("GET", "/api/agents", FakeReply::ok(&again));
+}
+
+/// Read the agents in `window` until it lists the worker registered again.
+fn read_again(window: WindowHandle<Pane>, visual: &mut VisualTestContext) {
+    window.update(visual, |pane, _, cx| pane.read(cx)).unwrap();
+    wait_until(visual, window, TEST_TIMEOUT, |pane, _| {
+        let worker = pane.model.as_ref().and_then(|model| model.agent("worker"));
+        worker.is_some_and(|worker| worker.registration_id.as_deref() == Some("reg-worker-2"))
+    });
+}
+
+/// A press on an agent in Done's menu that ends once another has its name chooses
+/// nobody. The one listed then can be chosen, and Done names it.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn dones_menu_never_chooses_an_agent_it_did_not_show(cx: &mut gpui::TestAppContext) {
+    const WORKER: &str = "access-sign-in-agent-019a7c105c407a108b203c40d5e60006-add-worker";
+    let (mut h, complete) = open_done(cx, "browser-done-menu");
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(2400.0)));
+    let open_menu = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.menu = Some(Menu::SignInAgent);
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        h.visual
+            .debug_bounds(WORKER)
+            .expect("the worker is offered")
+    };
+    let chosen = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let done = pane.browsing.done.get(SIGN_IN_ID);
+                done.map(|done| done.agents.clone()).unwrap_or_default()
+            })
+            .unwrap()
+    };
+
+    let (at, left) = (open_menu(&mut h).center(), gpui::MouseButton::Left);
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+    register_again(&h);
+    read_again(h.window, &mut h.visual);
+    draw_window(&mut h.visual);
+    let now = h.visual.debug_bounds(WORKER).expect("the menu stays open");
+    assert!(now.contains(&at), "{now:?} is not where the press began");
+    h.visual
+        .simulate_mouse_up(at, left, gpui::Modifiers::none());
+    assert_eq!(chosen(&h), Vec::<String>::new());
+
+    let at = open_menu(&mut h).center();
+    h.visual.simulate_click(at, gpui::Modifiers::none());
+    assert_eq!(chosen(&h), ["worker"]);
+    h.core
+        .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        &complete,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(
+        sent.json()["expected_registration_ids"],
+        json!({ "worker": "reg-worker-2" })
+    );
+    h.settled();
+    h.finish();
+}
+
 #[gpui::test]
 fn dones_choices_drop_an_agent_registered_again_under_its_name(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_default_browser(cx, "browser-done-again", SIGNING_IN_FIXTURE);
@@ -5568,7 +6025,7 @@ fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         !harness.core.requests()[cursor..]
@@ -5608,7 +6065,7 @@ fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         !harness
@@ -5637,7 +6094,7 @@ fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         !harness.core.requests()[cursor..]
@@ -5991,9 +6448,7 @@ fn open_restart_harness(
     detail: &Value,
 ) -> AccessHarness {
     let mut harness = AccessHarness::open_with(cx, label, BROWSERS_FIXTURE, |agents| {
-        let worker = &mut agents["items"][0];
-        worker["registration_id"] = json!(RESTART_REG_ID);
-        worker["access_revision"] = json!(9);
+        list_as(&mut agents["items"][0], detail);
     });
     harness
         .core
@@ -6056,8 +6511,10 @@ fn restart_choices_apply_next_ask_and_registration_changed_and_unknown_ask(
 ) {
     let detail = worker_access_with_restart_context();
     let mut harness = open_restart_harness(cx, "restart-ask", &detail);
+    harness.settle();
 
     // Choice 1: Apply on next restart sends zero requests.
+    let held = harness.hold_roster();
     let cursor = harness.core.request_cursor();
     harness
         .window
@@ -6066,6 +6523,7 @@ fn restart_choices_apply_next_ask_and_registration_changed_and_unknown_ask(
         })
         .unwrap();
     assert_eq!(harness.core.requests()[cursor..].len(), 0);
+    held.release();
     assert!(
         harness
             .window
@@ -6759,7 +7217,7 @@ fn revocation_preserved_across_denied_detail_then_clears_and_drops_stale_notice(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     assert!(
         harness
@@ -6852,7 +7310,7 @@ fn detail_registration_mismatch_invalidates_obsolete_record_without_hot_loop(
         &mut harness.visual,
         harness.window,
         TEST_TIMEOUT,
-        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+        |pane, _| !pane.is_reading() && pane.records_reading.is_empty(),
     );
     harness.visual.run_until_parked();
     assert_eq!(
@@ -7512,7 +7970,7 @@ fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestA
             pane.watch_browser("instagram", &since, cx);
             pane.pushed(pushed, cx);
             let change = BrowserChange::Check("instagram".into());
-            pane.browsed(&change, None, older, cx);
+            pane.browsed(&change, crate::roster::next_read_seq(), None, older, cx);
             assert!(holds(pane));
         })
         .unwrap();

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::desktop::{
-    browser_orders::{Order, Settled, not_known},
+    browser_orders::{Order, Settled, not_known, replaced},
     views::selection,
 };
 use agent_interface_roster::profiles::access::Failure;
@@ -218,20 +218,21 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         // Every change settled, made or not, outdates reads started before
-        // it.
-        self.writes += 1;
+        // it. The orders outdate the shared list, with or without a pane.
+        self.settled_here();
         let pressed = self.browsing.pressed.remove(&settled.number);
         match &settled.result {
             Ok(detail) => {
                 self.carried_out(&settled.change, pressed, cx);
                 if let Some(detail) = detail {
-                    self.browsed(&settled.change, pressed, (**detail).clone(), cx);
+                    let detail = (**detail).clone();
+                    self.browsed(&settled.change, settled.asked, pressed, detail, cx);
                 }
             }
             Err(failure) => self.refused(settled, failure, pressed, cx),
         }
         self.see(cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         if self.visible.get() {
             cx.notify();
         }
@@ -261,14 +262,12 @@ impl Pane {
             BrowserChange::Decline(id) => self.request_ended(id),
             BrowserChange::Complete(sign_in, _) | BrowserChange::CancelSignIn(sign_in) => {
                 self.browsing.done.remove(&sign_in.id);
+                self.sign_in_ended(&sign_in.id);
                 if let Some(request) = &sign_in.request_id {
                     self.request_ended(request);
                 }
             }
             _ => {}
-        }
-        if let BrowserChange::CancelSignIn(sign_in) = change {
-            self.sign_in_cancelled(&sign_in.id);
         }
     }
 
@@ -282,7 +281,7 @@ impl Pane {
 
     /// Show the sign-in `id` as ended, as Core confirmed, even if the next
     /// read fails.
-    fn sign_in_cancelled(&mut self, id: &str) {
+    fn sign_in_ended(&mut self, id: &str) {
         let Some(detail) = &mut self.browsing.detail else {
             return;
         };
@@ -322,6 +321,32 @@ impl Pane {
             // None of its sites is changed again before the read that follows
             // shows them as they are.
             (BrowserChange::Site(id, ..), Failure::StaleSites) => self.browsing.forget_detail(id),
+            // The agents replaced are chosen anew, from a list that has them.
+            (_, Failure::Refused(refused)) if replaced(refused) => {
+                let sheet = self.is_of_sheet(change, pressed);
+                let browsing = &mut self.browsing;
+                let choice = match change {
+                    BrowserChange::Save(_, save) if sheet => {
+                        let new = browsing.new.as_mut();
+                        new.map(|new| (&mut new.chosen, &save.registrations))
+                    }
+                    BrowserChange::Complete(sign_in, complete) => {
+                        let done = browsing.done.get_mut(&sign_in.id);
+                        done.map(|done| (&mut done.agents, &complete.registrations))
+                    }
+                    _ => None,
+                };
+                if let Some((chosen, sent)) = choice {
+                    let model = self.model.as_ref();
+                    // Another window can have chosen the one listed since.
+                    let anew = |agent: &String| {
+                        let now = model.and_then(|model| model.agent(agent));
+                        now.is_some_and(|now| now.registration_id.as_ref() != sent.get(agent))
+                    };
+                    chosen.retain(|agent| !refused.agents.contains(agent) || anew(agent));
+                }
+                self.request_listing();
+            }
             _ => {}
         }
         // A first site's browser can be listed before its refusal comes, and
@@ -414,11 +439,18 @@ impl Pane {
     pub(in crate::desktop::views::access) fn browsed(
         &mut self,
         change: &BrowserChange,
+        asked: u64,
         pressed: Option<Pressed>,
         mut detail: Detail,
         cx: &mut Context<Self>,
     ) {
         let id = detail.browser.id.clone();
+        // An agent replaced since the order was sent has none of what the
+        // reply says of its name: who may use the browser is read again.
+        let doubted = self
+            .model
+            .as_ref()
+            .is_none_or(|model| model.doubts(&detail, asked));
         // Only a read gives the DevTools endpoint, so a change's reply keeps
         // the one read before it, unless it names a holder and that is not the
         // hold it was read in: an endpoint is its hold's alone. Saving closes
@@ -437,7 +469,9 @@ impl Pane {
             model.apply_browser(detail.browser.clone());
             // Who may use its sites now, as Core confirmed, for the agents'
             // rows, even if the next read fails.
-            if model::site_by_site(&detail.browser) {
+            if doubted {
+                model.sites.remove(&id);
+            } else if model::site_by_site(&detail.browser) {
                 model
                     .sites
                     .insert(id.clone(), (detail.sites_revision, detail.sites.clone()));
@@ -474,7 +508,7 @@ impl Pane {
                     new.id = Some(id.clone());
                     new.renaming = false;
                     new.error = None;
-                    self.browsing.choose(Some(id));
+                    self.browsing.choose(Some(id.clone()));
                 }
                 (BrowserChange::Show(_), Some(new)) => {
                     new.error = None;
@@ -483,14 +517,18 @@ impl Pane {
                     self.browsing.new = None;
                     self.name_field.update(cx, |field, cx| field.clear(cx));
                     self.opens_field.update(cx, |field, cx| field.clear(cx));
-                    self.browsing.choose(Some(id));
+                    self.browsing.choose(Some(id.clone()));
                     // The saved browser's card opens, even one closed before.
                     self.browsing.closed = false;
                 }
                 _ => {}
             }
         }
-        self.browsing.read(Some(detail));
+        if doubted {
+            self.browsing.forget_detail(&id);
+        } else {
+            self.browsing.read(Some(detail));
+        }
     }
 
     /// Leave out the browser `id`, which was deleted, with the new browser

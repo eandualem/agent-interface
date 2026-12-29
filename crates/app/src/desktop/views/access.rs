@@ -13,8 +13,8 @@ use agent_interface_roster::{
         Connection, Error,
         access::{
             AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
-            CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
-            Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
+            CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Placed, Preflight, Refusal,
+            Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
             swarm_states::Known,
         },
         browsers::{self as served, Browsers, Detail, Request, Session},
@@ -27,7 +27,7 @@ use gpui::{
     prelude::*, px,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
@@ -41,6 +41,7 @@ mod commands;
 mod development;
 mod extras;
 mod github;
+mod listing;
 mod model;
 mod preflight;
 mod restart;
@@ -57,15 +58,8 @@ use adding::{Adding, Slot};
 /// How often the pane reads Core again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
 
-/// What one read of the pane returns: the agents, the browsers, the shown
-/// browser's detail, the agents' site requests and the sites of each
-/// browser given site by site (none where its read failed).
-type Read = (
-    Result<Overview, Error>,
-    Option<Browsers>,
-    Option<Detail>,
-    Option<Vec<Request>>,
-);
+/// Browser list, selected detail and open site requests.
+type Read = (Option<Browsers>, Option<Detail>, Option<Vec<Request>>);
 
 /// Which of the pane's two views is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,10 +196,13 @@ pub(super) struct Pane {
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
     agents: crate::desktop::agent_status::LiveAgents,
+    /// Last shared overview consumed, and the earliest request that can
+    /// still be trusted after an edit.
+    listing_seq: u64,
+    min_listing_seq: u64,
+    _listing: Subscription,
     /// The records last read; none before the first read.
     model: Option<model::Model>,
-    /// When they were read, as HH:MM.
-    read_at: Option<String>,
     /// A digest of the ages the pane last drew, so a read that changes no
     /// record still draws one that has grown.
     drawn_ages: Option<u64>,
@@ -214,6 +211,8 @@ pub(super) struct Pane {
     reading: bool,
     /// The agents whose own records are being read.
     records_reading: HashSet<String>,
+    #[cfg(test)]
+    record_gates: std::collections::VecDeque<futures::channel::oneshot::Receiver<()>>,
     /// Those of them to read once more when that read ends, as something
     /// changed while it was under way.
     records_again: HashSet<String>,
@@ -269,6 +268,8 @@ pub(super) struct Pane {
     /// The control whose change to an agent is under way; one at a time.
     /// The orders to the browsers wait in `orders`.
     sending: Option<String>,
+    #[cfg(test)]
+    change_gate: Option<futures::channel::oneshot::Receiver<()>>,
     switching: Option<Switching>,
     placing: Option<Placing>,
     bulk: Option<bulk::Bulk>,
@@ -323,12 +324,12 @@ pub(super) struct Pane {
     /// The GitHub view, read while it is shown.
     github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
-    _stream: BrowserStream,
+    stream: RefCell<Option<BrowserStream>>,
     _fields: [Subscription; 7],
     _orders: [Subscription; 3],
 }
 
-/// The worker that follows `browser.changed`, stopped when the pane goes.
+/// The worker that follows browser changes while Access is visible.
 struct BrowserStream {
     live: agent_interface_roster::StreamCancel,
     _changes: Task<()>,
@@ -617,7 +618,6 @@ impl Pane {
         );
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
-        let stream = BrowserStream::start(connection.clone(), cx);
         let github =
             cx.new(|_| github::GitHub::new(connection.clone(), visible.clone(), agents.clone()));
         let orders = BrowserOrders::shared(&connection, cx);
@@ -643,12 +643,21 @@ impl Pane {
             connection,
             visible,
             agents,
+            listing_seq: 0,
+            min_listing_seq: 0,
+            _listing: cx.observe_global::<crate::desktop::agent_status::Sources>(|pane, cx| {
+                let first = pane.model.is_none();
+                if pane.follow_listing(cx) && first && pane.model.is_some() {
+                    pane.poll_browsers(cx);
+                }
+            }),
             model: None,
-            read_at: None,
             drawn_ages: None,
             error: None,
             reading: false,
             records_reading: HashSet::new(),
+            #[cfg(test)]
+            record_gates: Default::default(),
             records_again: HashSet::new(),
             record_retry: None,
             machine_seen: None,
@@ -676,6 +685,8 @@ impl Pane {
             active_add_gen: 0,
             add_cancelled_gen: HashMap::new(),
             sending: None,
+            #[cfg(test)]
+            change_gate: None,
             switching: None,
             placing: None,
             bulk: None,
@@ -703,7 +714,7 @@ impl Pane {
             site_field,
             github,
             _poll: None,
-            _stream: stream,
+            stream: RefCell::default(),
             _fields: [changed, added, into_find, into_add, named, opened, sited],
             _orders: [ordered, settled, closed],
         };
@@ -718,7 +729,7 @@ impl Pane {
                     pane.reading,
                     pane.model.is_some() || pane.error.is_some(),
                 ) {
-                    pane.read(cx);
+                    pane.poll(cx);
                     pane.ensure_polling(cx);
                 } else if pane.visible.get() {
                     pane.ensure_polling(cx);
@@ -728,8 +739,18 @@ impl Pane {
         pane
     }
 
+    pub(super) fn hide(&self) {
+        self.stream.borrow_mut().take();
+    }
+
     fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if !self.visible.get() || self._poll.is_some() {
+        if !self.visible.get() {
+            return;
+        }
+        self.stream
+            .get_mut()
+            .get_or_insert_with(|| BrowserStream::start(self.connection.clone(), cx));
+        if self._poll.is_some() {
             return;
         }
         self._poll = Some(cx.spawn(async move |this, cx| {
@@ -740,10 +761,9 @@ impl Pane {
                         pane._poll = None;
                         return false;
                     }
-                    // A list read begun now would overtake an agent's own
-                    // record still being read, each time it is this slow.
+                    // Let a slow detail read finish before checking it again.
                     if pane.records_reading.is_empty() {
-                        pane.read(cx);
+                        pane.poll(cx);
                     }
                     true
                 });
@@ -763,16 +783,18 @@ impl Pane {
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
         self.cleanup_due = true;
+        // Hidden, it followed no changes either.
+        self.missed_browser_changes();
         self.see(cx);
-        self.read(cx);
+        self.poll(cx);
         self.ensure_polling(cx);
         cx.notify();
     }
 
-    /// Read the agents and browsers, unless the view is hidden. A
+    /// Read the browsers, unless the view is hidden. A
     /// read asked for while one is under way follows it, so a change's
     /// result is never left behind an older read.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    fn poll_browsers(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
         }
@@ -784,6 +806,9 @@ impl Pane {
                 return;
             }
         }
+        if self.model.is_none() {
+            return;
+        }
         if self.reading {
             self.again = true;
             return;
@@ -791,12 +816,10 @@ impl Pane {
         self.reading = true;
         let (writes, forgotten) = (self.writes, self.browsers_changed);
         let started_seq = self.next_fetch_seq();
-        let before_signs = self.launch_signs();
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
         let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
-            let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
@@ -805,12 +828,10 @@ impl Pane {
             let detail = shown.and_then(|id| connection.browser(&id).ok());
             // As for the browsers: a failed read keeps the requests shown.
             let requests = connection.browser_requests(None).ok();
-            (overview, browsers, detail, requests)
+            (browsers, detail, requests)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail, requests): Read =
-                read.await
-                    .unwrap_or((Err(Error::Unavailable), None, None, None));
+            let (browsers, detail, requests): Read = read.await.unwrap_or_default();
             // The shown browser's detail says who may use its sites.
             let sites: Vec<_> = detail
                 .iter()
@@ -826,15 +847,7 @@ impl Pane {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
                 // nothing drawn, so only a change draws again.
-                let small = |pane: &Self| {
-                    (
-                        pane.browsing.new.clone(),
-                        pane.browsing.chosen.clone(),
-                        pane.selected.clone(),
-                        pane.error.clone(),
-                        pane.read_at.clone(),
-                    )
-                };
+                let small = |pane: &Self| (pane.browsing.new.clone(), pane.browsing.chosen.clone());
                 let before = small(pane);
                 let whole = browsers.as_ref().map(|browsers| !browsers.incomplete);
                 let asked = requests.is_some();
@@ -844,116 +857,36 @@ impl Pane {
                     // a pushed change or sites forgotten that this read may
                     // bring back: the read that follows shows the newer state.
                     pane.again = true;
-                } else if pane.model.is_none() {
-                    match overview {
-                        Ok(overview) => {
-                            changed = true;
-                            let model = pane.model.get_or_insert_with(Default::default);
-                            let _ = model.read_overview_seq(overview, started_seq);
-                            model.overview_fresh = true;
-                            if let Some(browsers) = browsers {
-                                let complete = !browsers.incomplete;
-                                model.browsers = browsers;
-                                model.browsers_read = complete;
-                                model.read_sites(sites);
-                            } else {
-                                model.browsers_read = false;
-                            }
-                            model.requests = requests;
-                            if let Some(detail) = &detail {
-                                pane.browsing.endpoint_read(detail, started_seq);
-                            }
-                            if detail.is_some() {
-                                changed |= pane.browsing.read(detail);
-                            } else if requested_detail {
-                                changed |= replace(&mut pane.browsing.detail_fresh, false);
-                            }
-                            pane.listed_now(whole, asked, cx);
-                            pane.keep_new(cx);
-                            pane.keep_browser();
-                            pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                            pane.error = None;
-                            pane.keep_selection(cx);
-                            pane.sync_restart_selected();
-                            pane.reread_restart_selected(None, cx);
-                            pane.read_unread_record(cx);
-                            pane.reread_unknown_selected(None, cx);
-                        }
-                        Err(error) => {
-                            changed |= replace(&mut pane.browsing.detail_fresh, false);
-                            pane.error = failure(error);
-                        }
+                } else if let Some(model) = pane.model.as_mut() {
+                    if let Some(browsers) = browsers {
+                        let complete = !browsers.incomplete;
+                        changed |= replace(&mut model.browsers, browsers);
+                        changed |= replace(&mut model.browsers_read, complete);
+                        changed |= model.read_sites(sites);
+                    } else {
+                        changed |= replace(&mut model.browsers_read, false);
                     }
-                } else {
-                    let mut read_error: Option<Error> = None;
-                    let mut replaced = Vec::new();
-                    let mut verify_agents = Vec::new();
-                    let overview_ok = overview.is_ok();
-                    let before_known = overview_ok.then(|| pane.selected_known_grants()).flatten();
-                    if let Some(model) = pane.model.as_mut() {
-                        match overview {
-                            Ok(overview) => {
-                                let (read, anew, verify) =
-                                    model.read_overview_seq(overview, started_seq);
-                                changed |= read;
-                                changed |= replace(&mut model.overview_fresh, true);
-                                replaced = anew;
-                                verify_agents = verify;
-                            }
-                            Err(error) => {
-                                changed |= replace(&mut model.overview_fresh, false);
-                                read_error = Some(error);
-                            }
-                        }
-                        if let Some(browsers) = browsers {
-                            let complete = !browsers.incomplete;
-                            changed |= replace(&mut model.browsers, browsers);
-                            changed |= replace(&mut model.browsers_read, complete);
-                            changed |= model.read_sites(sites);
-                        } else {
-                            changed |= replace(&mut model.browsers_read, false);
-                        }
-                        if requests.is_some() {
-                            changed |= replace(&mut model.requests, requests);
-                        }
-                    }
-                    for name in &replaced {
-                        pane.forget_forms(name);
-                        changed = true;
+                    if requests.is_some() {
+                        changed |= replace(&mut model.requests, requests);
                     }
                     if let Some(detail) = &detail {
                         pane.browsing.endpoint_read(detail, started_seq);
                     }
                     if detail.is_some() {
                         changed |= pane.browsing.read(detail);
-                    } else if requested_detail || !overview_ok {
+                    } else if requested_detail {
                         changed |= replace(&mut pane.browsing.detail_fresh, false);
                     }
-                    if overview_ok {
-                        pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
-                    }
-                    pane.error = read_error.and_then(failure);
                     pane.listed_now(whole, asked, cx);
                     pane.keep_new(cx);
                     pane.keep_browser();
-                    if overview_ok {
-                        pane.keep_selection(cx);
-                        pane.sync_restart_selected();
-                        // First, as it repeats a read already under way.
-                        pane.reread_restart_selected(before_signs, cx);
-                        pane.read_unread_record(cx);
-                        pane.reread_unknown_selected(before_known, cx);
-                        for name in verify_agents {
-                            pane.read_record(name, cx);
-                        }
-                    }
                 }
                 pane.see(cx);
                 pane.sync_commands(cx);
                 pane.sync_ssh();
                 pane.poll_restart_jobs(cx);
                 if std::mem::take(&mut pane.again) {
-                    pane.read(cx);
+                    pane.poll_browsers(cx);
                 }
                 pane.read_newest(cx);
                 pane.read_sites(cx);
@@ -1121,7 +1054,7 @@ impl Pane {
 
     /// Next monotonic request start sequence for per-agent freshness ordering.
     pub(super) fn next_fetch_seq(&mut self) -> u64 {
-        self.fetch_seq += 1;
+        self.fetch_seq = crate::roster::next_read_seq();
         self.fetch_seq
     }
 
@@ -1129,10 +1062,14 @@ impl Pane {
     /// leaves out, and apply it unless the one shown is newer. A failed read
     /// keeps what is shown; the next change or read tries again.
     pub(super) fn read_record(&mut self, name: String, cx: &mut Context<Self>) {
+        self.fetch_record(name, false, cx);
+    }
+
+    fn fetch_record(&mut self, name: String, verifying: bool, cx: &mut Context<Self>) {
         if !self.records_reading.insert(name.clone()) {
             return;
         }
-        if self.visible.get() && self.settings_missing(&name) {
+        if self.visible.get() && self.reading_settings(&name) {
             cx.notify();
         }
         let connection = self.connection.clone();
@@ -1146,12 +1083,48 @@ impl Pane {
                 .map(|agent| agent.registration_id.clone())
         };
         let registered = registration(self, &name);
+        let grants = if verifying
+            && let Some(list) = self.agents.listing(&self.connection)
+            && let Ok(views) = list.views
+            && let Ok(overview) = &views.access
+        {
+            listing::grant_statuses(overview, &name)
+        } else {
+            HashSet::new()
+        };
         let read = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
             connection.agent_access(&asked)
         });
+        #[cfg(test)]
+        let gate = self.record_gates.pop_front();
         cx.spawn(async move |this, cx| {
             let record = read.await.unwrap_or(Err(Error::Unavailable));
+            // Park delivery without blocking the simulated executor or the roster.
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let _ = this.update(cx, |pane, cx| {
+                // The sequence advances on every accepted record. Only its
+                // contents and the controls it releases can change the view.
+                let shown = |pane: &Self| {
+                    let agent = pane.model.as_ref().and_then(|model| {
+                        let agent = model.agent(&name)?;
+                        Some((agent.access.clone(), model.has_pending_revocation(agent)))
+                    });
+                    (
+                        agent,
+                        pane.revoking.is_some(),
+                        pane.revocation_notice_agent.is_some(),
+                        pane.restart.confirming.is_some(),
+                        pane.restart
+                            .operations
+                            .get(&name)
+                            .map(|op| (op.generation, op.refresh_min_seq)),
+                        pane.reading_settings(&name),
+                    )
+                };
+                let before = shown(pane);
                 pane.records_reading.remove(&name);
                 let again = pane.records_again.remove(&name);
                 // Read before a change settled, or for a registration the name
@@ -1208,12 +1181,35 @@ impl Pane {
                 // A reply that can't be read leaves the agent shown and no
                 // longer written.
                 let applied = match (record, pane.model.as_mut()) {
-                    (Ok(record), Some(model)) => {
+                    (Ok(mut record), Some(model)) => {
                         if pane.record_retry.as_ref().is_some_and(|(n, _)| n == &name) {
                             pane.record_retry = None;
                         }
                         let matched = record.name == name;
-                        let applied = model.apply_for_seq(&name, Some(record), started_seq);
+                        // A busy roster can also overtake the verification.
+                        // Replay the actual later list over that detail only.
+                        let mut seq = started_seq;
+                        if verifying
+                            && matched
+                            && !again
+                            && pane.selected.as_deref() == Some(name.as_str())
+                            && let Some(list) = pane.agents.listing(&pane.connection)
+                            && list.seq > started_seq
+                            && let Ok(views) = list.views
+                            && let Ok(overview) = &views.access
+                            && model.replay_overview(&mut record, overview, list.seq)
+                        {
+                            // Grant checks coalesce with a busy read. If the
+                            // grants changed during verification, its launch
+                            // settings can predate the change. Verify once
+                            // from this list, even if more copies follow.
+                            if grants != listing::grant_statuses(overview, &name) {
+                                pane.fetch_record(name, true, cx);
+                                return;
+                            }
+                            seq = list.seq;
+                        }
+                        let applied = model.apply_for_seq(&name, Some(record), seq);
                         if matched && applied {
                             let reg = current.as_ref().and_then(|r| r.as_deref());
                             pane.restart.finish_refresh(&name, reg, started_seq);
@@ -1250,24 +1246,28 @@ impl Pane {
                             model.doubt_swarms(&name);
                         }
                         if pane.selected.as_deref() == Some(name.as_str()) {
-                            pane.record_retry = current.map(|reg| (name.clone(), reg));
+                            pane.record_retry = current.clone().map(|reg| (name.clone(), reg));
                         }
                         false
                     }
                     _ => false,
                 };
-                // A list read that began later landed first, without what only
-                // this record carries, such as its launch: read it again now,
-                // as nothing else may ask for it.
+                // Verify once. If the replies still can't be combined, retry
+                // on the next poll. A queued change gets its own fresh read.
                 if answered
                     && !applied
+                    && !again
                     && pane.selected.as_deref() == Some(name.as_str())
                     && pane
                         .model
                         .as_ref()
                         .is_some_and(|model| model.applied_after(&name, started_seq))
                 {
-                    pane.read_record(name.clone(), cx);
+                    if verifying {
+                        pane.record_retry = current.map(|reg| (name.clone(), reg));
+                    } else {
+                        pane.fetch_record(name.clone(), true, cx);
+                    }
                 }
                 if applied {
                     pane.sync_revoking();
@@ -1281,7 +1281,7 @@ impl Pane {
                 if again {
                     pane.read_record(name.clone(), cx);
                 }
-                if pane.visible.get() && (applied || pane.settings_missing(&name)) {
+                if pane.visible.get() && before != shown(pane) {
                     cx.notify();
                 }
             });
@@ -1306,6 +1306,15 @@ impl Pane {
         self.connection.runtime_extras_listed()
             || self.connection.development_access_listed()
             || self.connection.swarm_access_running_listed()
+    }
+
+    fn reading_settings(&self, name: &str) -> bool {
+        self.records_reading.contains(name)
+            && !self
+                .record_retry
+                .as_ref()
+                .is_some_and(|(retry, _)| retry == name)
+            && self.settings_missing(name)
     }
 
     fn settings_missing(&self, name: &str) -> bool {
@@ -1450,18 +1459,23 @@ impl Pane {
         }
     }
 
-    /// Re-read the selected agent's access record when it has a pending
-    /// revocation, pending restart changes, an unknown launch state, an
-    /// invalid restart context, or the overview poll changed what it says of
-    /// its launch or its machine (so revocation clearing or launch transitions
-    /// at the same revision are picked up even when `GET /api/agents` omits
-    /// `restart_context`).
-    fn reread_restart_selected(&mut self, before: Option<LaunchSigns>, cx: &mut Context<Self>) {
+    /// A change of launch or machine needs a new detail even at the same
+    /// revision. Unchanged lists must not add another round of SSH or
+    /// pending restart reads to the pane's regular poll.
+    fn reread_restart_selected(
+        &mut self,
+        before: Option<LaunchSigns>,
+        poll: bool,
+        cx: &mut Context<Self>,
+    ) {
         let machine_moved = self.machine_moved();
         let changed = machine_moved
             || before
                 .zip(self.launch_signs())
                 .is_some_and(|(before, now)| before.agent == now.agent && before != now);
+        if !poll && !changed {
+            return;
+        }
         let Some(model) = &self.model else {
             return;
         };
@@ -1556,6 +1570,13 @@ impl Pane {
         }
         for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
+        }
+        // Nor does Retry give the browser to the replacement.
+        for list in browsers::AddTo::ALL {
+            let errors = self.browsing.add_errors(list);
+            errors.retain(|_, (agent, _)| other(agent));
+            let pending = self.browsing.pending_add(list);
+            *pending = pending.take().filter(|(_, agent)| other(agent));
         }
         // An add still in flight for it keeps no draft when it ends.
         self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
@@ -1711,6 +1732,7 @@ impl Pane {
             Change::SwarmAccess(_, to) => Some(to.clone()),
             _ => None,
         };
+        let placing = matches!(&change, Change::Place(..));
         let ssh_revoke = matches!(&change, Change::Revoke(name, id)
             if self.model.as_ref().and_then(|model| model.agent(name)).is_some_and(|agent|
                 model::grants(agent).iter().any(|entry| entry.id == *id && matches!(entry.grant, Grant::SshDestination(_)))));
@@ -1719,6 +1741,7 @@ impl Pane {
             _ => None,
         };
         let started_seq = self.next_fetch_seq();
+        let listed = self.listing_seq;
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -1773,8 +1796,22 @@ impl Pane {
                     .map(|()| Applied::Settled),
             }
         });
+        let agents = self.agents.clone();
+        #[cfg(test)]
+        let gate = self.change_gate.take();
         cx.spawn(async move |this, cx| {
             let result = sent.await;
+            // Hold delivery after the synchronous request frees the test executor.
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            // Access may have closed meanwhile. One opened since must not go by
+            // a list from before the change.
+            if this.upgrade().is_none() {
+                cx.update(|cx| agents.outdate_listings(cx));
+                return;
+            }
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
                 if let Some(id) = key.strip_prefix("access-cleanup-") {
@@ -1785,7 +1822,23 @@ impl Pane {
                 }
                 // Every change settled, made or not, outdates reads started
                 // before it.
-                pane.writes += 1;
+                pane.wrote(cx);
+                // A list accepted meanwhile may be of a later placement.
+                let overtaken = placing && pane.listing_seq != listed;
+                // A placement Core may have made: the role and the superior
+                // shown are sent together no more until a list has them.
+                let unsure = match &result {
+                    _ if overtaken => true,
+                    Err(Failure::Connection(_)) => true,
+                    Err(Failure::Refused(refused)) => model::outcome_unknown(refused),
+                    _ => false,
+                };
+                if placing
+                    && unsure
+                    && let Some(model) = pane.model.as_mut()
+                {
+                    model.overview_fresh = false;
+                }
                 let one = record_for.first().cloned();
                 // A reply's records count only for agents it was sent to that
                 // are still the registration they were: another registered
@@ -1809,6 +1862,7 @@ impl Pane {
                     Ok(Applied::Placed(_) | Applied::GitHub(..)) if !moved.is_empty() => {
                         Err(Failure::Refused(registered_again(&moved[0])))
                     }
+                    Ok(Applied::Placed(_)) if overtaken => Ok(Applied::Settled),
                     // Only one row for each agent asked about counts; one
                     // with none is shown read-only below until read again.
                     Ok(Applied::Bulk(results)) => {
@@ -1937,7 +1991,7 @@ impl Pane {
                         (Err(failure), Some(bulk)) => {
                             bulk.error = Some(refusal(failure));
                             // Its agents may be read-only until read again.
-                            pane.read(cx);
+                            pane.poll_browsers(cx);
                         }
                         _ => {}
                     }
@@ -2114,7 +2168,7 @@ impl Pane {
                         }
                     }
                     pane.read_missing_settings(cx);
-                    pane.read(cx);
+                    pane.poll_browsers(cx);
                     if pane.visible.get() {
                         cx.notify();
                     }
@@ -2126,7 +2180,7 @@ impl Pane {
                 {
                     settle_browser_add(pane, list, result, started_seq);
                     pane.read_missing_settings(cx);
-                    pane.read(cx);
+                    pane.poll_browsers(cx);
                     if pane.visible.get() {
                         cx.notify();
                     }
@@ -2181,7 +2235,7 @@ impl Pane {
                     pane.read_record(name, cx);
                 }
                 pane.read_missing_settings(cx);
-                pane.read(cx);
+                pane.poll_browsers(cx);
                 if pane.visible.get() {
                     cx.notify();
                 }
@@ -2469,7 +2523,7 @@ impl Pane {
         }
         self.leave_field(window, cx);
         self.see(cx);
-        self.read(cx);
+        self.poll_browsers(cx);
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
@@ -2952,6 +3006,7 @@ fn refused_words(refused: Refusal) -> String {
         reason,
         capability,
         reasons,
+        ..
     } = refused;
     match (code.as_str(), reason) {
         ("outside_authority", Some(AuthorityReason::MissingCapability)) => {
@@ -3018,6 +3073,7 @@ fn stale(agent: &str, parts: Option<&[&str]>) -> Refusal {
         reason: None,
         capability: None,
         reasons: Vec::new(),
+        agents: Box::default(),
     }
 }
 
@@ -3033,6 +3089,7 @@ fn unanswered(agent: &str) -> Refusal {
         reason: None,
         capability: None,
         reasons: Vec::new(),
+        agents: Box::default(),
     }
 }
 
@@ -3048,6 +3105,7 @@ fn registered_again(agent: &str) -> Refusal {
         reason: None,
         capability: None,
         reasons: Vec::new(),
+        agents: Box::default(),
     }
 }
 
@@ -3073,7 +3131,7 @@ impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
     /// Follow `browser.changed`, `browser.request.changed` and
-    /// `agent.access` on an I/O worker of its own while the pane lives: a
+    /// `agent.access` on an I/O worker of its own while the pane shows: a
     /// browser's change replaces it in the list, or drops a deleted one, and
     /// the pane reads again, which reads the shown browser and the requests
     /// anew; an agent's newer record is read and applied.
@@ -3104,6 +3162,20 @@ impl BrowserStream {
 }
 
 impl Pane {
+    /// Browsers may have changed unheard: what is shown of the open one waits
+    /// for a read begun from now on.
+    fn missed_browser_changes(&mut self) {
+        // A browser deleted and made again under its ID meanwhile starts its
+        // sites revision over.
+        if let Some(model) = self.model.as_mut() {
+            model.sites.clear();
+        }
+        self.browsers_changed += 1;
+        if let Some(id) = self.browsing.detail.as_ref().map(|d| d.browser.id.clone()) {
+            self.browsing.forget_detail(&id);
+        }
+    }
+
     /// Take a change the service pushed: the list is read again after any
     /// but an agent's record, which is read alone when it is newer.
     fn pushed(&mut self, change: served::Change, cx: &mut Context<Self>) {
@@ -3151,20 +3223,12 @@ impl Pane {
                 if let Some(name) = self.selected.clone() {
                     self.read_record_again(name, cx);
                 }
-                // A browser deleted and made again under its ID
-                // meanwhile starts its sites revision over.
-                if let Some(model) = self.model.as_mut() {
-                    model.sites.clear();
-                }
-                self.browsers_changed += 1;
-                if let Some(id) = self.browsing.detail.as_ref().map(|d| d.browser.id.clone()) {
-                    self.browsing.forget_detail(&id);
-                }
+                self.missed_browser_changes();
             }
         }
         self.newest_due = true;
         self.keep_new(cx);
-        self.read(cx);
+        self.poll_browsers(cx);
         // Kept while hidden and drawn on show.
         if self.visible.get() {
             cx.notify();
