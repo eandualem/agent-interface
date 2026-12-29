@@ -28,6 +28,11 @@ const RESTART_ASK: Duration = Duration::from_secs(5);
 /// After this many reads in a row that failed, nobody asks any more.
 const RESTART_UNREAD: usize = 24;
 
+/// A new handshake with the same profile leaves a pending action in place.
+fn action_key(connection: &Connection, name: &str) -> (String, String) {
+    (connection.identity().profile_id.clone(), name.to_owned())
+}
+
 /// A restart asked for in the agent menu, which Core carries out later. The
 /// window says that it is under way for as long as it keeps this.
 pub(super) struct MenuRestart {
@@ -60,6 +65,7 @@ impl MenuRestart {
     /// Ask Core how the restart `id` went until it has ended or the window no
     /// longer keeps it. One can wait for long, so there is no other limit.
     fn follow(self: Rc<Self>, id: i64, cx: &mut Context<Browser>) {
+        let key = action_key(&self.connection, &self.name);
         cx.spawn(async move |this, cx| {
             let mut unread = 0;
             let ended = loop {
@@ -76,16 +82,10 @@ impl MenuRestart {
                     return;
                 };
                 let answer = read.await;
-                // A retry may have begun during the read, even on a fresh
-                // connection. Until Core answers it, discard this read,
-                // including any error, and ask again on the next round.
+                // A menu action may have begun during the read. Until Core
+                // answers it, discard even a read error and ask again later.
                 let Ok(waits) = this.read_with(cx, |browser, _| {
-                    browser.restarts.iter().any(|own| {
-                        own.same_agent(&self)
-                            && browser
-                                .agent_actions_in_flight
-                                .contains(&(own.connection.connection_key(), own.name.clone()))
-                    })
+                    browser.agent_actions_in_flight.contains(&key)
                 }) else {
                     return;
                 };
@@ -255,7 +255,7 @@ impl Browser {
             .map(|machine| agents.machine_display_name(&machine));
         let in_flight = self
             .agent_actions_in_flight
-            .contains(&(connection.connection_key(), name.to_owned()));
+            .contains(&action_key(connection, name));
         let registration_id = shown.or_else(|| agents.registration_id(name));
         let connection = connection.clone();
         self.close_menus();
@@ -344,10 +344,11 @@ impl Browser {
             }
             AgentAction::Start { .. } | AgentAction::Stop | AgentAction::Restart { .. } => {}
         }
-        let key = (menu.connection.connection_key(), menu.name.clone());
+        let key = action_key(&menu.connection, &menu.name);
         if !self.agent_actions_in_flight.insert(key.clone()) {
             return;
         }
+        let generation = self.library_generation;
         let origin = menu.origin;
         let connection = menu.connection;
         let name = menu.name;
@@ -376,7 +377,8 @@ impl Browser {
             Some(slow_start::when_slow(cx, move |browser: &mut Self, cx| {
                 // Something else may be said by now, or in another workspace the
                 // same of an agent with this name.
-                if browser.save_notice == pending
+                if browser.library_generation == generation
+                    && browser.save_notice == pending
                     && browser.selected_origin_is_current(Some(&origin))
                 {
                     browser.save_notice = Some(still);
@@ -416,12 +418,12 @@ impl Browser {
             };
             drop(slow);
             let _ = this.update(cx, |browser, cx| {
+                // A new library can already be waiting for the same agent.
+                if browser.library_generation != generation {
+                    return;
+                }
                 browser.agent_actions_in_flight.remove(&key);
                 if let Some(restart) = restart {
-                    // Another library was opened meanwhile.
-                    if !browser.keeps_restart(&restart) {
-                        return;
-                    }
                     if let Some(id) = taken {
                         // Core takes one only when the agent's last has ended:
                         // how that went no longer matters.
