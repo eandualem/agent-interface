@@ -12,7 +12,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     access::{
-        Access, Agent, Capability, Entry, Grant, GrantEntry, GrantStatus, Mode, Reach,
+        Access, Agent, Capability, Entry, Failure, Grant, GrantEntry, GrantStatus, Mode, Reach,
         RepositoryAccess, Role, ScopeKind, Source,
     },
     github_identity::{self as identity, AgentGitHub},
@@ -1300,7 +1300,13 @@ impl Pane {
             .background_executor()
             .spawn(async move { connection.mode_preflight(&asked, mode) });
         cx.spawn(async move |this, cx| {
-            let preflight = read.await.map_err(super::refusal);
+            let preflight = read.await.map_err(|failure| match failure {
+                Failure::Refused(refused) => super::refused_words(refused),
+                _ => format!(
+                    "What switching to {} does could not be read. The mode was not changed.",
+                    mode_label(mode)
+                ),
+            });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(switching) = pane
                     .switching
