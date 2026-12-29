@@ -802,7 +802,8 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
 }
 
 /// Nothing is switched before it is confirmed, so a failed read of what the
-/// switch does is not called a change. Core's own reason stays.
+/// switch does is not called a change, nor is one that a moving home refused.
+/// Core's own reason stays.
 #[gpui::test]
 fn a_switch_whose_effect_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "mode-unread", r#"{"items":[]}"#);
@@ -810,9 +811,12 @@ fn a_switch_whose_effect_cannot_be_read_is_not_called_a_change(cx: &mut gpui::Te
     h.open_fold(agents::Fold::Runs);
     let preflight = "/api/agents/reviewer/mode/preflight?mode=unsandboxed";
     let refused = FakeReply::refused(403, "forbidden", "Only the owner may ask.");
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let unread = Error::HomeMoving { retry_after: 1 }.home_unread().unwrap();
     for (reply, expected) in [
         (FakeReply::raw(200, "not json"), "The mode was not changed"),
         (refused, "Only the owner may ask."),
+        (moving, unread),
     ] {
         h.core.route("GET", preflight, reply);
         h.window
