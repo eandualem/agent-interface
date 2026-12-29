@@ -232,6 +232,42 @@ fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
         body(&server.join().unwrap()[2]),
         json!({ "grants": ["poster", "reader"] })
     );
+
+    // The home can override the connected machine. Only a missing route
+    // leaves Save and Done using the registration check listed at connection.
+    let (_dir, c, listener) = crate::transport::tests::served_connection_with(
+        false,
+        Some(&["browser_grants_registration_v1"]),
+    );
+    let empty = json!({"profile_id":c.identity().profile_id,"capabilities":[]});
+    let server = serve_replies(
+        listener,
+        vec![
+            (200, empty),
+            (200, fixture("browser")),
+            older_home(),
+            (200, fixture("browser")),
+            older_home(),
+            (200, fixture("browser")),
+        ],
+        false,
+        |_| false,
+    );
+    c.save_browser("youtube", &save).unwrap();
+    c.save_browser("youtube", &save).unwrap();
+    c.complete_sign_in("one", &done).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        body(&requests[1]),
+        json!({ "grants": ["poster", "reader"] })
+    );
+    assert_eq!(
+        [body(&requests[3]), body(&requests[5])],
+        [
+            json!({ "grants": ["poster", "reader"], "expected_registration_ids": expected }),
+            json!({ "agents": ["poster", "reader"], "expected_registration_ids": expected }),
+        ]
+    );
 }
 
 #[test]
