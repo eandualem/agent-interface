@@ -8,7 +8,10 @@ use std::{sync::mpsc, time::Duration};
 
 /// Two slow answers must not hold up a layout save or any other work that
 /// waits for one of GPUI's workers, also on a machine with two processors.
-fn leaves_workers_free(action: TeamAgentAction, verb: &str) {
+pub(super) fn two_slow_requests<T: 'static>(
+    verb: &str,
+    dispatch: impl Fn(&gpui::BackgroundExecutor, &FakeCore, &str) -> gpui::Task<T>,
+) -> [T; 2] {
     let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
     let executor = platform.background_executor();
     let core = FakeCore::start("slow");
@@ -20,7 +23,7 @@ fn leaves_workers_free(action: TeamAgentAction, verb: &str) {
             &format!("/api/agents/{name}/{verb}"),
             FakeReply::refused(409, "conflict", "A restart is under way."),
         );
-        let answer = action.dispatch("list", &executor, core.connection(), name.into(), None);
+        let answer = dispatch(&executor, &core, name);
         held.wait_arrived();
         (held, answer)
     });
@@ -32,12 +35,21 @@ fn leaves_workers_free(action: TeamAgentAction, verb: &str) {
         .detach();
     let progress = ran.recv_timeout(Duration::from_secs(2)).is_ok();
 
-    for (held, answer) in asked {
+    let answers = asked.map(|(held, answer)| {
         held.release();
-        let (outcome, _) = block_on(answer);
+        block_on(answer)
+    });
+    assert!(progress, "two requests to {verb} held every GPUI worker");
+    answers
+}
+
+fn leaves_workers_free(action: TeamAgentAction, verb: &str) {
+    let answers = two_slow_requests(verb, |executor, core, name| {
+        action.dispatch("list", executor, core.connection(), name.into(), None)
+    });
+    for (outcome, _) in answers {
         assert_eq!(outcome.text, "A restart is under way.");
     }
-    assert!(progress, "two requests to {verb} held every GPUI worker");
 }
 
 #[test]

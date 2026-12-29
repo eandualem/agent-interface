@@ -1960,12 +1960,18 @@ mod tests {
         /// Core's history of the restarts of `coder`.
         const RESTARTS: &str = "/api/agents/coder/restarts?limit=10&cursor=start";
 
+        mod restarts;
+
         /// Choose Restart in the menu of `coder`.
         fn choose_restart(harness: &BrowserHarness, vcx: &mut gpui::VisualTestContext) {
+            restart_agent(harness, vcx, "coder");
+        }
+
+        fn restart_agent(harness: &BrowserHarness, vcx: &mut VisualTestContext, name: &str) {
             harness
                 .window
                 .update(vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
+                    browser.open_agent_menu(name, None, point(px(80.0), px(120.0)), window, cx);
                     let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
                     let restart = AgentAction::Restart { resume: false };
                     browser.agent_action(&ticket, restart, window, cx);

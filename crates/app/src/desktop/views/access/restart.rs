@@ -19,13 +19,25 @@ use agent_interface_roster::{
         access::{
             Agent, AgentAccess, Entry, ExtraControl, Grant, GrantStatus, LaunchState, Mode,
             PendingChange, PendingRevocation, RESTART_REASON_MAX_CHARS, RestartContext,
-            RestartFailure, valid_restart_reason,
+            RestartFailure, RestartJob, valid_restart_reason,
         },
         runtime_accounts::RestartStatus,
     },
 };
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, px};
 use std::collections::HashMap;
+
+#[cfg(all(test, target_os = "linux"))]
+mod dispatch_tests;
+
+fn dispatch_restart(
+    executor: &gpui::BackgroundExecutor,
+    connection: agent_interface_roster::profiles::Connection,
+    access: AgentAccess,
+    typed: String,
+) -> gpui::Task<Result<RestartJob, RestartFailure>> {
+    executor.spawn(async move { connection.restart_with_context(&access, &typed) })
+}
 
 /// Default message sent by "Ask agent to restart" (matches Core's
 /// `tell-expected-registration.json` fixture).
@@ -1221,10 +1233,12 @@ impl Pane {
         );
         cx.notify();
 
-        let connection = self.connection.clone();
-        let sent = cx
-            .background_executor()
-            .spawn(async move { connection.restart_with_context(&access, &typed) });
+        let sent = dispatch_restart(
+            cx.background_executor(),
+            self.connection.clone(),
+            access,
+            typed,
+        );
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {

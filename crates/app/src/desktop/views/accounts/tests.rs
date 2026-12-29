@@ -47,6 +47,38 @@ fn snapshot() -> Snapshot {
     .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn restart_reply_from_accounts_leaves_linux_workers_available() {
+    use super::{Change, Failure, Selection};
+    use crate::desktop::{tests::FakeReply, views::dispatch_tests::two_slow_requests};
+
+    let answers = two_slow_requests("restart", |executor, core, name| {
+        let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+        ))
+        .unwrap();
+        snapshot["agents"][1]["agent"] = name.into();
+        core.route(
+            "GET",
+            "/api/runtime-accounts?machine=m1",
+            FakeReply::ok(snapshot),
+        );
+        let restart = Change::Restart {
+            selection: Selection {
+                registration_id: "r2".into(),
+                runtime: "codex".into(),
+                mode: "unsandboxed".into(),
+                next_account_id: "a".into(),
+            },
+        };
+        super::Pane::dispatch_change(restart, executor, core.connection(), "m1".into(), 42)
+    });
+    for answer in answers {
+        assert!(matches!(answer, Err(Failure::Refused(_))));
+    }
+}
+
 #[test]
 fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
     let mut snapshot = snapshot();
