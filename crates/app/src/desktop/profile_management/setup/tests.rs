@@ -293,6 +293,35 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     assert_eq!(id(5).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
 }
 
+/// Add agent holds no connection: each try reads the profile's entry anew, and
+/// one that names another machine by now is refused before anything is sent.
+#[test]
+fn a_service_that_changed_before_a_repeat_is_said_as_one_that_refused_it() {
+    let (directory, profile, server) = served_socket(Vec::new());
+    let mut entry = served_identity();
+    entry["state"] = "serving".into();
+    entry["machine"]["id"] = "6f2c9e0d1b7a4e38".into();
+    entry["socket"] = serde_json::json!(directory.path().join("api.sock"));
+    entry["tmux_socket"] = "/run/profile/tmux.sock".into();
+    entry["credential_reference"] = serde_json::json!({"type": "socket"});
+    let request = Request {
+        client: super::super::tests::fake_show_cli(directory.path(), &entry),
+        connection: None,
+        profile,
+        start: Start::new("guide", std::path::Path::new("/a"), "claude", None, None).unwrap(),
+        create: None,
+        request_id: "019a7c105c407a108b203c40d5e6f708".into(),
+        elsewhere: None,
+    };
+    let other = crate::desktop::profile_management::secrets::CHANGED;
+    assert_eq!(attempt(&request, false), Answer::Stopped(other.into()));
+    let Answer::Unknown(Some(since)) = attempt(&request, true) else {
+        panic!("the earlier send has no known result")
+    };
+    assert!(since.contains("look for the agent"), "{since}");
+    assert!(server.join().unwrap().is_empty());
+}
+
 /// For a request with a connection, which asks none.
 fn no_client() -> Client {
     Client::for_test("no-client".into(), "/".into(), Vec::new())
