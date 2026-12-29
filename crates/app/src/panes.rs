@@ -150,8 +150,8 @@ struct State {
     /// because the panes are being dropped.
     finished: bool,
     failure: Option<String>,
-    /// Whether typed input came after the end, and was not sent.
-    unsent: bool,
+    /// What is said of typed input that was not sent, or only in part.
+    unsent: Option<&'static str>,
     /// A pipe failure is reported without abandoning already queued output.
     transport_failure: Option<String>,
     gone: Vec<PaneId>,
@@ -247,6 +247,19 @@ impl State {
             barrier_seq,
             request,
         });
+    }
+
+    /// The answer to input that did not reach tmux whole. `said` of typed input
+    /// stays for all that comes after it. A scroll or a click loses nothing,
+    /// and leaves what was said before it.
+    fn undelivered(&mut self, typed: bool, said: &'static str) -> io::Result<()> {
+        if typed {
+            self.unsent.get_or_insert(said);
+        }
+        match self.unsent {
+            Some(said) => Err(io::Error::other(said)),
+            None => Ok(()),
+        }
     }
 
     fn has_ready_urgent_input(&self) -> bool {
@@ -978,14 +991,7 @@ impl Panes {
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
-                // A scroll or a click over the last screen loses nothing, and
-                // leaves what was said of the typed input before it.
-                state.unsent |= typed;
-                return if state.unsent {
-                    Err(io::Error::other(crate::view::remote::NOT_SENT))
-                } else {
-                    Ok(())
-                };
+                return state.undelivered(typed, crate::view::remote::NOT_SENT);
             }
             state.push_urgent_input(request);
         }
@@ -994,7 +1000,7 @@ impl Panes {
             .recv_timeout(crate::seed::TIMEOUT)
             .map_err(|error| io::Error::other(format!("Waiting for input encoding: {error}")))?
             .map_err(io::Error::other)?;
-        match (encoded, paste_text) {
+        let sent = match (encoded, paste_text) {
             (EncodedInput::Bytes(bytes), None) => self.send_input(pane, &bytes),
             (EncodedInput::Paste { bracketed }, Some(text)) => {
                 let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
@@ -1003,6 +1009,14 @@ impl Panes {
                 })
             }
             _ => unreachable!("worker reply matches queued input operation"),
+        };
+        match sent {
+            // tmux may have read some of it before the client was ended.
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => self
+                .shared
+                .lock()
+                .undelivered(typed, crate::view::remote::SENT_IN_PART),
+            sent => sent,
         }
     }
 
