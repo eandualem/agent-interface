@@ -223,6 +223,8 @@ exec "$@"
         note = "AppArmor restricts unprivileged user namespaces"
         result = self.install(self.sandbox_fixture())
         self.assertIn(note, result.stderr)
+        # This installs the app alone: there is no Core to ask yet.
+        self.assertNotIn("sandbox check", result.stderr)
         self.assertTrue(self.destination.exists())
         self.assertNotIn("sysctl", Path(self.env["TEST_SYSTEM_ACTIONS"]).read_text())
         (self.root / "restrict-userns").write_text("0\n")

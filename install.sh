@@ -559,7 +559,13 @@ note_agent_sandbox() {
     [ "$platform" = unknown-linux-gnu ] || return 0
     [ -d /sys/kernel/security/apparmor ] || return 0
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
-    printf '\n%s\n  %s sandbox check\n' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide, and check with:' "$(core_command)" >&2
+    printf '\n%s' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide' >&2
+    # Core brings the check, and it is not here after --archive or a failed download.
+    if [ -x "$HOME/.local/bin/agent-interface" ]; then
+        printf ', and check with:\n  %s sandbox check\n' "$(core_command)" >&2
+    else
+        printf '.\n' >&2
+    fi
 }
 
 # Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.

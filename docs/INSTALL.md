@@ -179,9 +179,10 @@ agent-interface sandbox check
 ```
 
 It names each missing thing, says why it is needed and, on Ubuntu 24.04 and on
-26.04 or later, gives one command that adds it. It runs nothing itself. A stock
-Ubuntu 24.04 can need all three: a newer kernel, an AppArmor profile that lets
-`agent-interface` make user namespaces, and a newer passt than Ubuntu's own.
+26.04 or later, gives one command that adds it where it knows one. It runs
+nothing itself. A stock Ubuntu 24.04 can need all three: a newer kernel, an
+AppArmor profile that lets `agent-interface` make user namespaces, and a newer
+passt than Ubuntu's own.
 
 AppArmor restricts user namespaces on Ubuntu 23.10 and newer, and the installer
 says so when it finds this, but changes nothing. The profile gives the right to
