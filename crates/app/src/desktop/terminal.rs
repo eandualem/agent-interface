@@ -1197,15 +1197,19 @@ impl LiveTerminal {
         }));
     }
 
-    /// Open a lost remote session again without waiting for the next tick. Only
-    /// once the lost view says what became of its input, which the next view
-    /// goes on saying.
+    /// Open a lost remote session again without waiting for the next tick, and
+    /// a shell of this machine, such as after its server stopped, this one time
+    /// by itself. Only once the lost view says what became of its input, which
+    /// the next view goes on saying.
     fn reopen_lost(&mut self, cx: &mut Context<Self>) {
-        if self.remote_retry
-            && self.error_is_end
-            && !self.connecting
-            && self.maintenance().reconnect
-            && self.retry.due(self.is_actively_shown())
+        if !self.error_is_end || self.connecting {
+            return;
+        }
+        let shell = self.target.remote().is_none() && self.target.leaf.attachment.is_none();
+        if shell
+            || (self.remote_retry
+                && self.maintenance().reconnect
+                && self.retry.due(self.is_actively_shown()))
         {
             self.start(cx);
         }
@@ -1728,11 +1732,6 @@ impl LiveTerminal {
                                         .unwrap_or_else(|| "Session disconnected".into()),
                                 );
                                 terminal.restarts.disconnected();
-                                // A shell lost while shown, such as when its server
-                                // stops, gets the same one automatic restart.
-                                if terminal.target.leaf.attachment.is_none() {
-                                    terminal.start(cx);
-                                }
                                 if terminal.target.is_run_view() || terminal.target.is_sign_in() {
                                     terminal.check_end(cx);
                                 }

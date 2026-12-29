@@ -447,7 +447,8 @@ seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. A remote pane whose
 stream was lost makes its first attempt without waiting for a tick, as soon as
 its view has said what became of the input still on its way (`Settled`): the
-next view takes that over, and nothing said later would be seen. Retries never create
+next view takes that over, and nothing said later would be seen. An ordinary shell,
+which has no such task, is opened again once by itself at the same moment. Retries never create
 a session, and ended run views, ended sign-ins or remote opens refused for good do
 not arm the reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
