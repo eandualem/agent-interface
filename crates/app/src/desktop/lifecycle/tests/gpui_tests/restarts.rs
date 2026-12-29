@@ -6,6 +6,7 @@ const FAILURE: &str = "coder in panel: No room.";
 fn restart_while_failure_queued(
     next: &str,
     reply: FakeReply,
+    reconnect: bool,
     cx: &mut TestAppContext,
 ) -> (BrowserHarness, VisualTestContext, Option<String>) {
     let mut snapshot = coder_snapshot("busy", None);
@@ -26,6 +27,22 @@ fn restart_while_failure_queued(
     }
     assert_eq!(said(&harness, &vcx).as_deref(), Some("Restarting coder…"));
 
+    if reconnect {
+        // Same profile and roster, but the retry uses a fresh handshake.
+        let fresh = server.profile().connect().unwrap();
+        harness
+            .window
+            .update(&mut vcx, |browser, _, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                let space = model.workspace().unwrap();
+                let (key, _) = browser.workspace_rosters.get_mut(&space.id).unwrap();
+                browser.workspace_profiles.expire_connection(key);
+                *key = fresh.connection_key();
+                assert!(browser.workspace_profiles.bind(space, fresh));
+            })
+            .unwrap();
+    }
+
     let held = server.enqueue_held("POST", &format!("/api/agents/{next}/restart"), reply);
     restart_agent(&harness, &mut vcx, next);
     held.wait_arrived();
@@ -39,7 +56,7 @@ fn restart_while_failure_queued(
 #[gpui::test]
 fn restart_reply_queued_before_the_next_request_only_speaks_for_its_agent(cx: &mut TestAppContext) {
     for next in ["writer", "coder"] {
-        let (harness, mut vcx, waiting) = restart_while_failure_queued(next, taken(8), cx);
+        let (harness, mut vcx, waiting) = restart_while_failure_queued(next, taken(8), false, cx);
         let server = harness.server.as_ref().unwrap();
         let history = json!([listed(8, "completed", None)]);
         server.route(
@@ -60,10 +77,10 @@ fn restart_reply_queued_before_the_next_request_only_speaks_for_its_agent(cx: &m
 }
 
 #[gpui::test]
-fn restart_reply_after_a_refusal_comes_from_a_fresh_history_read(cx: &mut TestAppContext) {
+fn restart_reply_after_reconnecting_and_a_refusal_comes_from_a_fresh_read(cx: &mut TestAppContext) {
     let refusal = "The machine is offline.";
     let reply = FakeReply::refused(409, "conflict", refusal);
-    let (harness, mut vcx, waiting) = restart_while_failure_queued("coder", reply, cx);
+    let (harness, mut vcx, waiting) = restart_while_failure_queued("coder", reply, true, cx);
     assert_eq!(waiting.as_deref(), Some("Restarting coder…"));
     assert_eq!(said(&harness, &vcx).as_deref(), Some(refusal));
 
