@@ -242,7 +242,8 @@ impl TerminalView {
             return false;
         }
         self.transferring = true;
-        self.input_rejection = None;
+        // Typed input that was lost is said until the click, whatever the files do.
+        self.say_undelivered(unsent_in(self.input_rejection.as_deref()), None);
         let (connection, agent) = (connection.clone(), agent.clone());
         let backend = Arc::downgrade(self.panes.as_ref().unwrap());
         cx.spawn(async move |this, cx| {
