@@ -10,13 +10,16 @@ fn open(cx: &mut gpui::TestAppContext) -> AccessHarness {
     let h = AccessHarness::open_with(cx, "access-replaced", r#"{"items":[]}"#, |list| {
         list["items"][0]["target_scope"]["agents"] = json!(["reviewer"]);
     });
+    home_checks_access(&h);
+    h
+}
+
+fn home_checks_access(h: &AccessHarness) {
     let mut home = h.core.identity_json();
     home["machine"] = json!({"id":"elsewhere","name":"home"});
     home["capabilities"] = json!(["agent_access_registration_v1"]);
     h.core
         .route("GET", "/api/profile/home", FakeReply::ok(home));
-
-    h
 }
 
 fn replace_at_core(h: &AccessHarness, name: &str) {
@@ -124,6 +127,59 @@ fn capability_stays_with_the_agent_shown(cx: &mut gpui::TestAppContext) {
     h.settle();
     assert_eq!(sent.path, guarded);
     check_replacement(&mut h, "worker", false);
+    h.finish();
+}
+
+#[gpui::test]
+fn clearing_an_old_revocation_keeps_the_replacement_notice(cx: &mut gpui::TestAppContext) {
+    let mut record = worker_access_with_restart_context();
+    record["restart_context"]["revocation_pending"] = json!(true);
+    let mut h = open_restart_harness(cx, "replaced-revocation", &record);
+    home_checks_access(&h);
+    let held = h.hold_roster();
+    record["restart_context"]["registration_id"] = json!(NEW);
+    record["restart_context"]["revocation_pending"] = json!(false);
+    extras::serve(&mut h, &record);
+    h.core.route(
+        "PUT",
+        &format!(
+            "/api/agents/worker/capabilities/docker?expected_registration_id={RESTART_REG_ID}"
+        ),
+        FakeReply::refused(409, "registration_changed", "Registered again."),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.notice = Some(Notice {
+                text: "Revocation pending.".into(),
+                refused: false,
+            });
+            pane.revocation_notice_agent = Some("worker".into());
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
+                cx,
+            );
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.is_sending()
+    });
+    draw_window(&mut h.visual);
+    let refused = replacement(&["worker".into()]);
+    assert_eq!(h.lines(&refused), 1);
+    held.release();
+    h.settle();
+    assert_listed(&h, "worker", NEW);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let access = pane.agent_access("worker").unwrap();
+            assert_eq!(
+                access.restart_context.unwrap().revocation_pending,
+                Some(false)
+            );
+        })
+        .unwrap();
+    assert_eq!(h.lines(&refused), 1);
     h.finish();
 }
 
@@ -253,34 +309,42 @@ fn replacing_an_agent_explains_the_loss_of_its_saved_add_draft(cx: &mut gpui::Te
     h.finish();
 }
 
-#[gpui::test]
-fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_with(cx, "role-superior", r#"{"items":[]}"#, |list| {
-        list["items"][0]["role"] = json!("main");
-        list["items"][0]["superior"] = json!("reviewer");
-    });
+fn open_role_confirmation(h: &mut AccessHarness, name: &str) {
     h.core.route(
         "GET",
         "/api/roles/coordinator/defaults",
         FakeReply::ok(coordinator_defaults_json()),
     );
     h.open_fold(agents::Fold::Role);
-    assert_listed(&h, "reviewer", REVIEWER);
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.notice = Some(Notice {
-                text: "The previous change was refused.".into(),
-                refused: true,
-            });
-            pane.start_place(pane.chosen("worker"), Role::Coordinator, cx);
+            pane.start_place(pane.chosen(name), Role::Coordinator, cx);
         })
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.placing
             .as_ref()
-            .is_some_and(|p| matches!(p.defaults, Some(Ok(_))))
+            .is_some_and(|p| p.agent.name == name && matches!(p.defaults, Some(Ok(_))))
     });
     draw_window(&mut h.visual);
+}
+
+#[gpui::test]
+fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "role-superior", r#"{"items":[]}"#, |list| {
+        list["items"][0]["role"] = json!("main");
+        list["items"][0]["superior"] = json!("reviewer");
+    });
+    assert_listed(&h, "reviewer", REVIEWER);
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.notice = Some(Notice {
+                text: "The previous change was refused.".into(),
+                refused: true,
+            });
+        })
+        .unwrap();
+    open_role_confirmation(&mut h, "worker");
     replace_at_core(&h, "reviewer");
     h.read_list();
     assert_listed(&h, "reviewer", NEW);
@@ -293,6 +357,68 @@ fn replacing_the_superior_cancels_a_pending_role_change(cx: &mut gpui::TestAppCo
         .unwrap();
     assert_eq!(h.lines("The previous change was refused."), 1);
     assert_eq!(h.lines("reviewer was replaced. Choose again."), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn a_late_role_refusal_preserves_another_agents_confirmation(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "late-role", r#"{"items":[]}"#, |list| {
+        list["items"][0]["role"] = json!("main");
+        list["items"][0]["superior"] = Value::Null;
+    });
+    home_checks_access(&h);
+    open_role_confirmation(&mut h, "worker");
+    let path = format!("/api/agents/worker/place?expected_registration_id={WORKER}");
+    h.core.route(
+        "PUT",
+        &path,
+        FakeReply::refused(409, "registration_changed", "Registered again."),
+    );
+    let (release, gate) = futures::channel::oneshot::channel();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.change_gate = Some(gate);
+            pane.send(
+                "access-role".into(),
+                Change::Place(pane.chosen("worker"), Role::Coordinator, None),
+                cx,
+            );
+        })
+        .unwrap();
+    drive_until_request(&h.core, &mut h.visual, 0, "PUT", &path, TEST_TIMEOUT);
+    h.select("reviewer");
+    open_role_confirmation(&mut h, "reviewer");
+    replace_at_core(&h, "worker");
+    release.send(()).unwrap();
+    h.settle();
+    check_replacement(&mut h, "worker", false);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(
+                pane.placing.as_ref().map(|p| &p.agent),
+                Some(&pane.chosen("reviewer"))
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
+fn a_bulk_refresh_distinguishes_removal_from_replacement(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    h.window.update(&mut h.visual, choose_bulk).unwrap();
+    h.agents_json["items"].as_array_mut().unwrap().pop();
+    replace_at_core(&h, "worker");
+    h.read_list();
+    assert_listed(&h, "worker", NEW);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(pane.model.as_ref().unwrap().agent("reviewer").is_none());
+            assert!(pane.bulk.as_ref().unwrap().agents.is_empty());
+        })
+        .unwrap();
+    assert_eq!(h.lines("reviewer is no longer listed."), 1);
+    assert_eq!(h.lines("worker was replaced. Choose again."), 1);
     h.finish();
 }
 
