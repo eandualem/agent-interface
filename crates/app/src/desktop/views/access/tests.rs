@@ -574,6 +574,36 @@ fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppCo
     h.finish();
 }
 
+/// Nothing is changed before the role is confirmed, so a failed read of what it
+/// starts with is not called a change.
+#[gpui::test]
+fn a_role_whose_start_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-unread", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
+    let defaults = "/api/roles/coordinator/defaults";
+    h.core
+        .route("GET", defaults, FakeReply::raw(200, "not json"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let placing = pane.placing.as_ref();
+        placing.is_some_and(|placing| placing.defaults.is_some())
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let read = pane.placing.as_ref().unwrap().defaults.as_ref().unwrap();
+            let said = read.as_ref().unwrap_err();
+            assert!(said.contains("could not be read"), "{said}");
+            assert!(said.contains("The role was not changed"), "{said}");
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);
@@ -768,6 +798,44 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// Nothing is switched before it is confirmed, so a failed read of what the
+/// switch does is not called a change, nor is one that a moving home refused.
+/// Core's own reason stays.
+#[gpui::test]
+fn a_switch_whose_effect_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "mode-unread", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Runs);
+    let preflight = "/api/agents/reviewer/mode/preflight?mode=unsandboxed";
+    let refused = FakeReply::refused(403, "forbidden", "Only the owner may ask.");
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let unread = Error::HomeMoving { retry_after: 1 }.home_unread().unwrap();
+    for (reply, expected) in [
+        (FakeReply::raw(200, "not json"), "The mode was not changed"),
+        (refused, "Only the owner may ask."),
+        (moving, unread),
+    ] {
+        h.core.route("GET", preflight, reply);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.start_switch(pane.chosen("reviewer"), Mode::Unsandboxed, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            let switching = pane.switching.as_ref();
+            switching.is_some_and(|switching| switching.preflight.is_some())
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let read = pane.switching.as_ref().unwrap().preflight.as_ref().unwrap();
+                let said = read.as_ref().unwrap_err();
+                assert!(said.contains(expected), "{said}");
+            })
+            .unwrap();
+    }
     h.finish();
 }
 
@@ -3017,6 +3085,36 @@ fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpu
         .read_with(&h.visual, |pane, _| {
             let notice = pane.notice.as_ref().expect("the outcome is said somewhere");
             assert!(notice.text.contains("Lost track of it"), "{}", notice.text);
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// Core took the change, and only its answer can't be read.
+#[gpui::test]
+fn a_change_whose_answer_cannot_be_read_is_not_said_to_be_unsent(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "change-unread", r#"{"items":[]}"#);
+    h.core.enqueue(
+        "PUT",
+        "/api/agents/worker/capabilities/docker",
+        FakeReply::raw(200, "not json"),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
+                cx,
+            );
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let said = &pane.notice.as_ref().unwrap().text;
+            assert!(said.contains("may not have been made"), "{said}");
         })
         .unwrap();
     h.finish();

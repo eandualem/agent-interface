@@ -1077,7 +1077,10 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let defaults = read.await.map_err(|error| match error.home_unread() {
                 Some(said) => said.to_owned(),
-                None => super::refusal(Failure::Connection(error)),
+                None => format!(
+                    "What the role {} starts with could not be read. The role was not changed.",
+                    model::role_label(role)
+                ),
             });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(placing) = pane
@@ -1297,7 +1300,13 @@ impl Pane {
             .background_executor()
             .spawn(async move { connection.mode_preflight(&asked, mode) });
         cx.spawn(async move |this, cx| {
-            let preflight = read.await.map_err(super::refusal);
+            let preflight = read.await.map_err(|failure| match failure {
+                Failure::Refused(refused) => super::refused_words(refused),
+                _ => format!(
+                    "What switching to {} does could not be read. The mode was not changed.",
+                    mode_label(mode)
+                ),
+            });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(switching) = pane
                     .switching

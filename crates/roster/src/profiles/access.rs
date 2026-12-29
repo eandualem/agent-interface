@@ -1510,7 +1510,20 @@ pub enum Failure {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        match (error.home_code(), error.home_refusal()) {
+        Self::said(error, error.home_refusal())
+    }
+}
+
+impl Failure {
+    /// As from an [`Error`], of something only read: a home that is away is
+    /// not said to have refused a change.
+    fn unread(error: Error) -> Self {
+        Self::said(error, error.home_unread())
+    }
+
+    /// `error`, with `home` to say of a home that is away.
+    fn said(error: Error, home: Option<&'static str>) -> Self {
+        match (error.home_code(), home) {
             (Some(code), Some(message)) => Self::Refused(Refusal {
                 code: code.into(),
                 message: message.into(),
@@ -1677,7 +1690,9 @@ impl Connection {
             Mode::Unknown => return Err(Error::Invalid.into()),
         };
         let path = agent_path(name, &format!("mode/preflight?mode={mode}"))?;
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        let response = self
+            .response(&path, None, RESPONSE_LIMIT)
+            .map_err(Failure::unread)?;
         refusal(&response)?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
