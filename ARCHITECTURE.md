@@ -6173,12 +6173,17 @@ keeps each one (`Browser::restarts`) and asks Core's history every five seconds 
 the connection that the restart was asked through, for as long as Core lists it as
 pending. The status row's words come from the newest one kept, as it is drawn, so they name
 the profile once another workspace is shown and never replace a notice. A failure
-becomes a notice, always with the profile's name. Core takes an agent's next restart only
-when the last has ended, so the window then drops that one, whatever came of it, and
-asks nothing about it while the next request is out. A
-restart that worked or is no longer kept there says nothing. After 24 reads in a row that
-failed, a notice says that the restart could not be confirmed, unless another message is
-shown or a restart still under way. Opening another library ends the asking.
+becomes a notice, always with the profile's name. The window checks for an
+outstanding menu action when each history read returns. While the next restart
+of the same name in the same profile awaits a reply, even on a fresh connection,
+the window ignores the read, including any error. Once Core takes the next
+restart and returns its number, the window drops the earlier one. If Core
+refuses or the outcome is unknown, the window shows that reply and asks again
+about the earlier restart on the next round. A fresh failure can then replace
+the reply. A restart that worked or is no longer kept there says nothing.
+After 24 consecutive failed reads, a notice says that the restart could not be
+confirmed, unless another message is shown or a restart is still under way.
+Opening another library ends the asking.
 
 An agent card follows Start, Resume and Restart through the same roster
 observer and looks up numbered restarts in the same history. The line replaces the

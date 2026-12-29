@@ -64,27 +64,35 @@ impl MenuRestart {
             let mut unread = 0;
             let ended = loop {
                 cx.background_executor().timer(RESTART_ASK).await;
-                let (connection, name) = (self.connection.clone(), self.name.clone());
-                let read = this.update(cx, |browser, cx| {
-                    if !browser.keeps_restart(&self) {
-                        return None;
-                    }
-                    // If Core takes the agent's next one, this no longer matters.
-                    let key = (connection.connection_key(), name.clone());
-                    let waits = browser.agent_actions_in_flight.contains(&key);
-                    Some((!waits).then(|| {
+                let Ok(Some(read)) = this.update(cx, |browser, cx| {
+                    browser.keeps_restart(&self).then(|| {
+                        let connection = self.connection.clone();
+                        let name = self.name.clone();
                         profile_reads::owned(cx, &self.connection, move || {
                             connection.agent_restart(&name, id)
                         })
-                    }))
-                });
-                let Ok(Some(read)) = read else {
+                    })
+                }) else {
                     return;
                 };
-                let Some(read) = read else {
-                    continue;
+                let answer = read.await;
+                // A retry may have begun during the read, even on a fresh
+                // connection. Until Core answers it, discard this read,
+                // including any error, and ask again on the next round.
+                let Ok(waits) = this.read_with(cx, |browser, _| {
+                    browser.restarts.iter().any(|own| {
+                        own.same_agent(&self)
+                            && browser
+                                .agent_actions_in_flight
+                                .contains(&(own.connection.connection_key(), own.name.clone()))
+                    })
+                }) else {
+                    return;
                 };
-                match read.await {
+                if waits {
+                    continue;
+                }
+                match answer {
                     Ok(Ok(Some(Restarted {
                         status: RestartStatus::Pending,
                         ..

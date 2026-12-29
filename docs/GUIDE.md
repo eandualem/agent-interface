@@ -1363,10 +1363,14 @@ machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
-**Resume** and **Start new** when it is offline. The status row says that the agent
-is restarting until it has; if the restart fails, it says why. When its machine is out
-of reach, or has not reported it since Agent Interface Core restarted, nobody knows whether it
-runs: its mark in the list is a question mark, and the menu says so. It offers
+**Resume** and **Start new** when it is offline. The status row shows the restart
+in progress and explains any failure. If you try again, the status row waits
+for Core's reply before showing any earlier failure. Once Core accepts the new
+restart, only its result counts for that agent.
+
+When the agent's machine is out of reach or hasn't reported the agent since
+Agent Interface Core restarted, the list shows a question mark and the menu
+says the agent's state is unknown. It offers
 **Resume** and **Start new** then, last and in grey, only while Core itself lists the
 agent as unknown and its machine is connected. This holds for an agent on this machine
 too. The Team view can group agents by **Machine**, and Jump shows each agent's
