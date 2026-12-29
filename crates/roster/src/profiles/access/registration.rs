@@ -72,7 +72,8 @@ impl Connection {
                 _ => unsent("Could not read the profile’s home capabilities.".into()),
             })?;
         if super::super::no_such_route(&reply) {
-            return Ok(false);
+            return Ok(capability == "browser_grants_registration_v1"
+                && self.answers.said().browser_grants_registration_listed);
         }
         if reply.status != 200 {
             let detail = super::super::response_detail(&reply).unwrap_or_default();

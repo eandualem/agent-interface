@@ -1436,11 +1436,14 @@ Before a write that can carry a registration, its worker asks
 `GET /api/profile/home` once on the same binding. Only
 `agent_access_registration_v1` and `browser_grants_registration_v1` come from
 that answer. A joined machine can list different capabilities in
-`GET /api/profile`. A missing capability or the exact missing-route reply
-(404, `not_found`, `the API has no such route`) keeps the name-only request.
-A failed read, unreadable list or wrong profile stops the write. So does a
-missing registration when the home checks it, even for one of a bulk edit's
-agents. These failures leave no write in doubt.
+`GET /api/profile`. A capability absent from the home's list means names
+only. On the exact missing-route reply
+(404, `not_found`, `the API has no such route`), Access uses names only,
+while Save and Done honor
+`browser_grants_registration_v1` from `GET /api/profile`.
+Any other failed read, unreadable list or wrong profile stops the write.
+So does a missing registration when the home checks it, even for one of a
+bulk edit's agents. These failures leave no write in doubt.
 
 With `agent_access_registration_v1`, the path agent's
 `expected_registration_id` goes in the query, also for grants and an agent's
