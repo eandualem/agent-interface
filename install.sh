@@ -561,8 +561,10 @@ note_agent_sandbox() {
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
     printf '\n%s' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide' >&2
     # Core brings the check, and it is not here after --archive or a failed download.
-    # On Linux it is a file. A link there is the person's own, maybe to the app.
-    if [ -x "$HOME/.local/bin/agent-interface" ] && [ ! -L "$HOME/.local/bin/agent-interface" ]; then
+    # Its installer leaves a marker beside a regular file. Anything else there is
+    # the person's own, maybe the app.
+    placed_core=$HOME/.local/bin/agent-interface
+    if [ -f "$HOME/.local/bin/.agent-interface-core" ] && [ ! -L "$placed_core" ] && [ -f "$placed_core" ] && [ -x "$placed_core" ]; then
         printf ', and check with:\n  %s sandbox check\n' "$(core_command)" >&2
     else
         printf '.\n' >&2
