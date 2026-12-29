@@ -3655,6 +3655,12 @@ send the message without it. Press the moment on a message to see it: that versi
 opens there, paused. A video opened from a Document has its own conversation; the
 Document's is there again when you go back.
 
+The bar also says when the version you are watching was published. Choose that for
+**Versions**, all versions of the video, newest first, each with its time and who made
+it; choose one to play it. A correction also stands in the chat as **Published rev 2**,
+which opens it. When a newer version is published while you watch an older one, the
+bar shows **Show the newest**. Nothing else changes until you choose it.
+
 One video plays at a time: opening another one, also in another window, closes the
 one before. If its chat is open, the chat stays and only the video stops. A video pauses when you go to another tab or minimise the window, and
 stays paused until you play it again. While another window only covers it, it plays

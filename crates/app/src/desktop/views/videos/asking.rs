@@ -21,7 +21,7 @@ use crate::desktop::{
 
 pub(super) struct Asking {
     /// The Core to ask through, the agents there, and whether the pane can be seen.
-    core: Option<(Connection, LiveAgents, Rc<Cell<bool>>)>,
+    pub(super) core: Option<(Connection, LiveAgents, Rc<Cell<bool>>)>,
     chats: RetainedConversations,
     /// The one about the open video.
     chat: Option<Entity<Conversation>>,
@@ -158,14 +158,21 @@ impl Videos {
         })
     }
 
-    /// Show the moment of `video` that a message points at. A conversation that lies over
-    /// the video makes room for it.
+    /// Show the version of `video` that an entry names, or the moment in it that a message
+    /// points at.
     fn go_to(&mut self, video: &str, anchor: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
         let revision = anchor.revision_id.as_ref();
         let revision = revision.and_then(|id| id.parse::<u64>().ok());
-        let (Some(revision), Some(Moment { at_ms })) = (revision, anchor.video) else {
+        let Some(revision) = revision else {
             return;
         };
+        self.make_room(window, cx);
+        let at_ms = anchor.video.as_ref().map(|moment| moment.at_ms);
+        self.show_version(video, revision, at_ms, window, cx);
+    }
+
+    /// Close a conversation that lies over the video, to show that.
+    pub(super) fn make_room(&self, window: &mut Window, cx: &mut Context<Self>) {
         let over = self.chat().filter(|chat| {
             let chat = chat.read(cx);
             chat.panel_is_open() && chat.covers()
@@ -173,7 +180,6 @@ impl Videos {
         if let Some(chat) = over.cloned() {
             chat.update(cx, |chat, cx| chat.toggle(window, cx));
         }
-        self.show_at(video, revision, at_ms, window, cx);
     }
 
     /// The video was closed: its conversation reads Core no more, and keeps its draft.

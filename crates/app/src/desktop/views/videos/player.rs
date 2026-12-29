@@ -45,6 +45,8 @@ impl gpui::EventEmitter<Pressed> for Videos {}
 pub(super) struct Open {
     /// None while it is sought, and when it was not found.
     record: Option<Arc<Record>>,
+    /// The version that was open before, whose title stands in the bar meanwhile.
+    before: Option<Arc<Record>>,
     /// Whether the list opened it, not a Document.
     listed: bool,
     state: State,
@@ -113,7 +115,7 @@ enum Told {
 }
 
 /// The thread that reads the file; it stops when this goes.
-struct Reads(StreamCancel);
+pub(super) struct Reads(pub(super) StreamCancel);
 
 impl Reads {
     fn start(
@@ -217,13 +219,14 @@ impl Videos {
         self.look_for(video_id, revision_id, true, None, cx);
     }
 
-    /// Show the version `revision_id` of `video_id`, the video that is open, paused at
-    /// `at_ms`. The conversation about it stays, and so does the keyboard.
-    pub(super) fn show_at(
+    /// Show the version `revision_id` of `video_id`, the video that is open: paused at
+    /// `at_ms`, or without that from its start, unless it is there already. The
+    /// conversation about it stays, and so does the keyboard.
+    pub(super) fn show_version(
         &mut self,
         video_id: &str,
         revision_id: u64,
-        at_ms: u64,
+        at_ms: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -234,13 +237,27 @@ impl Videos {
         let is_sought = matches!(open.state, State::Sought(_));
         let here = open.record.clone().filter(|_| !is_sought);
         let Some(record) = here.filter(|record| record.id == revision_id) else {
-            return self.look_for(video_id, Some(revision_id), listed, Some(at_ms), cx);
+            return self.look_for(video_id, Some(revision_id), listed, at_ms, cx);
         };
         if self.player().is_none() {
             // As after another pane took it.
-            self.begin(record, listed, false, window, cx);
+            self.begin(record, listed, at_ms.is_none(), window, cx);
         }
-        self.stand_at(at_ms);
+        if let Some(at_ms) = at_ms {
+            self.stand_at(at_ms);
+        }
+    }
+
+    /// Play `record`, another version of the open video, in its place.
+    pub(super) fn change_to(
+        &mut self,
+        record: Arc<Record>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(listed) = self.open.as_ref().map(|open| open.listed) {
+            self.begin(record, listed, true, window, cx);
+        }
     }
 
     /// Read the record of a version, to open it in place of what is open now: `listed`,
@@ -265,8 +282,10 @@ impl Videos {
             let read = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = videos.update(cx, |videos, cx| videos.sought(read, cx));
         });
+        let before = self.open.take();
         self.open = Some(Open {
             record: None,
+            before: before.and_then(|open| open.record.or(open.before)),
             listed,
             state: State::Sought(Sought {
                 starts: Cell::new(at_ms.is_none()),
@@ -312,6 +331,7 @@ impl Videos {
                 record: Some(record),
                 listed,
                 state: State::Sought(sought),
+                ..
             }) = &videos.open
             {
                 let (record, listed) = (record.clone(), *listed);
@@ -342,10 +362,12 @@ impl Videos {
         };
         self.open = Some(Open {
             record: Some(record.clone()),
+            before: None,
             listed,
             state,
         });
         self.follow_open(&record, window, cx);
+        self.follow_versions(cx);
         cx.notify();
     }
 
@@ -540,6 +562,11 @@ impl Videos {
         })
     }
 
+    /// The version that is open, once its record is there.
+    pub(super) fn record(&self) -> Option<&Arc<Record>> {
+        self.open.as_ref()?.record.as_ref()
+    }
+
     fn player(&self) -> Option<&Player> {
         match &self.open.as_ref()?.state {
             State::Plays(player) => Some(player),
@@ -547,7 +574,6 @@ impl Videos {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn plays(&self) -> bool {
         self.player().is_some()
     }
@@ -560,9 +586,11 @@ impl Videos {
     }
 
     /// The title and the author of the video open here, for the pane's bar;
-    /// both empty while they are not known.
+    /// both empty while they are not known. While another version is sought, those of
+    /// the one before.
     pub(in crate::desktop::views) fn opened(&self) -> Option<(String, String)> {
-        let record = self.open.as_ref()?.record.as_ref();
+        let open = self.open.as_ref()?;
+        let record = open.record.as_ref().or(open.before.as_ref());
         Some(
             record
                 .map(|record| (record.title.clone(), record.author().to_owned()))
@@ -579,6 +607,7 @@ impl Videos {
     /// The list hears of no change until it is on screen again.
     pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
         self.news.take();
+        self.versions.rest();
         if let Some(State::Sought(sought)) = self.open.as_ref().map(|open| &open.state) {
             sought.starts.set(false);
         }
@@ -614,6 +643,7 @@ impl Videos {
             Some(why) => open.state = State::Refused(why.into()),
             None => {
                 self.open = None;
+                self.versions.close();
                 self.rest_chat(cx);
             }
         }
@@ -639,6 +669,7 @@ impl Videos {
         // Left by a frame that drew no page to take it.
         let cover = self.chat_cover();
         cover.set(None);
+        let menu = self.versions.menu_cover();
         let inside = match &self.open.as_ref()?.state {
             State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
             State::Plays(player) if player.found => {
@@ -647,7 +678,10 @@ impl Videos {
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
                         let mut placing = placing.borrow_mut();
-                        placing.set_menu(cover.take());
+                        placing.set_menu(match (menu.take(), cover.take()) {
+                            (Some(menu), Some(cover)) => Some(menu.union(&cover)),
+                            (menu, cover) => menu.or(cover),
+                        });
                         page.paint(&mut placing, bounds, window, cx)
                     },
                 )

@@ -588,7 +588,9 @@ fn a_moment_of_another_version_opens_over_the_document_too(cx: &mut TestAppConte
     });
     pane.draw();
     pane.update(|_, window, cx| {
-        videos.update(cx, |videos, cx| videos.show_at(BOATS, 7, 700, window, cx));
+        videos.update(cx, |videos, cx| {
+            videos.show_version(BOATS, 7, Some(700), window, cx)
+        });
     });
     pane.wait_until(|_, cx| videos.read(cx).moment() == Some((7, 700)));
     assert_eq!(starts(&pane, &videos), Some(false));

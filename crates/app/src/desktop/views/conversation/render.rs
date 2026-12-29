@@ -938,12 +938,34 @@ impl Conversation {
                 if !changed.is_empty() && !row.told {
                     subject.push_str(&format!(" · {}", changed.join(", ")));
                 }
-                ui::thread_pill(ui::thread_event(
+                let event = ui::thread_event(
                     ui::icon("history", t.size.icon - 2.0, c.muted),
                     "Published",
                     subject,
                     time,
-                ))
+                );
+                if stored.kind != Kind::Video {
+                    return Some(ui::thread_pill(event));
+                }
+                let version = stored::Anchor {
+                    revision_id: Some(revision.revision_id.clone()),
+                    label: Some(revision.label.clone()),
+                    ..stored::Anchor::default()
+                };
+                ui::thread_pill(
+                    event
+                        .id(SharedString::from(format!(
+                            "conversation-entry-{id}-version-{occurrence}"
+                        )))
+                        .debug_selector(|| "conversation-version".into())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(ui::wash(false)))
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label(format!("Show {}", revision.label))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(super::ConversationEvent::Show(version.clone()))
+                        })),
+                )
             }
         })
     }

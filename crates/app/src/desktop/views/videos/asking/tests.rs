@@ -15,6 +15,8 @@ use crate::desktop::{
     },
 };
 
+mod versions;
+
 const BOATS: &str = "019b4a10c2f07d138e5a6b7c8d9e2b01";
 const KITE: &str = "019b4a10c2f07d138e5a6b7c8d9e2b02";
 const CHAT: &str = "/api/conversations/video/019b4a10c2f07d138e5a6b7c8d9e2b01";
@@ -92,7 +94,19 @@ impl Desk {
 
     /// The same, where `entries` were said before.
     fn with(label: &str, entries: &[Value], cx: &mut TestAppContext) -> Self {
-        let setup = |core: &FakeCore| answers(core, entries);
+        Self::opened(label, entries, |_| (), cx)
+    }
+
+    fn opened(
+        label: &str,
+        entries: &[Value],
+        setup: impl FnOnce(&FakeCore),
+        cx: &mut TestAppContext,
+    ) -> Self {
+        let setup = |core: &FakeCore| {
+            answers(core, entries);
+            setup(core);
+        };
         let mut harness = BoundViewHarness::open_section(label, Section::Videos, setup, cx);
         let videos = harness.update(|pane, window, cx| {
             window.activate_window();
@@ -394,7 +408,9 @@ fn a_refused_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppC
         .wait_until(|_, cx| chat.read(cx).has_unresolved_refused());
     desk.stand_at(20_000);
     desk.update(|_, window, cx| chat.update(cx, |chat, cx| chat.edit(0, window, cx)));
-    assert_eq!(desk.written(), "hi");
+    // What another copy of the app wrote is read first, on a worker.
+    desk.harness
+        .wait_until(|_, cx| chat.read(cx).draft(cx) == "hi");
     assert!(desk.has_moment());
     desk.harness.click(TAKE_OFF);
     let version = json!({"revision_id": "7", "label": "rev 1"});

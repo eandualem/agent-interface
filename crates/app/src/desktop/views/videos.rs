@@ -38,6 +38,7 @@ mod player;
 mod stills;
 pub(super) use player::Pressed;
 pub(in crate::desktop) mod trial;
+mod versions;
 
 /// How far beyond sight cards are built and read their stills, in screens.
 const REACH: f32 = 0.5;
@@ -191,6 +192,7 @@ pub(in crate::desktop) struct Videos {
     /// The video opened in the list's place.
     open: Option<player::Open>,
     asking: asking::Asking,
+    versions: versions::Versions,
     /// Its page and where that stands, also for the pane, which hides and
     /// cuts it.
     pub(super) placing: Rc<RefCell<Placing>>,
@@ -250,6 +252,7 @@ impl Videos {
             reach: REACH,
             open: None,
             asking: Default::default(),
+            versions: Default::default(),
             placing: Default::default(),
             lacks: player::lacks().map(Into::into),
             _searched: searched,

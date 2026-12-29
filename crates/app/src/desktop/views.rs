@@ -1134,7 +1134,10 @@ impl ViewPane {
         }
         // An open video's too, also over the Document that opened it.
         if let Some(videos) = &self.videos {
-            videos.update(cx, |videos, cx| videos.wake_chat(cx));
+            videos.update(cx, |videos, cx| {
+                videos.wake_chat(cx);
+                videos.follow_versions(cx);
+            });
         }
         // The open record's conversation, which polls every few seconds.
         if let Some(conversation) = &self.conversation
@@ -1202,7 +1205,11 @@ impl ViewPane {
             .share
             .clone()
             .is_some_and(|share| share.update(cx, |share, cx| share.dismiss(cx)));
-        documents::close_menu(self, cx) || share
+        let versions = self
+            .videos
+            .clone()
+            .is_some_and(|videos| videos.update(cx, |videos, cx| videos.close_versions(cx)));
+        documents::close_menu(self, cx) || share || versions
     }
 
     #[cfg(test)]
@@ -3352,6 +3359,9 @@ impl ViewPane {
             .filter(|videos| videos.read(cx).opened().is_some())
         {
             return videos.update(cx, |videos, cx| match key.key.as_str() {
+                // An open menu of its bar goes first, and the rest wait for that.
+                "escape" if videos.close_versions(cx) => true,
+                _ if videos.has_versions_open() => true,
                 "escape" => {
                     videos.back(window, cx);
                     true
@@ -3743,8 +3753,9 @@ impl ViewPane {
                         title,
                         writer,
                         names: None,
-                        controls: reader_bar::controls()
-                            .children(videos.update(cx, |videos, cx| videos.chat_pill(cx))),
+                        controls: videos.update(cx, |videos, cx| {
+                            videos.bar_controls(&self.documents.room, cx)
+                        }),
                     };
                     reader_bar::frame(self, reader, videos, cx)
                 }

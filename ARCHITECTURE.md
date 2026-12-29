@@ -4243,7 +4243,8 @@ first four. A block that could not be read whole is an error and is not kept.
 Documents, Sheets and Code (`Feed::Videos`). The list is read again each time it
 is shown, and as soon as Core announces a new or corrected video on its push
 stream (`videos.changed`). `videos::news` follows that stream, once for each
-connection and only while a list of its videos is on screen in any window. With
+connection and only while a list of its videos or an open one is on screen in any
+window. With
 a Core that refuses the stream, the list is read only when it is shown. It is
 built for a very large number:
 
@@ -4308,6 +4309,11 @@ player and the keyboard from the press on, while its record is read
   conversation stays. A panel over the video is cut out of the page, as over a
   Document's. The pane asks these conversations, like those about code, before it
   is closed or let go of.
+- `videos::versions` has the versions in the bar. Its menu reads the history a page
+  at a time (`videos::Source::versions`). While a video is open in a pane that can be
+  seen it follows `videos::news` too, also over a Document, where no list does, and
+  reads the latest version at first and with each word. A newer one is only offered.
+  The open menu is cut out of the page together with a panel over it.
 - One thread looks for the file and reads the ranges the page asks for. Each
   opening has a channel of its own, on which that thread and the page tell what
   happened. The channel goes with the player, so a late answer reaches nobody.
