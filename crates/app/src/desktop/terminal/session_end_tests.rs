@@ -44,6 +44,15 @@ fn show(
     remote_profile: Option<String>,
     cx: &mut TestAppContext,
 ) -> Pane {
+    let attachment = Attachment {
+        remote_profile,
+        session: session.into(),
+        source_socket: None,
+    };
+    show_leaf(core, Some(attachment), cx)
+}
+
+fn show_leaf(core: FakeCore, attachment: Option<Attachment>, cx: &mut TestAppContext) -> Pane {
     allow_external_wakes(cx);
     let target = Target {
         connection: Some(core.connection()),
@@ -52,11 +61,7 @@ fn show(
             cwd: None,
             empty: false,
             view: None,
-            attachment: Some(Attachment {
-                remote_profile,
-                session: session.into(),
-                source_socket: None,
-            }),
+            attachment,
         },
         directory: None,
         source: Err("bound to a profile".into()),
@@ -192,6 +197,48 @@ fn a_run_view_attaches_again_after_a_detach(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_sign_in_attaches_again_after_a_detach(cx: &mut TestAppContext) {
     attaches_again_after_a_detach(SIGN_IN, cx);
+}
+
+/// A shell is opened again only once the lost view says what became of its
+/// input, or the next view would not know of it.
+#[gpui::test]
+fn a_lost_shell_waits_for_the_answer_to_its_last_input(cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, "shell");
+    let core = FakeCore::start_with_tmux("shell-end", Some(server.socket().unwrap()));
+    let mut shell = core.identity_json();
+    core.route("GET", "/api/profile", FakeReply::ok(shell.clone()));
+    shell["shell_id"] = "123456abcdef".into();
+    shell["session"] = "shell".into();
+    core.route("POST", "/api/profile/shells", FakeReply::ok(shell));
+    let pane = show_leaf(core, None, cx);
+    pane.wait("first attach", NO_TICK, cx, attached);
+    let first = pane.view(cx);
+    let lost = pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.view.clone().unwrap());
+    lost.read_with(cx, |view, _| view.await_an_answer());
+    server.run(&["detach-client", "-s", "=shell"]).unwrap();
+    pane.wait("end of the client", NO_TICK, cx, move |terminal, _| {
+        terminal.error_is_end || terminal.view.as_ref().map(|view| view.entity_id()) != first
+    });
+    assert_eq!(pane.view(cx), first, "opened again before the answer");
+
+    let said = crate::view::remote::SENT_IN_PART;
+    lost.update(cx, |view, cx| view.take_answer(Some(said.into()), cx));
+    pane.wait(
+        "attach after the answer",
+        NO_TICK,
+        cx,
+        attached_again(first),
+    );
+    let message = pane.terminal.read_with(cx, |terminal, cx| {
+        terminal.view.as_ref().unwrap().read(cx).message()
+    });
+    assert!(
+        message.as_ref().is_some_and(|now| now.starts_with(said)),
+        "{message:?}"
+    );
 }
 
 /// The first attempt gets no answer in time, and a later one does.

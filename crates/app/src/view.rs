@@ -580,14 +580,7 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             while let Some(error) = statuses.next().await {
                 if this
-                    .update(cx, |view, cx| {
-                        view.input_queue.answered();
-                        if view.input_error != error {
-                            view.input_error = error;
-                            cx.notify();
-                        }
-                        view.report_settled(cx);
-                    })
+                    .update(cx, |view, cx| view.take_answer(error, cx))
                     .is_err()
                 {
                     break;
@@ -984,6 +977,13 @@ impl TerminalView {
             .or_else(|| self.input_error.clone())
     }
 
+    /// As if an input were on its way, until [`Self::take_answer`].
+    #[cfg(test)]
+    pub(crate) fn await_an_answer(&self) {
+        let unanswered = &self.input_queue.unanswered;
+        unanswered.set(unanswered.get() + 1);
+    }
+
     /// Whether every input it took has been sent or refused.
     #[cfg(test)]
     pub(crate) fn input_answered(&self) -> bool {
@@ -1046,6 +1046,16 @@ impl TerminalView {
                 self.report_settled(cx);
             }
         }
+    }
+
+    /// The session's answer to the oldest input on its way: what went wrong.
+    pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.input_queue.answered();
+        if self.input_error != error {
+            self.input_error = error;
+            cx.notify();
+        }
+        self.report_settled(cx);
     }
 
     /// Say once that its session's end has been said and no input is still on

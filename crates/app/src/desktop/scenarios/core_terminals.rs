@@ -811,7 +811,8 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
 
     let view = view(&vcx);
     let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
-    // A file that arrives says nothing of what was typed before it.
+    // A file that arrives says nothing of what was typed before it, nor does
+    // another that is refused meanwhile.
     let file = dir.path().join("a.txt");
     std::fs::write(&file, b"abc").unwrap();
     let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
@@ -819,7 +820,10 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     core.route("POST", "/api/agents/worker/files?name=a.txt", copy);
     let position = bounds.center();
     vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
-    vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        assert!(!drop_file(window, cx, position, &file));
+    });
     wait_until(&mut vcx, window, |_, cx| {
         let view = view.read(cx);
         !view.transferring() && view.input_answered()
