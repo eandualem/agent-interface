@@ -2689,7 +2689,9 @@ impl Pane {
         machine: String,
         expected: u64,
     ) -> Task<Result<Sent, Failure>> {
-        let restart = matches!(change, Change::Restart { .. });
+        // Core checks the login on its machine and deletes it before it answers a
+        // removal, which can take minutes, as a restart can.
+        let slow = matches!(change, Change::Restart { .. } | Change::Remove(_));
         let request = uuid::Uuid::now_v7().simple().to_string();
         let send = move || {
             let id = request.as_str();
@@ -2759,11 +2761,11 @@ impl Pane {
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
             }
         };
-        if !restart {
+        if !slow {
             return executor.spawn(async move { send() });
         }
         // Keep the live selection check and the guarded restart on the same thread.
-        let Some(reply) = super::apart("agent-lifecycle", send) else {
+        let Some(reply) = super::apart("account-change", send) else {
             return Task::ready(Err(Failure::Refused(Box::new(Refusal {
                 message: super::NOT_SENT.into(),
                 ..Refusal::default()

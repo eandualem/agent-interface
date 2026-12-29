@@ -1890,9 +1890,12 @@ its answer is no longer wanted, which frees its reader. Chat also uses the profi
 retried writes. Read markers and worktree registration keep their receivers
 after chat closes so the writes can finish. An agent's start, stop, restart
 and removal run on a thread of their own (`views::apart`), as do a revoke and
-a bulk edit in Access, reads of restarts on offline machines, and the check,
-start and cancellation of a move of the home and the deletion of a copy it
-left (`machines/home_move.rs`, `request`). Other manual actions and pin batches
+a bulk edit in Access, the orders to signed-in browsers (`browser_orders`),
+removing an account in Usage and reads of restarts on offline machines. So do
+the long requests of Machines (`machines/home_move.rs`, `request`): the check,
+start and cancellation of a move of the home, the deletion of a copy it left,
+the check and start of a replacement, disconnecting a machine, leaving the
+profile and continuing offline. Other manual actions and pin batches
 stay on GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
@@ -6171,8 +6174,9 @@ shared workers available. This covers Team, Plans, agent cards, the navigation
 panel menu, terminal panes, **Restart now** in Access and Usage, and an agent
 started from its profile's page. That start can take longest, since Core may
 check out a repository first. In Usage the same thread checks the current
-account selection before asking for the restart. Other account changes stay on
-GPUI's background executor. A revoke or bulk edit in Access can stop agents, so
+account selection before asking for the restart. Removing an account has its own
+thread too, since Core checks and deletes the login on its machine first; other
+account changes stay on GPUI's background executor. A revoke or bulk edit in Access can stop agents, so
 each has its own thread too. Access sends its other changes on the executor.
 `TeamAgentAction::dispatch` sends the result and reply time together.
 

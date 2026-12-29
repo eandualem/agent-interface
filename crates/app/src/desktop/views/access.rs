@@ -156,6 +156,18 @@ enum Applied {
     Settled,
 }
 
+/// What a change comes to that `apart` could not begin.
+pub(in crate::desktop) fn not_sent() -> Failure {
+    Failure::Refused(Refusal {
+        code: String::new(),
+        message: NOT_SENT.into(),
+        reason: None,
+        capability: None,
+        reasons: Vec::new(),
+        agents: Box::default(),
+    })
+}
+
 /// Send `change` off the UI thread. A revoke or a bulk edit can stop agents,
 /// and Core may take minutes to answer it, so each has a thread of its own.
 /// `ssh_revoke`: it takes away an SSH destination.
@@ -220,14 +232,7 @@ fn dispatch_change(
         return executor.spawn(async move { send() });
     }
     let Some(reply) = apart("access-change", send) else {
-        return Task::ready(Err(Failure::Refused(Refusal {
-            code: String::new(),
-            message: NOT_SENT.into(),
-            reason: None,
-            capability: None,
-            reasons: Vec::new(),
-            agents: Box::default(),
-        })));
+        return Task::ready(Err(not_sent()));
     };
     executor.spawn(async move {
         reply

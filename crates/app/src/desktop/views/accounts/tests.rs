@@ -79,6 +79,25 @@ fn restart_reply_from_accounts_leaves_linux_workers_available() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn two_slow_account_removals_leave_linux_workers_available() {
+    use super::{Change, Failure};
+    use crate::desktop::views::dispatch_tests::two_slow_answers;
+
+    let answers = two_slow_answers(
+        "DELETE",
+        |name| format!("/api/runtime-accounts/{name}?machine=m1&expected_revision=42"),
+        |executor, core, name| {
+            let remove = Change::Remove(name.into());
+            super::Pane::dispatch_change(remove, executor, core.connection(), "m1".into(), 42)
+        },
+    );
+    for answer in answers {
+        assert!(matches!(answer, Err(Failure::Refused(_))));
+    }
+}
+
 #[test]
 fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
     let mut snapshot = snapshot();

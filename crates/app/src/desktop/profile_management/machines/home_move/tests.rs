@@ -318,6 +318,164 @@ fn slow_checks_and_starts_leave_linux_workers_available() {
     assert_eq!(free, [true, true], "checks, starts");
 }
 
+/// The page of a machine whose own service gives `replies` once it has said that it is
+/// disconnected from its home.
+fn member_page<'a>(
+    label: &str,
+    replies: &[(u16, &str)],
+    cx: &'a mut TestAppContext,
+) -> (
+    FakeCore,
+    tempfile::TempDir,
+    Entity<Section>,
+    &'a mut VisualTestContext,
+) {
+    let core = FakeCore::start(label);
+    for path in ["/api/profile/machines", "/api/profile/upgrade"] {
+        core.route("GET", path, FakeReply::raw(503, ""));
+    }
+    core.route("GET", "/api/agents", FakeReply::ok(json!({"items": []})));
+    let machine = core.connection().identity().installation_id.clone();
+    let offline = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+    ));
+    let first = [(200, offline)];
+    let replies = first.iter().chain(replies);
+    let replies = replies.map(|(status, body)| {
+        let mut body: Value = serde_json::from_str(body).unwrap();
+        body["profile_id"] = json!(core.profile_id());
+        body["machine_id"] = json!(machine);
+        (*status, body)
+    });
+    let (dir, service, _) = super::super::flow_tests::serve_local_service(replies.collect());
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(core.profile(), Some(service), cx));
+    cx.run_until_parked();
+    (core, dir, section, cx)
+}
+
+/// Core can take minutes to answer these too, so they go out as [`request`] does.
+#[gpui::test]
+fn continuing_offline_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let continuing = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-offline-continuing.json"
+    ));
+    let (_core, _dir, section, cx) = member_page("offline-apart", &[(200, continuing)], cx);
+    hold_requests();
+    section.update(cx, |section, cx| section.confirm_continue_offline(cx));
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.offline.busy));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, _| {
+        assert!(!section.offline.busy);
+        let status = section.offline.status.as_ref().unwrap();
+        assert!(!status.can_continue_offline());
+    });
+}
+
+#[gpui::test]
+fn leaving_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let preflight = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-leave-preflight.json"
+    ));
+    let lost = r#"{"detail": {"code": "internal"}}"#;
+    let (_core, _dir, section, cx) =
+        member_page("leave-apart", &[(200, preflight), (500, lost)], cx);
+    section.update(cx, |section, cx| section.begin_leave(cx));
+    cx.run_until_parked();
+    hold_requests();
+    section.update(cx, |section, cx| section.confirm_leave(cx));
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.leave.busy));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, cx| {
+        assert!(!section.leave.busy);
+        assert!(section.pending_leave(cx).is_some(), "its end is unknown");
+    });
+}
+
+#[gpui::test]
+fn disconnecting_a_machine_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    use super::super::flow_tests::{MEMBER_ID, REGISTRATION, replace_home};
+
+    let (server, _) = replace_home("disconnect-apart", REGISTRATION);
+    let path = format!("/api/profile/machines/{MEMBER_ID}/remove");
+    let refused = FakeReply::refused(409, "conflict", "It is busy.");
+    server.enqueue("POST", &path, refused);
+    let (section, cx) = page(&server, cx);
+    hold_requests();
+    section.update(cx, |section, cx| {
+        section.begin_disconnect(MEMBER_ID.into(), cx);
+        section.confirm_disconnect(cx);
+    });
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.disconnect.busy));
+    send_held();
+    cx.run_until_parked();
+    assert!(!section.read_with(cx, |section, _| section.disconnect.busy));
+    assert_eq!(sent(&server, "POST", &path).len(), 1);
+}
+
+/// A page that can ask whether `builder` can move to another machine.
+fn replace_page<'a>(
+    label: &str,
+    cx: &'a mut TestAppContext,
+) -> (FakeCore, Entity<Section>, &'a mut VisualTestContext) {
+    use super::super::flow_tests::{DEST_MEMBER_ID, REGISTRATION, replace_home};
+
+    let (server, _) = replace_home(label, REGISTRATION);
+    let (section, cx) = page(&server, cx);
+    section.update(cx, |section, cx| section.open_replace(cx));
+    cx.run_until_parked();
+    section.update(cx, |section, cx| {
+        section.select_replace_agent("builder".into(), cx);
+        section.select_replace_destination(DEST_MEMBER_ID.into(), cx);
+    });
+    (server, section, cx)
+}
+
+#[gpui::test]
+fn checking_a_replacement_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let (_server, section, cx) = replace_page("check-apart", cx);
+    hold_requests();
+    section.update(cx, |section, cx| section.run_replace_check(cx));
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.replace.checking));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, _| {
+        assert!(!section.replace.checking);
+        assert!(section.replace.preview.is_some());
+    });
+}
+
+#[gpui::test]
+fn replacing_a_machine_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let (server, section, cx) = replace_page("replace-apart", cx);
+    section.update(cx, |section, cx| section.run_replace_check(cx));
+    cx.run_until_parked();
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.enqueue("POST", "/api/agents/builder/replace", lost);
+    hold_requests();
+    section.update(cx, |section, cx| {
+        section.toggle_replace_overlap(cx);
+        section.execute_replace(cx);
+    });
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.replace.executing));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, cx| {
+        assert!(!section.replace.executing);
+        assert!(section.pending_replace(cx).is_some(), "its end is unknown");
+    });
+}
+
 #[test]
 fn the_check_says_what_it_could_estimate_and_what_starting_does() {
     let mut check: HomeCheck = serde_json::from_value(fixture!("home-check")).unwrap();
