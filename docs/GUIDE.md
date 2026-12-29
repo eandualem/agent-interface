@@ -454,7 +454,10 @@ Agent Interface Core whether the folder exists or can be made, which other
 profile's root it overlaps, and which agents, grants and settings it would
 leave outside, each with a choice of **Forget**, **Keep read-only** or
 **Leave out** as Core offers them, and **Set folder** appears once each has an
-answer; typing another folder and checking again is always a way out. While
+answer; typing another folder and checking again is always a way out. **Forget**
+for an agent also deletes its private folder on every machine: conversations,
+attachments, plugins and changes made there. A machine that is offline does it
+when it is back. That can't be undone; your project files stay. While
 no machine of the profile must have a root, **Use Flexible** takes the profile
 back to having none, once you confirm it. A Dedicated profile's new terminals
 start in the machine's workspace root; a Flexible profile's start in the folder
@@ -964,6 +967,11 @@ The Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
 has them. Choose **View** to watch a run's output in a read-only pane beside
 the card. You can select and copy text while the run is on another machine.
+**Remove** on the card asks first, then stops the agent and takes it out of the
+profile. It also deletes the agent's private folder on every machine:
+conversations, attachments, plugins and changes made there. A machine that is
+offline does it when it is back. That can't be undone; your project folder and
+files stay.
 If the connection drops, the pane tries to reconnect while the view is
 available. Both machines need a version of Agent Interface Core that supports
 remote run views. A view lasts about 30 minutes after the run's output ends.
