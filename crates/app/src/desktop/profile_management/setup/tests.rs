@@ -468,6 +468,33 @@ fn started_reply(name: &str) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn two_slow_first_agent_starts_leave_linux_workers_available() {
+    use crate::desktop::views::dispatch_tests::two_slow_answers;
+
+    let dir = tempfile::tempdir().unwrap();
+    let answers = two_slow_answers(
+        "POST",
+        |_| "/api/agents/start".into(),
+        |executor, core, name| {
+            let request = Request {
+                client: no_client(),
+                profile: core.profile(),
+                connection: Some(core.connection()),
+                start: Start::new(name, dir.path(), "claude", None, None).unwrap(),
+                create: None,
+                request_id: uuid::Uuid::now_v7().simple().to_string(),
+                elsewhere: None,
+            };
+            dispatch(request, false, executor)
+        },
+    );
+    for answer in answers {
+        assert!(matches!(answer, Answer::Refused(_)), "{answer:?}");
+    }
+}
+
 #[gpui::test]
 fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
     cx: &mut gpui::TestAppContext,

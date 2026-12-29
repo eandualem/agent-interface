@@ -20,8 +20,8 @@ use agent_interface_roster::profiles::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    BackgroundExecutor, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 use std::{
     path::PathBuf,
@@ -387,6 +387,10 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
         answered => answer(answered),
     }
 }
+/// Send one [`attempt`] of `request` off the UI thread.
+fn dispatch(request: Request, unresolved: bool, executor: &BackgroundExecutor) -> Task<Answer> {
+    executor.spawn(async move { attempt(&request, unresolved) })
+}
 /// The heading once a start is over without running: a result that isn't
 /// known is not called a failure.
 fn heading(name: &str, answer: Option<&Answer>) -> String {
@@ -585,9 +589,7 @@ impl Pane {
         self.busy = true;
         let ticket = self.ticket.begin();
         // Leaving doesn't stop the start; only its answer is no longer shown.
-        let work = cx
-            .background_executor()
-            .spawn(async move { attempt(&request, unresolved) });
+        let work = dispatch(request, unresolved, cx.background_executor());
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             let _ = this.update(cx, |pane, cx| {

@@ -6,10 +6,21 @@ use crate::desktop::{
 use futures::executor::block_on;
 use std::{sync::mpsc, time::Duration};
 
-/// Two slow answers must not hold up a layout save or any other work that
-/// waits for one of GPUI's workers, also on a machine with two processors.
+/// [`two_slow_answers`] to a POST of `verb` for an agent.
 pub(super) fn two_slow_requests<T: 'static>(
     verb: &str,
+    dispatch: impl Fn(&gpui::BackgroundExecutor, &FakeCore, &str) -> gpui::Task<T>,
+) -> [T; 2] {
+    let path = |name: &str| format!("/api/agents/{name}/{verb}");
+    two_slow_answers("POST", path, dispatch)
+}
+
+/// Two slow answers must not hold up a layout save or any other work that
+/// waits for one of GPUI's workers, also on a machine with two processors.
+/// `path` is the one that `dispatch` asks for an agent, by its name.
+pub(in crate::desktop) fn two_slow_answers<T: 'static>(
+    method: &str,
+    path: impl Fn(&str) -> String,
     dispatch: impl Fn(&gpui::BackgroundExecutor, &FakeCore, &str) -> gpui::Task<T>,
 ) -> [T; 2] {
     let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
@@ -19,8 +30,8 @@ pub(super) fn two_slow_requests<T: 'static>(
 
     let asked = ["one", "two"].map(|name| {
         let held = core.enqueue_held(
-            "POST",
-            &format!("/api/agents/{name}/{verb}"),
+            method,
+            &path(name),
             FakeReply::refused(409, "conflict", "A restart is under way."),
         );
         let answer = dispatch(&executor, &core, name);
@@ -39,7 +50,11 @@ pub(super) fn two_slow_requests<T: 'static>(
         held.release();
         block_on(answer)
     });
-    assert!(progress, "two requests to {verb} held every GPUI worker");
+    assert!(
+        progress,
+        "two requests held every GPUI worker: {method} {}",
+        path("one")
+    );
     answers
 }
 

@@ -64,7 +64,7 @@ mod connections;
 pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
 #[cfg(all(test, target_os = "linux"))]
-mod dispatch_tests;
+pub(super) mod dispatch_tests;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
