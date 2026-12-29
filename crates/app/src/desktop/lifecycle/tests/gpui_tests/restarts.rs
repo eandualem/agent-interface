@@ -17,11 +17,14 @@ fn restart_while_failure_queued(
     choose_restart(&harness, &mut vcx);
     harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
 
-    // Run the history read, leaving its answer queued for the window.
+    // Move only the clock. The executor's advance_clock would also drain
+    // the window's tasks, consuming the answer before the next request.
     let failed = listed(7, "failed", Some("No room."));
     server.route("GET", RESTARTS, FakeReply::ok(json!([failed])));
-    vcx.executor()
-        .advance_clock(std::time::Duration::from_secs(5));
+    vcx.dispatcher
+        .scheduler()
+        .clock()
+        .advance(std::time::Duration::from_secs(5));
     while !server.requests().iter().any(|req| req.path == RESTARTS) {
         assert!(vcx.executor().tick(), "history was never read");
     }
