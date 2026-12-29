@@ -299,6 +299,9 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
 #[test]
 fn a_service_that_changed_before_a_repeat_is_said_as_one_that_refused_it() {
     let (directory, profile, server) = served_socket(Vec::new());
+    // Nothing listens from here on: a try that connected would say that the
+    // profile could not be reached.
+    server.join().unwrap();
     let mut entry = served_identity();
     entry["state"] = "serving".into();
     entry["socket"] = serde_json::json!(directory.path().join("api.sock"));
@@ -326,7 +329,6 @@ fn a_service_that_changed_before_a_repeat_is_said_as_one_that_refused_it() {
         };
         assert!(since.contains("look for the agent"), "{since}");
     }
-    assert!(server.join().unwrap().is_empty());
 }
 
 /// For a request with a connection, which asks none.
