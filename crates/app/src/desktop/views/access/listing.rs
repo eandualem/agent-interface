@@ -105,6 +105,10 @@ impl Pane {
                 let before_signs = self.launch_signs();
                 let before_known = self.selected_known_grants();
                 let model = self.model.get_or_insert_with(Default::default);
+                let superior = self
+                    .placing
+                    .as_ref()
+                    .and_then(|p| model.agent(&p.agent.name)?.superior.clone());
                 let (read, replaced, verify) = model.read_overview_seq(overview, listing.seq);
                 changed |= read || !replaced.is_empty();
                 changed |= replace(&mut model.overview_fresh, true);
@@ -124,7 +128,14 @@ impl Pane {
                     }
                 }
                 for name in replaced {
-                    self.forget_forms(&name);
+                    let mut dropped = self.forget_forms(&name);
+                    if superior.as_ref() == Some(&name) {
+                        self.placing = None;
+                        dropped = true;
+                    }
+                    if dropped && !self.cancelled_choices.contains(&name) {
+                        self.cancelled_choices.push(name);
+                    }
                 }
                 self.keep_selection(cx);
                 self.sync_restart_selected();

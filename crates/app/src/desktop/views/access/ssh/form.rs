@@ -209,7 +209,11 @@ enum Outcome {
 /// Only a direct press on the reviewed grant can write. Recovery always reads.
 fn perform(connection: &Connection, target: &Target, request: &Request, action: Action) -> Outcome {
     if action == Action::Grant {
-        match connection.grant_ssh(&target.agent, request) {
+        let chosen = super::super::Chosen {
+            name: target.agent.clone(),
+            registration_id: Some(target.registration.clone()),
+        };
+        match connection.grant_ssh(&chosen, request) {
             Ok(record) if target.accepts(&record) && recorded(&record, request) => {
                 return Outcome::Record(Box::new(record));
             }
@@ -439,6 +443,7 @@ impl Pane {
         form.field.update(cx, |field, _| field.set_read_only(true));
         self.sending = Some("ssh-grant".into());
         self.notice = None;
+        self.cancelled_choices.clear();
         let started = self.next_fetch_seq();
         let connection = self.connection.clone();
         let agents = self.agents.clone();
@@ -462,7 +467,17 @@ impl Pane {
                     .as_ref()
                     .and_then(|m| m.agent(&target.agent))
                     .and_then(Target::of);
-                if current.as_ref() == Some(&target) {
+                if matches!(&outcome, Outcome::Refused(Failure::Refused {code, ..}) if code == "registration_changed") {
+                    pane.cancelled_choices.retain(|name| name != &target.agent);
+                    if current.as_ref() == Some(&target) {
+                        pane.ssh.form = None;
+                    }
+                    pane.notice = Some(Notice {
+                        text: super::super::replacement(&[target.agent]),
+                        refused: true,
+                        revocation_for: None,
+                    });
+                } else if current.as_ref() == Some(&target) {
                     pane.settle_ssh(&target.agent, seq, started, request, outcome, cx);
                     pane.sync_restart_selected();
                 }
@@ -537,6 +552,7 @@ impl Pane {
                     address(&request.grant.server)
                 ),
                 refused: true,
+                revocation_for: None,
             });
         }
         if let Some(form) = form {

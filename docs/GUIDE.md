@@ -2417,7 +2417,24 @@ GitHub credential: **Default** follows the profile's choice, while **Bot** or
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
-When a form submission fails — adding a grant, a bulk edit,
+If the list shows a replacement while you press a control, releasing it
+won't change the new agent's access. When a refresh removes a pending
+choice, Access tells you which agents are no longer listed and which
+were replaced. Choose any replacements you want to include and check the
+remaining names before you press **Apply** again. If the agent shown
+under **Answers to** was replaced, choose the role again.
+
+If another agent takes a name you chose, a profile home that checks
+registrations refuses to give it the access you meant for the previous
+agent. This includes changes to roles, teams and an agent's GitHub identity.
+Access names the replaced agent and refreshes the list. Choose again if you
+want to change the new agent's access. In a bulk edit, successful changes to
+other agents stand. If a required registration is missing, Access sends
+none of the edit and tells you whom to choose again. If the home check
+fails, Access shows why and sends nothing. Older homes that lack the check
+still apply changes by name.
+
+For other refusals — adding a grant, a bulk edit,
 creating, saving or cancelling a new browser, adding a browser user or giver,
 or confirming a browser deletion — the form or selection stays intact with the
 refusal shown inline (and open repository and folder drafts are preserved

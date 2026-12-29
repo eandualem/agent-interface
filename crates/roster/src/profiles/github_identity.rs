@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::{
     Connection, Error,
-    access::{Failure, agent_path},
+    access::{Chosen, Failure},
     github_setup, successful,
 };
 use crate::RESPONSE_LIMIT;
@@ -298,16 +298,17 @@ impl Connection {
     /// Set the agent `name` apart from the profile's default with `mode`, or
     /// return it to the default with none, and say what it acts as now.
     /// Runs on an I/O worker.
-    pub fn set_agent_github(&self, name: &str, mode: Option<Mode>) -> Result<AgentGitHub, Failure> {
+    pub fn set_agent_github(
+        &self,
+        chosen: &Chosen,
+        mode: Option<Mode>,
+    ) -> Result<AgentGitHub, Failure> {
         if mode == Some(Mode::Unknown) {
             return Err(Error::Invalid.into());
         }
-        let path = agent_path(name, "github-identity")?;
-        let response = match mode {
-            Some(mode) => self.send_change("PUT", &path, Some(json!({ "mode": mode })))?,
-            None => self.send_change("DELETE", &path, None)?,
-        };
-        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+        let method = if mode.is_some() { "PUT" } else { "DELETE" };
+        let body = mode.map(|mode| json!({ "mode": mode }));
+        self.change_access(chosen, None, method, "github-identity", body)
     }
 
     /// Follow `github.identity.changed` on the push stream until `cancel` is

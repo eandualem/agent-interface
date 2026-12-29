@@ -207,7 +207,7 @@ impl Pane {
                     .child(div().text_color(c.text).child("Development Access"))
                     .child(at_end().child(if writable {
                         let to = setting.clone().with_development_access(!on);
-                        self.busy(switch.on_click(set(SWITCH.to_owned(), name, to, cx)))
+                        self.busy(switch.on_click(set(SWITCH.to_owned(), agent, to, cx)))
                     } else {
                         switch.opacity(c.off_dim).cursor_default()
                     })),
@@ -218,7 +218,7 @@ impl Pane {
         card = card
             .children(
                 writable
-                    .then(|| self.remove_all(name, setting, cx))
+                    .then(|| self.remove_all(agent, setting, cx))
                     .flatten(),
             )
             .children(refused);
@@ -236,7 +236,7 @@ impl Pane {
     /// with one that has no control here, removing one alone may not do.
     fn remove_all(
         &self,
-        agent: &str,
+        agent: &Agent,
         setting: &SwarmAccess,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -333,7 +333,7 @@ impl Pane {
                     .debug_selector(move || id);
                     if sets {
                         let to = setting.clone().with_repository_access(index, choice);
-                        segment.on_click(set(key.clone(), &agent.name, to, cx))
+                        segment.on_click(set(key.clone(), agent, to, cx))
                     } else {
                         segment
                     }
@@ -378,7 +378,7 @@ impl Pane {
                 self.busy(
                     ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
                         .debug_selector(move || id)
-                        .on_click(set(key, &agent.name, to, cx)),
+                        .on_click(set(key, agent, to, cx)),
                 ),
             ),
         )
@@ -388,10 +388,10 @@ impl Pane {
 /// A click on the control `key` makes `to` the Swarm access of `agent`.
 pub(super) fn set(
     key: String,
-    agent: &str,
+    agent: &Agent,
     to: SwarmAccess,
     cx: &Context<Pane>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    let change = Change::SwarmAccess(agent.to_owned(), to);
+    let change = Change::SwarmAccess(agent.into(), to);
     cx.listener(move |pane, _, _, cx| pane.send(key.clone(), change.clone(), cx))
 }

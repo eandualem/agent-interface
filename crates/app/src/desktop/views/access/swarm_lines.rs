@@ -207,7 +207,7 @@ impl Pane {
             .children(again.map(|setting| {
                 let button = ui::text_action_if(self.sending.is_none(), APPLY, "Apply again")
                     .debug_selector(|| APPLY.to_owned())
-                    .on_click(set(APPLY.to_owned(), &agent.name, setting.clone(), cx));
+                    .on_click(set(APPLY.to_owned(), agent, setting.clone(), cx));
                 at_end().child(self.busy(button))
             }));
         let what = again.map(|_| {

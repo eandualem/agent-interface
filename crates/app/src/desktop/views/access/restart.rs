@@ -1101,6 +1101,7 @@ impl Pane {
                         pane.notice = Some(super::Notice {
                             text: msg.clone(),
                             refused: true,
+                            revocation_for: None,
                         });
                         Status::RegistrationChanged(msg)
                     }

@@ -297,7 +297,10 @@ impl Pane {
                     el.child(
                         small(ui::button_if(
                             free,
-                            format!("access-browser-done-{}", sign_in.id),
+                            format!(
+                                "access-browser-done-{}-{}",
+                                sign_in.id, self.choices_changed
+                            ),
                             "Done",
                             Button::Primary,
                         ))

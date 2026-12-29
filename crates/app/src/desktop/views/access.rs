@@ -4,7 +4,7 @@
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
 use crate::desktop::{
-    browser_orders::{BrowserOrders, Settled},
+    browser_orders::{BrowserOrders, Settled, replaced, were_replaced},
     components::Scrolling as _,
 };
 use agent_interface_roster::{
@@ -12,7 +12,7 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         access::{
-            AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
+            AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Chosen, CleanupKind,
             CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Placed, Preflight, Refusal,
             Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
             swarm_states::Known,
@@ -107,31 +107,38 @@ struct LaunchSigns {
 /// A change sent to Core.
 #[derive(Clone, Debug)]
 enum Change {
-    Grant(String, Grant),
+    Grant(Chosen, Grant),
     /// Take a grant away from an agent, by the grant's ID.
     Revoke(String, String),
     /// Turn one of an agent's management capabilities on or off.
-    Capability(String, Capability, bool),
+    Capability(Chosen, Capability, bool),
     /// Allow an agent one of its CLI's extras, or not.
-    RuntimeExtra(String, Extra, bool),
-    DevelopmentAccess(String, bool),
+    RuntimeExtra(Chosen, Extra, bool),
+    DevelopmentAccess(Chosen, bool),
     /// All of an agent's Swarm access.
-    SwarmAccess(String, SwarmAccess),
-    Mode(String, Mode),
+    SwarmAccess(Chosen, SwarmAccess),
+    Mode(Chosen, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
-    SkipPrompts(String, bool),
+    SkipPrompts(Chosen, bool),
     /// An agent's target scope kind.
-    Scope(String, ScopeKind),
+    Scope(Chosen, ScopeKind),
     /// Add an agent to a team scope, or take it out.
-    ScopeAgent(String, String, bool),
+    ScopeAgent(Chosen, Chosen, bool),
     /// One edit made to several agents.
     Bulk(BulkEdit),
-    Place(String, Role, Option<String>),
+    Place(Chosen, Role, Option<Chosen>),
     /// Set who an agent acts as on GitHub, or return it to the profile's
     /// default with none.
-    GitHub(String, Option<GitHubMode>),
+    GitHub(Chosen, Option<GitHubMode>),
     /// Hide a cleanup notice, by its ID; what it names stays on disk.
     DismissCleanup(String),
+}
+
+/// GPUI keeps a press across redraws by element ID. A new registration
+/// must get a new control even if its name and position stay the same.
+fn choice_id(control: &str, agent: &Chosen) -> SharedString {
+    let registration = agent.registration_id.as_deref().unwrap_or_default();
+    format!("{control}-{}-{registration}", agent.name).into()
 }
 
 /// What Core returned for a change.
@@ -153,19 +160,21 @@ enum Applied {
 struct Notice {
     text: String,
     refused: bool,
+    /// Clear this notice when a fresh detail confirms the agent's revocation is over.
+    revocation_for: Option<String>,
 }
 
 /// A mode the person is weighing for an agent, with what switching to it
 /// would do once Core has said.
 pub(super) struct Switching {
-    pub agent: String,
+    pub agent: Chosen,
     pub mode: Mode,
     pub preflight: Option<Result<Preflight, String>>,
 }
 
 /// A role the person is weighing for an agent, with its defaults once read.
 pub(super) struct Placing {
-    pub agent: String,
+    pub agent: Chosen,
     pub role: Role,
     pub defaults: Option<Result<RoleDefaults, String>>,
 }
@@ -248,6 +257,8 @@ pub(super) struct Pane {
     commands: Option<(Entity<commands::History>, Subscription)>,
     ssh: ssh::State,
     menu: Option<Menu>,
+    /// Invalidate a held Apply, Save or Done when a roster read drops a choice.
+    choices_changed: u64,
     adding: Option<Adding>,
     /// The grant, by its ID, whose revocation waits for the person to confirm
     /// that it stops the agent.
@@ -263,6 +274,7 @@ pub(super) struct Pane {
     add_generation: u64,
     /// Generation of the currently open add-repository/folder draft (0 when closed).
     pub(super) active_add_gen: u64,
+    add_registration: Option<String>,
     /// Last explicit cancel generation, by agent and form.
     add_cancelled_gen: HashMap<(String, Slot), u64>,
     /// The control whose change to an agent is under way; one at a time.
@@ -275,15 +287,14 @@ pub(super) struct Pane {
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
+    /// Choices dropped by a roster refresh, independent of any write's reply.
+    cancelled_choices: Vec<String>,
     /// Why the last change to an agent's Swarm access was refused,
     /// with that agent.
     swarm_error: Option<(String, String)>,
     /// What a new member of each agent's swarms gets, as far as the person
     /// asked, by the agent's name.
     swarm_checks: HashMap<String, preflight::Check>,
-    /// Agent whose DELETE grant produced the active `Revocation pending` notice,
-    /// cleared automatically once a fresh detail read confirms revocation cleared.
-    revocation_notice_agent: Option<String>,
     /// Agent + obsolete overview registration where a detail read already saw a
     /// newer registration; prevents recursive detail/overview hot loops until
     /// overview brings the new registration.
@@ -483,7 +494,7 @@ impl Pane {
         mode: Mode,
         cx: &mut Context<Self>,
     ) {
-        self.start_switch(agent.to_owned(), mode, cx);
+        self.start_switch(self.chosen(agent), mode, cx);
     }
 
     #[cfg(test)]
@@ -675,6 +686,7 @@ impl Pane {
             commands: None,
             ssh: ssh::State::default(),
             menu: None,
+            choices_changed: 0,
             adding: None,
             revoking: None,
             add_field,
@@ -683,6 +695,7 @@ impl Pane {
             add_pending: None,
             add_generation: 0,
             active_add_gen: 0,
+            add_registration: None,
             add_cancelled_gen: HashMap::new(),
             sending: None,
             #[cfg(test)]
@@ -692,9 +705,9 @@ impl Pane {
             bulk: None,
             restart: restart::State::default(),
             notice: None,
+            cancelled_choices: Vec::new(),
             swarm_error: None,
             swarm_checks: HashMap::new(),
-            revocation_notice_agent: None,
             reg_mismatch_reread: None,
             suppress_add_changes: 0,
             suppress_browser_changes: 0,
@@ -1115,7 +1128,9 @@ impl Pane {
                     (
                         agent,
                         pane.revoking.is_some(),
-                        pane.revocation_notice_agent.is_some(),
+                        pane.notice
+                            .as_ref()
+                            .is_some_and(|n| n.revocation_for.is_some()),
                         pane.restart.confirming.is_some(),
                         pane.restart
                             .operations
@@ -1224,10 +1239,13 @@ impl Pane {
                                             .any(|g| g.status == GrantStatus::RevocationPending)
                                 });
                             if cleared
-                                && pane.revocation_notice_agent.as_deref() == Some(name.as_str())
+                                && pane
+                                    .notice
+                                    .as_ref()
+                                    .and_then(|n| n.revocation_for.as_deref())
+                                    == Some(name.as_str())
                             {
                                 pane.notice = None;
-                                pane.revocation_notice_agent = None;
                             }
                         }
                         applied
@@ -1547,11 +1565,17 @@ impl Pane {
     }
 
     /// Drop every form and panel open for the agent `name`, which is now
-    /// another registration than the one they were opened for.
-    fn forget_forms(&mut self, name: &str) {
+    /// another registration than the one they were opened for. Report
+    /// whether the person had a choice waiting for confirmation.
+    fn forget_forms(&mut self, name: &str) -> bool {
         let other = |agent: &String| agent != name;
-        self.switching = self.switching.take().filter(|s| other(&s.agent));
-        self.placing = self.placing.take().filter(|p| other(&p.agent));
+        let mut cancelled = false;
+        let mut keep = |agent: &String| {
+            cancelled |= agent == name;
+            other(agent)
+        };
+        self.switching = self.switching.take().filter(|s| keep(&s.agent.name));
+        self.placing = self.placing.take().filter(|p| keep(&p.agent.name));
         self.swarm_error = self.swarm_error.take().filter(|(of, _)| other(of));
         self.restart.clear_for(name);
         if self
@@ -1561,34 +1585,47 @@ impl Pane {
         {
             self.reg_mismatch_reread = None;
         }
-        self.add_drafts.retain(|(agent, _), _| other(agent));
+        self.add_drafts.retain(|(agent, _), _| keep(agent));
         // Save and Done grant by name. A replacement must be chosen again, and
         // only from the agents listed: the chip of one that is gone goes too.
         if let Some(new) = &mut self.browsing.new {
             new.offered.retain(other);
-            new.chosen.retain(other);
+            new.chosen.retain(&mut keep);
         }
         for done in self.browsing.done.values_mut() {
-            done.agents.retain(other);
+            done.agents.retain(&mut keep);
         }
         // Nor does Retry give the browser to the replacement.
         for list in browsers::AddTo::ALL {
             let errors = self.browsing.add_errors(list);
-            errors.retain(|_, (agent, _)| other(agent));
+            errors.retain(|_, (agent, _)| keep(agent));
             let pending = self.browsing.pending_add(list);
             *pending = pending.take().filter(|(_, agent)| other(agent));
         }
         // An add still in flight for it keeps no draft when it ends.
         self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
-            bulk.agents.retain(other);
+            bulk.agents.retain(|a| keep(&a.name));
         }
         if self.selected.as_deref() == Some(name) {
+            if matches!(
+                self.menu,
+                Some(Menu::Role | Menu::Superior | Menu::ScopeAgent)
+            ) {
+                self.menu = None;
+                cancelled = true;
+            }
+            cancelled |=
+                self.revoking.is_some() || self.adding.is_some() || self.ssh_field().is_some();
             self.revoking = None;
             self.adding = None;
             self.active_add_gen = 0;
             self.add_error = None;
         }
+        if cancelled {
+            self.choices_changed += 1;
+        }
+        cancelled
     }
 
     /// After a read: keep the chosen agent while it still exists, so a read
@@ -1668,7 +1705,21 @@ impl Pane {
             self.notice = Some(Notice {
                 text: message,
                 refused: true,
+                revocation_for: None,
             });
+        }
+    }
+
+    /// A name shown on a control can be absent from the roster, for
+    /// instance the superior named by an agent’s placement.
+    fn chosen(&self, name: &str) -> Chosen {
+        Chosen {
+            name: name.to_owned(),
+            registration_id: self
+                .model
+                .as_ref()
+                .and_then(|m| m.agent(name))
+                .and_then(|a| a.registration_id.clone()),
         }
     }
 
@@ -1683,9 +1734,10 @@ impl Pane {
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;
         self.notice = None;
+        self.cancelled_choices.clear();
         self.swarm_error = None;
         if let Change::SwarmAccess(name, _) = &change {
-            self.forget_swarm_refusals(name);
+            self.forget_swarm_refusals(&name.name);
         }
         self.menu = None;
         self.revoking = None;
@@ -1695,38 +1747,27 @@ impl Pane {
             Change::Mode(name, _) | Change::Place(name, ..) => Some(name.clone()),
             _ => None,
         };
-        // The agents the change acts on, whose records the reply carries:
-        // each ends with a readable record of its own, a refusal, or shown
-        // read-only.
-        let record_for: Vec<String> = match &change {
-            Change::Grant(name, _)
-            | Change::Revoke(name, _)
-            | Change::Capability(name, ..)
-            | Change::RuntimeExtra(name, ..)
-            | Change::DevelopmentAccess(name, _)
-            | Change::SwarmAccess(name, _)
-            | Change::Mode(name, _)
-            | Change::SkipPrompts(name, _)
-            | Change::Scope(name, _)
-            | Change::ScopeAgent(name, ..) => vec![name.clone()],
+        // The same choice goes on the wire and guards the reply.
+        let bound = match &change {
+            Change::Grant(agent, _)
+            | Change::Capability(agent, ..)
+            | Change::RuntimeExtra(agent, ..)
+            | Change::DevelopmentAccess(agent, _)
+            | Change::SwarmAccess(agent, _)
+            | Change::Mode(agent, _)
+            | Change::SkipPrompts(agent, _)
+            | Change::Scope(agent, _)
+            | Change::ScopeAgent(agent, ..)
+            | Change::Place(agent, ..)
+            | Change::GitHub(agent, _) => vec![agent.clone()],
             Change::Bulk(edit) => edit.agents.clone(),
-            _ => Vec::new(),
+            Change::Revoke(name, _) => vec![self.chosen(name)],
+            Change::DismissCleanup(_) => Vec::new(),
         };
-        // The registration each is now: a reply for one forgotten and
-        // registered again under its name since is for another agent.
-        let registered = |pane: &Self, name: &str| {
-            pane.model
-                .as_ref()
-                .and_then(|model| model.agent(name))
-                .map(|agent| agent.registration_id.clone())
+        let record_for: Vec<_> = match &change {
+            Change::Place(..) | Change::GitHub(..) => Vec::new(),
+            _ => bound.iter().map(|agent| agent.name.clone()).collect(),
         };
-        // Those, and an agent placed or given a GitHub identity: each reply
-        // counts only for the registration it was sent to.
-        let bound: Vec<String> = match &change {
-            Change::Place(name, ..) | Change::GitHub(name, _) => vec![name.clone()],
-            _ => record_for.clone(),
-        };
-        let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
         // The Swarm access that the change would give an agent.
         let swarms_sent = match &change {
             Change::SwarmAccess(_, to) => Some(to.clone()),
@@ -1786,11 +1827,11 @@ impl Pane {
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
                 Change::Place(name, role, superior) => connection
-                    .place(&name, role, superior.as_deref())
+                    .place(&name, role, superior.as_ref())
                     .map(Applied::Placed),
                 Change::GitHub(name, mode) => connection
                     .set_agent_github(&name, mode)
-                    .map(|github| Applied::GitHub(name, github)),
+                    .map(|github| Applied::GitHub(name.name, github)),
                 Change::DismissCleanup(id) => connection
                     .dismiss_cleanup_notice(&id)
                     .map(|()| Applied::Settled),
@@ -1823,6 +1864,42 @@ impl Pane {
                 // Every change settled, made or not, outdates reads started
                 // before it.
                 pane.wrote(cx);
+                let sent_for = |agent: &Chosen| target.as_ref() == Some(agent);
+                let confirming_role = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
+                // A replaced agent's form goes away on refresh. Keep the
+                // reason on the page, including when that list arrived first.
+                if let Err(Failure::Refused(why)) = &result
+                    && (replaced(why) || why.code == "registration_missing")
+                {
+                    let names = if why.agents.is_empty() {
+                        bound.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
+                    } else {
+                        why.agents.to_vec()
+                    };
+                    for name in &names {
+                        if bound
+                            .iter()
+                            .any(|a| a.name == *name && *a == pane.chosen(name))
+                        {
+                            pane.forget_forms(name);
+                        }
+                    }
+                    if key == "access-role" && confirming_role {
+                        pane.placing = None;
+                    }
+                    pane.cancelled_choices.retain(|name| !names.contains(name));
+                    pane.notice = Some(Notice {
+                        text: if replaced(why) {
+                            replacement(&names)
+                        } else {
+                            why.message.clone()
+                        },
+                        refused: true,
+                        revocation_for: None,
+                    });
+                    cx.notify();
+                    return;
+                }
                 // A list accepted meanwhile may be of a later placement.
                 let overtaken = placing && pane.listing_seq != listed;
                 // A placement Core may have made: the role and the superior
@@ -1845,12 +1922,13 @@ impl Pane {
                 // under a name since is read again instead.
                 let moved: Vec<String> = bound
                     .iter()
-                    .zip(&sent_to)
-                    // One no longer listed was removed, not registered again.
-                    .filter(|(name, sent)| {
-                        registered(pane, name).is_some_and(|now| Some(&now) != sent.as_ref())
+                    .filter(|sent| {
+                        pane.model
+                            .as_ref()
+                            .and_then(|model| model.agent(&sent.name))
+                            .is_some_and(|now| now.registration_id != sent.registration_id)
                     })
-                    .map(|(name, _)| name.clone())
+                    .map(|sent| sent.name.clone())
                     .collect();
                 let result = match result {
                     Ok(Applied::Access(reply, _)) if moved.contains(&reply.name) => {
@@ -1872,10 +1950,25 @@ impl Pane {
                             .iter()
                             .filter(|result| {
                                 record_for.contains(&result.agent)
-                                    && !moved.contains(&result.agent)
+                                    && (!moved.contains(&result.agent)
+                                        || result.error.as_ref().is_some_and(replaced))
                                     && rows(&result.agent) == 1
                             })
                             .cloned()
+                            .map(|mut row| {
+                                if let Some(why) = row.error.as_mut().filter(|why| replaced(why)) {
+                                    row.ok = false;
+                                    row.access = None;
+                                    if why.agents.is_empty() {
+                                        why.agents = vec![row.agent.clone()].into();
+                                    }
+                                    if let Some(bulk) = &mut pane.bulk {
+                                        bulk.agents
+                                            .retain(|a| a.name != row.agent || !bound.contains(a));
+                                    }
+                                }
+                                row
+                            })
                             .collect();
                         Ok(Applied::Bulk(kept))
                     }
@@ -1951,12 +2044,10 @@ impl Pane {
                     }
                     (result, _) => result,
                 };
-                let sent_for = |agent: &str| target.as_deref() == Some(agent);
                 let switching = pane.switching.as_ref().is_some_and(|s| sent_for(&s.agent));
-                let placing = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
                 match (key.as_str(), &result) {
                     ("access-mode", Ok(_)) if switching => pane.switching = None,
-                    ("access-role", Ok(_)) if placing => pane.placing = None,
+                    ("access-role", Ok(_)) if confirming_role => pane.placing = None,
                     _ => {}
                 }
                 // Each agent's result shows in the form, which keeps what
@@ -2096,6 +2187,7 @@ impl Pane {
                                     pane.notice = Some(Notice {
                                         text: message,
                                         refused: true,
+                                        revocation_for: None,
                                     });
                                 } else if active_same_slot {
                                     let current_text = pane.add_field.read(cx).value().to_owned();
@@ -2122,6 +2214,7 @@ impl Pane {
                                         pane.notice = Some(Notice {
                                             text: message,
                                             refused: true,
+                                            revocation_for: None,
                                         });
                                     }
                                 } else {
@@ -2151,12 +2244,14 @@ impl Pane {
                                     pane.notice = Some(Notice {
                                         text: message,
                                         refused: true,
+                                        revocation_for: None,
                                     });
                                 }
                             } else {
                                 pane.notice = Some(Notice {
                                     text: message,
                                     refused: true,
+                                    revocation_for: None,
                                 });
                             }
                         }
@@ -2204,6 +2299,7 @@ impl Pane {
                         Some(Notice {
                             text: crate::desktop::command_requests::core_text(&reason.message),
                             refused: true,
+                            revocation_for: None,
                         })
                     }
                     (result, Some(model)) => settle(model, result, started_seq),
@@ -2218,11 +2314,12 @@ impl Pane {
                 if ssh_revoke && let Some(notice) = &mut pane.notice {
                     notice.text = crate::desktop::command_requests::core_text(&notice.text);
                 }
-                pane.revocation_notice_agent = revoked_agent.filter(|_| {
-                    pane.notice.as_ref().is_some_and(|n| {
-                        !n.refused && (ssh_revoke || n.text.starts_with("Revocation "))
-                    })
-                });
+                if let Some(notice) = &mut pane.notice
+                    && !notice.refused
+                    && (ssh_revoke || notice.text.starts_with("Revocation "))
+                {
+                    notice.revocation_for = revoked_agent;
+                }
                 pane.sync_restart_selected();
                 if let Some(name) = pane.selected.clone()
                     && record_for.contains(&name)
@@ -2305,6 +2402,7 @@ impl Pane {
             .collect();
         let refused = kept.iter().find(|draft| draft.error.is_some());
         if let Some(draft) = refused.or(kept.first()).copied().cloned() {
+            self.add_registration = self.chosen(&agent).registration_id;
             self.adding = Some(draft.adding);
             self.active_add_gen = draft.generation;
             self.set_add_field(&draft.text, cx);
@@ -2347,6 +2445,10 @@ impl Pane {
         }
         let slot = adding.slot();
         let grant = adding.grant(value.clone());
+        let chosen = Chosen {
+            name: name.clone(),
+            registration_id: self.add_registration.clone(),
+        };
         let shown = self
             .model
             .as_ref()
@@ -2357,9 +2459,7 @@ impl Pane {
             shown
                 .filter(|(_, agent)| agents::offers_add(agent, slot))
                 .and_then(|(_, agent)| agent.access.swarm_access.as_deref())
-                .map(|setting| {
-                    Change::SwarmAccess(name.clone(), setting.clone().with_grant(&grant))
-                })
+                .map(|setting| Change::SwarmAccess(chosen, setting.clone().with_grant(&grant)))
                 .ok_or("This version can't change this.")
         } else {
             let held = shown.and_then(|(model, agent)| {
@@ -2369,7 +2469,7 @@ impl Pane {
                     Some("This version can't change this.")
                 }
             });
-            held.map_or_else(|| Ok(Change::Grant(name.clone(), grant)), Err)
+            held.map_or_else(|| Ok(Change::Grant(chosen, grant)), Err)
         };
         let change = match change {
             Ok(change) => change,
@@ -2397,6 +2497,11 @@ impl Pane {
 
     /// Open the add field for `adding`, or change the access it will add.
     fn start_add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+        // Replacing the agent also drops its saved drafts in forget_forms.
+        self.add_registration = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.chosen(name).registration_id);
         // The form is drawn in its row, open while it is.
         self.fold = Some(agents::Fold::of(adding));
         let slot = adding.slot();
@@ -2670,11 +2775,23 @@ impl Pane {
     /// warning in the accent tint, a refusal in the attention tint.
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        let notice = self.notice.as_ref()?;
-        let (fill, tint) = if notice.refused {
+        let notice = self.notice.as_ref();
+        let (fill, tint) = if !self.cancelled_choices.is_empty() || notice?.refused {
             (c.attention_soft, c.attention_text)
         } else {
             (c.accent_soft, c.accent_text)
+        };
+        let (listed, removed): (Vec<_>, Vec<_>) = self
+            .cancelled_choices
+            .iter()
+            .cloned()
+            .partition(|name| self.model.as_ref().is_some_and(|m| m.agent(name).is_some()));
+        let replaced =
+            (!listed.is_empty()).then(|| format!("{} Choose again.", were_replaced(&listed)));
+        let gone = match removed.as_slice() {
+            [] => None,
+            [name] => Some(format!("{name} is no longer listed.")),
+            names => Some(format!("{} are no longer listed.", names.join(", "))),
         };
         Some(
             ui::text(
@@ -2700,13 +2817,15 @@ impl Pane {
                     .flex_1()
                     .min_w_0()
                     .py(px(t.space.s2))
-                    .child(super::selection::text(self, &notice.text, cx)),
+                    .children(notice.map(|n| super::selection::text(self, &n.text, cx)))
+                    .children(replaced.map(|text| super::selection::text(self, &text, cx)))
+                    .children(gone.map(|text| super::selection::text(self, &text, cx))),
             )
             .child(
                 ui::icon_button("access-notice-dismiss", "x").on_click(cx.listener(
                     |pane, _, _, cx| {
                         pane.notice = None;
-                        pane.revocation_notice_agent = None;
+                        pane.cancelled_choices.clear();
                         cx.notify();
                     },
                 )),
@@ -2836,12 +2955,14 @@ fn settle_browser_add(
                     pane.notice = Some(Notice {
                         text: message,
                         refused: true,
+                        revocation_for: None,
                     });
                 }
             } else {
                 pane.notice = Some(Notice {
                     text: message,
                     refused: true,
+                    revocation_for: None,
                 });
             }
         }
@@ -2865,6 +2986,7 @@ fn settle(
     let refused = |failure| Notice {
         text: refusal(failure),
         refused: true,
+        revocation_for: None,
     };
     let warning = match result {
         Err(failure) => return Some(refused(failure)),
@@ -2884,9 +3006,18 @@ fn settle(
         // have been, are said here instead.
         Ok(Applied::Bulk(results)) => {
             model.apply_bulk_seq(&results, started_seq);
+            let mut said = Vec::new();
+            for why in results
+                .iter()
+                .filter_map(|r| r.error.as_ref())
+                .filter(|why| replaced(why))
+            {
+                said.push(replacement(&why.agents));
+            }
             let (unknown, refused): (Vec<_>, Vec<_>) = results
                 .iter()
                 .filter(|result| !result.ok || result.error.is_some())
+                .filter(|result| !result.error.as_ref().is_some_and(replaced))
                 .partition(|result| {
                     result.error.as_ref().is_some_and(|error| {
                         model::outcome_unknown(error) || error.code == "registered_again"
@@ -2896,7 +3027,6 @@ fn settle(
                 let names: Vec<&str> = results.iter().map(|r| r.agent.as_str()).collect();
                 names.join(", ")
             };
-            let mut said = Vec::new();
             if !refused.is_empty() {
                 said.push(format!(
                     "The bulk edit was not done for {}.",
@@ -2914,6 +3044,7 @@ fn settle(
                 return Some(Notice {
                     text: said.join(" "),
                     refused: true,
+                    revocation_for: None,
                 });
             }
             None
@@ -2923,6 +3054,7 @@ fn settle(
     warning.map(|text| Notice {
         text,
         refused: false,
+        revocation_for: None,
     })
 }
 
@@ -2997,9 +3129,20 @@ fn unconfirmed(revocation: &Revocation) -> Option<String> {
     }
 }
 
+fn replacement(names: &[String]) -> String {
+    format!(
+        "{} Nothing was changed for {}. Choose again.",
+        were_replaced(names),
+        names.join(", ")
+    )
+}
+
 /// A refusal in plain words: what this version knows of its code, else
 /// Core's own message.
 fn refused_words(refused: Refusal) -> String {
+    if replaced(&refused) {
+        return replacement(&refused.agents);
+    }
     let Refusal {
         code,
         message,

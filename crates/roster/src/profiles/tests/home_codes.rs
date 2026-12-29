@@ -195,7 +195,7 @@ fn a_change_with_a_reason_of_its_own_is_refused_and_not_unknown() {
     refused("access", |connection| {
         kept(
             connection
-                .set_mode("worker", access::Mode::Sandboxed)
+                .set_mode(&chosen("worker"), access::Mode::Sandboxed)
                 .unwrap_err(),
         )
     });
