@@ -347,6 +347,14 @@ fn unsent(unresolved: bool, stopped: &str, why: &str) -> Answer {
 /// As [`super::secrets::CHANGED`], of a repeat after a start with no known
 /// result: going back drops its request ID, so it is not the first advice.
 const CHANGED_SINCE: &str = "This profile's service changed. If you have to open the profile again, look for the agent there before you start it again.";
+/// What a try comes to that was refused before anything of it was taken, which
+/// says nothing of an earlier send.
+fn not_taken(unresolved: bool, error: agent_interface_roster::profiles::Error) -> Answer {
+    match error.home_refusal() {
+        Some(said) => unsent(unresolved, said, said),
+        None => unsent(unresolved, super::secrets::CHANGED, CHANGED_SINCE),
+    }
+}
 /// One attempt of `request`, off the UI thread: connect when needed, make
 /// its folder, then start it under its own request ID. `unresolved`: an
 /// earlier send of it has no known result yet.
@@ -369,6 +377,7 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
             let text = crate::desktop::profile_picker::message(&error);
             return unsent(&text, &text);
         }
+        Err(error) if error.nothing_was_taken() => return not_taken(unresolved, error),
         Err(_) => {
             return unsent(
                 "The profile could not be reached. Try again.",
@@ -385,12 +394,8 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
         );
     }
     match connection.start_first_agent(&request.start, &request.request_id) {
-        // Not taken this time, which says nothing of an earlier send.
         Err(AddError::Connection(error)) if error.nothing_was_taken() => {
-            match error.home_refusal() {
-                Some(said) => unsent(said, said),
-                None => unsent(super::secrets::CHANGED, CHANGED_SINCE),
-            }
+            not_taken(unresolved, error)
         }
         answered => answer(answered),
     }
