@@ -359,7 +359,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
         Some(("Try again", Then::Fresh))
     );
 
-    // Served answer mapping covers started, exited-with-reason, refused, and binding change.
+    // Served answer mapping covers started, exited-with-reason and refused.
     assert_eq!(
         answer(Ok(Started {
             ok: true,
@@ -388,10 +388,6 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
         answer(Err(AddError::Connection(ProfileError::Refused(422)))),
         Answer::Stopped("The profile refused the start (422).".into())
     );
-    assert!(matches!(
-        answer(Err(AddError::Connection(ProfileError::BindingMismatch))),
-        Answer::Stopped(why) if why.contains("service changed")
-    ));
 }
 
 #[test]

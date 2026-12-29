@@ -383,7 +383,8 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
     }
     match connection.start_first_agent(&request.start, &request.request_id) {
         // Not taken this time, which says nothing of an earlier send.
-        Err(AddError::Connection(error)) if let Some(said) = error.home_refusal() => {
+        Err(AddError::Connection(error)) if error.nothing_was_taken() => {
+            let said = error.home_refusal().unwrap_or(super::secrets::CHANGED);
             unsent(said, said)
         }
         answered => answer(answered),
@@ -421,11 +422,6 @@ fn answer(result: Result<Started, AddError>) -> Answer {
         Err(AddError::Connection(Error::Refused(status))) => {
             Answer::Stopped(format!("The profile refused the start ({status})."))
         }
-        Err(AddError::Connection(
-            Error::BindingRequired | Error::BindingMismatch,
-        )) => Answer::Stopped(
-            "This profile's service changed. Go back and open the profile again.".into(),
-        ),
         Err(AddError::Connection(_)) => Answer::Unknown(None),
     }
 }

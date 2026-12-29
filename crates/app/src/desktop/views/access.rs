@@ -3127,7 +3127,7 @@ pub(in crate::desktop) fn refusal(failure: Failure) -> String {
             "Agent Interface Core did not answer, so the change may not have been made.".into()
         }
         Failure::Connection(Error::Invalid) => {
-            "This change cannot be sent to Agent Interface Core.".into()
+            "The change could not be sent, or Agent Interface Core's answer could not be read, so it may not have been made.".into()
         }
         Failure::Connection(error) if let Some(said) = error.home_refusal() => said.into(),
         Failure::Connection(error) => {
