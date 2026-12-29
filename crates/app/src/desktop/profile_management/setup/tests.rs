@@ -453,6 +453,36 @@ fn progress_matches_rejects_mismatched_stale_and_out_of_order_events() {
     ));
 }
 
+/// Run until the start that `starting` looks at was answered. It has a thread
+/// of its own, so the test's executor can be idle before that.
+#[track_caller]
+fn until_answered(cx: &mut gpui::VisualTestContext, starting: impl Fn(&gpui::App) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if !cx.read(&starting) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start wasn't answered"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// [`until_answered`] for the start that `page` shows, if any.
+#[track_caller]
+pub(in crate::desktop::profile_management) fn until_page_answered(
+    cx: &mut gpui::VisualTestContext,
+    page: &Entity<crate::desktop::profile_management::Management>,
+) {
+    until_answered(cx, |cx| {
+        let setup = page.read(cx).setup.as_ref();
+        setup.is_some_and(|(pane, _)| pane.read(cx).starting())
+    });
+}
+
 fn started_reply(name: &str) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
@@ -468,10 +498,38 @@ fn started_reply(name: &str) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn two_slow_first_agent_starts_leave_linux_workers_available() {
+    use crate::desktop::views::dispatch_tests::two_slow_answers;
+
+    let dir = tempfile::tempdir().unwrap();
+    let answers = two_slow_answers(
+        "POST",
+        |_| "/api/agents/start".into(),
+        |executor, core, name| {
+            let request = Request {
+                client: no_client(),
+                profile: core.profile(),
+                connection: Some(core.connection()),
+                start: Start::new(name, dir.path(), "claude", None, None).unwrap(),
+                create: None,
+                request_id: uuid::Uuid::now_v7().simple().to_string(),
+                elsewhere: None,
+            };
+            dispatch(request, false, executor)
+        },
+    );
+    for answer in answers {
+        assert!(matches!(answer, Answer::Refused(_)), "{answer:?}");
+    }
+}
+
 #[gpui::test]
 fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
     cx: &mut gpui::TestAppContext,
 ) {
+    crate::desktop::tests::allow_external_wakes(cx);
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("fresh-agent");
     let server = crate::desktop::tests::FakeCore::start("setup-start");
@@ -512,7 +570,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
     });
     let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     assert!(folder.is_dir());
     let post = server.wait_for_request(0, "POST", "/api/agents/start");
@@ -531,6 +589,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
 fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_escape(
     cx: &mut gpui::TestAppContext,
 ) {
+    crate::desktop::tests::allow_external_wakes(cx);
     let server = crate::desktop::tests::FakeCore::start("setup-elsewhere");
     server.enqueue(
         "POST",
@@ -574,7 +633,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
     });
     let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     pane.read_with(cx, |view, _| {
         assert!(view.running());
@@ -596,6 +655,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
 
 #[gpui::test]
 fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::TestAppContext) {
+    crate::desktop::tests::allow_external_wakes(cx);
     let dir = tempfile::tempdir().unwrap();
     let server = crate::desktop::tests::FakeCore::start("setup-retry");
     server.enqueue(
@@ -625,7 +685,7 @@ fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::Tes
 
     let (pane, cx) = cx.add_window_view(|_, cx| Pane::served(request, "Back", cx));
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     pane.read_with(cx, |view, _| {
         assert!(!view.running());
@@ -633,7 +693,7 @@ fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::Tes
 
     assert!(pane.update(cx, |view, cx| view.retry(cx)));
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     let requests = server.requests();
     assert_eq!(requests.len(), 2);

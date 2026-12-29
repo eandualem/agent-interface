@@ -5,6 +5,7 @@ use crate::{
     desktop::{
         design::{colors, tokens},
         sandbox_help::SandboxHelp,
+        views::{NOT_SENT, apart},
     },
     profiles::{
         Client, journal,
@@ -20,8 +21,8 @@ use agent_interface_roster::profiles::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    BackgroundExecutor, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 use std::{
     path::PathBuf,
@@ -334,19 +335,20 @@ enum Answer {
     /// it unknown, with why.
     Unknown(Option<String>),
 }
+/// Nothing was sent this time. A first try ends; an earlier send, one that is
+/// `unresolved`, stays so, for the same request to ask about later.
+fn unsent(unresolved: bool, stopped: &str, why: &str) -> Answer {
+    if unresolved {
+        Answer::Unknown(Some(why.into()))
+    } else {
+        Answer::Stopped(stopped.into())
+    }
+}
 /// One attempt of `request`, off the UI thread: connect when needed, make
 /// its folder, then start it under its own request ID. `unresolved`: an
 /// earlier send of it has no known result yet.
 fn attempt(request: &Request, unresolved: bool) -> Answer {
-    // Nothing is sent this time. A first try ends; an earlier send stays
-    // unresolved, for the same request to ask about later.
-    let unsent = |stopped: &str, why: &str| {
-        if unresolved {
-            Answer::Unknown(Some(why.into()))
-        } else {
-            Answer::Stopped(stopped.into())
-        }
-    };
+    let unsent = |stopped: &str, why: &str| unsent(unresolved, stopped, why);
     let connection = match request.connection.clone().map_or_else(
         || {
             let expected = request.profile.expected_identity().ok();
@@ -386,6 +388,15 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
         }
         answered => answer(answered),
     }
+}
+/// Send one [`attempt`] of `request` on a thread of its own: Core can take
+/// minutes to answer, most of all where it checks out a repository first.
+fn dispatch(request: Request, unresolved: bool, executor: &BackgroundExecutor) -> Task<Answer> {
+    let Some(answer) = apart("agent-lifecycle", move || attempt(&request, unresolved)) else {
+        return Task::ready(unsent(unresolved, NOT_SENT, "Could not send the request."));
+    };
+    // Its thread ended without an answer: the start may have been sent.
+    executor.spawn(async move { answer.await.unwrap_or(Answer::Unknown(None)) })
 }
 /// The heading once a start is over without running: a result that isn't
 /// known is not called a failure.
@@ -585,9 +596,7 @@ impl Pane {
         self.busy = true;
         let ticket = self.ticket.begin();
         // Leaving doesn't stop the start; only its answer is no longer shown.
-        let work = cx
-            .background_executor()
-            .spawn(async move { attempt(&request, unresolved) });
+        let work = dispatch(request, unresolved, cx.background_executor());
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             let _ = this.update(cx, |pane, cx| {

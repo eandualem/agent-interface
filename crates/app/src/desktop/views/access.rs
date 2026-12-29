@@ -2,7 +2,7 @@
 //! named browsers. It reads Agent Interface Core live; every change goes to
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
-use super::{NameEvent, NameField, colors, tokens, ui};
+use super::{NOT_SENT, NameEvent, NameField, apart, colors, tokens, ui};
 use crate::desktop::{
     browser_orders::{BrowserOrders, Settled, replaced, were_replaced},
     components::Scrolling as _,
@@ -23,8 +23,8 @@ use agent_interface_roster::{
 };
 use futures::StreamExt as _;
 use gpui::{
-    Context, Div, Entity, Render, SharedString, Stateful, Subscription, Task, Window, div,
-    prelude::*, px,
+    BackgroundExecutor, Context, Div, Entity, Render, SharedString, Stateful, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -39,6 +39,8 @@ mod browsers;
 mod bulk;
 mod commands;
 mod development;
+#[cfg(all(test, target_os = "linux"))]
+mod dispatch_tests;
 mod extras;
 mod github;
 mod listing;
@@ -152,6 +154,86 @@ enum Applied {
     Bulk(Vec<BulkResult>),
     /// A change whose reply carries nothing: what it changed is read again.
     Settled,
+}
+
+/// Send `change` off the UI thread. A revoke or a bulk edit can stop agents,
+/// and Core may take minutes to answer it, so each has a thread of its own.
+/// `ssh_revoke`: it takes away an SSH destination.
+fn dispatch_change(
+    change: Change,
+    ssh_revoke: bool,
+    executor: &BackgroundExecutor,
+    connection: Connection,
+) -> Task<Result<Applied, Failure>> {
+    let may_stop_agents = matches!(&change, Change::Revoke(..) | Change::Bulk(_));
+    let send = move || match change {
+        Change::Grant(name, grant) => connection
+            .grant(&name, &grant)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
+            let note = if ssh_revoke && revoked.revocation.status == RevocationStatus::Pending {
+                Some(ssh::pending_message(&name))
+            } else {
+                unconfirmed(&revoked.revocation)
+            };
+            Applied::Access(Box::new(revoked.access), note)
+        }),
+        Change::Capability(name, capability, enabled) => connection
+            .set_capability(&name, capability, enabled)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::RuntimeExtra(name, extra, enabled) => connection
+            .set_runtime_extra(&name, extra, enabled)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::DevelopmentAccess(name, enabled) => connection
+            .set_development_access(&name, enabled)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::SwarmAccess(name, to) => connection
+            .set_swarm_access(&name, &to)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::Mode(name, mode) => connection
+            .set_mode(&name, mode)
+            .map(|changed| Applied::Access(Box::new(changed.access), changed.session_reset_notice)),
+        Change::SkipPrompts(name, enabled) => connection
+            .set_skip_prompts(&name, enabled)
+            .map(|changed| Applied::Access(Box::new(changed.access), changed.warning)),
+        Change::Scope(name, kind) => connection
+            .set_scope_kind(&name, kind)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::ScopeAgent(name, agent, true) => connection
+            .add_scope_agent(&name, &agent)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::ScopeAgent(name, agent, false) => connection
+            .remove_scope_agent(&name, &agent)
+            .map(|access| Applied::Access(Box::new(access), None)),
+        Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
+        Change::Place(name, role, superior) => connection
+            .place(&name, role, superior.as_ref())
+            .map(Applied::Placed),
+        Change::GitHub(name, mode) => connection
+            .set_agent_github(&name, mode)
+            .map(|github| Applied::GitHub(name.name, github)),
+        Change::DismissCleanup(id) => connection
+            .dismiss_cleanup_notice(&id)
+            .map(|()| Applied::Settled),
+    };
+    if !may_stop_agents {
+        return executor.spawn(async move { send() });
+    }
+    let Some(reply) = apart("access-change", send) else {
+        return Task::ready(Err(Failure::Refused(Refusal {
+            code: String::new(),
+            message: NOT_SENT.into(),
+            reason: None,
+            capability: None,
+            reasons: Vec::new(),
+            agents: Box::default(),
+        })));
+    };
+    executor.spawn(async move {
+        reply
+            .await
+            .unwrap_or(Err(Failure::Connection(Error::Unavailable)))
+    })
 }
 
 /// A line at the top of the pane about the last change: a warning Core
@@ -1783,60 +1865,12 @@ impl Pane {
         };
         let started_seq = self.next_fetch_seq();
         let listed = self.listing_seq;
-        let connection = self.connection.clone();
-        let sent = cx.background_executor().spawn(async move {
-            match change {
-                Change::Grant(name, grant) => connection
-                    .grant(&name, &grant)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
-                    let note =
-                        if ssh_revoke && revoked.revocation.status == RevocationStatus::Pending {
-                            Some(ssh::pending_message(&name))
-                        } else {
-                            unconfirmed(&revoked.revocation)
-                        };
-                    Applied::Access(Box::new(revoked.access), note)
-                }),
-                Change::Capability(name, capability, enabled) => connection
-                    .set_capability(&name, capability, enabled)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::RuntimeExtra(name, extra, enabled) => connection
-                    .set_runtime_extra(&name, extra, enabled)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::DevelopmentAccess(name, enabled) => connection
-                    .set_development_access(&name, enabled)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::SwarmAccess(name, to) => connection
-                    .set_swarm_access(&name, &to)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::Mode(name, mode) => connection.set_mode(&name, mode).map(|changed| {
-                    Applied::Access(Box::new(changed.access), changed.session_reset_notice)
-                }),
-                Change::SkipPrompts(name, enabled) => connection
-                    .set_skip_prompts(&name, enabled)
-                    .map(|changed| Applied::Access(Box::new(changed.access), changed.warning)),
-                Change::Scope(name, kind) => connection
-                    .set_scope_kind(&name, kind)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::ScopeAgent(name, agent, true) => connection
-                    .add_scope_agent(&name, &agent)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::ScopeAgent(name, agent, false) => connection
-                    .remove_scope_agent(&name, &agent)
-                    .map(|access| Applied::Access(Box::new(access), None)),
-                Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
-                Change::Place(name, role, superior) => connection
-                    .place(&name, role, superior.as_ref())
-                    .map(Applied::Placed),
-                Change::GitHub(name, mode) => connection
-                    .set_agent_github(&name, mode)
-                    .map(|github| Applied::GitHub(name.name, github)),
-                Change::DismissCleanup(id) => connection
-                    .dismiss_cleanup_notice(&id)
-                    .map(|()| Applied::Settled),
-            }
-        });
+        let sent = dispatch_change(
+            change,
+            ssh_revoke,
+            cx.background_executor(),
+            self.connection.clone(),
+        );
         let agents = self.agents.clone();
         #[cfg(test)]
         let gate = self.change_gate.take();

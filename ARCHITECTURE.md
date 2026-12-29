@@ -1889,10 +1889,11 @@ Plans and the card beside an agent's name also end a request under way once
 its answer is no longer wanted, which frees its reader. Chat also uses the profile queue for two automatically
 retried writes. Read markers and worktree registration keep their receivers
 after chat closes so the writes can finish. An agent's start, stop, restart
-and removal run on a thread of their own (`views::apart`), as do reads of
-restarts on offline machines, and the check, start and cancellation of a move of the
-home and the deletion of a copy it left (`machines/home_move.rs`, `request`). Other manual actions and pin batches stay on
-GPUI's background executor.
+and removal run on a thread of their own (`views::apart`), as do a revoke and
+a bulk edit in Access, reads of restarts on offline machines, and the check,
+start and cancellation of a move of the home and the deletion of a copy it
+left (`machines/home_move.rs`, `request`). Other manual actions and pin batches
+stay on GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
 view's usual failure and retry path.
@@ -6167,9 +6168,12 @@ and terminal pane keep `wait: false`.
 Core can take minutes to answer a start, stop, restart or removal. Each one
 runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
 shared workers available. This covers Team, Plans, agent cards, the navigation
-panel menu, terminal panes and **Restart now** in Access and Usage. In Usage
-the same thread checks the current account selection before asking for the
-restart. Other account changes stay on GPUI's background executor.
+panel menu, terminal panes, **Restart now** in Access and Usage, and an agent
+started from its profile's page. That start can take longest, since Core may
+check out a repository first. In Usage the same thread checks the current
+account selection before asking for the restart. Other account changes stay on
+GPUI's background executor. A revoke or bulk edit in Access can stop agents, so
+each has its own thread too. Access sends its other changes on the executor.
 `TeamAgentAction::dispatch` sends the result and reply time together.
 
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for

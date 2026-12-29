@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::desktop::{
-    profile_management::Management,
+    profile_management::{Management, setup::tests::until_page_answered},
     tests::{FakeCore, FakeReply, allow_external_wakes, click_unanswered},
 };
 use gpui::{Modifiers, VisualTestContext};
@@ -147,6 +147,7 @@ impl<'a> Adds<'a> {
     }
 
     fn settle(&mut self) {
+        until_page_answered(self.cx, &self.page);
         for _ in 0..3 {
             self.cx.run_until_parked();
             self.cx.refresh().unwrap();

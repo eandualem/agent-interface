@@ -64,7 +64,7 @@ mod connections;
 pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
 #[cfg(all(test, target_os = "linux"))]
-mod dispatch_tests;
+pub(super) mod dispatch_tests;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
@@ -129,8 +129,8 @@ pub(super) fn apart<T: Send + 'static>(
     Some(told)
 }
 
-/// What is said of an agent's start, stop, restart or removal when `apart`
-/// could not begin it.
+/// What is said of an agent's start, stop, restart or removal, or of a change
+/// in Access, when `apart` could not begin it.
 pub(super) const NOT_SENT: &str = "Could not send the request. Nothing was changed.";
 
 /// How many of the newest responses on `page`, read through `identity`'s
