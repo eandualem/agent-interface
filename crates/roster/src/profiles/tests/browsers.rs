@@ -161,12 +161,19 @@ fn a_take_back_names_its_hold_to_a_core_that_takes_it() {
     assert_eq!(body(&server.join().unwrap()[1]), "");
 }
 
+fn older_home() -> (u16, Value) {
+    (
+        404,
+        json!({"detail":{"code":"not_found","message":"the API has no such route"}}),
+    )
+}
+
 /// Save and Done carry the registrations of the agents chosen, only to a Core
 /// that lists that it takes them and only with agents, and its refusal names
 /// those replaced.
 #[test]
 fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
-    use super::swarm_access::connect;
+    use crate::profiles::secrets::tests::served;
     use crate::profiles::{
         access::Failure,
         browsers::{Complete, Save},
@@ -193,14 +200,15 @@ fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
         "code": "registration_changed", "message": "Registered again.", "agents": ["reader"],
     }});
 
-    let (_dir, c, server) = connect(
-        "browser_grants_registration_v1",
-        vec![
-            (200, fixture("browser")),
-            (409, changed),
-            (200, fixture("browser")),
-        ],
-    );
+    let home =
+        json!({"profile_id":"0a1b2c3d4e5f","capabilities":["browser_grants_registration_v1"]});
+    let (c, server) = served(vec![
+        (200, home.clone()),
+        (200, fixture("browser")),
+        (200, home),
+        (409, changed),
+        (200, fixture("browser")),
+    ]);
     c.save_browser("youtube", &save).unwrap();
     match c.complete_sign_in("one", &done) {
         Err(Failure::Refused(refused)) => {
@@ -212,17 +220,53 @@ fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
     c.save_browser("youtube", &Save::default()).unwrap();
     let requests = server.join().unwrap();
     let expected = json!({ "poster": "reg-1", "reader": "reg-2" });
-    for (request, list) in [(&requests[1], "grants"), (&requests[2], "agents")] {
+    for (request, list) in [(&requests[2], "grants"), (&requests[4], "agents")] {
         let sent = json!({ list: ["poster", "reader"], "expected_registration_ids": expected });
         assert_eq!(body(request), sent);
     }
-    assert_eq!(body(&requests[3]), json!({}));
+    assert_eq!(body(&requests[5]), json!({}));
 
-    let (_dir, c, server) = connect("browser_handover_v1", vec![(200, fixture("browser"))]);
+    let (c, server) = served(vec![older_home(), (200, fixture("browser"))]);
     c.save_browser("youtube", &save).unwrap();
     assert_eq!(
-        body(&server.join().unwrap()[1]),
+        body(&server.join().unwrap()[2]),
         json!({ "grants": ["poster", "reader"] })
+    );
+
+    // The home can override the connected machine. Only a missing route
+    // leaves Save and Done using the registration check listed at connection.
+    let (_dir, c, listener) = crate::transport::tests::served_connection_with(
+        false,
+        Some(&["browser_grants_registration_v1"]),
+    );
+    let empty = json!({"profile_id":c.identity().profile_id,"capabilities":[]});
+    let server = serve_replies(
+        listener,
+        vec![
+            (200, empty),
+            (200, fixture("browser")),
+            older_home(),
+            (200, fixture("browser")),
+            older_home(),
+            (200, fixture("browser")),
+        ],
+        false,
+        |_| false,
+    );
+    c.save_browser("youtube", &save).unwrap();
+    c.save_browser("youtube", &save).unwrap();
+    c.complete_sign_in("one", &done).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        body(&requests[1]),
+        json!({ "grants": ["poster", "reader"] })
+    );
+    assert_eq!(
+        [body(&requests[3]), body(&requests[5])],
+        [
+            json!({ "grants": ["poster", "reader"], "expected_registration_ids": expected }),
+            json!({ "agents": ["poster", "reader"], "expected_registration_ids": expected }),
+        ]
     );
 }
 
@@ -237,6 +281,7 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     let (c, server) = served(vec![
         (200, fixture("browser")),
         (200, fixture("browser")),
+        older_home(),
         (200, fixture("browser")),
         (200, fixture("browser")),
         (200, fixture("browser")),
@@ -328,6 +373,7 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     let expected = [
         "POST /api/browsers HTTP/1.1\r\n",
         "POST /api/browsers/youtube/window HTTP/1.1\r\n",
+        "GET /api/profile/home HTTP/1.1\r\n",
         "POST /api/browsers/youtube/save HTTP/1.1\r\n",
         "POST /api/browsers/youtube/check HTTP/1.1\r\n",
         "PUT /api/browsers/youtube/policies HTTP/1.1\r\n",
@@ -349,8 +395,8 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         body(1),
         json!({"name": "YouTube", "opens_at": "https://youtube.com", "machine": "laptop"})
     );
-    assert_eq!(body(3), json!({"name": "YouTube", "grants": ["poster"]}));
-    assert_eq!(body(5), fixture("browser-policies"));
+    assert_eq!(body(4), json!({"name": "YouTube", "grants": ["poster"]}));
+    assert_eq!(body(6), fixture("browser-policies"));
 }
 
 #[test]
@@ -368,6 +414,7 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         (204, json!(null)),
         (200, fixture("browser-signing-in")),
         (200, fixture("browser-signing-in")),
+        older_home(),
         (200, fixture("browser-default-held")),
         (204, json!(null)),
         (200, fixture("browser-default-held")),
@@ -467,6 +514,7 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         "DELETE /api/browser-requests/019a7c105c407a108b203c40d5e60001 HTTP/1.1\r\n",
         "POST /api/browser-sign-ins HTTP/1.1\r\n",
         "POST /api/browser-sign-ins HTTP/1.1\r\n",
+        "GET /api/profile/home HTTP/1.1\r\n",
         "POST /api/browser-sign-ins/019a7c105c407a108b203c40d5e60006/complete HTTP/1.1\r\n",
         "DELETE /api/browser-sign-ins/019a7c105c407a108b203c40d5e60006 HTTP/1.1\r\n",
         "PUT /api/browsers/signed-in-browser/sites/docs.example.org HTTP/1.1\r\n",
@@ -491,11 +539,11 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         json!({"machine": "laptop", "url": "https://news.example.org/"})
     );
     assert_eq!(
-        body(7),
+        body(8),
         json!({"agents": ["reader"], "allow_all_agents": false})
     );
     assert_eq!(
-        body(9),
+        body(10),
         json!({"agents": ["writer"], "allow_all_agents": false, "expected_revision": 2})
     );
 }

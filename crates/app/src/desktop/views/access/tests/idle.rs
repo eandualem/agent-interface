@@ -84,7 +84,7 @@ fn reopen_after_a_role_change(cx: &mut gpui::TestAppContext, reopened: Reopened)
             pane.change_gate = Some(gate);
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, None),
+                Change::Place(pane.chosen("reviewer"), Role::Coordinator, None),
                 cx,
             );
         })
@@ -167,7 +167,7 @@ fn idle_roster_a_late_answer_does_not_undo_a_newer_placement(cx: &mut gpui::Test
             pane.change_gate = Some(gate);
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, None),
+                Change::Place(pane.chosen("reviewer"), Role::Coordinator, None),
                 cx,
             );
         })

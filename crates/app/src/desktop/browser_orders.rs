@@ -461,7 +461,7 @@ pub(super) fn replaced(refused: &Refusal) -> bool {
     refused.code == "registration_changed"
 }
 
-fn were_replaced(agents: &[String]) -> String {
+pub(super) fn were_replaced(agents: &[String]) -> String {
     match agents {
         [] => "A chosen agent was replaced.".to_owned(),
         [agent] => format!("{agent} was replaced."),

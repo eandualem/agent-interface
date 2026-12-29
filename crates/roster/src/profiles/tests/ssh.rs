@@ -31,11 +31,19 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
             ),
             (
                 200,
+                json!({"profile_id":c.identity().profile_id,"capabilities":["agent_access_registration_v1"]}).to_string(),
+            ),
+            (
+                200,
                 include_str!("../access/fixtures/agent-access-ssh.json").into(),
             ),
             (
                 200,
                 include_str!("../ssh/fixtures/ssh-destination-check-profile-machine.json").into(),
+            ),
+            (
+                404,
+                r#"{"detail":{"code":"not_found","message":"the API has no such route"}}"#.into(),
             ),
             (
                 409,
@@ -63,7 +71,9 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
         confirm_profile_machine: false,
     };
     let mut expected = fixture!("ssh-grant-request");
-    let record = c.grant_ssh("deployer", &request).unwrap();
+    let mut deployer = chosen("deployer");
+    deployer.registration_id = Some("reg-deployer".into());
+    let record = c.grant_ssh(&deployer, &request).unwrap();
     let other = c.check_ssh_destination(machine, "server-2").unwrap();
     assert_eq!(other.known_host, KnownHost::New);
     assert_eq!(other.profile_machine.unwrap().name, "server-2");
@@ -74,7 +84,7 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     expected["destination"] = json!("server-2");
     expected["grant"]["host"] = json!("server-2.example.com");
     assert!(
-        matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_identity_not_loaded")
+        matches!(c.grant_ssh(&chosen("deployer"), &request), Err(Failure::Refused {code, ..}) if code == "ssh_identity_not_loaded")
     );
     let sent = server.join().unwrap();
     assert!(
@@ -88,14 +98,14 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     assert!(sent[2].0.starts_with(&format!(
         "GET /api/ssh-identities?machine={machine}&destination=deploy%40server.example.com "
     )));
-    for (index, grant) in [(3, fixture!("ssh-grant-request")), (5, expected)] {
-        assert!(
-            sent[index]
-                .0
-                .starts_with("POST /api/agents/deployer/grant ")
-        );
-        assert_eq!(body(index), grant);
-    }
+    assert!(
+        sent[4]
+            .0
+            .starts_with("POST /api/agents/deployer/grant?expected_registration_id=reg-deployer ")
+    );
+    assert_eq!(body(4), fixture!("ssh-grant-request"));
+    assert!(sent[7].0.starts_with("POST /api/agents/deployer/grant "));
+    assert_eq!(body(7), expected);
 
     let grants = record.execution_access.grants;
     assert_eq!(
@@ -115,11 +125,11 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     let mut grant = grants[0].grant.clone();
     assert!(grant.readable());
     assert_eq!(
-        c.grant("worker", &grant),
+        c.grant(&chosen("worker"), &grant),
         Err(AccessFailure::Connection(Error::Invalid))
     );
     let edit = BulkEdit {
-        agents: vec!["worker".into()],
+        agents: vec![chosen("worker")],
         add_grants: vec![grant.clone()],
         ..Default::default()
     };
@@ -224,12 +234,12 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
     };
     for _ in uncertain {
         assert!(matches!(
-            c.grant_ssh("deployer", &request),
+            c.grant_ssh(&chosen("deployer"), &request),
             Err(Failure::Connection(Error::Unavailable))
         ));
     }
     assert!(
-        matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_destination_unreachable")
+        matches!(c.grant_ssh(&chosen("deployer"), &request), Err(Failure::Refused {code, ..}) if code == "ssh_destination_unreachable")
     );
     server.join().unwrap();
 }

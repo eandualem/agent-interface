@@ -23,6 +23,14 @@ fn handshake(mut entry: Value) -> Value {
     entry
 }
 
+/// A choice made from an older list, without a registration.
+fn chosen(name: &str) -> super::access::Chosen {
+    super::access::Chosen {
+        name: name.into(),
+        registration_id: None,
+    }
+}
+
 fn serve(listener: UnixListener, replies: Vec<(u16, Value)>) -> thread::JoinHandle<Vec<String>> {
     serve_replies(listener, replies, true, |_| false)
 }
@@ -47,6 +55,16 @@ fn serve_replies(
         for (at, (status, body)) in replies.into_iter().enumerate() {
             let (mut stream, request) = loop {
                 let (mut stream, request) = next_request(&listener);
+                // Existing mutation fixtures describe a Core before registration checks.
+                if healthy && request.starts_with("get /api/profile/home ") {
+                    reply(
+                        &mut stream,
+                        404,
+                        r#"{"detail":{"code":"not_found","message":"the API has no such route"}}"#,
+                    )
+                    .unwrap();
+                    continue;
+                }
                 if !(healthy && request.starts_with("get /health ")) {
                     break (stream, request);
                 }
@@ -272,6 +290,7 @@ fn served_entry(socket: &str) -> Value {
 }
 
 mod access;
+mod access_registration;
 
 mod browser_handover;
 mod browsers;

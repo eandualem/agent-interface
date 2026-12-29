@@ -155,7 +155,7 @@ impl Pane {
                     let switch = ui::switch(SharedString::from(id.clone()), on)
                         .debug_selector(move || selector);
                     let switch = if access.writable() {
-                        let name = agent.name.clone();
+                        let name = super::Chosen::from(agent);
                         self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
                             pane.send(
                                 id.clone(),

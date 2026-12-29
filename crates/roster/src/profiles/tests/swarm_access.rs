@@ -72,12 +72,12 @@ fn a_change_sends_the_whole_setting_at_the_revision_it_was_read_at() {
         .with_grant(&repository)
         .with_repository_access(1, RepositoryAccess::ReadIssues);
     assert!(drawn_up.differs(&none));
-    let now = c.set_swarm_access("lead", &drawn_up).unwrap();
+    let now = c.set_swarm_access(&chosen("lead"), &drawn_up).unwrap();
 
     // The reply's setting with its switch off: its grants go back as served.
     let now = *now.swarm_access.unwrap();
     assert!(matches!(now.grants[0].grant(), Grant::Folder { .. }));
-    c.set_swarm_access("lead", &now.with_development_access(false))
+    c.set_swarm_access(&chosen("lead"), &now.with_development_access(false))
         .unwrap();
 
     let requests = server.join().unwrap();
@@ -109,7 +109,7 @@ fn what_this_version_does_not_know_goes_back_as_it_came() {
     let changed = shown
         .with_development_access(false)
         .with_repository_access(2, RepositoryAccess::ReadIssues);
-    c.set_swarm_access("lead", &changed).unwrap();
+    c.set_swarm_access(&chosen("lead"), &changed).unwrap();
 
     let mut sent = grants;
     sent[2]["access"] = json!("read_issues");
@@ -141,7 +141,7 @@ fn a_service_without_the_setting_receives_no_write() {
     let (_dir, c, server) = connect("development_access_v1", Vec::new());
     let access: AgentAccess = serde_json::from_value(record()).unwrap();
     assert!(matches!(
-        c.set_swarm_access("lead", &access.swarm_access.unwrap()),
+        c.set_swarm_access(&chosen("lead"), &access.swarm_access.unwrap()),
         Err(Failure::Connection(Error::Unsupported))
     ));
     assert_eq!(server.join().unwrap().len(), 1);
