@@ -574,6 +574,36 @@ fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppCo
     h.finish();
 }
 
+/// Nothing is changed before the role is confirmed, so a failed read of what it
+/// starts with is not called a change.
+#[gpui::test]
+fn a_role_whose_start_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-unread", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
+    let defaults = "/api/roles/coordinator/defaults";
+    h.core
+        .route("GET", defaults, FakeReply::raw(200, "not json"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let placing = pane.placing.as_ref();
+        placing.is_some_and(|placing| placing.defaults.is_some())
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let read = pane.placing.as_ref().unwrap().defaults.as_ref().unwrap();
+            let said = read.as_ref().unwrap_err();
+            assert!(said.contains("could not be read"), "{said}");
+            assert!(said.contains("The role was not changed"), "{said}");
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);

@@ -261,9 +261,13 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
         .home_refusal()
         .unwrap();
     assert_eq!(attempt(&request, true), Answer::Unknown(Some(said.into())));
-    // Nor does a service that changed since.
-    let other = crate::desktop::profile_management::secrets::CHANGED;
-    assert_eq!(attempt(&request, true), Answer::Unknown(Some(other.into())));
+    // Nor does a service that changed since. Going back would drop the request,
+    // so the page doesn't ask for that.
+    let Answer::Unknown(Some(since)) = attempt(&request, true) else {
+        panic!("the earlier send has no known result")
+    };
+    assert!(!since.contains("Go back"), "{since}");
+    assert!(since.contains("look for the agent"), "{since}");
     assert_eq!(attempt(&request, true), Answer::Started("guide".into()));
     // A refusal is final: what follows it is a new request with a new ID.
     request.request_id = "019a7c105c407a108b203c40d5e6f709".into();
@@ -273,6 +277,7 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     );
     // Nor was a first one taken by either.
     assert_eq!(attempt(&request, false), Answer::Stopped(said.into()));
+    let other = crate::desktop::profile_management::secrets::CHANGED;
     assert_eq!(attempt(&request, false), Answer::Stopped(other.into()));
     let requests = server.join().unwrap();
     let id = |at: usize| {
