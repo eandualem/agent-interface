@@ -223,10 +223,28 @@ exec "$@"
         note = "AppArmor restricts unprivileged user namespaces"
         result = self.install(self.sandbox_fixture())
         self.assertIn(note, result.stderr)
+        # This installs the app alone: there is no Core to ask yet.
+        self.assertNotIn("sandbox check", result.stderr)
         self.assertTrue(self.destination.exists())
         self.assertNotIn("sysctl", Path(self.env["TEST_SYSTEM_ACTIONS"]).read_text())
+        # A copy of the person's own of the app is no Core, nor is a link to it,
+        # even beside the marker of a Core that has gone.
+        core = self.home / ".local/bin/agent-interface"
+        core.parent.mkdir(exist_ok=True)
+        core.write_bytes(self.desktop_bin.read_bytes())
+        core.chmod(0o755)
+        self.assertNotIn("sandbox check", self.install(self.package("0.0.1")).stderr)
+        core.unlink()
+        core.symlink_to(self.desktop_bin)
+        marker = core.with_name(".agent-interface-core")
+        marker.write_text("agent-interface core 1\nversion 0.0.1\n")
+        self.assertNotIn("sandbox check", self.install(self.package("0.0.2")).stderr)
+        core.unlink()
+        core.write_text("#!/bin/sh\n")
+        core.chmod(0o755)
+        self.assertIn("sandbox check", self.install(self.package("0.0.3")).stderr)
         (self.root / "restrict-userns").write_text("0\n")
-        self.assertNotIn(note, self.install(self.package("0.0.2")).stderr)
+        self.assertNotIn(note, self.install(self.package("0.0.4")).stderr)
 
     def test_wsl_installs_runtime_and_registers_start_menu_entry(self):
         shortcut = self.wsl()

@@ -277,6 +277,9 @@ pub struct TerminalView {
     file_route: Option<files::Destination>,
     transferring: bool,
     input_error: Option<String>,
+    /// What is said of typed input that was not sent, or only in part, until the
+    /// terminal is clicked, whatever else is said meanwhile.
+    typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
     /// Whether it refused typing after its session ended, or goes on for a
     /// view that did and has no screen of its own yet.
@@ -580,14 +583,7 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             while let Some(error) = statuses.next().await {
                 if this
-                    .update(cx, |view, cx| {
-                        view.input_queue.answered();
-                        if view.input_error != error {
-                            view.input_error = error;
-                            cx.notify();
-                        }
-                        view.report_settled(cx);
-                    })
+                    .update(cx, |view, cx| view.take_answer(error, cx))
                     .is_err()
                 {
                     break;
@@ -683,6 +679,7 @@ impl TerminalView {
             embedded,
             input_queue,
             input_error: None,
+            typed_lost: None,
             input_rejection: None,
             refused_typing: false,
             file_route: None,
@@ -719,7 +716,7 @@ impl TerminalView {
     /// way is said only while nothing went wrong.
     pub(crate) fn message(&self) -> Option<String> {
         painted(
-            self.input_rejection.as_deref(),
+            self.rejection().as_deref(),
             self.input_error.as_deref(),
             self.quiet_end,
             || self.panes().is_finished(),
@@ -727,6 +724,16 @@ impl TerminalView {
             || self.panes().failure(),
         )
         .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
+    }
+
+    /// What stays until the terminal is clicked, typed input that was lost first.
+    fn rejection(&self) -> Option<String> {
+        let rejection = self.input_rejection.as_deref();
+        match (self.typed_lost, rejection) {
+            (None, rejection) => rejection.map(Into::into),
+            (Some(typed), None) => Some(until_clicked(typed)),
+            (Some(typed), Some(rejection)) => Some(until_clicked(&format!("{typed} {rejection}"))),
+        }
     }
 
     /// The same notice at the foot of the terminal or above a stopped agent's card.
@@ -765,9 +772,9 @@ impl TerminalView {
 
     /// Say what did not reach the program, `typed` input or `files` or both,
     /// until the terminal is clicked.
-    fn say_undelivered(&mut self, typed: Option<&str>, files: Option<&str>) {
-        let said = typed.into_iter().chain(files).collect::<Vec<_>>().join(" ");
-        self.input_rejection = (!said.is_empty()).then(|| until_clicked(&said));
+    fn say_undelivered(&mut self, typed: Option<&'static str>, files: Option<&str>) {
+        self.typed_lost = typed;
+        self.input_rejection = files.map(until_clicked);
     }
 
     /// Say that typed input was not sent, beside what is said of files.
@@ -836,13 +843,8 @@ impl TerminalView {
 
     /// What it says of typed input that was not sent, or only in part.
     fn unsent(&self) -> Option<&'static str> {
-        let shown = |said: &&str| {
-            [&self.input_rejection, &self.input_error]
-                .into_iter()
-                .flatten()
-                .any(|shown| shown.starts_with(*said))
-        };
-        UNSENT.into_iter().find(shown)
+        let said = [self.typed_lost, unsent_in(self.input_error.as_deref())];
+        UNSENT.into_iter().find(|one| said.contains(&Some(*one)))
     }
 
     /// What it says of files that were not pasted.
@@ -979,9 +981,21 @@ impl TerminalView {
 
     #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
-        self.input_rejection
-            .clone()
-            .or_else(|| self.input_error.clone())
+        self.rejection().or_else(|| self.input_error.clone())
+    }
+
+    /// As if an input were on its way, until [`Self::take_answer`].
+    #[cfg(test)]
+    pub(crate) fn await_an_answer(&self) {
+        let unanswered = &self.input_queue.unanswered;
+        unanswered.set(unanswered.get() + 1);
+    }
+
+    /// As if its queue had no room for another input.
+    #[cfg(test)]
+    pub(crate) fn fill_queue(&self) {
+        // Added, as the input answered last may still hold its slot.
+        self.input_queue.budget.lock().count += INPUT_SLOTS;
     }
 
     /// Whether every input it took has been sent or refused.
@@ -1046,6 +1060,16 @@ impl TerminalView {
                 self.report_settled(cx);
             }
         }
+    }
+
+    /// The session's answer to the oldest input on its way: what went wrong.
+    pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.input_queue.answered();
+        if self.input_error != error {
+            self.input_error = error;
+            cx.notify();
+        }
+        self.report_settled(cx);
     }
 
     /// Say once that its session's end has been said and no input is still on
@@ -1342,8 +1366,14 @@ impl TerminalView {
         if self.input_queue.try_send((input, operation)).is_err() {
             // A scroll that is not taken is no loss worth a word, least of all
             // over what is said of typed input.
-            if !scroll {
-                self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
+            if typed {
+                // That a part may have arrived says more, and stays.
+                if self.typed_lost != Some(remote::SENT_IN_PART) {
+                    self.typed_lost = Some(NOT_TAKEN);
+                }
+                cx.notify();
+            } else if !scroll {
+                self.input_rejection = Some(until_clicked(NOT_TAKEN));
                 cx.notify();
             }
             false
@@ -1870,6 +1900,7 @@ impl Render for TerminalView {
                     if view.program_press.is_some() {
                         return;
                     }
+                    view.typed_lost = None;
                     view.input_rejection = None;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
@@ -1997,6 +2028,9 @@ fn unsent_in(message: Option<&str>) -> Option<&'static str> {
     let message = message?;
     UNSENT.into_iter().find(|said| message.starts_with(said))
 }
+
+/// What is said of input the view's own queue did not take.
+const NOT_TAKEN: &str = "Input was not sent: terminal queue is busy or disconnected.";
 
 /// What is said while files are on their way to the agent (`files.rs`).
 const SENDING_FILES: &str = "Sending files to the agent…";
@@ -3588,7 +3622,7 @@ mod tests {
                 next.keep_last_screen(lost.read(cx));
                 next.replace(lost.read(cx));
                 // As after a click.
-                next.input_rejection = None;
+                next.typed_lost = None;
             });
             assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
             vcx.refresh().unwrap();
@@ -3634,21 +3668,19 @@ mod tests {
             let (next, vcx) = mount_terminal(terminal(), vcx);
             let (last, vcx) = mount_terminal(terminal(), vcx);
             let unsent = remote::NOT_SENT;
-            for (transferring, said, then) in [
-                (true, None, FILES.to_owned()),
+            for (transferring, typed, said, then) in [
+                (true, None, None, FILES.to_owned()),
                 (
                     false,
+                    None,
                     Some(format!("a.txt: Machine unreachable. · {FILES}")),
                     FILES.to_owned(),
                 ),
-                (
-                    true,
-                    Some(until_clicked(unsent)),
-                    format!("{unsent} {FILES}"),
-                ),
+                (true, Some(unsent), None, format!("{unsent} {FILES}")),
             ] {
                 lost.update(vcx, |lost, _| {
                     lost.transferring = transferring;
+                    lost.typed_lost = typed;
                     lost.input_rejection = said;
                 });
                 next.update(vcx, |next, cx| next.replace(lost.read(cx)));

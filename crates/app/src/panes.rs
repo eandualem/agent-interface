@@ -150,8 +150,8 @@ struct State {
     /// because the panes are being dropped.
     finished: bool,
     failure: Option<String>,
-    /// Whether typed input came after the end, and was not sent.
-    unsent: bool,
+    /// What is said of typed input that was not sent, or only in part.
+    unsent: Option<&'static str>,
     /// A pipe failure is reported without abandoning already queued output.
     transport_failure: Option<String>,
     gone: Vec<PaneId>,
@@ -247,6 +247,19 @@ impl State {
             barrier_seq,
             request,
         });
+    }
+
+    /// The answer to input that did not reach tmux whole. `said` of typed input
+    /// stays for all that comes after it. A scroll or a click loses nothing,
+    /// and leaves what was said before it.
+    fn undelivered(&mut self, typed: bool, said: &'static str) -> io::Result<()> {
+        if typed {
+            self.unsent.get_or_insert(said);
+        }
+        match self.unsent {
+            Some(said) => Err(io::Error::other(said)),
+            None => Ok(()),
+        }
     }
 
     fn has_ready_urgent_input(&self) -> bool {
@@ -978,14 +991,7 @@ impl Panes {
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
-                // A scroll or a click over the last screen loses nothing, and
-                // leaves what was said of the typed input before it.
-                state.unsent |= typed;
-                return if state.unsent {
-                    Err(io::Error::other(crate::view::remote::NOT_SENT))
-                } else {
-                    Ok(())
-                };
+                return state.undelivered(typed, crate::view::remote::NOT_SENT);
             }
             state.push_urgent_input(request);
         }
@@ -994,7 +1000,7 @@ impl Panes {
             .recv_timeout(crate::seed::TIMEOUT)
             .map_err(|error| io::Error::other(format!("Waiting for input encoding: {error}")))?
             .map_err(io::Error::other)?;
-        match (encoded, paste_text) {
+        let sent = match (encoded, paste_text) {
             (EncodedInput::Bytes(bytes), None) => self.send_input(pane, &bytes),
             (EncodedInput::Paste { bracketed }, Some(text)) => {
                 let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
@@ -1003,6 +1009,14 @@ impl Panes {
                 })
             }
             _ => unreachable!("worker reply matches queued input operation"),
+        };
+        match sent {
+            // tmux may have read some of it before the client was ended.
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => self
+                .shared
+                .lock()
+                .undelivered(typed, crate::view::remote::SENT_IN_PART),
+            sent => sent,
         }
     }
 
@@ -2337,6 +2351,17 @@ mod tests {
             .unwrap();
     }
 
+    /// Let commands wait for a writer that never takes them. Put back what this
+    /// returns before `panes` goes, so that its real writer ends too.
+    fn hold_commands(panes: &mut Panes) -> (Arc<Control>, mpsc::Receiver<WriteRequest>) {
+        let (commands, held) = mpsc::channel();
+        let control = Arc::new(Control {
+            commands,
+            pending: Mutex::new(VecDeque::new()),
+        });
+        (std::mem::replace(&mut panes.control, control), held)
+    }
+
     #[test]
     fn a_timed_out_input_terminates_its_client_before_returning() {
         let server = TmuxServer::start().unwrap();
@@ -2344,14 +2369,7 @@ mod tests {
         let (mut panes, _woken) = start_panes(&server, &layout);
         // Hold the command before acknowledgement, independent of the OS
         // pipe capacity or the server resuming a stopped control client.
-        let (commands, _pending) = mpsc::channel();
-        let original = std::mem::replace(
-            &mut panes.control,
-            Arc::new(Control {
-                commands,
-                pending: Mutex::new(VecDeque::new()),
-            }),
-        );
+        let (original, _pending) = hold_commands(&mut panes);
         let pane = layout.panes[0].id;
         let error = panes.send_input(pane, b"timed-out input").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -2363,6 +2381,29 @@ mod tests {
         server
             .run(&["has-session", "-t", TmuxServer::SESSION])
             .unwrap();
+    }
+
+    #[test]
+    fn typed_input_that_timed_out_may_have_arrived_in_part() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (mut panes, _woken) = start_panes(&server, &layout);
+        let (original, _held) = hold_commands(&mut panes);
+        let pane = layout.panes[0].id;
+        // Neither the next key nor a wheel says that it was not sent.
+        let said = [
+            Input::Paste("typed".into()),
+            Input::Paste("later".into()),
+            Input::Wheel(Default::default(), -1),
+        ]
+        .map(|input| panes.send_reserved_input(pane, input, None));
+        panes.control = original;
+        for said in said {
+            assert_eq!(
+                said.unwrap_err().to_string(),
+                crate::view::remote::SENT_IN_PART
+            );
+        }
     }
 
     #[test]
