@@ -286,12 +286,12 @@ to list what is under the agent; a swarm has its own arrow for its members.
 Click a run that has a view to watch its output read-only in a new tab
 or in the pane already showing it. This also works for agents on another
 machine in the same profile.
-When Agent Interface Core reports a swarm’s stage, it appears below the swarm name.
+When Agent Interface Core reports a swarm’s stage, hover over the swarm's row to read it.
 **Developing** shows elapsed time against the expected duration. **Ready to merge**
 shows the swarm’s place in the queue. **Merging** shows the current merge step
 and time against the lock limit. Either timed stage reads **overdue** after its
 limit. **PR open** awaits verification by the initiating agent. **Stalled** shows
-the reason. Hover over the row to read a stage that doesn't fit.
+the reason. While a swarm merges, a merge symbol also stands before its count.
 **Merged** means the pull request has landed. Once the swarm ends, its row disappears.
 
 Click a running swarm to show it in a tab named after it: the
@@ -2000,8 +2000,9 @@ The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 - **Development Access** lets a sandboxed agent read and run installed
   developer tools. It starts off for each agent. Open the row to see which
   folders Core would make available on that agent's machine at its next start.
-  Only the profile owner can turn it on. It never approves commands outside
-  the sandbox, and approving a command leaves this switch alone.
+  The profile owner can turn it on, and so can a top-level orchestrator that may
+  grant folders, for an agent below it. It never approves commands outside the
+  sandbox, and approving a command leaves this switch alone.
 
   Tool folders are read-only. The agent keeps its existing write access,
   including its workspace, private home and temporary folder. Only folders
