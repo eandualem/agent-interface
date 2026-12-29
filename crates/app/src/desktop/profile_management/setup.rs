@@ -377,7 +377,13 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
             let text = crate::desktop::profile_picker::message(&error);
             return unsent(&text, &text);
         }
-        Err(error) if error.nothing_was_taken() => return not_taken(unresolved, error),
+        // Another protocol is another service, as for a binding refused.
+        Err(error)
+            if error.nothing_was_taken()
+                || error == agent_interface_roster::profiles::Error::Unsupported =>
+        {
+            return not_taken(unresolved, error);
+        }
         Err(_) => {
             return unsent(
                 "The profile could not be reached. Try again.",
