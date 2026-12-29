@@ -834,6 +834,17 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
             .is_some_and(|said| said.contains("may have arrived")),
         "after the file the pane says {said:?}"
     );
+    // One that arrives when the queue is full is said beside it.
+    view.read_with(&vcx, |view, _| view.fill_queue());
+    vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
+    wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
+    let said = view.read_with(&vcx, |view, _| view.message());
+    assert!(
+        said.as_ref().is_some_and(|said| {
+            said.contains("may have arrived") && said.contains("No paths were pasted.")
+        }),
+        "after the refused file the pane says {said:?}"
+    );
     vcx.simulate_click(bounds.center(), Modifiers::none());
     assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
     close_browser(window, &mut vcx);

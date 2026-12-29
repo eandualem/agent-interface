@@ -312,9 +312,11 @@ impl TerminalView {
                     || !route.same_upload(&view.destination(cx))
                 {
                     errors.push(NOT_PASTED.into());
-                } else if let Some(text) = clipboard::paths(&paths) {
-                    // Refused, it says so by itself, as a key does.
-                    view.send_input(pane, Input::Paste(text), cx);
+                } else if let Some(text) = clipboard::paths(&paths)
+                    && !view.send_input(pane, Input::Paste(text), cx)
+                {
+                    // What was said of a key before it may stand for its reason.
+                    errors.push("No paths were pasted.".into());
                 }
                 view.input_rejection =
                     (!errors.is_empty()).then(|| until_clicked(&errors.join(" · ")));

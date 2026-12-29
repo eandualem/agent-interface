@@ -991,6 +991,12 @@ impl TerminalView {
         unanswered.set(unanswered.get() + 1);
     }
 
+    /// As if its queue had no room for another input.
+    #[cfg(test)]
+    pub(crate) fn fill_queue(&self) {
+        self.input_queue.budget.lock().count = INPUT_SLOTS;
+    }
+
     /// Whether every input it took has been sent or refused.
     #[cfg(test)]
     pub(crate) fn input_answered(&self) -> bool {
@@ -1360,10 +1366,8 @@ impl TerminalView {
             // A scroll that is not taken is no loss worth a word, least of all
             // over what is said of typed input.
             if typed {
-                // That a part may have arrived says more, and stays.
-                if self.typed_lost != Some(remote::SENT_IN_PART) {
-                    self.typed_lost = Some(NOT_TAKEN);
-                }
+                // What was said first stays, and the next view goes on saying it.
+                self.typed_lost.get_or_insert(NOT_TAKEN);
                 cx.notify();
             } else if !scroll {
                 self.input_rejection = Some(until_clicked(NOT_TAKEN));
@@ -3728,6 +3732,19 @@ mod tests {
             let inside = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
             vcx.simulate_click(inside, Modifiers::none());
             assert_eq!(next.read_with(vcx, |next, _| next.message()), None);
+        }
+
+        #[gpui::test]
+        fn a_full_queue_leaves_what_was_said_of_a_key(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (view, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+            let said = view.update(vcx, |view, cx| {
+                view.typed_lost = Some(remote::NOT_SENT);
+                view.fill_queue();
+                assert!(!view.send_input(pane, Input::Paste("a".into()), cx));
+                view.message()
+            });
+            assert_eq!(said, Some(until_clicked(remote::NOT_SENT)));
         }
 
         /// The session can refuse one too, that waited in vain for a slow
