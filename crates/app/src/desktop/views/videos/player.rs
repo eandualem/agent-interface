@@ -640,7 +640,13 @@ impl Videos {
         };
         self.placing.borrow_mut().clear();
         match why {
-            Some(why) => open.state = State::Refused(why.into()),
+            Some(why) => {
+                // The conversation is still about the one before the one sought.
+                if matches!(open.state, State::Sought(_)) && open.before.is_some() {
+                    open.record = open.before.take();
+                }
+                open.state = State::Refused(why.into());
+            }
             None => {
                 self.open = None;
                 self.versions.close();
@@ -654,12 +660,18 @@ impl Videos {
     /// whose video never took it: the list isn't drawn there to have it.
     pub(in crate::desktop::views) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self.open.as_ref().is_some_and(|open| open.listed);
-        let was_in_chat = self.is_in_chat(window, cx);
+        // Its message box goes: without the keys the window takes no shortcut.
+        if listed || self.is_in_chat(window, cx) {
+            self.take_keys(window, cx);
+        }
         self.end(None, cx);
-        if listed {
+    }
+
+    /// Have the keyboard here, or in the pane where a Document opened the video.
+    pub(super) fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| open.listed) {
             window.focus(&self.focus, cx);
-        } else if was_in_chat {
-            // Its message box is gone: without the keys the window takes no shortcut.
+        } else {
             window.dispatch_action(Box::new(crate::desktop::GiveKeysBack), cx);
         }
     }

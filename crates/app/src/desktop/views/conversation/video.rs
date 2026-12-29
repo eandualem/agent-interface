@@ -36,8 +36,6 @@ impl Conversation {
         };
         about.moment = (about.now)(cx);
         if about.moment.is_some() {
-            // An image can have been added on another version.
-            self.draft_revision = None;
             cx.notify();
         }
     }
@@ -45,35 +43,43 @@ impl Conversation {
     /// Point at the moment that `place` names, or at none, as the text in the message box
     /// does.
     pub(super) fn put_moment(&mut self, place: Option<Anchor>) {
-        let moment = place.filter(|place| place.video.is_some());
-        // A message is labelled with its moment, a draft with its version.
-        if let (Some(moment), Some((revision, label))) = (&moment, &self.draft_revision)
-            && moment.label.as_ref() == Some(label)
-        {
-            let label = self.version_label(revision.as_deref());
-            self.draft_revision = Some((revision.clone(), label));
-        }
         if let Some(about) = &mut self.video {
-            about.moment = moment;
+            about.moment = place.filter(|place| place.video.is_some());
         }
     }
 
-    /// What the version `revision` is called. The thread names each but the first one.
-    fn version_label(&self, revision: Option<&str>) -> String {
-        let open = self.draft_binding.as_ref();
-        let open = open.filter(|open| open.revision_id.as_deref() == revision);
-        let open = open.and_then(|open| open.revision_label.clone());
-        let mut entries = self.stored.iter().flat_map(|stored| stored.entries());
-        let named = || {
-            entries.find_map(|entry| match &entry.body {
-                Body::Revision { revision: named } if Some(&*named.revision_id) == revision => {
-                    Some(named.label.clone())
-                }
-                _ => None,
-            })
+    /// What the version is called that the message at `index` points at a moment of: its
+    /// own label names the moment.
+    pub(super) fn version_of(&self, index: usize) -> Option<String> {
+        let anchor = self.messages[index].stored_anchor.as_ref()?;
+        anchor.video.as_ref()?;
+        let revision = anchor.revision_id.as_deref()?;
+        if let Some(open) = &self.draft_binding
+            && open.revision_id.as_deref() == Some(revision)
+        {
+            return open.revision_label.clone();
+        }
+        let thread = self.stored.as_ref()?;
+        let named = thread.entries().filter_map(|entry| match &entry.body {
+            Body::Revision { revision } => Some(revision),
+            Body::Message { .. } => None,
+        });
+        let named: Vec<_> = named.collect();
+        if let Some(named) = named.iter().find(|named| named.revision_id == revision) {
+            return Some(named.label.clone());
+        }
+        // A whole thread names each version but the first one.
+        let is_whole = thread.page.is_some() && thread.earlier_cursor.is_none();
+        let number = |id: &str| id.parse::<u64>().ok();
+        let is_first = named
+            .first()
+            .is_some_and(|second| number(revision) < number(&second.revision_id));
+        let label = if is_whole && is_first {
+            "rev 1"
+        } else {
+            "another version"
         };
-        open.or_else(named)
-            .unwrap_or_else(|| "another version".into())
+        Some(label.into())
     }
 
     /// In the message box: the moment, and a button that takes it off.

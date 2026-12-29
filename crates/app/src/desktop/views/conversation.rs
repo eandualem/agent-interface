@@ -4093,7 +4093,9 @@ impl Conversation {
                 .stored_anchor
                 .as_ref()
                 .and_then(|a| a.revision_id.clone());
-            let orig_label = self.messages[index].anchor.clone();
+            let orig_label = self
+                .version_of(index)
+                .or_else(|| self.messages[index].anchor.clone());
             let place = self.place_of(index);
             let dropped: Vec<String> = self.messages[index]
                 .dropped_images
@@ -4263,7 +4265,9 @@ impl Conversation {
             // preserving any prior-uncertainty warning.
             self.draft_revision = None;
         } else {
-            self.draft_revision = self.messages[index].anchor.clone().map(|label| {
+            let label = self.version_of(index);
+            let label = label.or_else(|| self.messages[index].anchor.clone());
+            self.draft_revision = label.map(|label| {
                 (
                     self.messages[index]
                         .stored_anchor
@@ -4350,10 +4354,10 @@ impl Conversation {
             .stored_anchor
             .as_ref()
             .and_then(|a| a.revision_id.clone());
-        let orig_label = self.messages[index]
-            .stored_anchor
-            .as_ref()
-            .and_then(|a| a.label.clone())
+        let stored_label = || self.messages[index].stored_anchor.as_ref()?.label.clone();
+        let orig_label = self
+            .version_of(index)
+            .or_else(stored_label)
             .or_else(|| self.messages[index].anchor.clone());
         let place = self.place_of(index);
         let dropped: Vec<String> = self.messages[index]

@@ -184,7 +184,7 @@ impl Videos {
 
     fn versions_control(&self, open: &Record, cx: &mut Context<Self>) -> gpui::Div {
         let button = reader_bar::version_button("video-versions", stamp(open))
-            .on_click(cx.listener(|videos, _, _, cx| videos.toggle_versions(cx)));
+            .on_click(cx.listener(|videos, _, window, cx| videos.toggle_versions(window, cx)));
         div()
             .relative()
             .flex_shrink_0()
@@ -252,11 +252,15 @@ impl Videos {
     }
 
     /// Open the menu and read the newest page of the history, or close it.
-    fn toggle_versions(&mut self, cx: &mut Context<Self>) {
+    fn toggle_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A press on the button of the menu it just closed only closes it.
         let dismissed = ui::just_dismissed(&mut self.versions.dismissed, ());
         if self.close_versions(cx) || dismissed {
             return;
+        }
+        // The menu has the keys while it is open, not the message box.
+        if self.is_in_chat(window, cx) {
+            self.take_keys(window, cx);
         }
         self.versions.menu = Some(Menu::default());
         self.read_history(cx);

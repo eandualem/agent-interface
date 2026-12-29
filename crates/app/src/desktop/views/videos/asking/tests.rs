@@ -300,6 +300,17 @@ fn a_chat_stays_when_another_pane_takes_the_player(cx: &mut TestAppContext) {
     assert_eq!(desk.written(), "hi");
     assert!(!desk.update(|videos, _, _| videos.plays()));
 
+    // Also while it looks for another version, which the conversation isn't about yet.
+    desk.open(7, 1);
+    let read = format!("/api/videos/{BOATS}/revisions?limit=1&before_id=10");
+    let none = FakeReply::ok(json!({"items": [], "has_more": false}));
+    let read = desk.harness.core.enqueue_held("GET", &read, none);
+    desk.files.push(read);
+    desk.update(|videos, window, cx| videos.show_version(BOATS, 9, None, window, cx));
+    open_there(&mut desk);
+    let left = desk.update(|videos, _, _| videos.record().map(|record| record.id));
+    assert_eq!(left, Some(7));
+
     // With the conversation closed the list is there again.
     desk.open(7, 1);
     assert!(desk.update(|videos, _, _| videos.plays()));
@@ -396,7 +407,14 @@ fn a_draft_keeps_its_moment_over_a_restart_and_beside_another_version(cx: &mut T
 /// Its label names the moment, not the version, which is what is left without it.
 #[gpui::test]
 fn a_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) {
-    let mut desk = Desk::new("video-chat-taken-back", cx);
+    let corrected = json!({
+        "id": 10,
+        "kind": "revision",
+        "created_at": "2026-12-24T09:00:00Z",
+        "author": {"type": "agent", "agent_id": "id-north", "name": "north"},
+        "revision": {"revision_id": "9", "label": "rev 2"}
+    });
+    let mut desk = Desk::with("video-chat-taken-back", &[corrected], cx);
     desk.keys("c");
     desk.stand_at(9_200);
     let path = format!("{CHAT}/messages");
@@ -407,6 +425,7 @@ fn a_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) 
     let chat = desk.chat().unwrap();
     desk.update(|_, _, cx| chat.update(cx, |chat, cx| chat.submit_draft("hi", cx)));
     desk.harness.drive_until_request(since, "POST", &path);
+    desk.open(9, 2);
     desk.stand_at(20_000);
     // It can be taken back once its answer is there and is stored.
     for _ in 0..1_000 {
@@ -421,8 +440,6 @@ fn a_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) 
     assert_eq!(desk.written(), "hi");
     assert!(desk.has_moment());
     desk.harness.click(TAKE_OFF);
-    // While its version is open that names itself.
-    desk.open(9, 2);
     let version = json!({"revision_id": "7", "label": "rev 1"});
     assert_eq!(desk.ask("hi"), version);
     drop((chat, desk.videos));

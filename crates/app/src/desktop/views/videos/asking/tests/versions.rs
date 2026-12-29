@@ -69,7 +69,15 @@ fn the_bar_has_the_versions_and_opens_the_one_chosen(cx: &mut TestAppContext) {
     core.route("GET", &second, history(&[(7, 1)], None));
     desk.keys("c");
     desk.keys("h i");
+    // The menu takes the keys from the message box.
+    desk.harness.click(BUTTON);
+    desk.wait_for("video-version-3");
+    desk.keys("x");
     desk.keys("escape");
+    assert!(!desk.sees("video-version-3"));
+    assert_eq!(desk.stands(), [true, true, false]);
+    assert_eq!(desk.written(), "hi");
+    desk.keys("c");
 
     desk.harness.click(BUTTON);
     desk.wait_for("video-version-3");

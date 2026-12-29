@@ -2945,7 +2945,7 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents, Sheets and Code and in a recorded conversation
+the chat box beside Documents, Sheets, Code and videos and in a recorded conversation
 opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
@@ -3649,9 +3649,9 @@ goes back to the list.
 **Chat** at the right end of the bar, or **C**, opens a conversation about the video
 with the agent that made it, beside the video or, in a narrow pane, over it. It works
 as in a [Document](#documents) and goes on over all versions of the video. Each message
-says which version was open and points at the moment at which you began to write, such
-as `0:09`, even if the video plays on. Press **×** beside it in the message box to
-send the message without it. Press the moment on a message to see it: that version
+points at the moment at which you began to write, such as `0:09`, in the version that
+was open, even if the video plays on. Press **×** beside it in the message box to
+point at the version alone. Press the moment on a message to see it: that version
 opens there, paused. A video opened from a Document has its own conversation; the
 Document's is there again when you go back.
 
