@@ -4,7 +4,10 @@
 //! answer, so this outlives the view an order was pressed in, its window and
 //! its connection. Access, in any window, and Waiting on You send through it.
 
-use super::{agent_status::outdate_listings, views::access_refusal};
+use super::{
+    agent_status::outdate_listings,
+    views::{access_not_sent, access_refusal, apart},
+};
 use agent_interface_roster::profiles::{
     Connection, Error,
     access::{Failure, Refusal},
@@ -491,13 +494,21 @@ fn words(change: &BrowserChange, failure: &Failure) -> String {
     }
 }
 
-/// Send `change` off the UI thread.
+/// Send `change` on a thread of its own: Core can take minutes to answer.
 fn dispatch(
     connection: Connection,
     change: BrowserChange,
     executor: &BackgroundExecutor,
 ) -> Task<Result<Answer, Failure>> {
-    executor.spawn(async move { send(&connection, change) })
+    let Some(answer) = apart("browser-order", move || send(&connection, change)) else {
+        return Task::ready(Err(access_not_sent()));
+    };
+    // Its thread ended without an answer: the order may have been carried out.
+    executor.spawn(async move {
+        answer
+            .await
+            .unwrap_or(Err(Failure::Connection(Error::Unavailable)))
+    })
 }
 
 /// Ask Core for `change`. Runs on an I/O worker.

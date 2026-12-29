@@ -39,7 +39,7 @@ use super::{
     menu_actions::stop_stands,
     name::{NameEvent, NameField},
 };
-pub(super) use access::refusal as access_refusal;
+pub(super) use access::{not_sent as access_not_sent, refusal as access_refusal};
 pub(super) use accounts::{
     AccountTip, BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, pane_account, pane_choice,
 };
@@ -129,8 +129,8 @@ pub(super) fn apart<T: Send + 'static>(
     Some(told)
 }
 
-/// What is said of an agent's start, stop, restart or removal, or of a change
-/// in Access, when `apart` could not begin it.
+/// What is said of an agent's start, stop, restart or removal, of a change in
+/// Access or Usage, or of an order to a browser, when `apart` could not begin it.
 pub(super) const NOT_SENT: &str = "Could not send the request. Nothing was changed.";
 
 /// How many of the newest responses on `page`, read through `identity`'s

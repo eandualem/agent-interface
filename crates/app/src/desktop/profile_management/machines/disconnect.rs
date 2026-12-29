@@ -10,7 +10,7 @@ use agent_interface_roster::{
 };
 use gpui::{Context, div, prelude::*, px};
 
-use super::{Section, copy, membership, ui};
+use super::{Section, copy, home_move::request, membership, ui};
 use crate::desktop::design::{colors, tokens};
 
 #[derive(Default)]
@@ -128,7 +128,7 @@ impl Section {
         cx.notify();
         let machine_id = pending.machine_id.clone();
         let generation = pending.membership_generation.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = request(cx.background_executor(), move || {
             connection.disconnect_machine(&machine_id, &generation, &request_id)
         });
         cx.spawn(async move |this, cx| {

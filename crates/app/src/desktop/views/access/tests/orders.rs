@@ -922,8 +922,12 @@ fn an_order_outdates_the_list_of_agents_without_access(cx: &mut gpui::TestAppCon
         })
     });
     assert!(sent.is_some());
-    cx.run_until_parked();
-    assert!(live.listing_cutoff() > before);
+    let deadline = std::time::Instant::now() + TEST_TIMEOUT;
+    while live.listing_cutoff() <= before {
+        assert!(std::time::Instant::now() < deadline, "the order's answer");
+        std::thread::yield_now();
+        cx.run_until_parked();
+    }
 }
 
 /// Who was replaced before Access opened is not known in it.
