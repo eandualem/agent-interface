@@ -395,22 +395,30 @@ fn a_draft_keeps_its_moment_over_a_restart_and_beside_another_version(cx: &mut T
 
 /// Its label names the moment, not the version, which is what is left without it.
 #[gpui::test]
-fn a_refused_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) {
-    let mut desk = Desk::new("video-chat-refused", cx);
+fn a_message_taken_back_has_its_moment_and_its_version(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-taken-back", cx);
     desk.keys("c");
     desk.stand_at(9_200);
     let path = format!("{CHAT}/messages");
-    let refused = FakeReply::refused(400, "invalid_request", "No.");
-    desk.harness.core.enqueue("POST", &path, refused);
+    // It is not known whether that one arrived.
+    let lost = FakeReply::json(500, json!({"error": "server_error"}));
+    desk.harness.core.enqueue("POST", &path, lost);
+    let since = desk.harness.core.requests().len();
     let chat = desk.chat().unwrap();
     desk.update(|_, _, cx| chat.update(cx, |chat, cx| chat.submit_draft("hi", cx)));
-    desk.harness
-        .wait_until(|_, cx| chat.read(cx).has_unresolved_refused());
+    desk.harness.drive_until_request(since, "POST", &path);
     desk.stand_at(20_000);
-    desk.update(|_, window, cx| chat.update(cx, |chat, cx| chat.edit(0, window, cx)));
-    // What another copy of the app wrote is read first, on a worker.
-    desk.harness
-        .wait_until(|_, cx| chat.read(cx).draft(cx) == "hi");
+    // It can be taken back once its answer is there and is stored.
+    for _ in 0..1_000 {
+        desk.update(|_, window, cx| {
+            chat.update(cx, |chat, cx| chat.edit_uncertain(0, window, cx));
+        });
+        if desk.written() == "hi" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(desk.written(), "hi");
     assert!(desk.has_moment());
     desk.harness.click(TAKE_OFF);
     let version = json!({"revision_id": "7", "label": "rev 1"});
