@@ -744,7 +744,7 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     agents["items"][0]["machine"]["id"] = json!("other-machine");
     core.route("GET", "/api/agents", FakeReply::ok(agents));
     let received = core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
-    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser
             .agent_target("worker")
@@ -811,6 +811,25 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
 
     let view = view(&vcx);
     let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    // A file that arrives says nothing of what was typed before it.
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let copy = FakeReply::json(201, copy);
+    core.route("POST", "/api/agents/worker/files?name=a.txt", copy);
+    let position = bounds.center();
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
+    wait_until(&mut vcx, window, |_, cx| {
+        let view = view.read(cx);
+        !view.transferring() && view.input_answered()
+    });
+    let said = view.read_with(&vcx, |view, _| view.message());
+    assert!(
+        said.as_ref()
+            .is_some_and(|said| said.contains("may have arrived")),
+        "after the file the pane says {said:?}"
+    );
     vcx.simulate_click(bounds.center(), Modifiers::none());
     assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
     close_browser(window, &mut vcx);
