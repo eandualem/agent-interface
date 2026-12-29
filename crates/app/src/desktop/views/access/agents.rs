@@ -12,7 +12,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     access::{
-        Access, Agent, Capability, Entry, Failure, Grant, GrantEntry, GrantStatus, Mode, Reach,
+        Access, Agent, Capability, Entry, Grant, GrantEntry, GrantStatus, Mode, Reach,
         RepositoryAccess, Role, ScopeKind, Source,
     },
     github_identity::{self as identity, AgentGitHub},
@@ -1077,7 +1077,10 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let defaults = read.await.map_err(|error| match error.home_unread() {
                 Some(said) => said.to_owned(),
-                None => super::refusal(Failure::Connection(error)),
+                None => format!(
+                    "What the role {} starts with could not be read. The role was not changed.",
+                    model::role_label(role)
+                ),
             });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(placing) = pane
