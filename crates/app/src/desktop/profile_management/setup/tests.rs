@@ -232,13 +232,17 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     let taken = serde_json::json!({"detail": {"code": "conflict", "message": "guide is taken"}});
     let moving = serde_json::json!({"detail": {"code": "home_moving",
         "message": "the profile's home is moving", "retry_after": 30}});
+    let changed = serde_json::json!({"detail": {"code": "binding_mismatch",
+        "message": "Profile binding does not match."}});
     let (_directory, profile, server) = served_socket(vec![
         (200, identity),
         (504, unknown),
         (503, moving.clone()),
+        (409, changed.clone()),
         (200, started),
         (409, taken),
         (503, moving),
+        (409, changed),
     ]);
     let first = "019a7c105c407a108b203c40d5e6f708";
     let mut request = Request {
@@ -257,6 +261,9 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
         .home_refusal()
         .unwrap();
     assert_eq!(attempt(&request, true), Answer::Unknown(Some(said.into())));
+    // Nor does a service that changed since.
+    let other = crate::desktop::profile_management::secrets::CHANGED;
+    assert_eq!(attempt(&request, true), Answer::Unknown(Some(other.into())));
     assert_eq!(attempt(&request, true), Answer::Started("guide".into()));
     // A refusal is final: what follows it is a new request with a new ID.
     request.request_id = "019a7c105c407a108b203c40d5e6f709".into();
@@ -264,8 +271,9 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
         attempt(&request, false),
         Answer::Refused("guide is taken".into())
     );
-    // Nor was a first one taken by it.
+    // Nor was a first one taken by either.
     assert_eq!(attempt(&request, false), Answer::Stopped(said.into()));
+    assert_eq!(attempt(&request, false), Answer::Stopped(other.into()));
     let requests = server.join().unwrap();
     let id = |at: usize| {
         requests[at]
@@ -276,7 +284,8 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     assert_eq!(id(1).as_deref(), Some(first));
     assert_eq!(id(2).as_deref(), Some(first));
     assert_eq!(id(3).as_deref(), Some(first));
-    assert_eq!(id(4).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
+    assert_eq!(id(4).as_deref(), Some(first));
+    assert_eq!(id(5).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
 }
 
 /// For a request with a connection, which asks none.

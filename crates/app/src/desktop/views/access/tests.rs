@@ -3022,6 +3022,36 @@ fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpu
     h.finish();
 }
 
+/// Core took the change, and only its answer can't be read.
+#[gpui::test]
+fn a_change_whose_answer_cannot_be_read_is_not_said_to_be_unsent(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "change-unread", r#"{"items":[]}"#);
+    h.core.enqueue(
+        "PUT",
+        "/api/agents/worker/capabilities/docker",
+        FakeReply::raw(200, "not json"),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
+                cx,
+            );
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let said = &pane.notice.as_ref().unwrap().text;
+            assert!(said.contains("may not have been made"), "{said}");
+        })
+        .unwrap();
+    h.finish();
+}
+
 /// A status line no HTTP client can read: the change was sent, and its
 /// answer is lost.
 fn unanswered() -> FakeReply {
