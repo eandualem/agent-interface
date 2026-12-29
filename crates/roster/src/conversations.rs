@@ -30,6 +30,8 @@ pub enum Kind {
     Interaction,
     /// The code in a worktree.
     Code,
+    /// A video, across its versions.
+    Video,
 }
 
 /// One entry, in the order Core stored it.
@@ -175,9 +177,24 @@ pub struct Anchor {
         skip_serializing_if = "Option::is_none"
     )]
     pub code: Option<Box<code::Place>>,
+    /// Videos: the moment, in the version `revision_id` names, without which Core
+    /// takes none.
+    #[serde(
+        default,
+        deserialize_with = "code::known",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub video: Option<Moment>,
     /// The text shown when it was written, such as `Runs!B3:D5`; display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// A moment of a video.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Moment {
+    /// Milliseconds from the start, at most the length of the version.
+    pub at_ms: u64,
 }
 
 /// Cells by stable tab, row and column identity, so a sort or move keeps them.
@@ -236,6 +253,7 @@ impl Kind {
             Self::Policy => "policy",
             Self::Interaction => "interaction",
             Self::Code => "code",
+            Self::Video => "video",
         }
     }
 }
@@ -1068,5 +1086,49 @@ mod tests {
             ),
             Upload::Refused("Another upload is in progress.".into())
         );
+    }
+
+    /// Core's own bodies: a message about a moment, and how it is read back.
+    #[test]
+    fn a_message_names_a_moment_as_core_takes_and_returns_it() {
+        #[derive(Deserialize)]
+        struct Posted {
+            entry: Entry,
+        }
+        let posted =
+            include_bytes!("conversations/fixtures/conversation-message-posted-video.json");
+        let Posted { entry } = parse(posted).unwrap();
+        let anchor = entry.anchor.unwrap();
+        assert_eq!(anchor.video, Some(Moment { at_ms: 9200 }));
+
+        let wanted = include_str!("conversations/fixtures/conversation-message-video.json");
+        let wanted: serde_json::Value = serde_json::from_str(wanted).unwrap();
+        let message = Message {
+            request_id: "request".into(),
+            text: "The button jumps here.".into(),
+            recipient: None,
+            anchor: Some(anchor),
+            attachments: Vec::new(),
+        };
+        let sent = serde_json::to_value(&message).unwrap();
+        assert_eq!(sent["anchor"], wanted["anchor"]);
+        assert_eq!(sent["text"], wanted["text"]);
+        assert_eq!(
+            base(Kind::Video, "v1").as_deref(),
+            Some("/api/conversations/video/v1")
+        );
+    }
+
+    /// Its message is still read, with the label.
+    #[test]
+    fn a_moment_of_a_form_not_known_yet_hides_no_message() {
+        for video in [r#"{"at_ms": -1}"#, r#"{"from_ms": 1, "to_ms": 2}"#, "null"] {
+            let anchor = format!(r#"{{"revision_id": "42", "label": "0:09", "video": {video}}}"#);
+            let anchor: Anchor = serde_json::from_str(&anchor).unwrap();
+            assert_eq!(
+                (anchor.label.as_deref(), anchor.video),
+                (Some("0:09"), None)
+            );
+        }
     }
 }

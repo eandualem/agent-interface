@@ -888,8 +888,8 @@ impl Conversation {
                             let anchor = stored::Anchor {
                                 revision_id: Some(revision.to_owned()),
                                 sheet: Some(place.sheet.clone()),
-                                code: None,
                                 label: Some(place.label.clone()),
+                                ..stored::Anchor::default()
                             };
                             ui::changed_chip(
                                 format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
