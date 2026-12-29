@@ -271,8 +271,21 @@ impl Videos {
         was_open
     }
 
-    pub(in crate::desktop::views) fn has_versions_open(&self) -> bool {
-        self.versions.menu.is_some()
+    /// A key pressed over the open video, whether the pane hears it or the list's view.
+    /// An open menu of the bar has it first: Escape closes that, the rest wait.
+    pub(in crate::desktop::views) fn open_key(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.versions.menu.is_some() {
+            if key.key == "escape" {
+                self.close_versions(cx);
+            }
+            return true;
+        }
+        key.key == "c" && self.toggle_chat(window, cx)
     }
 
     /// Read the next page of the history into the open menu, at first its newest.

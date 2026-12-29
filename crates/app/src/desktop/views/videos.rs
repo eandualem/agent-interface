@@ -752,7 +752,7 @@ impl Videos {
     /// was used.
     fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.open.is_some() {
-            return key.key == "c" && !key.modifiers.modified() && self.toggle_chat(window, cx);
+            return !key.modifiers.modified() && self.open_key(key, window, cx);
         }
         if self.list.menu_key(key) {
             cx.notify();

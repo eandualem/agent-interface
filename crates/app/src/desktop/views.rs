@@ -3358,16 +3358,13 @@ impl ViewPane {
             .clone()
             .filter(|videos| videos.read(cx).opened().is_some())
         {
-            return videos.update(cx, |videos, cx| match key.key.as_str() {
-                // An open menu of its bar goes first, and the rest wait for that.
-                "escape" if videos.close_versions(cx) => true,
-                _ if videos.has_versions_open() => true,
-                "escape" => {
+            return videos.update(cx, |videos, cx| {
+                let used = videos.open_key(key, window, cx);
+                if !used && key.key == "escape" {
                     videos.back(window, cx);
-                    true
+                    return true;
                 }
-                "c" => videos.toggle_chat(window, cx),
-                _ => false,
+                used
             });
         }
         // An open menu of the reader's bar takes the reader's keys: Escape
