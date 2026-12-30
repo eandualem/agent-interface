@@ -1,7 +1,6 @@
 {
   "runtime": "antigravity",
   "default_account_id": null,
-  "effective_default_account_id": null,
   "capabilities": {
     "managed": false,
     "managed_modes": [],

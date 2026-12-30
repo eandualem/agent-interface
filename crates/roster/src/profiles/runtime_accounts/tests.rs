@@ -158,7 +158,16 @@ fn cores_snapshot_reads_every_cli_and_agent() {
             ("Default", Origin::Migrated),
         ]
     );
+    let switching = snapshot.runtimes[1].switching.as_ref().unwrap();
+    let last = switching.last_default_switch.as_ref().unwrap();
     let work = &snapshot.runtimes[1].items[0];
+    assert_eq!(last.by, SwitchBy::Automatic);
+    assert_eq!(last.used_pct, Some(95));
+    assert_eq!(last.to_account_id, work.id);
+    assert_eq!(
+        switching.auto_switch.as_ref().unwrap().next_account_id,
+        None
+    );
     assert_eq!(work.quota.week_left(), Some(58.5));
     let groups = work.quota.groups.as_deref().unwrap();
     assert_eq!(
@@ -191,7 +200,21 @@ fn cores_snapshot_reads_every_cli_and_agent() {
         Some(work.id.as_str())
     );
     assert!(guide.pending_until_restart);
-    let builder = &snapshot.agents[1];
+    assert_eq!(guide.next_account_source, Some(NextAccountSource::Pin));
+    let member = &snapshot.agents[1];
+    assert_eq!(
+        member.next_account_source,
+        Some(NextAccountSource::SwarmInitiator)
+    );
+    assert_eq!(
+        member.next_account_from.as_ref().unwrap().agent,
+        guide.agent
+    );
+    let builder = &snapshot.agents[2];
+    assert_eq!(
+        builder.next_account_source,
+        Some(NextAccountSource::Default)
+    );
     assert_eq!(builder.binding, BindingKind::Stopped);
     // `mode` is the next start's; only a running session has a live one.
     assert_eq!(guide.live_mode.as_deref(), Some("sandboxed"));
@@ -491,7 +514,7 @@ fn cores_account_events_say_what_became_of_an_account() {
         .collect();
     assert_eq!(
         events.iter().map(|e| e.revision).collect::<Vec<_>>(),
-        (13..=22).collect::<Vec<_>>()
+        (13..=23).collect::<Vec<_>>()
     );
     assert!(
         events
@@ -546,6 +569,20 @@ fn cores_account_events_say_what_became_of_an_account() {
     assert_eq!(
         (at(22).kind.as_str(), at(22).registration_id.as_deref()),
         ("binding", reg)
+    );
+    assert_eq!(
+        (
+            at(23).change,
+            at(23).origin,
+            at(23).account_id.as_deref(),
+            at(23).previous_account_id.as_deref()
+        ),
+        (
+            Some(SlotChange::DefaultSwitched),
+            None,
+            prev,
+            Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c4")
+        )
     );
     let future: Changed = serde_json::from_value(json!({
         "machine": CORES_MACHINE,
@@ -781,6 +818,8 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         "make_default",
         "pin",
         "follow_default",
+        "set_auto_switch",
+        "clear_auto_switch",
         "remove",
         "refresh",
     ];
@@ -826,7 +865,15 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         c.pin_account(machine, agent, "claude", None, 10, "rq"),
         written(16, 11)
     );
-    assert_eq!(c.remove_account(machine, removed, 11, "rq"), Ok(()));
+    assert_eq!(
+        c.set_auto_switch(machine, "claude", Some(95), 11, "rq"),
+        written(17, 12)
+    );
+    assert_eq!(
+        c.set_auto_switch(machine, "claude", None, 12, "rq"),
+        written(18, 13)
+    );
+    assert_eq!(c.remove_account(machine, removed, 13, "rq"), Ok(()));
     assert_eq!(c.refresh_accounts(machine), Ok(Refreshing { revision: 16 }));
     // A change drawn up against older choices says where they stand now.
     let Err(Failure::Refused(stale)) = c.rename_account(machine, account, "Work", 7, "rq") else {
@@ -855,7 +902,7 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
         assert!(request.starts_with(&line), "{name}: {request}");
         let body = request.split_once("\r\n\r\n").unwrap().1;
-        // Removing an account sends no body: its revision is in the path.
+        // Both DELETE requests name the revision in the path and send no body.
         match case.get("request") {
             Some(expected) => {
                 assert_eq!(
@@ -1380,4 +1427,82 @@ fn alerts_say_which_account_is_in_trouble_and_are_dismissed_by_id() {
             ("02", AlertState::Cleared, false),
         ]
     );
+}
+
+#[test]
+fn a_missing_switch_field_is_different_from_an_explicitly_disabled_rule() {
+    let cases: Value =
+        serde_json::from_str(include_str!("fixtures/runtime-account-auto-switch.json")).unwrap();
+    let read_pool = |mut fields: Value| {
+        fields["runtime"] = "claude".into();
+        fields["items"] = json!([]);
+        serde_json::from_value::<Pool>(fields).unwrap().switching
+    };
+    let on = read_pool(cases["on"].clone()).unwrap().auto_switch.unwrap();
+    assert_eq!(on.used_pct, 95);
+    assert_eq!(
+        on.next_account_id.as_deref(),
+        Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c4")
+    );
+    assert_eq!(
+        read_pool(cases["none_eligible"].clone())
+            .unwrap()
+            .auto_switch
+            .unwrap()
+            .next_account_id,
+        None
+    );
+    assert_eq!(read_pool(cases["off"].clone()).unwrap().auto_switch, None);
+    for fields in [
+        json!({}),
+        json!({"auto_switch":null}),
+        json!({"last_default_switch":null}),
+    ] {
+        assert_eq!(read_pool(fields), None);
+    }
+}
+
+#[test]
+fn usage_on_a_joined_machine_rechecks_the_home_without_losing_accounts() {
+    let (_dir, connection, listener) = crate::transport::tests::served_connection_with(false, None);
+    let home = json!({
+        "profile_id": connection.identity().profile_id,
+        "capabilities": ["default_account_switch_v1"]
+    });
+    let snapshot = (200, fixture("runtime-accounts").to_string());
+    let server = crate::views::tests::serve_requests(
+        listener,
+        vec![
+            snapshot.clone(),
+            (503, "{}".into()),
+            snapshot.clone(),
+            (200, home.to_string()),
+            snapshot,
+            (404, "{}".into()),
+        ],
+    );
+    for supported in [false, true, false] {
+        let accounts = connection.usage_accounts(CORES_MACHINE).unwrap();
+        assert_eq!(accounts.runtimes[1].items[0].label, "Work");
+        assert!(
+            accounts
+                .runtimes
+                .iter()
+                .all(|pool| pool.switching.is_some() == supported)
+        );
+    }
+    let requests = server.join().unwrap();
+    for pair in requests.chunks_exact(2) {
+        assert!(pair[0].0.starts_with("GET /api/runtime-accounts?machine="));
+        assert!(pair[1].0.starts_with("GET /api/profile/home "));
+    }
+}
+
+#[test]
+fn a_home_without_the_capability_keeps_only_the_ordinary_account_controls() {
+    let (connection, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let snapshot = connection.usage_accounts(CORES_MACHINE).unwrap();
+    assert!(snapshot.runtimes[1].switching.is_none());
+    assert_eq!(snapshot.runtimes[1].items.len(), 2);
+    server.join().unwrap();
 }

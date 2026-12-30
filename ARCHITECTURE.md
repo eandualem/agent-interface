@@ -6287,6 +6287,34 @@ but no agents still offers the default selector. The binding write names
 a registration and runtime. An explicit ID stays fixed even if it matches
 the default. A null account clears the pin. Core chooses what follows.
 
+In contract version 3 each pool includes nullable `auto_switch` and
+`last_default_switch`. `runtime_accounts::switching` reads them together.
+Missing keys leave switching unavailable. Only the Usage worker calls
+`Connection::usage_accounts`. On the home it checks the verified
+`default_account_switch_v1` flag. On a joined machine it checks
+`GET /api/profile/home` once for all pools in the read. A missing token
+or failed lookup hides the setting and leaves the accounts usable. The
+next read checks again, even at the same snapshot revision.
+
+On Accounts, a CLI with quota readings and at least two accounts offers
+the owner a percentage. `PUT /api/runtime-accounts/auto-switch/{runtime}?machine=ID`
+sends `used_pct` and the displayed `config_revision` as `expected_revision`.
+DELETE sends the revision in the query and no body. Both return
+`{revision, config_revision}` and use the same pending write and refusal
+handling as Make default. An offline machine shows the cached threshold
+with its offline notice. A top-level orchestrator can also read accounts
+and make one the default.
+
+The home picks the least used eligible account and reports it in
+`next_account_id`, null when none has room. An `account.changed` event
+with `change: default_switched` carries the new and previous account IDs.
+Usage rereads the snapshot as for other changes, including the last
+switch's time and the threshold or actor. The app checks usage only for
+the warning beside a manual default choice on either tab. It checks
+active account-wide windows, or all groups where the provider names no
+account-wide group, ignoring disabled and reset windows. No change of
+default asks an agent to restart.
+
 On each binding, `next_account_source` can be `pin`, `swarm_initiator` or
 `default`. For inheritance, `next_account_from` identifies the initiator by
 `registration_id` and `agent`. The row names that agent and the account

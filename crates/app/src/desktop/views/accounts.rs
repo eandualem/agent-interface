@@ -27,6 +27,7 @@ use std::{
 mod first;
 mod render;
 mod sign_in;
+mod switching;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -67,6 +68,10 @@ impl Tab {
 #[derive(Clone, Debug, PartialEq)]
 enum Change {
     MakeDefault(String),
+    AutoSwitch {
+        runtime: String,
+        used_pct: Option<u8>,
+    },
     Remove(String),
     /// Pin the agent's registration on its CLI to an account, or let it
     /// follow the default.
@@ -257,6 +262,8 @@ enum Popup {
     Account(String),
     /// A CLI's default account: its machine and the CLI.
     Default(String, String),
+    /// Percentage at which the selected machine's CLI changes its default.
+    SwitchAt(String),
 }
 
 /// The pane's Accounts and Agents tabs over the profile's machines'
@@ -1131,7 +1138,7 @@ impl Pane {
         // within the profile limit. Show it only after all histories return.
         let of = machine.clone();
         let snapshot = crate::desktop::profile_reads::owned(cx, &self.connection, move || {
-            connection.runtime_accounts(&of, None)
+            connection.usage_accounts(&of)
         });
         let histories: Vec<_> = restarts
             .into_iter()
@@ -1826,6 +1833,9 @@ impl Pane {
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
+                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
+                Change::AutoSwitch { runtime, used_pct } => connection
+                    .set_auto_switch(&machine, &runtime, used_pct, expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)

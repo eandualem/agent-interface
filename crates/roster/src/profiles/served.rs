@@ -327,6 +327,8 @@ pub(super) struct LocalMachine {
     pub terminal_registration_listed: bool,
     /// Whether it listed `home_moves_v1` there, as a joined machine does too.
     pub home_moves_listed: bool,
+    /// Whether this home listed `default_account_switch_v1`.
+    pub default_account_switch_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -392,6 +394,7 @@ pub(super) fn verify(
         },
         terminal_registration_listed: listed("terminal_registration_v1"),
         home_moves_listed: listed("home_moves_v1"),
+        default_account_switch_listed: listed("default_account_switch_v1"),
     })
 }
 
