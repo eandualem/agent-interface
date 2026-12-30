@@ -6488,6 +6488,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let stopped = agent_from(&stopped_val);
     let summary = words(agents::runs_summary(&stopped, false));
     assert_eq!(summary, "Sandboxed · next start");
+    assert_eq!(agents::mode_state_note(&stopped.access, false), None);
     let (label, desc) = agents::confinement_mode_copy(&stopped, false);
     assert_eq!(label, "Next start");
     assert!(desc.starts_with("From its next start"));
@@ -6522,12 +6523,40 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let summary = words(agents::runs_summary(&mode_switch, false));
     assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
     assert_eq!(
+        agents::mode_state_note(&mode_switch.access, false).as_deref(),
+        Some("Running sandboxed, unsandboxed from next start.")
+    );
+    assert_eq!(
         agents::confinement_mode_copy(&mode_switch, false).0,
         "Next start"
     );
     assert_eq!(
         restart::classify(&mode_switch, None, false, false),
         restart::CardKind::Choices
+    );
+    // While refreshing, even a pending mode switch fails closed to unknown.
+    assert_eq!(
+        words(agents::runs_summary(&mode_switch, true)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::mode_state_note(&mode_switch.access, true).as_deref(),
+        Some("Whether the running launch has this mode is not known.")
+    );
+    // Removing restart_context from a pending mode switch also fails closed to unknown.
+    let mut mode_switch_no_ctx_val = mode_switch_val.clone();
+    mode_switch_no_ctx_val
+        .as_object_mut()
+        .unwrap()
+        .remove("restart_context");
+    let mode_switch_no_ctx = agent_from(&mode_switch_no_ctx_val);
+    assert_eq!(
+        words(agents::runs_summary(&mode_switch_no_ctx, false)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::mode_state_note(&mode_switch_no_ctx.access, false).as_deref(),
+        Some("Whether the running launch has this mode is not known.")
     );
 
     // Record omitting restart_context and live skip fields fails closed as unknown
@@ -7668,6 +7697,27 @@ fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow
                 .as_ref()
                 .and_then(|r| r.identity.as_ref())
                 .is_some_and(|i| i.sign_in_available == Some(true))
+    });
+
+    // Absent identity (404 on /api/github/identity while /api/github/bot-setup succeeds)
+    // clears replacing_token so the confirmation does not linger with a no-op button.
+    h.core.route(
+        "GET",
+        "/api/github/bot-setup",
+        FakeReply::raw(200, github_fixture!("github-bot-setup-failed.json")),
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(404, ""));
+    h.github(|github, cx| {
+        github.replacing_token = Some("existing".into());
+        github.read(cx);
+    });
+    h.wait_github(|github| {
+        github.replacing_token.is_none()
+            && github
+                .read
+                .as_ref()
+                .is_some_and(|r| r.identity.is_none() && r.setup.is_some())
     });
     h.finish();
 }

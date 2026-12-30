@@ -1891,8 +1891,25 @@ mod tests {
         let mut sandboxed = agent("boxed", None, None, Mode::Sandboxed);
         // Without live_mode or restart_context, confinement is not confirmed.
         assert_eq!(summary(&sandboxed), "No folder grants");
+        // live_mode alone without restart_context fails closed: confinement is not confirmed.
         sandboxed.access.live_mode = Some(Mode::Sandboxed);
+        assert_eq!(summary(&sandboxed), "No folder grants");
+        // With an identifiable running restart_context, mode_pending_until_restart=false,
+        // and live_mode=Sandboxed, confinement to its own folder is confirmed.
+        let running: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+        ))
+        .unwrap();
+        sandboxed.access.restart_context = running.restart_context;
+        sandboxed.access.mode_pending_until_restart = Some(false);
         assert_eq!(summary(&sandboxed), "Only its own folder");
+        // While refreshing, confinement is not confirmed either.
+        assert_eq!(
+            fold_summary(Fold::Folders, &sandboxed, &Model::default(), true)
+                .unwrap()
+                .value,
+            "No folder grants"
+        );
         // Waiting to become sandboxed, with what runs now not named.
         let mut waiting = agent("boxed", None, None, Mode::Sandboxed);
         waiting.access.mode_pending_until_restart = Some(true);

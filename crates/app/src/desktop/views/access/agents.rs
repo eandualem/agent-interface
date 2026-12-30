@@ -1271,15 +1271,8 @@ impl Pane {
                 card = card.child(attention(note));
             }
         }
-        if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
-            card = card.child(attention(format!("{waiting}.")));
-        } else if access.restart_context.as_deref().is_none_or(|ctx| {
-            ctx.launch_state != agent_interface_roster::profiles::access::LaunchState::Stopped
-                && access.mode_pending_until_restart.is_none()
-        }) {
-            card = card.child(attention(
-                "Whether the running launch has this mode is not known.",
-            ));
+        if let Some(note) = mode_state_note(access, refreshing) {
+            card = card.child(attention(note));
         }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
@@ -2771,8 +2764,7 @@ pub(super) fn fold_summary(
                 let runs = runs_summary(agent, refreshing);
                 let sure = runs.tone == Summary::Plain
                     && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
-                let own = access.live_mode == Some(Mode::Sandboxed)
-                    || (access.live_mode.is_none() && access.mode == Mode::Sandboxed && sure);
+                let own = sure && access.live_mode == Some(Mode::Sandboxed);
                 let none = if own {
                     "Only its own folder"
                 } else {
@@ -3016,9 +3008,6 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
     use agent_interface_roster::profiles::access::LaunchState;
 
     let access = &agent.access;
-    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
-        return Said::new(waiting, Summary::Warm);
-    }
     if refreshing {
         return live_unknown_summary(access);
     }
@@ -3049,6 +3038,9 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
             ),
             Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
+    }
+    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+        return Said::new(waiting, Summary::Warm);
     }
     if access.mode_pending_until_restart.is_none() {
         return match access.mode {
@@ -3085,6 +3077,37 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
             ),
             Mode::Unknown => Said::new("Live mode unknown", Summary::Warm),
         },
+    }
+}
+
+/// Inline confinement mode live-vs-next-start note inside the Runs fold.
+pub(super) fn mode_state_note(
+    access: &agent_interface_roster::profiles::access::AgentAccess,
+    refreshing: bool,
+) -> Option<String> {
+    use agent_interface_roster::profiles::access::LaunchState;
+
+    const UNKNOWN: &str = "Whether the running launch has this mode is not known.";
+    if refreshing {
+        return Some(UNKNOWN.to_owned());
+    }
+    let Some(ctx) = access.restart_context.as_deref() else {
+        return Some(UNKNOWN.to_owned());
+    };
+    if ctx.launch_state == LaunchState::Stopped {
+        return None;
+    }
+    if ctx.launch_state == LaunchState::Unknown
+        || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
+    {
+        return Some(UNKNOWN.to_owned());
+    }
+    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+        Some(format!("{waiting}."))
+    } else if access.mode_pending_until_restart.is_none() {
+        Some(UNKNOWN.to_owned())
+    } else {
+        None
     }
 }
 

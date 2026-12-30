@@ -374,6 +374,46 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn a_404_move_refresh_clears_none_yet_and_fails_closed(cx: &mut TestAppContext) {
+    let label = "copies-move-404-refresh";
+    let server = two_machines(label);
+    left(&server, label, true, "offline", Value::Null);
+    let (section, cx) = page(&server, cx);
+    section.read_with(cx, |section, cx| {
+        assert_eq!(section.home_move.latest, Some(HomeMoves::NoneYet));
+        assert!(section.copies_before_disconnect(DESKTOP, cx).is_empty());
+        assert!(section.offers_home_move(DESKTOP, cx));
+    });
+    assert!(cx.debug_bounds("machine-move-home-1").is_some());
+
+    press("machine-move-home-1", cx);
+    section.read_with(cx, |section, _| {
+        assert!(section.home_move.check.is_some());
+    });
+    assert!(cx.debug_bounds("home-move-start").is_some());
+
+    // Reroute /api/profile/home/move to 404 and refresh the same section.
+    server.route(
+        "GET",
+        MOVE,
+        FakeReply::refused(404, "not_found", "the API has no such route"),
+    );
+    section.update(cx, |section, cx| section.reload(cx));
+    drawn(cx);
+    section.read_with(cx, |section, cx| {
+        assert_eq!(section.home_move.latest, None);
+        assert!(section.home_move.check.is_none());
+        assert_eq!(
+            section.copies_before_disconnect(DESKTOP, cx),
+            vec!["desktop may keep copies from a move of the home that can\u{2019}t be seen now."]
+        );
+        assert!(!section.offers_home_move(DESKTOP, cx));
+    });
+    assert!(cx.debug_bounds("machine-move-home-1").is_none());
+    assert!(cx.debug_bounds("home-move-start").is_none());
+}
+
 /// Home and back leaves two of one kind: each says by the end of its move's ID which
 /// it is, wherever it is named. One alone is named without.
 #[test]

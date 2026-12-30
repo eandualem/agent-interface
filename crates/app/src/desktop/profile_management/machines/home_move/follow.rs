@@ -248,6 +248,12 @@ impl Section {
             Err(ProfileError::Unavailable) if self.connection.is_none() => {
                 return self.reload(cx);
             }
+            Err(ProfileError::Refused(404)) => {
+                self.home_move.latest = None;
+                self.home_move.close_check();
+                cx.notify();
+                POLL
+            }
             Err(_) => POLL,
         };
         self.poll_home_move(wait, cx);

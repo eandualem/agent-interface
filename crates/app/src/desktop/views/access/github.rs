@@ -959,8 +959,6 @@ impl GitHub {
         let bare = identity.is_some_and(|identity| {
             !identity.personal_token_stored && !app_configured(Some(identity))
         });
-        let sign_in_unavailable =
-            identity.is_some_and(|identity| identity.sign_in_available != Some(true));
         // When the token was stored where Core says; none for one whose
         // time it doesn't give; nothing while GitHub is unread.
         let token = identity.map(token_marker);
@@ -981,11 +979,12 @@ impl GitHub {
         if !kept {
             self.removing_token = None;
         }
-        if bare || sign_in_unavailable {
-            self.replacing_token = None;
-        }
         if identity.is_some_and(|identity| identity.sign_in_available == Some(true)) {
             self.sign_in_off = None;
+        }
+        let sign_in_unavailable = !offers_sign_in(identity, self.sign_in_off.as_deref());
+        if bare || sign_in_unavailable {
+            self.replacing_token = None;
         }
         let connected = self
             .sign_in
