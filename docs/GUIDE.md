@@ -781,53 +781,19 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
-The **Agents** tab lists the machine's agents under each CLI. Beside a CLI's
-name, **when it runs out** says in a few words what its agents do when an
-account gives out; choose it to change that (**Only tell me**, or **Move to**
-another account of the same CLI or another CLI and model) or **Clear
-setting** to remove the CLI's saved rule. Moving automatically is offered
-only for CLIs whose accounts Core manages on that machine (OpenCode and
-unmanaged CLIs allow only **Only tell me** and **Clear setting**). An offline
-machine shows its CLI settings read-only and says why. Any notices from Core
-about updated saved strategies appear once at the top. Under **ACCOUNT**, on
-the CLI's line, is its default account: choose it to make another one the
-default.
-
-Each agent's row has its symbol and name, the account it is kept on when
-that is not the default, and its share of the week's use. An agent that
-follows the CLI in everything shows only a small arrow under **ACCOUNT**;
-choose it to give the agent an account of its own or, under **When it runs
-out…**, a rule of its own. A rule set for the agent alone is then shown
-beside its name; so is any rule whose automatic move is under way, failed or
-can't be made, with how the move stands before the rule (**Last action
-failed**), and, with a version of Core that does not say where a rule
-comes from, any rule that acts. Point at a row to read the agent's mode, what is left on
-the account it runs on, and where it moves at its next start. Agents that
-used nothing this week on any of the CLI's accounts and have nothing of their
-own to show are folded into
-one line at the foot of the CLI; click it to list them. In the rule's menu
-choose **Only tell me**, or **Move to** another account of its CLI or
-to another CLI and model, from the accounts Agent Interface Core says it can
-move to. An agent still set to stop and wait by an older version of Core says
-so on its line until you choose again. When Core supports per-CLI settings,
-choosing **Only tell me** saves an explicit setting for that agent; choose
-**Use the CLI’s setting** on an agent override to clear it and follow its CLI
-setting or the default again. Core suggests models for some CLIs. To run any
-other, choose the account's **other model…** entry, type the model as that CLI
-names it, and press Enter or **Save**; Escape leaves the strategy as it was.
-Core refuses a model the CLI can't start with.
-For a strategy that acts, the same menu sets when (at a percentage used,
-when nothing is left, when its login has ended) and how long the agent gets
-to save its work first. When the agent's provider has already blocked it, it
-can't save its work, so Core acts at once and the line says so. Each choice is
-saved as you make it. If Core refuses one, the notice above the tabs says why,
-and the line shows the strategy as Core has it.
+The **Agents** tab groups the selected machine's agents by CLI. Each row
+shows the agent's name and its share of the week's use. Open the menu
+under **ACCOUNT** to choose the account for its next start. An agent
+following the default shows a small arrow there. Point at a row to see
+the agent's mode and how much is left on its account. If agents with no
+fixed account or pending changes used nothing this week, they may share
+one line at the bottom of the list. Click it to see them. When the machine
+is offline, you can still see the last list but can't make changes.
 
 Each CLI has one **Default** per profile and machine. The first account you
-add becomes the default. On **Accounts**, open another account's **⋯** menu
-and choose **Make default** to change it, or choose it as the CLI's default
-on **Agents**. **Remove** is in the same menu. A temporary substitute leaves
-the default in place.
+add becomes the default. To change it, choose an account beside the CLI's
+name on **Agents**, or open that account's **⋯** menu on **Accounts** and
+choose **Make default**. The same menu offers **Remove**.
 
 To reuse a login, open **Agents** or choose **Assign accounts** in the
 profile’s settings. Choose the agent's machine in the header and find the

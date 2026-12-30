@@ -484,15 +484,6 @@ def accounts(machine, empty):
                 runtimes=[] if empty else runtimes, agents=[] if empty else rows)
 
 
-def strategies():
-    targets = [dict(runtime="claude", account_id=a, label=l, models=["opus", "sonnet"]) for a, l in (("cc3", "Claude Code 3"), ("cc4", "Claude Code 4"))]
-    targets.append(dict(runtime="codex", account_id="cx2", label="Codex 2", models=["gpt-6.3-astra"]))
-    rule = lambda **k: dict(machine_id=LOCAL, strategy=dict(kind="notify_only"), trigger=dict(used_pct=None, exhausted=False, expired_login=False),
-                            grace_seconds=300, target=None, target_unavailable=None, valid_targets=targets, **k)
-    return dict(revision=4, strategies=[rule(agent=a, registration_id=ID[a], origin="cli", handoff=None) for a, _, _ in USE],
-                cli_strategies=[rule(source_runtime=rt) for rt in ("antigravity", "claude", "codex")])
-
-
 def find_node(nodes, id):
     for n in nodes or []:
         hit = n if n["node_id"] == id else find_node(n.get("work") or n.get("steps"), id)
@@ -600,8 +591,6 @@ def answer(path, q, served):
         return 200, accounts(q.get("machine") or LOCAL, empty("usage"))
     if path.startswith("/api/runtime-accounts/sign-ins/"):
         return next(((200, one) for one in WAITING.values() if one["id"] == p[-1]), (404, {}))
-    if path == "/api/runtime-accounts/strategies":
-        return 200, strategies()
     if path in ("/api/runtime-accounts/alerts", "/api/runtime-accounts/attention"):
         return 200, dict(revision=1, items=[], alerts=[])
     if path == "/api/profile/auth-migration":

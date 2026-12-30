@@ -12,8 +12,7 @@
 //! that a machine's accounts changed (`account.changed`); the snapshot is read
 //! again for what changed. Every route is the owner's alone.
 //!
-//! What needs the owner's eye is in `alerts`, and what each agent does
-//! when its account gives out in `strategies`.
+//! Alerts tell the owner which accounts need attention.
 use super::{Connection, Error, access::agent_path, parse, successful};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize};
@@ -21,19 +20,11 @@ use serde_json::Value;
 
 mod alerts;
 mod plans;
-mod strategies;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
 pub use plans::Plan;
-pub use strategies::{
-    AgentStrategy, Choice, CliStrategy, CliStrategyChanged, CurrentStrategy, Handoff, HandoffState,
-    SaveSkipped, Saved, Strategies, Strategy, StrategyOrigin, Target, Trigger, Unavailable,
-    ValidTarget,
-};
 
-/// The push-stream subscription path for runtime accounts, alerts, and
-/// agent/CLI strategies.
-pub const ACCOUNTS_STREAM_PATH: &str =
-    "/api/stream?kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync";
+/// The push-stream subscription for runtime accounts and alerts.
+pub const ACCOUNTS_STREAM_PATH: &str = "/api/stream?kinds=account.changed,account.alert,resync";
 
 /// A machine's accounts and agents.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -841,22 +832,6 @@ pub struct Refusal {
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
-    /// The agent's or CLI's strategy as it stands, for a strategy drawn up
-    /// against an older revision.
-    #[serde(default)]
-    pub current: Option<CurrentStrategy>,
-    /// What was out of range, such as `grace_seconds`, for `out_of_range`.
-    #[serde(default)]
-    pub field: Option<String>,
-    /// The least it can be.
-    #[serde(default)]
-    pub min: Option<u64>,
-    /// The most it can be.
-    #[serde(default)]
-    pub max: Option<u64>,
-    /// Where the agent could move, for `target_not_valid`.
-    #[serde(default)]
-    pub valid_targets: Vec<ValidTarget>,
 }
 
 /// A change Core did not make.
@@ -934,12 +909,6 @@ pub enum AccountEvent {
     Changed(Changed),
     /// An alert began, was dismissed or ended: sent whole, under its ID.
     Alert(Alert),
-    /// An agent's strategy was saved or cleared, or its move came further:
-    /// sent whole, as the answer to a save is.
-    Strategy(Saved),
-    /// A CLI's strategy on a machine changed; strategies are read whole
-    /// again rather than patched from the event.
-    CliStrategy(CliStrategyChanged),
 }
 
 /// What an `account.changed` event says changed on a machine; the snapshot
@@ -1299,11 +1268,9 @@ impl Connection {
         }
     }
 
-    /// Follow `account.changed`, `account.alert`, `account.strategy` and
-    /// `account.cli_strategy` on the push stream until `cancel` is stopped,
-    /// calling `event` with each one, or with `None` when some may have been
-    /// missed (a stream opened again, a resync, or one this version can't
-    /// read), so the snapshot, the alerts and the strategies are read again.
+    /// Follow `account.changed` and `account.alert` until `cancel` is stopped.
+    /// Call `event` with each one, or with `None` after a reconnect, a resync
+    /// or an unreadable event so the snapshot and alerts are read again.
     /// A service without the stream is `Unsupported`. Blocks its caller, an
     /// I/O worker of its own.
     pub fn watch_accounts_with_cancel(
@@ -1430,16 +1397,6 @@ fn decode_account_frame(kind: &[u8], data: &[u8]) -> Option<Option<AccountEvent>
         b"hello" | b"resync" => Some(None),
         b"account.changed" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Changed)),
         b"account.alert" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Alert)),
-        b"account.strategy" => Some(
-            Saved::<AgentStrategy>::read(data)
-                .ok()
-                .map(AccountEvent::Strategy),
-        ),
-        b"account.cli_strategy" => Some(
-            serde_json::from_slice(data)
-                .ok()
-                .map(AccountEvent::CliStrategy),
-        ),
         _ => None,
     }
 }

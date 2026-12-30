@@ -6281,17 +6281,17 @@ for the bound profile. The connection carries its entry’s display name for
 the header. Settings → Profiles opens Accounts through Open Usage or
 Agents through Assign accounts. Both preserve the requested tab while
 waiting for a workspace to save or connect. Each machine and runtime has
-one configured default. Where Core reports another account as the effective
-default, that changes the account new followers start on without
-transferring the default badge. The binding write names a registration
-and runtime. An explicit ID stays fixed even if it matches the default.
-A null account clears the pin. Core chooses what follows.
+one configured default. The Agents tab groups the selected machine's
+agents under their CLI and its default account. A CLI with accounts
+but no agents still offers the default selector. The binding write names
+a registration and runtime. An explicit ID stays fixed even if it matches
+the default. A null account clears the pin. Core chooses what follows.
 
 On each binding, `next_account_source` can be `pin`, `swarm_initiator` or
 `default`. For inheritance, `next_account_from` identifies the initiator by
 `registration_id` and `agent`. The row names that agent and the account
-from `next_account_id`. Only a difference from the running account indicates
-a move here. The CLI default can differ even when nothing is changing.
+from `next_account_id`. The row marks a pending account change only when
+the next account differs from the running one.
 For a reported pin the menu offers to clear it without predicting the
 result. Missing and unknown sources keep the earlier pin and default labels.
 
@@ -6325,16 +6325,11 @@ The local machine (`installation_id`) is always listed. Failed reads of
 a retry action. One machine is shown at a time, chosen in the Usage header
 (`Pane::machine_select`, drawn by `views::usage`'s toolbar), and both tabs
 follow it; every online machine is still read, for the menu's counts and the
-alerts. Usage reads every 10 seconds while shown and
-again on each `account.changed` event from `GET /api/stream`, which says
-only that the machine's accounts changed. The same stream
-(`kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync`,
-shared via `runtime_accounts::ACCOUNTS_STREAM_PATH`) carries
-each alert whole as it begins, is dismissed or ends, each agent's
-strategy whole as it is saved or cleared or its move comes further, and
-per-CLI strategy invalidations (`account.cli_strategy`). The
-stream's thread runs only
-while Usage is shown: a closed Usage view stays kept but stops it. A
+alerts. Usage polls every 10 seconds while shown. The stream at
+`GET /api/stream?kinds=account.changed,account.alert,resync`
+(`runtime_accounts::ACCOUNTS_STREAM_PATH`) announces snapshot changes
+and carries each alert in full when it begins, is dismissed or ends.
+Closing Usage stops its stream thread but keeps the pane. A
 snapshot of another schema or naming another machine is refused. A read
 behind an announced revision is made again up to five times a second
 apart; after that the view stays stale, its controls held, until a later
@@ -6416,12 +6411,10 @@ and on each poll while it is, after a sign-in, on an `account.changed`
 event of kind `slot` and on a resync. Reads are one at a time, and one
 asked for again before it answered, because something changed, is not
 shown, so an answer from before a sign-in can't bring its prompt back; its
-failure still is. A poll never asks for a read under way to be thrown
-away, here or for the alerts and strategies, so a read slower than the
-poll is still shown.
+failure still is. Polling lets an outstanding read of sign-in needs or
+alerts finish, even when the read takes longer than the poll interval.
 
-The roster also reads what needs the owner's eye and what each agent does
-about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`).
+The roster reads account alerts in `runtime_accounts::alerts`.
 `GET /api/runtime-accounts/attention` counts the
 accounts in trouble machine by machine, with whether each machine is
 connected, and `GET /api/runtime-accounts/alerts` lists each one with its
@@ -6437,80 +6430,13 @@ dismissed, ended or in a state not known is let go. Reads are one at a
 time, and one overtaken by the stream or by a dismissal is not shown. A
 read that fails keeps the alerts last held; a dismissal Core did not
 confirm leaves its alert and says so.
-`GET /api/runtime-accounts/strategies` gives every agent's strategy (with
-optional effective `origin`: `agent`, `cli`, `default`, or unknown), optional
-per-CLI strategies `cli_strategies` keyed by `(machine_id, source_runtime)`,
-and top-level `migration_notices` over the whole profile.
-`PUT /api/agents/{name}/account-strategy` sets one agent's strategy against the
-shared strategies' revision, sending only the conditions that are set, and
-`DELETE` clears its override.
-`PUT /api/runtime-accounts/strategies/{machine}/{source_runtime}` sets a
-per-CLI strategy against the same shared revision (`expected_revision` in the
-JSON body) and `DELETE` clears it (`expected_revision` in the query string, no
-body). The app still displays the retired `StopAndWait` strategy if returned,
-but never offers it in the menu. Core's refusals
-carry what is needed to answer them: either the agent's or the CLI's strategy
-(`CurrentStrategy`) as it stands for an older revision, the field and its
-bounds for a value out of range, and the accounts it can move to for a target
-it can't. A CLI the strategy can't work on (`runtime_unsupported`) is said in
-Core's own message.
-The Agents tab reads the strategies as it is shown, on each poll while it
-is, on a resync, after each save or clear, and on any `account.changed`,
-`account.strategy`, or `account.cli_strategy` event. Top-level
-`migration_notices` render once above all machines as quiet wrapping lines
-verbatim with no local dismissal. Under each machine before its agent list,
-the tab renders the exact `cli_strategies` rows returned for that machine
-(including machines with no agents, offline machines shown read-only with a
-reason on the row, or CLIs without a pool) without inventing rows or inferring
-a "default" label; on wide layouts, the Agents tab repeats the column headings
-for each machine that has agents (even with an older Core that omits
-`cli_strategies`). Switching on a CLI row requires a usable current snapshot
-for that machine with a pool for that source CLI reporting
-`capabilities.managed && !managed_modes.is_empty()` and excludes OpenCode;
-otherwise both the menu and action guards allow only `notify_only` and clear.
-Trigger and grace controls on a CLI row are shown and accepted only when the
-saved switching target is currently in Core's `valid_targets`; otherwise the
-owner can clear, choose `notify_only`, or pick a listed replacement target.
-An agent row shows its effective strategy and origin (making no origin claim
-when missing or unknown) where `words::own_rule_shown` holds: the rule is the
-agent's own, its target can't be moved to, an automatic action is under way,
-failed or skipped saving, or Core names no origin and the rule acts (a Core
-before per-CLI settings, whose every rule is per agent). Otherwise the rule is
-reached from the agent's account menu. When `cli_strategies` is present (even empty), **Only tell me**
-PUTs an explicit `notify_only` override (no-op only when `origin` is already
-`agent`) and **Use the CLI's setting** DELETEs only an `agent` override,
-while an absent `cli_strategies` field preserves the older Core's DELETE and
-no-op rules. Both agent and CLI rows reuse the same strategy menu and model
-field: each choice is one save (the kind, a condition switched on or off, or
-the grace, with the rest sent as it stands against the shared revision last
-drawn). Choosing a kind for a strategy with no condition set sends `exhausted`
-and `expired_login` with it as the default a strategy starts acting on; the
-owner can switch every condition off again, and the row then says the strategy
-never acts. The menu offers only fixed percentages and graces within Core's
-bounds besides the value already set. For a move to another CLI it lists the
-models Core suggests for each account and one entry for any other model, typed
-into a field that stands in for the row and saves against the revision drawn
-as it opened. A stale save shows the strategy the refusal carries, a target
-refused shows the targets it carries (naming the model as the likely cause
-when the target account is still valid, unless the agent now runs that CLI
-itself or a CLI strategy asked for `switch_cli` to its own source runtime),
-and a value out of range is said with its bounds. An answer to an agent or CLI
-write updates only that row if newer than what was shown, never sets the
-list's revision, and blocks both editors until the list is read whole again so
-no row is sent against a revision it was not read at. An `account.strategy`
-event is taken the same way, and an `account.cli_strategy` event invalidates
-without patching local rows; in both cases any list read already under way is
-discarded and reread once it returns. One under way as accounts change is
-shown and then made again, so accounts changing all the while can't keep the
-list from being shown. Core's
-count of a machine's accounts needing the owner moves with its alerts
-while its accounts' revision stays, so a machine whose alerts begin or end,
-by the stream, a dismissal or a changed alerts read, is read again, and on
-each poll until a read asked for after the change answers, while the
-profile lists it. A save or
-a dismissal in flight keeps the pane through a profile switch. The route is required: a read that
-fails shows no strategy and one notice with Retry. An agent on a machine
-listed offline can't be changed.
+
+An alert can change a machine's attention count without changing its
+accounts revision. When the stream, a dismissal or a fresh list changes
+its alerts, Usage reads that machine again. It retries on each poll until
+a read requested after the change succeeds or the machine leaves the
+profile. A pending change or dismissal keeps the pane through a profile
+switch. An offline machine's accounts and agents are read-only.
 
 On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
