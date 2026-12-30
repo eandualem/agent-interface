@@ -5,7 +5,7 @@
 //! installation's login service. Every fix runs off the UI thread with a
 //! deadline, and a failure explains itself.
 
-use super::super::{core_service, own_tmux};
+use super::super::core_service;
 use agent_interface_roster::profiles::setup::{
     EVENT_LIMIT, LINE_LIMIT, OUTPUT_LIMIT, one_line, token, unique_keys,
 };
@@ -170,20 +170,19 @@ pub fn tool(install: &str, path_env: &str) -> Outcome {
 /// service itself: it can't tell safely whose a login service is, and setup
 /// starts this installation's own. `request` is this run's request: it is
 /// kept while setup says the same request may follow, so Try again sends
-/// it again, and a new one is made otherwise. `tmux` is what terminals use.
+/// it again, and a new one is made otherwise.
 pub fn initialize_core(
     core: &Path,
     path_env: &str,
     request: &mut Option<String>,
     profile_name: &str,
-    tmux: Option<&Path>,
 ) -> Result<Option<FirstProfile>, String> {
     // A request kept from an earlier click reached setup then.
     let reached = request.is_some();
     let request_id = request
         .get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
         .clone();
-    let result = initialize(core, path_env, &request_id, profile_name, reached, tmux);
+    let result = initialize(core, path_env, &request_id, profile_name, reached);
     if !result.as_ref().is_err_and(|stopped| stopped.again) {
         *request = None;
     }
@@ -230,8 +229,13 @@ fn initialize(
     request_id: &str,
     profile_name: &str,
     mut reached: bool,
-    tmux: Option<&Path>,
 ) -> Result<Option<FirstProfile>, Stopped> {
+    if let Some(said) = core_service::too_old(core, path_env) {
+        return Err(Stopped {
+            said,
+            again: reached,
+        });
+    }
     let request = initialize_request(request_id, profile_name).to_string();
     let deadline = Instant::now() + SETUP_LIMIT;
     let mut last = None;
@@ -270,13 +274,6 @@ fn initialize(
             // to act on: Try again sends the same request when setup says so.
             _ => {
                 let again = answer.retry == "same_request";
-                let old =
-                    own_tmux::core_misses_ours(core, path_env, &answer.code, &answer.message, tmux);
-                let said = if old {
-                    own_tmux::CORE_TOO_OLD.into()
-                } else {
-                    said
-                };
                 return Err(Stopped { said, again });
             }
         }
@@ -650,7 +647,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ \"$1\" != --version ] || {{ echo 'agent-interface 0.5.5'; exit; }}\n\
+                "#!/bin/sh\n[ \"$1\" != --version ] || {{ if [ -e '{root}/version' ]; then /bin/cat '{root}/version'; else echo 'agent-interface 0.5.9'; fi; exit; }}\n\
                  [ \"$1 $2 $4\" = 'setup --file --jsonl' ] || exit 9\n\
                  /bin/cat \"$3\" >> '{root}/sent'; printf '\\n' >> '{root}/sent'\n\
                  n=$(($(/bin/cat '{root}/count' 2>/dev/null || echo 0) + 1)); echo $n > '{root}/count'\n\
@@ -723,7 +720,7 @@ mod tests {
 
     /// First run's setup of this computer, under the request `request` holds.
     fn run(core: &Path, request: &mut Option<String>) -> Result<(), String> {
-        initialize_core(core, "/usr/bin:/bin", request, "Default", None).map(|_| ())
+        initialize_core(core, "/usr/bin:/bin", request, "Default").map(|_| ())
     }
 
     #[test]
@@ -778,21 +775,37 @@ mod tests {
     }
 
     #[test]
-    fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
-        let (directory, core) =
-            fake(&[Some(("action_required", "runtime_missing", "same_request"))]);
-        let answer = directory.path().join("answer-1");
-        let said = std::fs::read_to_string(&answer).unwrap();
-        let said = said.replace("the service says runtime_missing", own_tmux::NO_TMUX);
-        std::fs::write(&answer, said).unwrap();
-        let ours = agent_interface_tmux::own::place().unwrap();
+    fn an_older_core_is_not_sent_initialize_and_keeps_only_an_earlier_request() {
+        let (directory, core) = fake(&[Some(("completed", "initialized", "none"))]);
+        std::fs::write(directory.path().join("version"), "agent-interface 0.5.8\n").unwrap();
+        let expected = crate::desktop::profile_picker::core_too_old("0.5.8");
+
+        // Fresh try clears the request ID and never sends setup.
+        let mut fresh = None;
+        assert_eq!(
+            initialize_core(&core, "/usr/bin:/bin", &mut fresh, "Default"),
+            Err(expected.clone())
+        );
+        assert_eq!(fresh, None);
+        assert!(sent(&directory).is_empty());
+
+        // An earlier request that already reached setup keeps its ID for Try again.
         let mut request = Some(ID.to_owned());
         assert_eq!(
-            initialize_core(&core, "/usr/bin:/bin", &mut request, "Default", Some(&ours)),
-            Err(own_tmux::CORE_TOO_OLD.into())
+            initialize_core(&core, "/usr/bin:/bin", &mut request, "Default"),
+            Err(expected)
         );
-        // Once Core is updated, Try again goes on with the same request.
         assert_eq!(request.as_deref(), Some(ID));
+        assert!(sent(&directory).is_empty());
+
+        // Unreadable --version proceeds with setup as today.
+        std::fs::write(
+            directory.path().join("version"),
+            "agent-interface unknown\n",
+        )
+        .unwrap();
+        assert!(initialize_core(&core, "/usr/bin:/bin", &mut request, "Default").is_ok());
+        assert_eq!(sent(&directory).len(), 1);
     }
 
     #[test]

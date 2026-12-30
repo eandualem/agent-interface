@@ -15,7 +15,7 @@ use super::{
     design::{colors, tokens},
     giving_up,
     name::{NameEvent, NameField},
-    onboarding, own_tmux, pro,
+    onboarding, pro,
     profile_management::Back,
     sandbox_help::SandboxHelp,
 };
@@ -34,7 +34,6 @@ use gpui::{
     prelude::*, px,
 };
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -55,9 +54,12 @@ enum Stage {
     Asking,
     /// The join isn't waiting for approval yet; `name` is the profile's.
     Joining { name: SharedString },
-    /// Core is too old to find the app's tmux, and stopped before it began the
-    /// join: nothing is followed or given up, and Try again sends it again.
-    TooOld { name: SharedString },
+    /// Core is older than the supported minimum and stopped before beginning the
+    /// join: nothing is followed or given up, and Try again checks again.
+    TooOld {
+        name: SharedString,
+        line: SharedString,
+    },
     /// An approver checks the fingerprint and answers.
     Waiting(Pending),
     /// This machine is a machine of the profile called `name` now; `profile`
@@ -97,7 +99,7 @@ enum Update {
     /// What the join or its cancellation, as the action says, came back with.
     Ran(Action, Result<Box<Event>, SharedString>),
     /// Core began no join: see [`Stage::TooOld`].
-    TooOld,
+    TooOld(SharedString),
     /// The join changed on this machine's service to this step and
     /// exchange, or, from a timer, may have changed.
     Changed(Option<(Step, Option<String>)>),
@@ -170,8 +172,6 @@ pub(super) struct Pane {
     /// The library of the window Settings is over; none is the default one,
     /// which decides how the app starts.
     pub library: Option<std::path::PathBuf>,
-    /// Finds the tmux that terminals use; a test says which. Call on a worker.
-    tmux: fn() -> Option<PathBuf>,
     /// The PATH a new terminal has; a test says which. Call on a worker.
     login_path: fn() -> String,
     pub focus: FocusHandle,
@@ -239,7 +239,6 @@ impl Pane {
             stops: None,
             unused: Default::default(),
             library: None,
-            tmux: || agent_interface_tmux::connection::tmux_binary().ok(),
             login_path: onboarding::probe::login_path,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
@@ -570,24 +569,26 @@ impl Pane {
         self.changed = false;
         self.retry = None;
         let (live, sender, generation) = (self.live.clone(), self.sender.clone(), self.generation);
-        // One that came to wait for approval was begun, whatever Core says now.
-        let beginning = matches!(self.stage, Stage::Joining { .. });
-        let (client, tmux) = (self.client.clone(), self.tmux);
+        // Only a fresh join checks Core's version first; Cancel, Back, and
+        // following a join in Stage::Waiting are never blocked.
+        let check_version = matches!(self.stage, Stage::Joining { .. }) && action == Action::Join;
+        let client = self.client.clone();
         cx.background_executor()
             .spawn(async move {
-                let ran = join.run(action, &|| live.load(Ordering::Acquire), &mut |_| {});
-                let update = match ran {
-                    Ok(event) if beginning && misses_our_tmux(&client, &event, tmux) => {
-                        Update::TooOld
-                    }
-                    ran => Update::Ran(
+                let update = if check_version
+                    && let Some(line) = core_service::too_old(client.program(), &client.path_env())
+                {
+                    Update::TooOld(line.into())
+                } else {
+                    let ran = join.run(action, &|| live.load(Ordering::Acquire), &mut |_| {});
+                    Update::Ran(
                         action,
                         ran.map(Box::new).map_err(|_| {
                             SharedString::from(
                                 "Couldn't reach Agent Interface Core on this machine.",
                             )
                         }),
-                    ),
+                    )
                 };
                 let _ = sender.unbounded_send((generation, update));
             })
@@ -651,10 +652,11 @@ impl Pane {
     }
 
     /// Send the same request again. Where Core was too old, the person may have
-    /// installed a tmux since, in a folder that only the shell's startup files
-    /// name: read the PATH first. Cancel, Back and closing drop the wait for it.
+    /// upgraded Core since, or installed it in a folder that only the shell's
+    /// startup files name: read the PATH first. Cancel, Back and closing drop
+    /// the wait for it.
     fn try_again(&mut self, cx: &mut Context<Self>) {
-        let Stage::TooOld { name } = &self.stage else {
+        let Stage::TooOld { name, .. } = &self.stage else {
             self.ask(cx);
             return;
         };
@@ -776,9 +778,10 @@ impl Pane {
                     self.ask(cx);
                 }
             }
-            Update::TooOld => {
+            Update::TooOld(line) => {
                 self.stage = Stage::TooOld {
                     name: self.profile_name().into(),
+                    line,
                 };
                 self.note = None;
                 self.following.store(false, Ordering::Release);
@@ -857,27 +860,11 @@ impl Pane {
 
     fn profile_name(&self) -> String {
         match &self.stage {
-            Stage::Joining { name } | Stage::TooOld { name } => name.to_string(),
+            Stage::Joining { name } | Stage::TooOld { name, .. } => name.to_string(),
             Stage::Waiting(pending) => pending.profile_name.clone(),
             _ => "the profile".into(),
         }
     }
-}
-
-/// Whether Core stopped only because it is too old to find the app's tmux. It may
-/// run Core for its version: call on a worker.
-fn misses_our_tmux(client: &Client, event: &Event, tmux: fn() -> Option<PathBuf>) -> bool {
-    let Some(code @ "runtime_missing") = event.code.as_deref() else {
-        return false;
-    };
-    let message = event.message.as_deref().unwrap_or_default();
-    own_tmux::core_misses_ours(
-        client.program(),
-        &client.path_env(),
-        code,
-        message,
-        tmux().as_deref(),
-    )
 }
 
 /// `note` on a cancellation that got no answer, with the way out of the page.
@@ -1537,7 +1524,11 @@ mod tests {
         }
         let script = r#"#!/bin/sh
 if [ "$1" = --version ]; then
-    echo 'agent-interface 0.5.5'
+    if [ -f "$STATE_DIR/version" ]; then
+        /bin/cat "$STATE_DIR/version"
+    else
+        echo 'agent-interface 0.5.9'
+    fi
     exit
 fi
 if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then

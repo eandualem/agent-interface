@@ -1,26 +1,44 @@
-//! A Core too old to look for the app's own tmux: it stops before it begins the
-//! join, so nothing is asked for again, or given up, until the person says so.
+//! A Core older than `MINIMUM_CORE`: it stops before sending a join, so
+//! nothing is asked for again, or given up, until the person says so.
 
 use super::*;
-use crate::desktop::own_tmux::{CORE_TOO_OLD, NO_TMUX};
+use crate::desktop::profile_picker;
 
-/// Core 0.5.5 finds no tmux.
-fn no_tmux() -> (i32, serde_json::Value) {
-    let reply = json!({
-        "schema_version": 4, "request_id": "__REQ_ID__", "seq": 2, "type": "result",
-        "action": "join_profile", "status": "action_required", "code": "runtime_missing",
-        "message": NO_TMUX, "data": {}, "completed_steps": [], "retry": "same_request",
-    });
-    (3, reply)
+fn set_version(dir: &std::path::Path, line: &str) {
+    std::fs::write(dir.join("version"), line).unwrap();
 }
 
-/// The PATH once Homebrew is there, whose folder the page's first one lacks.
+/// A retryable `service_unavailable` reply that keeps the pane in `Stage::Joining`.
+fn service_unavailable_reply() -> (i32, serde_json::Value) {
+    (
+        3,
+        json!({
+            "schema_version": 4, "request_id": "__REQ_ID__", "seq": 2, "type": "result",
+            "action": "join_profile", "status": "action_required", "code": "service_unavailable",
+            "message": "Start the service first.", "data": {}, "completed_steps": [],
+            "retry": "same_request",
+        }),
+    )
+}
+
+fn cancelled_reply() -> (i32, serde_json::Value) {
+    (
+        0,
+        json!({
+            "schema_version": 4, "request_id": "__REQ_ID__", "seq": 2, "type": "result",
+            "action": "cancel_join_profile", "status": "completed", "code": "join_cancelled",
+            "message": "cancelled",
+            "data": { "cancelled_request_id": "__REQ_ID__", "can_start_new_request": true },
+            "completed_steps": [], "retry": "new_request",
+        }),
+    )
+}
+
+/// The PATH once Core is upgraded or installed where a login shell finds it.
 const NEW_PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin";
 
-/// The page where terminals use the app's tmux.
 fn page(client: Client, cx: &mut Context<Pane>) -> Pane {
     let mut page = Pane::new(client, cx);
-    page.tmux = agent_interface_tmux::own::place;
     page.login_path = || NEW_PATH.into();
     page
 }
@@ -33,43 +51,55 @@ fn press(button: &'static str, cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
-fn it_is_said_and_only_try_again_sends_the_same_join_again(cx: &mut gpui::TestAppContext) {
+fn it_is_said_and_only_try_again_sends_the_join_once_upgraded(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let replies = [no_tmux(), approval_required_reply()];
+    set_version(dir.path(), "agent-interface 0.5.8\n");
+    let replies = [approval_required_reply()];
     let (client, capture) = fake_setup_cli(dir.path(), &replies);
     let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
     join_by_code(&pane, cx);
     pane.read_with(cx, |view, _| {
-        assert_eq!(view.words().unwrap().1.as_ref(), CORE_TOO_OLD);
+        assert_eq!(
+            view.words().unwrap().1.as_ref(),
+            profile_picker::core_too_old("0.5.8")
+        );
         assert!(view.note.is_none());
         assert!(!view.following.load(Ordering::Acquire));
     });
+    assert!(
+        read_captured(&capture).is_empty(),
+        "an older Core is never sent setup"
+    );
     cx.executor().advance_clock(ASK_AGAIN);
     cx.run_until_parked();
-    assert_eq!(
-        read_captured(&capture).len(),
-        1,
+    assert!(
+        read_captured(&capture).is_empty(),
         "it asks no more by itself"
     );
 
+    set_version(dir.path(), "agent-interface 0.5.9\n");
     press("join-retry", cx);
     pane.read_with(cx, |view, _| {
         assert!(matches!(view.stage, Stage::Waiting(_)));
         assert!(view.following.load(Ordering::Acquire));
     });
     let sent = read_captured(&capture);
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0], sent[1], "the same ID, code and folder");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["action"], "join_profile");
 }
 
-/// Homebrew's folder may be there only since the page said to install it.
+/// Core may be upgraded or installed in a folder only a login shell's PATH names.
 #[gpui::test]
 fn try_again_looks_for_programs_where_a_new_terminal_does(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let replies = [no_tmux(), approval_required_reply()];
+    set_version(dir.path(), "agent-interface 0.5.8\n");
+    let replies = [approval_required_reply()];
     let (client, capture) = fake_setup_cli(dir.path(), &replies);
     let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
     join_by_code(&pane, cx);
+    assert!(read_captured(&capture).is_empty());
+
+    set_version(dir.path(), "agent-interface 0.5.9\n");
     pane.update(cx, |view, cx| {
         view.try_again(cx);
         assert!(view.busy, "it works");
@@ -78,10 +108,8 @@ fn try_again_looks_for_programs_where_a_new_terminal_does(cx: &mut gpui::TestApp
     });
     cx.run_until_parked();
     let paths = std::fs::read_to_string(dir.path().join("paths")).unwrap();
-    assert_eq!(paths.lines().nth(1), Some(NEW_PATH));
-    let sent = read_captured(&capture);
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0], sent[1], "the same request");
+    assert_eq!(paths.lines().next(), Some(NEW_PATH));
+    assert_eq!(read_captured(&capture).len(), 1);
     pane.read_with(cx, |view, _| assert_eq!(view.client.path_env(), NEW_PATH));
 }
 
@@ -89,7 +117,8 @@ fn try_again_looks_for_programs_where_a_new_terminal_does(cx: &mut gpui::TestApp
 fn back_and_cancel_while_it_looks_send_nothing(cx: &mut gpui::TestAppContext) {
     for leave in [Pane::back, Pane::cancel] {
         let dir = tempfile::tempdir().unwrap();
-        let (client, capture) = fake_setup_cli(dir.path(), &[no_tmux()]);
+        set_version(dir.path(), "agent-interface 0.5.8\n");
+        let (client, capture) = fake_setup_cli(dir.path(), &[]);
         let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
         join_by_code(&pane, cx);
         pane.update(cx, |view, cx| {
@@ -97,7 +126,7 @@ fn back_and_cancel_while_it_looks_send_nothing(cx: &mut gpui::TestAppContext) {
             leave(view, cx);
         });
         cx.run_until_parked();
-        assert_eq!(read_captured(&capture).len(), 1);
+        assert!(read_captured(&capture).is_empty());
         pane.read_with(cx, |view, _| {
             assert!(!view.join_live() && view.retry.is_none())
         });
@@ -109,7 +138,8 @@ fn back_and_cancel_while_it_looks_send_nothing(cx: &mut gpui::TestAppContext) {
 fn back_and_cancel_leave_at_once_and_send_nothing(cx: &mut gpui::TestAppContext) {
     for (back, before) in [(true, false), (false, false), (true, true), (false, true)] {
         let dir = tempfile::tempdir().unwrap();
-        let (client, capture) = fake_setup_cli(dir.path(), &[no_tmux()]);
+        set_version(dir.path(), "agent-interface 0.5.8\n");
+        let (client, capture) = fake_setup_cli(dir.path(), &[]);
         let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
         let left = std::rc::Rc::new(std::cell::Cell::new(false));
         let leaves = left.clone();
@@ -123,7 +153,7 @@ fn back_and_cancel_leave_at_once_and_send_nothing(cx: &mut gpui::TestAppContext)
             cx.run_until_parked();
         }
         let case = format!("back: {back}, before the answer: {before}");
-        assert_eq!(read_captured(&capture).len(), 1, "{case}");
+        assert!(read_captured(&capture).is_empty(), "{case}");
         assert_eq!(left.get(), back, "{case}");
         pane.read_with(cx, |view, _| {
             // A page that closes gives up only a join in progress.
@@ -133,19 +163,39 @@ fn back_and_cancel_leave_at_once_and_send_nothing(cx: &mut gpui::TestAppContext)
     }
 }
 
-/// A guard: a join that waits for approval was begun, whatever Core says later.
 #[gpui::test]
-fn a_join_that_waits_for_approval_is_still_cancelled(cx: &mut gpui::TestAppContext) {
+fn an_unreadable_version_proceeds_with_the_join(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let replies = [approval_required_reply(), no_tmux()];
+    set_version(dir.path(), "agent-interface unknown\n");
+    let (client, capture) = fake_setup_cli(dir.path(), &[approval_required_reply()]);
+    let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+    join_by_code(&pane, cx);
+    pane.read_with(cx, |view, _| {
+        assert!(matches!(view.stage, Stage::Waiting(_)));
+    });
+    assert_eq!(read_captured(&capture).len(), 1);
+}
+
+/// A guard: cancelling goes through even with an older Core, both while
+/// `Stage::Joining` and while `Stage::Waiting` (and following in Waiting stays
+/// unblocked).
+#[gpui::test]
+fn cancel_goes_through_with_older_core_while_joining_and_waiting(cx: &mut gpui::TestAppContext) {
+    // 1. While Stage::Waiting.
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [
+        approval_required_reply(),
+        approval_required_reply(),
+        cancelled_reply(),
+    ];
     let (client, capture) = fake_setup_cli(dir.path(), &replies);
     let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
     join_by_code(&pane, cx);
+    set_version(dir.path(), "agent-interface 0.5.8\n");
     pane.update(cx, Pane::ask);
     cx.run_until_parked();
     pane.read_with(cx, |view, _| {
         assert!(matches!(view.stage, Stage::Waiting(_)));
-        assert_eq!(view.note.as_deref(), Some(NO_TMUX));
     });
     pane.update(cx, Pane::cancel);
     cx.run_until_parked();
@@ -153,4 +203,21 @@ fn a_join_that_waits_for_approval_is_still_cancelled(cx: &mut gpui::TestAppConte
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[2]["action"], "cancel_join_profile");
     assert_eq!(sent[2]["request_id"], sent[0]["request_id"]);
+
+    // 2. While Stage::Joining.
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [service_unavailable_reply(), cancelled_reply()];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+    join_by_code(&pane, cx);
+    pane.read_with(cx, |view, _| {
+        assert!(matches!(view.stage, Stage::Joining { .. }));
+    });
+    set_version(dir.path(), "agent-interface 0.5.8\n");
+    pane.update(cx, Pane::cancel);
+    cx.run_until_parked();
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["action"], "cancel_join_profile");
+    assert_eq!(sent[1]["request_id"], sent[0]["request_id"]);
 }

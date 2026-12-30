@@ -516,6 +516,14 @@ pub(super) fn whose_accounts(accounts: Accounts) -> Option<&'static str> {
     }
 }
 
+pub(super) fn core_too_old(version: impl std::fmt::Display) -> String {
+    let minimum = agent_interface_roster::profiles::MINIMUM_CORE;
+    format!(
+        "This computer\u{2019}s Agent Interface Core is version {version}. This app needs \
+         {minimum} or newer. Run `agent-interface upgrade`, then try again."
+    )
+}
+
 pub(super) fn message(error: &Error) -> SharedString {
     use agent_interface_roster::profiles::{Error as ProfileError, MINIMUM_CORE};
     let text = match error {

@@ -846,29 +846,25 @@ setup's words, with Try again and Continue with terminals.
 While Core is being updated or restarted, setup can answer
 `action_required` with `upgrade_in_progress` and `same_request`.
 First run shows Core's message directly for `initialize` and on the main
-line for `start_service` or `discover_profiles`. Try again resends the
+line for `start_service`. Try again resends the
 request. For `join_profile` the page shows a quiet note and keeps asking
 on its own with the original code and folder.
 
-An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
-does not look where the app puts its tmux, so its setup stops with
-`runtime_missing`. If its message is about tmux and terminals use the app's, first
-run asks that Core for its `--version`, and says that it is too old instead of
-repeating that there is no tmux. This holds for `initialize` and for the
-`start_service` below, where the sentence stands in the screen's line, not under
-Details, and for a join (`desktop/profile_join.rs`, below). Terminals go on in both cases.
+Before sending `initialize`, `start_service`, or a fresh `join_profile`, a
+worker runs `agent-interface --version` (`desktop/core_service.rs::too_old`).
+If Core reports a version older than `MINIMUM_CORE`, the app stops before
+sending setup and tells the person to run `agent-interface upgrade`
+(`desktop/profile_picker.rs::core_too_old`) — directly on the main line for
+`start_service` (`Service::Unserved`) and on the join page, leaving any kept
+request ID intact. Unreadable, non-zero, or timed-out `--version` answers
+proceed as today. Terminals go on in both cases.
 
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
 is unavailable, first run sends setup's `start_service`, which starts this
 installation's login service, makes no profile, and says only that the service
-answers (the roster crate's `profiles::setup::service`). An Agent Interface
-Core from before that request refuses it as `validate` with `invalid_request`;
-only then does first run send `discover_profiles` with `service: user`, under a
-new ID. That starts the service too and listens for LAN announcements for about
-two seconds, which first run doesn't use: `discovered` and
-`discovery_unavailable` both mean the service answers. Any other answer is
-shown in setup's own words. Try again sends the same action under the same ID
+answers (the roster crate's `profiles::setup::service`). Any other answer is
+shown in setup's own words. Try again sends `start_service` under the same ID
 while setup says `same_request` may follow, or when its answer was lost, and
 else begins with a new `start_service`. First run uses only the local list to
 find the saved ID. Once that list shows the ID is gone, first run reads the
@@ -6868,13 +6864,14 @@ with Core's own sentence, which says how to start its service. For this
 page's memory alongside the folder. Only **Join** sends a new request, with a
 fresh ID. If Cancel or Back was pressed before the answer came, there is
 nothing to cancel and the code is not restored.
-A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
-before it begins a join too. The page then says that it is too old and neither
+A Core older than `MINIMUM_CORE` (`core_service::too_old`, above) stops before
+sending a fresh join too. The page then says that it is too old and neither
 follows the join nor asks again by itself. Try again reads the login shell's PATH
-anew (`probe::login_path`), as a tmux may have come since in a folder that only
-the shell's startup files name, and sends the same request with it; the page keeps
-that PATH. Meanwhile and before, Cancel, Back or closing the page sends nothing. A join that came to wait for
-approval was begun, so there the answer is one that is asked again.
+anew (`probe::login_path`), as an upgraded Core may now live in a folder that
+only the shell's startup files name, and checks again with the same request; the
+page keeps that PATH. Meanwhile and before, Cancel, Back or closing the page
+sends nothing. Cancel, Back, and following a join in `Stage::Waiting` are never
+blocked by the version pre-flight check.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
@@ -6892,8 +6889,7 @@ its own a few times, and quitting waits for the first attempt (below). After a
 broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
-nothing on the local network; first run alone sends `discover_profiles`, to
-have a Core from before `start_service` start its service.
+nothing on the local network.
 
 ### What quitting gives up
 

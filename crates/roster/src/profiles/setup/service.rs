@@ -1,8 +1,6 @@
 //! Getting this machine's own service going, through `agent-interface setup`:
-//! `start_service`, and for a Core from before it `discover_profiles`, which
-//! starts the service on its way to look around the local network. Neither
-//! makes or changes a profile. That the service answers says nothing of which
-//! profiles it serves: its own list does.
+//! `start_service`. It makes or changes no profile. That the service answers
+//! says nothing of which profiles it serves: its own list does.
 
 use super::{DecodedLine, Error, LineBuffer, SCHEMA_VERSION, decode_line_version, request_id_form};
 use serde_json::json;
@@ -12,15 +10,12 @@ use serde_json::json;
 pub enum Action {
     /// Start the service unless it answers.
     Start,
-    /// Look for profiles on the local network, once the service answers.
-    Discover,
 }
 
 impl Action {
     fn name(self) -> &'static str {
         match self {
             Action::Start => "start_service",
-            Action::Discover => "discover_profiles",
         }
     }
 }
@@ -39,11 +34,8 @@ impl Request {
         if !request_id_form(request_id) {
             return Err(Error::Invalid);
         }
-        let mut body =
+        let body =
             json!({"schema_version":SCHEMA_VERSION,"request_id":request_id,"action":action.name()});
-        if action == Action::Discover {
-            body["service"] = json!("user");
-        }
         Ok(Self {
             request_id: request_id.into(),
             action,
@@ -75,9 +67,6 @@ impl Request {
 pub enum Outcome {
     /// The service answers.
     Answers,
-    /// This Core is from before `start_service`: it refused the request
-    /// unread, and changed nothing.
-    OlderCore,
     /// Setup stopped: its code, retry and message say why and what follows.
     Stopped,
 }
@@ -128,22 +117,14 @@ impl Stream {
 
 impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
-        let named = |action| {
-            decode_line_version(
-                bytes,
-                SCHEMA_VERSION,
-                &self.request_id,
-                self.sequence,
-                self.result.is_some(),
-                action,
-            )
-        };
-        let (decoded, older) = match named(self.action.name()) {
-            // A Core that doesn't know the action names the step that refused
-            // it instead, which is no answer to anything else.
-            Err(_) if self.action == Action::Start => (named("validate")?, true),
-            decoded => (decoded?, false),
-        };
+        let decoded = decode_line_version(
+            bytes,
+            SCHEMA_VERSION,
+            &self.request_id,
+            self.sequence,
+            self.result.is_some(),
+            self.action.name(),
+        )?;
         let (seq, event) = match decoded {
             DecodedLine::Step { seq, status, .. } => (
                 seq,
@@ -162,7 +143,7 @@ impl Decoder {
                 retry,
                 message,
             } => {
-                let outcome = self.outcome(&status, &code, &retry, older)?;
+                let outcome = self.outcome(&status, &code, &retry)?;
                 let event = Event {
                     status,
                     code: Some(code),
@@ -178,16 +159,9 @@ impl Decoder {
         Ok(event)
     }
 
-    /// What a result with `status`, `code` and `retry` says; `older` when it
-    /// named the step that refused the request instead of its action. A known
-    /// code with a status or retry it never has poisons the run.
-    fn outcome(
-        &self,
-        status: &str,
-        code: &str,
-        retry: &str,
-        older: bool,
-    ) -> Result<Outcome, Error> {
+    /// What a result with `status`, `code` and `retry` says. A known code with
+    /// a status or retry it never has poisons the run.
+    fn outcome(&self, status: &str, code: &str, retry: &str) -> Result<Outcome, Error> {
         // The status and retries each known code comes with, by action. Any
         // other code is setup's own to explain.
         let expected: Option<(&str, &[&str])> = match (self.action, code) {
@@ -201,19 +175,13 @@ impl Decoder {
             (Action::Start, "operator_required") => Some(("failed", &["none"])),
             (Action::Start, "setup_failed") => Some(("failed", &["same_request"])),
             (Action::Start, "invalid_request") => Some(("failed", &["new_request"])),
-            (Action::Discover, "discovered") => Some(("completed", &["same_request"])),
             _ => None,
         };
-        if expected.is_some_and(|(its, retries)| its != status || !retries.contains(&retry))
-            || (older && code != "invalid_request")
-        {
+        if expected.is_some_and(|(its, retries)| its != status || !retries.contains(&retry)) {
             return Err(Error::Invalid);
         }
         Ok(match (self.action, code) {
-            _ if older => Outcome::OlderCore,
-            // Without discovery, as on loopback only, the service answers too.
-            (Action::Start, "service_running")
-            | (Action::Discover, "discovered" | "discovery_unavailable") => Outcome::Answers,
+            (Action::Start, "service_running") => Outcome::Answers,
             _ => Outcome::Stopped,
         })
     }

@@ -1,13 +1,10 @@
 use super::*;
+use crate::desktop::profile_picker;
+use agent_interface_roster::profiles::setup::service::Action;
 use serde_json::{Value, json};
 
 /// The first profile, made before the app last closed.
 const SAVED: &str = "0a1b2c3d4e5f";
-/// What Agent Interface Core 0.5.5 answers `start_service`.
-const OLDER_CORE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../roster/src/profiles/setup/fixtures/setup-event-start-service-older-core.json"
-));
 
 /// A fake `agent-interface` whose service doesn't answer until a setup request
 /// has started it: then its profile list does, without the saved profile.
@@ -32,7 +29,7 @@ case "$1 $2" in
     if [ -e shown ]; then printf '{{"profiles":[%s]}}' "$(cat shown)"; else echo '{{"profiles":[]}}'; fi
     ;;
   'profiles show') cat shown 2>/dev/null || exit 1 ;;
-  '--version ') echo 'agent-interface 0.5.5' ;;
+  '--version ') if [ -e version ]; then cat version; else echo 'agent-interface 0.5.9'; fi ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
@@ -55,6 +52,10 @@ esac
         Self { dir, probe }
     }
 
+    fn version(&self, line: &str) {
+        std::fs::write(self.dir.path().join("version"), line).unwrap();
+    }
+
     /// Answer the request `action` with `status`, `code` and `retry`, exiting
     /// as setup does for them. The service runs after an answer that says so.
     fn answers(&self, action: &str, (status, code, retry): (&str, &str, &str)) {
@@ -71,19 +72,9 @@ esac
             _ => 3,
         };
         self.write(action, &line.to_string(), exit);
-        if matches!(
-            code,
-            "service_running" | "discovered" | "discovery_unavailable"
-        ) {
+        if code == "service_running" {
             std::fs::write(self.dir.path().join(format!("{action}.starts")), "").unwrap();
         }
-    }
-
-    /// Answer `start_service` as a Core from before it.
-    fn older(&self) {
-        let mut line: Value = serde_json::from_str(OLDER_CORE).unwrap();
-        line["request_id"] = "__ID__".into();
-        self.write("start_service", &line.to_string(), 2);
     }
 
     fn write(&self, action: &str, line: &str, exit: i32) {
@@ -143,70 +134,44 @@ fn a_failed_profiles_own_reason_goes_before_setups() {
 }
 
 #[test]
-fn a_core_from_before_start_service_is_asked_to_discover_under_a_new_id() {
-    // Its own answer, and that of one on loopback only or without discovery.
-    for answer in [
-        ("completed", "discovered", "same_request"),
-        ("failed", "discovery_unavailable", "new_request"),
-    ] {
-        let core = Fake::new();
-        core.older();
-        core.answers("discover_profiles", answer);
-        assert_eq!(
-            resume_profile(&core.probe, &mut Default::default(), SAVED),
-            Ok(Resume::Gone),
-            "{answer:?}"
-        );
-        let sent = core.sent();
-        assert_eq!(sent.len(), 2, "{sent:?}");
-        assert_eq!(sent[0]["action"], "start_service");
-        assert_eq!(
-            sent[1],
-            json!({
-                "schema_version": 4, "request_id": sent[1]["request_id"],
-                "action": "discover_profiles", "service": "user",
-            })
-        );
-        assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
-    }
-}
+fn an_older_core_is_not_sent_start_service_and_keeps_any_pending_request() {
+    let core = Fake::new();
+    core.version("agent-interface 0.5.8\n");
+    let expected = profile_picker::core_too_old("0.5.8");
 
-/// Core 0.5.5 on a Mac whose only tmux is the app's.
-fn misses_the_apps_tmux() -> Fake {
-    let mut core = Fake::new();
-    core.probe.tmux = agent_interface_tmux::own::place();
-    core.answers(
-        "start_service",
-        ("action_required", "runtime_missing", "same_request"),
+    let mut fresh: Kept = None;
+    assert_eq!(
+        resume_profile(&core.probe, &mut fresh, SAVED),
+        Err(Service::Unserved(expected.clone()))
     );
-    let answer = core.dir.path().join("start_service.answer");
-    let said = std::fs::read_to_string(&answer).unwrap();
-    let said = said.replace("Core says runtime_missing", own_tmux::NO_TMUX);
-    std::fs::write(&answer, said).unwrap();
-    core
+    assert_eq!(fresh, None);
+    assert!(core.sent().is_empty());
+
+    let saved = Some((Action::Start, "019a8f3e7c2b7d4e9a1f2b3c4d5e6f74".into()));
+    let mut kept = saved.clone();
+    assert_eq!(
+        resume_profile(&core.probe, &mut kept, SAVED),
+        Err(Service::Unserved(expected.clone()))
+    );
+    assert_eq!(kept, saved);
+    assert!(core.sent().is_empty());
+
+    let carried = super::super::joined::carry_on(&core.probe, &mut kept, Some(SAVED), true);
+    assert_eq!(carried.err(), Some((Service::Unserved(expected), true)));
+    assert_eq!(kept, saved);
+    assert!(core.sent().is_empty());
 }
 
 #[test]
-fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
+fn an_unreadable_version_still_sends_start_service() {
+    let core = Fake::new();
+    core.version("agent-interface unknown\n");
+    core.answers("start_service", RUNNING);
     assert_eq!(
-        resume_profile(
-            &misses_the_apps_tmux().probe,
-            &mut Default::default(),
-            SAVED
-        ),
-        Err(Service::Failed(own_tmux::CORE_TOO_OLD.into()))
+        resume_profile(&core.probe, &mut Default::default(), SAVED),
+        Ok(Resume::Gone)
     );
-}
-
-#[test]
-fn a_core_that_misses_the_apps_tmux_is_too_old_for_a_joined_profile_too() {
-    let core = misses_the_apps_tmux();
-    let carried =
-        super::super::joined::carry_on(&core.probe, &mut Default::default(), Some(SAVED), true);
-    assert_eq!(
-        carried.err(),
-        Some((Service::Failed(own_tmux::CORE_TOO_OLD.into()), true))
-    );
+    assert_eq!(core.sent().len(), 1);
 }
 
 #[test]
@@ -223,7 +188,7 @@ fn what_stops_the_service_is_said_and_try_again_sends_what_core_allows() {
         (("failed", "installation_conflict", "new_request"), false),
         (("failed", "installation_conflict", "none"), false),
         (("failed", "operator_required", "none"), false),
-        // This Core knows the request and refuses it: nothing older to try.
+        // This Core knows the request and refuses it.
         (("failed", "invalid_request", "new_request"), false),
     ] {
         let core = Fake::new();
@@ -254,63 +219,17 @@ fn what_stops_the_service_is_said_and_try_again_sends_what_core_allows() {
 }
 
 #[test]
-fn try_again_sends_the_older_request_again_as_it_was() {
-    // Core said the same request may follow, or its answer was lost.
-    for (answer, said) in [
-        (
-            Some(("action_required", "service_unavailable", "same_request")),
-            "Agent Interface Core's setup stopped: Core says service_unavailable",
-        ),
-        (
-            None,
-            "Agent Interface Core's setup did not report a result.",
-        ),
-    ] {
-        let core = Fake::new();
-        core.older();
-        if let Some(answer) = answer {
-            core.answers("discover_profiles", answer);
-        }
-        let mut kept = Default::default();
-        assert_eq!(
-            resume_profile(&core.probe, &mut kept, SAVED),
-            Err(Service::Failed(said.into()))
-        );
-        core.answers(
-            "discover_profiles",
-            ("completed", "discovered", "same_request"),
-        );
-        assert_eq!(
-            resume_profile(&core.probe, &mut kept, SAVED),
-            Ok(Resume::Gone)
-        );
-        let sent = core.sent();
-        assert_eq!(sent.len(), 3, "{sent:?}");
-        assert_eq!(sent[0]["action"], "start_service");
-        assert_eq!(sent[1]["action"], "discover_profiles");
-        assert_eq!(sent[1]["service"], "user");
-        assert_ne!(sent[1]["request_id"], sent[0]["request_id"]);
-        assert_eq!(sent[2], sent[1]);
-    }
-}
-
-#[test]
 fn a_start_without_a_readable_answer_is_said_and_sent_again_alone() {
-    // Nothing printed, and an older Core's refusal its exit contradicts.
-    for exit in [None, Some(1)] {
+    let mismatched = json!({
+        "schema_version": 4, "request_id": "__ID__", "seq": 1, "type": "result",
+        "action": "validate", "status": "failed", "code": "invalid_request",
+        "message": "unknown variant", "data": {}, "completed_steps": [], "retry": "new_request",
+    })
+    .to_string();
+    // Nothing printed, or a mismatched-action reply.
+    for (body, exit) in [("", 1), (mismatched.as_str(), 2)] {
         let core = Fake::new();
-        core.older();
-        match exit {
-            None => core.write("start_service", "", 1),
-            Some(exit) => {
-                std::fs::write(core.dir.path().join("start_service.exit"), exit.to_string())
-                    .unwrap();
-            }
-        }
-        core.answers(
-            "discover_profiles",
-            ("completed", "discovered", "same_request"),
-        );
+        core.write("start_service", body, exit);
         let mut kept = Default::default();
         assert_eq!(
             resume_profile(&core.probe, &mut kept, SAVED),

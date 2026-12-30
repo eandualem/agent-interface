@@ -34,7 +34,6 @@ use self::{
 use super::{
     components as ui,
     design::{colors, tokens},
-    own_tmux,
     profile_management::{
         Open,
         flow::{self, Flow},
@@ -737,8 +736,7 @@ impl Onboarding {
         if probe.client().is_none() {
             return Some(NeedsScreen::CoreMissing);
         }
-        let says_it =
-            matches!(self.service, Service::Unserved(_)) || reason == own_tmux::CORE_TOO_OLD;
+        let says_it = matches!(self.service, Service::Unserved(_));
         let line = match &probe.core {
             Core::Outdated(note) => Some(note.clone()),
             _ => says_it.then(|| reason.clone()),
@@ -1877,7 +1875,7 @@ fn set_up(
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_core(core, &probe.path_env, request, name, probe.tmux.as_deref())
+    install::initialize_core(core, &probe.path_env, request, name)
         .map_err(failure)?
         .ok_or_else(|| {
             "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
@@ -2216,16 +2214,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_core_too_old_for_the_apps_tmux_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
+    fn a_core_too_old_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
         let found = vec![
             ("git", PathBuf::from("/usr/bin/git")),
             ("agent-interface", PathBuf::from("/usr/bin/agent-interface")),
         ];
         let tmux = Some(PathBuf::from("/usr/bin/tmux"));
         let probe = Probe::for_test("/usr/bin", found, tmux, Core::ListUnavailable);
+        let expected = crate::desktop::profile_picker::core_too_old("0.5.8");
         let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
         onboarding.update(cx, |view, cx| {
-            view.service = Service::Failed(own_tmux::CORE_TOO_OLD.into());
+            view.service = Service::Unserved(expected.clone());
             // A later check takes nothing away while the service is as it was.
             view.apply_probe(probe, cx);
             assert!(matches!(
@@ -2233,7 +2232,7 @@ mod tests {
                 Some(NeedsScreen::ServiceFailed {
                     line: Some(note),
                     ..
-                }) if note == own_tmux::CORE_TOO_OLD
+                }) if note == expected
             ));
         });
     }
