@@ -4243,7 +4243,8 @@ first four. A block that could not be read whole is an error and is not kept.
 Documents, Sheets and Code (`Feed::Videos`). The list is read again each time it
 is shown, and as soon as Core announces a new or corrected video on its push
 stream (`videos.changed`). `videos::news` follows that stream, once for each
-connection and only while a list of its videos is on screen in any window. With
+connection and only while a list of its videos or an open one is on screen in any
+window. With
 a Core that refuses the stream, the list is read only when it is shown. It is
 built for a very large number:
 
@@ -4296,6 +4297,23 @@ player and the keyboard from the press on, while its record is read
   one claims that place before Core is asked for anything and ends the one
   before, whose pane is back at its list or Document. What isn't `video/mp4` is refused
   before.
+- `videos::asking` holds the conversations about videos, one for each `video_id`,
+  as Core keeps them. Every Core that has videos keeps these too, so no capability
+  is read for them. The one about the open video reads Core; closing the video lets
+  it rest with its draft. A message names the version that is open and the moment
+  at which writing began, which `conversation::video` asks for as the first letter
+  comes and keeps with the draft, as code keeps its place. A press on a message's
+  moment has the video stand there, paused; for another version `Videos::look_for`
+  reads its record first, and the conversation stays meanwhile. While its
+  panel is open and another pane takes the player, the video ends but the
+  conversation stays. A panel over the video is cut out of the page, as over a
+  Document's. The pane asks these conversations, like those about code, before it
+  is closed or let go of.
+- `videos::versions` has the versions in the bar. Its menu reads the history a page
+  at a time (`videos::Source::versions`). While a video is open in a pane that can be
+  seen it follows `videos::news` too, also over a Document, where no list does, and
+  reads the latest version at first and with each word. A newer one is only offered.
+  The open menu is cut out of the page together with a panel over it.
 - One thread looks for the file and reads the ranges the page asks for. Each
   opening has a channel of its own, on which that thread and the page tell what
   happened. The channel goes with the player, so a late answer reaches nobody.
@@ -4305,7 +4323,10 @@ player and the keyboard from the press on, while its record is read
 - `player::page` is a system web view with one `<video>` and WebKit's own
   controls. Its scheme `clip` serves the page and the file. The view is configured
   as a Document's and its policy allows that file alone. The page's script is
-  `assets/video/player.js`, which can say five words to the app.
+  `assets/video/player.js`, which can say six words to the app. One is the time
+  the video stands at, a few times a second while it plays: the player keeps
+  it and draws nothing for it. The app can have the video stand paused at a
+  time, once the page is ready.
 - `page::macos` answers a range with the range the blocks gave. A request without
   one gets the whole file or is refused, never a part that looks like the whole.
 - `page::linux` answers with a stream of all that was asked for, since WebKitGTK

@@ -1037,18 +1037,20 @@ impl ViewPane {
         if let Some(sheets) = &self.sheets {
             sheets.update(cx, |sheets, cx| sheets.release_images(cx));
         }
-        for conversation in self.code_chats(cx).cloned().collect::<Vec<_>>() {
+        for conversation in self.other_chats(cx).cloned().collect::<Vec<_>>() {
             conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
         }
     }
 
-    /// The conversations about code that were opened here.
-    fn code_chats<'a>(
+    /// The conversations about code and videos that were opened here.
+    fn other_chats<'a>(
         &self,
         cx: &'a gpui::App,
     ) -> impl Iterator<Item = &'a Entity<conversation::Conversation>> + use<'a> {
         let code = self.code.as_ref().map(|code| code.read(cx));
-        code.into_iter().flat_map(code::Code::chats)
+        let videos = self.videos.as_ref().map(|videos| videos.read(cx));
+        let about_code = code.into_iter().flat_map(code::Code::chats);
+        about_code.chain(videos.into_iter().flat_map(videos::Videos::chats))
     }
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
@@ -1077,7 +1079,7 @@ impl ViewPane {
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).has_retained_conversations(cx))
             || self
-                .code_chats(cx)
+                .other_chats(cx)
                 .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
             || self
                 .accounts
@@ -1130,6 +1132,13 @@ impl ViewPane {
             Shown::Videos => self.list_videos(cx),
             Shown::Records => {}
         }
+        // An open video's too, also over the Document that opened it.
+        if let Some(videos) = &self.videos {
+            videos.update(cx, |videos, cx| {
+                videos.wake_chat(cx);
+                videos.follow_versions(cx);
+            });
+        }
         // The open record's conversation, which polls every few seconds.
         if let Some(conversation) = &self.conversation
             && !conversation_refreshed
@@ -1158,7 +1167,7 @@ impl ViewPane {
         documents::wake(self, cx);
     }
 
-    /// Whether a conversation shown here, the open record's or an
+    /// Whether a conversation shown here, the open record's or video's, an
     /// interaction's or a workbook's, or a decision shows an image over the
     /// whole window, above which no native page may draw.
     pub fn covers_window(&self, cx: &gpui::App) -> bool {
@@ -1175,6 +1184,11 @@ impl ViewPane {
                 .sheets
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).covers_window(cx))
+            || self
+                .videos
+                .as_ref()
+                .and_then(|videos| videos.read(cx).chat())
+                .is_some_and(|conversation| conversation.read(cx).covers_window())
     }
 
     /// Hide its page while something is over it; returns whether the page
@@ -1191,7 +1205,11 @@ impl ViewPane {
             .share
             .clone()
             .is_some_and(|share| share.update(cx, |share, cx| share.dismiss(cx)));
-        documents::close_menu(self, cx) || share
+        let versions = self
+            .videos
+            .clone()
+            .is_some_and(|videos| videos.update(cx, |videos, cx| videos.close_versions(cx)));
+        documents::close_menu(self, cx) || share || versions
     }
 
     #[cfg(test)]
@@ -2360,8 +2378,12 @@ impl ViewPane {
             .clone()
             .filter(|connection| self.agents.belongs_to(connection.identity()))?;
         if self.videos.is_none() {
-            let source = Arc::new(agent_interface_roster::videos::Client::bound(connection));
-            let videos = cx.new(|cx| videos::Videos::new(source, window, cx));
+            let client = agent_interface_roster::videos::Client::bound(connection.clone());
+            let (agents, visible) = (self.agents.clone(), self.visible.clone());
+            let videos = cx.new(|cx| {
+                videos::Videos::new(Arc::new(client), window, cx)
+                    .asking_through(connection, agents, visible)
+            });
             self.video = videos.read(cx).placing.clone();
             self._search
                 .push(cx.observe(&videos, |_, _, cx| cx.notify()));
@@ -2888,7 +2910,7 @@ impl ViewPane {
     }
 
     /// Whether leaving would lose work: a conversation's draft or message
-    /// not yet delivered, a document's, a workbook's or one about code.
+    /// not yet delivered, a document's, a workbook's or one about code or a video.
     fn unfinished(&self, cx: &gpui::App) -> bool {
         self.conversations
             .values()
@@ -2898,7 +2920,7 @@ impl ViewPane {
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).unfinished(cx))
             || self
-                .code_chats(cx)
+                .other_chats(cx)
                 .any(|conversation| conversation.read(cx).unfinished(cx))
     }
 
@@ -3336,11 +3358,14 @@ impl ViewPane {
             .clone()
             .filter(|videos| videos.read(cx).opened().is_some())
         {
-            if key.key != "escape" {
-                return false;
-            }
-            videos.update(cx, |videos, cx| videos.back(window, cx));
-            return true;
+            return videos.update(cx, |videos, cx| {
+                let used = videos.open_key(key, window, cx);
+                if !used && key.key == "escape" {
+                    videos.back(window, cx);
+                    return true;
+                }
+                used
+            });
         }
         // An open menu of the reader's bar takes the reader's keys: Escape
         // closes it, and the rest wait until it is closed.
@@ -3725,7 +3750,9 @@ impl ViewPane {
                         title,
                         writer,
                         names: None,
-                        controls: reader_bar::controls(),
+                        controls: videos.update(cx, |videos, cx| {
+                            videos.bar_controls(&self.documents.room, cx)
+                        }),
                     };
                     reader_bar::frame(self, reader, videos, cx)
                 }

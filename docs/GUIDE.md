@@ -2945,7 +2945,7 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents, Sheets and Code and in a recorded conversation
+the chat box beside Documents, Sheets, Code and videos and in a recorded conversation
 opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
@@ -3646,8 +3646,23 @@ controls are the system's own: play and pause, the place in the video, sound and
 screen. Escape leaves full screen first; another Escape, or **Videos** in the bar,
 goes back to the list.
 
+**Chat** at the right end of the bar, or **C**, opens a conversation about the video
+with the agent that made it, beside the video or, in a narrow pane, over it. It works
+as in a [Document](#documents) and goes on over all versions of the video. Each message
+points at the moment at which you began to write, such as `0:09`, in the version that
+was open, even if the video plays on. Press **×** beside it in the message box to
+point at the version alone. Press the moment on a message to see it: that version
+opens there, paused. A video opened from a Document has its own conversation; the
+Document's is there again when you go back.
+
+The bar also says when the version you are watching was published. Choose that for
+**Versions**, all versions of the video, newest first, each with its time and who made
+it; choose one to play it. A correction also stands in the chat as **Published rev 2**,
+which opens it. When a newer version is published while you watch an older one, the
+bar shows **Show the newest**. Nothing else changes until you choose it.
+
 One video plays at a time: opening another one, also in another window, closes the
-one before. A video pauses when you go to another tab or minimise the window, and
+one before. If its chat is open, the chat stays and only the video stops. A video pauses when you go to another tab or minimise the window, and
 stays paused until you play it again. While another window only covers it, it plays
 on. Choosing another section of the pane closes it.
 

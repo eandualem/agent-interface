@@ -43,6 +43,18 @@ pub(super) const PLAY: &str = "document.querySelector('video').play().catch(() =
 
 pub(super) const PAUSE: &str = "document.querySelector('video')?.pause()";
 
+/// Have the video stand paused at `seconds`. WebKit drops a time it is given
+/// before it has the metadata, so the page waits for that.
+pub(super) fn stand_at(seconds: f64) -> String {
+    format!(
+        "(video => {{
+          const move = () => {{ video.pause(); video.currentTime = {seconds}; }};
+          if (video.readyState) move();
+          else video.addEventListener('loadedmetadata', move, {{ once: true }});
+        }})(document.querySelector('video')); 0"
+    )
+}
+
 /// A range of the file the page asks for, and who gets its bytes, with the
 /// range they are, on the thread that reads. Nobody does once that has ended.
 pub(super) type Ask = (Range<u64>, Box<dyn FnOnce(Range<u64>, Vec<u8>) + Send>);
@@ -60,6 +72,8 @@ pub(super) enum Word {
     Inline,
     /// The video cannot be played.
     Failed,
+    /// It stands at this many seconds, or moves there.
+    At(f64),
     /// WebKitGTK found the video in the file and takes it to be this many
     /// seconds long.
     Length(f64),
@@ -83,7 +97,15 @@ impl Word {
             "play" => Self::Playback(true),
             #[cfg(target_os = "linux")]
             "pause" | "ended" => Self::Playback(false),
-            _ => Self::Length(word.strip_prefix("length ")?.parse().ok()?),
+            _ => {
+                if let Some(at) = word.strip_prefix("at ") {
+                    let at = at.parse().ok();
+                    return at
+                        .filter(|at: &f64| at.is_finite() && *at >= 0.)
+                        .map(Self::At);
+                }
+                Self::Length(word.strip_prefix("length ")?.parse().ok()?)
+            }
         })
     }
 }
@@ -237,7 +259,26 @@ mod tests {
             .filter(|word| Word::parse(word).is_some())
             .collect();
         assert_eq!(said, ["full", "inline", "failed", "pressed", "escape"]);
+        assert!(SCRIPT.contains("tell(`at $"));
         #[cfg(target_os = "macos")]
         assert_eq!(Word::parse("play"), None);
+    }
+
+    #[test]
+    fn a_time_is_a_finite_number_from_0_on() {
+        for (word, at) in [("at 0", 0.), ("at 12.345678", 12.345678), ("at 1e-7", 1e-7)] {
+            assert_eq!(Word::parse(word), Some(Word::At(at)), "{word}");
+        }
+        for word in [
+            "at",
+            "at ",
+            "at -1",
+            "at NaN",
+            "at Infinity",
+            "at 1 2",
+            "at x",
+        ] {
+            assert_eq!(Word::parse(word), None, "{word}");
+        }
     }
 }

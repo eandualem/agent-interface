@@ -59,6 +59,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod thread;
+mod video;
 
 pub(super) use render::toggle_pill;
 
@@ -192,7 +193,8 @@ pub(super) enum ConversationEvent {
     Retry(usize),
     /// The person edited or discarded an uncertain owner-delivered message.
     ClearUncertain(usize),
-    /// The person asked to see the cells, or the place in code, that a message points at.
+    /// The person asked to see what a message points at: the cells, the place in code or
+    /// the moment of a video.
     Show(stored::Anchor),
     /// The person asked to save the file, for the message to point at lines of it.
     Save,
@@ -350,13 +352,15 @@ pub(super) struct Conversation {
     place: Option<stored::Anchor>,
     /// What only a conversation about code has.
     code: Option<code::About>,
+    /// What only a conversation about a video has.
+    video: Option<video::About>,
     /// Input is held while the owning view cannot accept a message.
     blocked: bool,
     field: Entity<NameField>,
     /// The document surface, which takes focus back when the panel closes.
     surface: Option<Rc<RefCell<super::artifact_web::Surface>>>,
     open: bool,
-    /// The document whose panels share whether they are open, by its origin.
+    /// The document or video whose panels share whether they are open, by its origin.
     document: Option<String>,
     /// A key asked to open or close the panel; done when it next renders.
     toggle_requested: bool,
@@ -1317,11 +1321,43 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::kept(agents, connection, Kind::Sheet, sheet, visible, window, cx)
+    }
+
+    /// A video's conversation, the one Core keeps over all its versions. Each Core that
+    /// has videos keeps them. In any pane it opens as its panel was last left. `now` says
+    /// where the video stands as somebody begins to write.
+    pub fn about_video(
+        agents: crate::desktop::agent_status::LiveAgents,
+        connection: Connection,
+        video: String,
+        now: video::Now,
+        visible: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let key = document_key(connection.identity(), &video);
+        let kind = Kind::Video;
+        let mut conversation = Self::kept(agents, connection, kind, video, visible, window, cx);
+        conversation.document = Some(key);
+        conversation.video = Some(video::About::new(now));
+        conversation
+    }
+
+    fn kept(
+        agents: crate::desktop::agent_status::LiveAgents,
+        connection: Connection,
+        kind: Kind,
+        id: String,
+        visible: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut conversation = Self::unbound(visible, window, cx);
         conversation.agents = agents;
         let origin = connection.identity().clone();
-        if let Ok(bound) = stored::Client::new(connection, &origin, Kind::Sheet, sheet) {
-            conversation.stored = Some(Stored::new(bound, Kind::Sheet));
+        if let Ok(bound) = stored::Client::new(connection, &origin, kind, id) {
+            conversation.stored = Some(Stored::new(bound, kind));
         }
         conversation
     }
@@ -1347,6 +1383,9 @@ impl Conversation {
                         conversation.restored_text = None;
                     } else {
                         conversation.restored_text = None;
+                        if conversation.presented_draft.0 && !value.is_empty() {
+                            conversation.begin_writing(cx);
+                        }
                         if conversation.composition_span.is_some() {
                             // Uncommitted IME text stays local to this composer.
                         } else if let Some(span) = ended_composition {
@@ -1408,6 +1447,7 @@ impl Conversation {
             fixed_anchor: None,
             place: None,
             code: None,
+            video: None,
             blocked: false,
             field,
             surface: None,
@@ -2039,7 +2079,7 @@ impl Conversation {
             revision_label,
             recipient: self.saved_recipient(),
             dropped_images: self.persisted_dropped_images(),
-            place: self.place_to_keep(self.place.as_ref()),
+            place: self.place_to_keep(self.moment().or(self.place.as_ref())),
         }
     }
 
@@ -2245,6 +2285,9 @@ impl Conversation {
     /// Clear local and persisted draft state when the composer becomes empty.
     fn clear_empty_draft(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) {
         self.draft_revision = None;
+        if self.draft(cx).is_empty() {
+            self.put_moment(None);
+        }
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.prior_may_have_arrived = false;
@@ -3791,11 +3834,14 @@ impl Conversation {
             .as_ref()
             .and_then(|binding| binding.revision_id.clone());
         let kept = self.draft_revision.as_ref().map(|(_, label)| label.clone());
+        let moment = self.moment().cloned();
         let anchor_label = match &self.draft_revision {
+            _ if moment.is_some() => moment.as_ref().and_then(|moment| moment.label.clone()),
             Some((id, _)) if *id != current => kept,
             _ => self.anchor.clone().or(kept),
         };
         let stored_anchor = match &self.draft_revision {
+            _ if moment.is_some() => moment,
             // A kept draft points at the revision it was written on; one
             // written on the workbook revision shown, at the cells shown.
             Some((orig_id, orig_label)) if self.place.is_none() || *orig_id != current => {
@@ -3809,8 +3855,8 @@ impl Conversation {
                         })
                         .or_else(|| self.record.as_ref().map(|(item, _)| item.id.to_string())),
                     sheet: self.fixed_anchor.as_ref().and_then(|a| a.sheet.clone()),
-                    code: None,
                     label: Some(orig_label.clone()),
+                    ..stored::Anchor::default()
                 })
             }
             _ => self
@@ -4047,7 +4093,9 @@ impl Conversation {
                 .stored_anchor
                 .as_ref()
                 .and_then(|a| a.revision_id.clone());
-            let orig_label = self.messages[index].anchor.clone();
+            let orig_label = self
+                .version_of(index)
+                .or_else(|| self.messages[index].anchor.clone());
             let place = self.place_of(index);
             let dropped: Vec<String> = self.messages[index]
                 .dropped_images
@@ -4217,7 +4265,9 @@ impl Conversation {
             // preserving any prior-uncertainty warning.
             self.draft_revision = None;
         } else {
-            self.draft_revision = self.messages[index].anchor.clone().map(|label| {
+            let label = self.version_of(index);
+            let label = label.or_else(|| self.messages[index].anchor.clone());
+            self.draft_revision = label.map(|label| {
                 (
                     self.messages[index]
                         .stored_anchor
@@ -4304,10 +4354,10 @@ impl Conversation {
             .stored_anchor
             .as_ref()
             .and_then(|a| a.revision_id.clone());
-        let orig_label = self.messages[index]
-            .stored_anchor
-            .as_ref()
-            .and_then(|a| a.label.clone())
+        let stored_label = || self.messages[index].stored_anchor.as_ref()?.label.clone();
+        let orig_label = self
+            .version_of(index)
+            .or_else(stored_label)
             .or_else(|| self.messages[index].anchor.clone());
         let place = self.place_of(index);
         let dropped: Vec<String> = self.messages[index]
