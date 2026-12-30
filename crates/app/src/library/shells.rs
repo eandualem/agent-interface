@@ -604,11 +604,13 @@ mod tests {
         );
         assert_eq!(lookup_in(&root, uid, &dest32).unwrap(), Some(sock32));
 
-        // An unregistered 16-hex socket is never adopted by lookup, Open, or Recover.
+        // An unregistered path-hashed 16-hex socket is never adopted by lookup, Open, or Recover.
+        use sha2::{Digest, Sha256};
         let unreg_former = base.path().join("uf");
         fs::create_dir(&unreg_former).unwrap();
         let leaf_unreg = create_saved_shell(&unreg_former);
-        let unreg_sock = root.join("fedcba9876543210-terminals.sock");
+        let legacy_hash = format!("{:x}", Sha256::digest(unreg_former.as_os_str().as_bytes()));
+        let unreg_sock = root.join(format!("{}-terminals.sock", &legacy_hash[..16]));
         let _server_unreg = expose_private_server(&root, &unreg_sock, &leaf_unreg);
         assert!(lookup_in(&root, uid, &unreg_former).unwrap().is_none());
         assert!(
