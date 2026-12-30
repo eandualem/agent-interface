@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(request.as_deref(), Some(ID));
         assert!(sent(&directory).is_empty());
 
-        // Unreadable --version proceeds with setup as today.
+        // On an unreadable --version, setup is sent all the same.
         std::fs::write(
             directory.path().join("version"),
             "agent-interface unknown\n",

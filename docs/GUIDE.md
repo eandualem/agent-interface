@@ -4,8 +4,9 @@ Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
 source). Terminal sessions require tmux 3.4 or newer. On a Mac without one, the
 app puts its own in place, at `~/.local/lib/agent-interface-tools/tmux`. If it can't,
-first run says why and offers **Try again**. If first run says that Agent Interface
-Core is too old for this tmux, run the installer again to update it. Agents and
+first run says why and offers **Try again**. If first run finds an Agent Interface
+Core older than 0.5.9, it names the version and `agent-interface upgrade` updates
+it. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Interface Core; a workspace without a profile holds terminals.
 

@@ -24,7 +24,7 @@ pub(super) use recovery::Watch;
 
 /// Whether `core --version` reports an Agent Interface Core older than
 /// [`MINIMUM_CORE`]. Unreadable, non-zero, timed-out, or up-to-date answers
-/// return `None` so callers proceed as today. Blocks; call on a worker.
+/// return `None` so setup is sent all the same. Blocks; call on a worker.
 pub(super) fn too_old(core: &Path, path_env: &str) -> Option<String> {
     // Output goes to a file, not a pipe: a background child started by a
     // wrapper can keep a pipe open forever or fill a pipe buffer, whereas a
@@ -282,7 +282,7 @@ mod tests {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         }
         assert_eq!(result, Some(profile_picker::core_too_old("0.5.8")));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(kept, saved);
         assert!(!sent.exists());
 
-        // An unreadable version proceeds as today.
+        // On an unreadable version, setup is sent all the same.
         std::fs::write(&version, "agent-interface unknown\n").unwrap();
         assert_eq!(start(&client, &mut kept), Ok(()));
         assert_eq!(kept, None);

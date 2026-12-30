@@ -15,9 +15,6 @@ use std::path::PathBuf;
 
 /// The setup schema the Agent Interface Core service takes.
 const SCHEMA_VERSION: u32 = 4;
-/// Historical setup schema retained by pre-0.5.0 installations; validated for
-/// read/forget continuity only and never replayed against schema-4 Core.
-const LEGACY_SCHEMA_VERSION: u32 = 3;
 const REQUEST_LIMIT: usize = 32_768;
 /// A request of the most bytes, with its action changed to the longer one.
 const CANCEL_LIMIT: usize = 32_775;
@@ -125,7 +122,6 @@ impl Action {
 /// cancellation, nor an uncertain outcome can allocate a replacement request
 /// or retarget it.
 pub struct Prepared {
-    schema_version: u32,
     request_id: String,
     profile_id: String,
     name: String,
@@ -141,19 +137,12 @@ impl Prepared {
         agent: Agent,
         start_greeting: bool,
     ) -> Result<Self, Error> {
-        Self::prepare_with_version(
-            SCHEMA_VERSION,
-            request_id,
-            &profile.item.profile_id,
-            agent,
-            start_greeting,
-        )
+        Self::prepare(request_id, &profile.item.profile_id, agent, start_greeting)
     }
 
     /// Check every field as the contract words it, so the service never has
     /// to refuse a request the app could have refused.
-    fn prepare_with_version(
-        schema_version: u32,
+    fn prepare(
         request_id: &str,
         profile_id: &str,
         agent: Agent,
@@ -164,7 +153,7 @@ impl Prepared {
             return Err(Error::Invalid);
         }
         let name = agent.name.clone();
-        let mut body = json!({"schema_version":schema_version,"request_id":request_id,"action":"first_agent","profile_id":profile_id,"agent":agent,"start_greeting":start_greeting});
+        let mut body = json!({"schema_version":SCHEMA_VERSION,"request_id":request_id,"action":"first_agent","profile_id":profile_id,"agent":agent,"start_greeting":start_greeting});
         let first = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
         body["action"] = json!("cancel_first_agent");
         let cancel = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
@@ -172,18 +161,12 @@ impl Prepared {
             return Err(Error::Invalid);
         }
         Ok(Self {
-            schema_version,
             request_id: request_id.into(),
             profile_id: profile_id.into(),
             name,
             first,
             cancel,
         })
-    }
-    /// Whether this record came from an earlier setup schema and cannot be
-    /// submitted or retried against the current Core wire contract.
-    pub fn is_legacy(&self) -> bool {
-        self.schema_version != SCHEMA_VERSION
     }
     /// Exact original or cancellation body, including the same request ID.
     pub fn bytes(&self, action: Action) -> &[u8] {
@@ -211,14 +194,9 @@ impl Prepared {
     }
     /// A fresh bounded output stream for one submission or exact retry.
     pub fn stream(&self, action: Action) -> Stream {
-        self.stream_for_schema(action, SCHEMA_VERSION)
-    }
-
-    fn stream_for_schema(&self, action: Action, schema_version: u32) -> Stream {
         Stream {
             lines: LineBuffer::default(),
             decoder: Decoder {
-                schema_version,
                 request_id: self.request_id.clone(),
                 profile_id: self.profile_id.clone(),
                 name: self.name.clone(),
@@ -573,7 +551,6 @@ pub struct Stream {
 }
 
 struct Decoder {
-    schema_version: u32,
     request_id: String,
     profile_id: String,
     name: String,
@@ -675,7 +652,7 @@ impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
         let decoded = decode_line_version(
             bytes,
-            self.schema_version,
+            SCHEMA_VERSION,
             &self.request_id,
             self.sequence,
             self.result.is_some(),

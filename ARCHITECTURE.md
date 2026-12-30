@@ -478,10 +478,9 @@ client needs two pipes even while hidden. Other starting limits are preserved.
 
 A window always acts as the person, even when opened from an agent's shell.
 Desktop detects an agent session by the `AGENT`, `SOCKET`, `STATE_DIR`,
-`REGISTRATION_ID` or `LAUNCH_ID` marker under either `AGENT_INTERFACE_CORE_`
-or the pre-0.5.0 `BACKBONE_` prefix. It then runs the same program and
-arguments again, dropping all variables under both prefixes except
-`AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
+`REGISTRATION_ID` or `LAUNCH_ID` marker under the `AGENT_INTERFACE_CORE_`
+prefix. It then runs the same program and arguments again, dropping all
+variables under `AGENT_INTERFACE_CORE_` except `AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
 `SSH_AUTH_SOCK`, `SSH_ASKPASS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AGENT_BROWSER_*`.
@@ -856,8 +855,8 @@ If Core reports a version older than `MINIMUM_CORE`, the app stops before
 sending setup and tells the person to run `agent-interface upgrade`
 (`desktop/profile_picker.rs::core_too_old`) — directly on the main line for
 `start_service` (`Service::Unserved`) and on the join page, leaving any kept
-request ID intact. Unreadable, non-zero, or timed-out `--version` answers
-proceed as today. Terminals go on in both cases.
+request ID intact. On an unreadable, non-zero, or timed-out `--version` answer,
+setup is sent all the same. Terminals go on in both cases.
 
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
@@ -2949,15 +2948,14 @@ surfaces missing-document (404) and binding-refusal banners even on periodic
 polls.
 
 Read marks (`desktop::views::seen`) keep opened records beside settings with no
-entry cap, combining any legacy `seen.json` entries with owner-only (`0600`)
-append-only newline-delimited JSON deltas in `seen.log`. Newly opened keys are
-deduplicated in memory and appended in batches on a background writer (prefixed
-with a newline so any torn prior final line stays isolated and ignored on load,
-and requeued for the next mark if an append fails) without rewriting legacy
-`seen.json` or the full set per read. On quit, `desktop::views::seen::finish_saves`
-kicks any idle queued marks once and waits up to two seconds (the same
-unmeasured bound `settings::finish_saves` uses) for the background writer to
-finish.
+entry cap in owner-only (`0600`) append-only newline-delimited JSON deltas in
+`seen.log`. Newly opened keys are deduplicated in memory and appended in
+batches on a background writer (prefixed with a newline so any torn prior final
+line stays isolated and ignored on load, and requeued for the next mark if an
+append fails) without rewriting the full set per read. On quit,
+`desktop::views::seen::finish_saves` kicks any idle queued marks once and waits
+up to two seconds (the same unmeasured bound `settings::finish_saves` uses) for
+the background writer to finish.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.log`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a
@@ -7615,10 +7613,8 @@ of the original operator context are required before a restored request may
 execute.
 
 Setup request checkpoints retain both generated schema-4 bodies byte for byte,
-including cancellation's original ID, profile ID, project and brief. Valid
-schema-3 checkpoints reopen as closed records that can be inspected or
-forgotten. Neither body can be replayed. An invalid record blocks new
-first-agent requests until it is forgotten.
+including cancellation's original ID, profile ID, project and brief. An invalid
+record blocks new first-agent requests until it is forgotten.
 Restoration validates all choices and rejects changed or noncanonical bodies
 without discovery or allocation. The private format records request intent only:
 interrupted output streams and successful readiness/cancellation are not inferred

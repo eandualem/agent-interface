@@ -365,36 +365,8 @@ checks the replacement before updating its own installation. Layouts and
 settings in the app's own folders, `${XDG_DATA_HOME:-~/.local/share}/agent-interface`
 and `${XDG_CONFIG_HOME:-~/.config}/agent-interface` on macOS and Linux alike, are
 preserved. It refuses to overwrite an installation it does not recognize; move
-that installation yourself if you want to replace it.
-
-When updating from `0.4.x` to `0.5.0`, the online installer installs Agent
-Interface Core (`~/.local/bin/agent-interface` on Linux, or
-`~/Applications/Agent Interface Core.app` and the CLI under its data folder on
-macOS) using its new data folder
-(`${XDG_DATA_HOME:-~/.local/share}/agent-interface-core` or
-`$AGENT_INTERFACE_CORE_DIR`) without stopping or modifying an earlier service.
-Earlier Agent Backbone profiles and agents are not migrated automatically;
-they stay untouched in their existing folder.
-On first launch after updating, when Agent Interface Core is installed and not
-already running, Agent Interface preserves your layouts and settings and opens
-setup so you can initialize Agent Interface Core's service and create or adopt a
-profile (or choose **Skip for now** / **Continue with terminals** and select
-**Set up Agent Interface Core** later in **New workspace** or **Settings →
-Profiles**). If Agent
-Interface Core is not installed (for example after an `--archive` update or if
-the Core download did not complete), Agent Interface opens your existing
-workspace directly.
-
-Once you no longer need the earlier Agent Backbone installation from Agent
-Interface `0.4.x`, stop its service (`backbone service uninstall`, or
-`backbone down` if started with `backbone up --detach`) and remove
-`~/.local/bin/backbone`, on macOS `~/Applications/Agent Backbone.app` and the
-CLI target the link leads to, the installer marker
-`~/.local/bin/.agent-interface-backbone`, and the licence files
-`${XDG_DATA_HOME:-~/.local/share}/agent-backbone/LICENSE` and
-`THIRD-PARTY-NOTICES`. Its data folder
-(`${XDG_DATA_HOME:-~/.local/share}/backbone` or `$BACKBONE_DIR`) stays intact
-unless you remove it yourself.
+that installation yourself if you want to replace it. Updating from `0.4.x`
+requires installing `0.5.9` first.
 
 ### Migrating an earlier tmux-workspaces library
 

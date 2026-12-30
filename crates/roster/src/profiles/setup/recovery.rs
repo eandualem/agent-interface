@@ -1,9 +1,6 @@
 //! Private setup request storage; this is not a provider result or authority.
 
-use super::{
-    Action, Agent, CANCEL_LIMIT, Error, LEGACY_SCHEMA_VERSION, Prepared, REQUEST_LIMIT,
-    SCHEMA_VERSION,
-};
+use super::{Action, Agent, CANCEL_LIMIT, Error, Prepared, REQUEST_LIMIT, SCHEMA_VERSION};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -59,16 +56,10 @@ impl Prepared {
         }
         let request: Request =
             serde_json::from_str(&checkpoint.first).map_err(|_| Error::Invalid)?;
-        if request.action != Action::FirstAgent
-            || !matches!(
-                request.schema_version,
-                LEGACY_SCHEMA_VERSION | SCHEMA_VERSION
-            )
-        {
+        if request.action != Action::FirstAgent || request.schema_version != SCHEMA_VERSION {
             return Err(Error::Invalid);
         }
-        let prepared = Self::prepare_with_version(
-            request.schema_version,
+        let prepared = Self::prepare(
             &request.request_id,
             &request.profile_id,
             request.agent,

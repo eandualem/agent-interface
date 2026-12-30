@@ -198,18 +198,18 @@ fn an_outcome_of_another_schema_under_this_request_fails_closed() {
 }
 
 #[test]
-fn retained_schema_3_records_do_not_block_schema_4_setup_and_never_replay() {
+fn schema_3_records_fail_closed_and_can_be_forgotten() {
     let fixture = Fixture::new("");
     let controller = fixture.controller();
 
-    // Save a completed record and rewrite its capsule + outcome to schema 3
-    // (the exact wire format retained by v0.4.2).
+    // Save a completed record and rewrite its capsule + outcome to schema 3.
     let done_key = controller.enqueue(intent_for(1, PROFILE)).unwrap().key;
     fixture.reply(Action::FirstAgent, &ready(&request(1)), 0);
     controller.submit(&done_key, &|| true, |_| {}).unwrap();
 
-    // Also save an uncompleted schema-3 record on another profile.
+    // Also save an uncompleted schema-3 record on another profile and a valid schema-4 record.
     let open_key = controller.enqueue(intent_for(2, OTHER)).unwrap().key;
+    let valid_key = controller.enqueue(intent_for(3, THIRD)).unwrap().key;
 
     let journal = journal::Journal::open(&fixture.journal).unwrap();
     for key in [&done_key, &open_key] {
@@ -243,27 +243,35 @@ fn retained_schema_3_records_do_not_block_schema_4_setup_and_never_replay() {
             .unwrap();
     }
 
-    let done = controller.read(&done_key).unwrap();
-    assert!(done.legacy && done.closed());
-    let open = controller.read(&open_key).unwrap();
-    assert!(open.legacy && open.closed());
-
-    // Neither retained schema-3 record blocks pending() or enqueue() on any profile.
-    assert!(controller.pending(PROFILE, &|| true).unwrap().is_empty());
-    assert!(controller.pending(OTHER, &|| true).unwrap().is_empty());
-    assert!(controller.pending(THIRD, &|| true).unwrap().is_empty());
-    controller.enqueue(intent_for(3, THIRD)).unwrap();
-    controller.enqueue(intent_for(4, PROFILE)).unwrap();
-
-    // Legacy records cannot be submitted or replayed against schema-4 Core.
+    // Schema-3 records fail closed on read, submit, retry, pending, and enqueue with zero CLI calls,
+    // while other valid schema-4 records stay readable.
     let calls_before = fixture.calls();
+    assert_eq!(controller.read(&done_key), Err(Error::Invalid));
+    assert_eq!(controller.read(&open_key), Err(Error::Invalid));
+    assert!(controller.read(&valid_key).is_ok());
     assert_eq!(
         controller.submit(&open_key, &|| true, |_| {}),
-        Err(Error::RetryRefused)
+        Err(Error::Invalid)
     );
     assert_eq!(
         controller.retry(&done_key, &|| true, |_| {}),
-        Err(Error::RetryRefused)
+        Err(Error::Invalid)
     );
+    assert_eq!(controller.pending(PROFILE, &|| true), Err(Error::Invalid));
+    assert_eq!(
+        controller.enqueue(intent_for(4, PROFILE)),
+        Err(Error::Invalid)
+    );
+    assert_eq!(fixture.calls(), calls_before);
+
+    // Forgetting the unreadable schema-3 records unblocks pending() and enqueue().
+    controller.forget(&done_key, None).unwrap();
+    controller.forget(&open_key, None).unwrap();
+    assert_eq!(controller.read(&done_key), Err(Error::Missing));
+    assert_eq!(controller.read(&open_key), Err(Error::Missing));
+    assert!(controller.read(&valid_key).is_ok());
+    assert!(controller.pending(PROFILE, &|| true).unwrap().is_empty());
+    assert_eq!(controller.pending(THIRD, &|| true).unwrap().len(), 1);
+    controller.enqueue(intent_for(4, PROFILE)).unwrap();
     assert_eq!(fixture.calls(), calls_before);
 }

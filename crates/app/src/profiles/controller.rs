@@ -32,7 +32,7 @@ pub enum Error {
     WrongPhase,
     /// A terminal receipt is already durable; no further command is needed.
     Completed,
-    /// Saved by a pre-cutover or different Core installation; read or forget only.
+    /// Saved by a different Core installation; read or forget only.
     Historical,
     /// Storage failed or a concurrent observation won. Reread before retrying.
     Storage(journal::Error),
@@ -67,8 +67,8 @@ pub struct Snapshot {
     pub identity: Option<Identity>,
     /// Validated terminal receipt, returned only after durable storage.
     pub terminal: Option<Receipt>,
-    /// True when the record predates Core installation binding (v0.4.x) or
-    /// belongs to a different Core installation and must never be replayed here.
+    /// True when the record belongs to a different Core installation and must
+    /// never be replayed here.
     pub historical: bool,
 }
 
@@ -79,21 +79,17 @@ struct Envelope {
     kind: String,
     phase: Phase,
     capsule: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    installation: Option<String>,
+    installation: String,
 }
 struct Stored {
     record: journal::Record,
     phase: Phase,
     operation: Operation,
-    installation: Option<String>,
+    installation: String,
 }
 impl Stored {
     fn is_historical(&self, current_installation: Option<&str>) -> bool {
-        match &self.installation {
-            None => true,
-            Some(saved) => current_installation.is_some_and(|current| current != saved),
-        }
+        current_installation.is_some_and(|current| current != self.installation)
     }
 
     fn snapshot(&self, current_installation: Option<&str>) -> Snapshot {
@@ -170,7 +166,7 @@ impl Controller {
             record,
             phase: Phase::Prepared,
             operation,
-            installation: Some(installation.clone()),
+            installation: installation.clone(),
         }
         .snapshot(Some(&installation)))
     }
@@ -202,9 +198,9 @@ impl Controller {
         self.client.get().and_then(Client::core_installation_id)
     }
 
-    /// Forget a historical record (pre-cutover or from another installation)
-    /// without running any provider command. Active records for the current
-    /// installation are never forgotten this way.
+    /// Forget a historical record from another installation without running any
+    /// provider command. Active records for the current installation are never
+    /// forgotten this way.
     pub fn forget_historical(&self, key: &str, revision: u64) -> Result<(), Error> {
         let stored = self.load(key)?;
         if stored.record.revision() != revision {
@@ -253,15 +249,8 @@ impl Controller {
         let record = self.journal.read_durable(key)?.ok_or(Error::Missing)?;
         let envelope: Envelope =
             serde_json::from_slice(record.payload()).map_err(|_| Error::Invalid)?;
-        let valid_format = match envelope.format {
-            1 => envelope.installation.is_none(),
-            2 => envelope
-                .installation
-                .as_deref()
-                .is_some_and(valid_installation),
-            _ => false,
-        };
-        if !valid_format
+        if envelope.format != 2
+            || !valid_installation(&envelope.installation)
             || envelope.kind != "lifecycle"
             || serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)? != record.payload()
         {
@@ -298,7 +287,7 @@ impl Controller {
             .core_installation()
             .ok_or(Error::Client(super::Error::Unavailable))?;
         let mut stored = self.load(key)?;
-        if stored.installation.as_deref() != Some(current.as_str()) {
+        if stored.installation != current {
             return Err(Error::Historical);
         }
         if stored.operation.terminal().is_some() {
@@ -358,7 +347,7 @@ fn encode(phase: Phase, operation: &Operation, installation: &str) -> Result<Vec
         kind: "lifecycle".into(),
         phase,
         capsule,
-        installation: Some(installation.to_owned()),
+        installation: installation.to_owned(),
     };
     let bytes = serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)?;
     if bytes.len() > LIMIT {
