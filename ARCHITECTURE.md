@@ -3835,7 +3835,11 @@ the engine itself reflows the pane, which happens only for a resize the app
 cannot rebuild from tmux, where tmux widens it again. With autowrap off, tmux
 replaces the character in the last column with a variation selector or second
 regional indicator that follows, where the engine keeps the character and
-drops what follows. The preparation
+drops what follows. The patch also makes Ghostty's build give Zig's cache the
+same names on every machine: the build's own tools are compiled for the baseline
+CPU, and Highway's headers are installed one by one, in the order of their names.
+Without it a runner with another CPU or disk than the one that filled the cache
+compiles the terminal core from nothing. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
 [the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.

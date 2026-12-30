@@ -1,3 +1,51 @@
+diff --git a/build.zig b/build.zig
+index 8ef7701..f9a4907 100644
+--- a/build.zig
++++ b/build.zig
+@@ -17,6 +17,10 @@ comptime {
+ }
+ 
+ pub fn build(b: *std.Build) !void {
++    // The build's own tools, for any CPU: made for this machine's, they and all
++    // that follows from them miss a cache that a machine with another CPU filled.
++    b.graph.host = b.resolveTargetQuery(.{ .cpu_model = .baseline });
++
+     // This defines all the available build options (e.g. `-D`). If you
+     // want to know what options are available, you can run `--help` or
+     // you can read `src/build/Config.zig`.
+diff --git a/pkg/highway/build.zig b/pkg/highway/build.zig
+index a024472..d0f62c6 100644
+--- a/pkg/highway/build.zig
++++ b/pkg/highway/build.zig
+@@ -109,10 +109,24 @@ pub fn build(b: *std.Build) !void {
+     } });
+ 
+     if (upstream_) |upstream| {
+-        lib.installHeadersDirectory(
+-            upstream.path("hwy"),
+-            "hwy",
+-            .{ .include_extensions = &.{".h"} },
++        // By name and one by one: Zig hashes a directory it copies in the order the
++        // disk lists it, so another disk's cache would be missed.
++        var headers: std.ArrayList([]const u8) = .empty;
++        var dir = try std.fs.cwd().openDir(upstream.path("hwy").getPath(b), .{ .iterate = true });
++        defer dir.close();
++        var walker = try dir.walk(b.allocator);
++        while (try walker.next()) |entry| {
++            if (entry.kind == .file and std.mem.endsWith(u8, entry.path, ".h"))
++                try headers.append(b.allocator, b.dupe(entry.path));
++        }
++        std.mem.sort([]const u8, headers.items, {}, struct {
++            fn lessThan(_: void, one: []const u8, two: []const u8) bool {
++                return std.mem.lessThan(u8, one, two);
++            }
++        }.lessThan);
++        for (headers.items) |header| lib.installHeader(
++            upstream.path(b.fmt("hwy/{s}", .{header})),
++            b.fmt("hwy/{s}", .{header}),
+         );
+     }
+ 
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
 index 79aa96f..8e8840d 100644
 --- a/src/terminal/PageList.zig
