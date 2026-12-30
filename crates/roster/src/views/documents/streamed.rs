@@ -1469,6 +1469,68 @@ mod tests {
     }
 
     #[test]
+    fn peer_share_fallback_rejects_reply_without_origin() {
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let staging = tempfile::tempdir().unwrap();
+        let html = "<p>hello</p>";
+        let html_sha = sha256_hex(html.as_bytes());
+        let known_origin = json!({
+            "kind": "share",
+            "connection": {"peer_id": "peer-1", "generation": "1"},
+            "share_id": "share-1",
+            "peer_name": "Peer"
+        });
+
+        let mut manifest = manifest_json(html.as_bytes(), json!([]), json!([]), Value::Null);
+        manifest["record"]["origin"] = known_origin;
+        let legacy_reply = |include_null_origin: bool| {
+            let mut body = json!({
+                "id": 44,
+                "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "author_name": "builder",
+                "agent_name": "builder",
+                "title": "Shared doc",
+                "created_at": "2026-11-09T16:15:00Z",
+                "content_bytes": html.len(),
+                "content_sha256": html_sha,
+                "supersedes_id": null,
+                "superseded_by": null,
+                "html": html
+            });
+            if include_null_origin {
+                body["origin"] = Value::Null;
+            }
+            ok_json(&body.to_string()).into_bytes()
+        };
+
+        let mut replies = Vec::new();
+        for include_null_origin in [true, false] {
+            replies.push(ok_json(&manifest.to_string()).into_bytes());
+            replies.push(legacy_reply(include_null_origin));
+        }
+        let server = serve_bytes(listener, replies);
+
+        for _ in 0..2 {
+            let read = content::read_knowing(
+                &conn,
+                &Request::Document(44),
+                None,
+                Some(staging.path()),
+                &|| true,
+            );
+            assert_eq!(read.result, Err(content::Error::Content(UNREADABLE)));
+        }
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[0].starts_with("GET /api/documents/44/manifest?limit=200 HTTP/1.1\r\n"));
+        assert!(requests[1].starts_with("GET /api/documents/44 HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with("GET /api/documents/44/manifest?limit=200 HTTP/1.1\r\n"));
+        assert!(requests[3].starts_with("GET /api/documents/44 HTTP/1.1\r\n"));
+    }
+
+    #[test]
     fn cancelling_mid_body_closes_socket_and_leaves_no_temp_file() {
         let (_dir, conn, listener) = crate::transport::tests::served_connection();
         let staging = tempfile::tempdir().unwrap();

@@ -499,7 +499,11 @@ pub(super) fn read(
 
 pub(super) fn read_share(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static str> {
     let path = format!("/api/documents/{id}");
-    decode(&fetch(api, &path, WIRE_LIMIT, true, DOCUMENT_WAIT)?, id)
+    let revision = decode(&fetch(api, &path, WIRE_LIMIT, true, DOCUMENT_WAIT)?, id)?;
+    if revision.metadata.origin.is_none() {
+        return Err(UNREADABLE);
+    }
+    Ok(revision)
 }
 
 /// The head entry of a document's metadata-only revision history.
