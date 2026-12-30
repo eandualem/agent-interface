@@ -1522,16 +1522,20 @@ mod tests {
             std::fs::write(dir.join(format!("reply_{index}.json")), body.to_string()).unwrap();
             std::fs::write(dir.join(format!("exit_{index}")), exit_code.to_string()).unwrap();
         }
-        let script = r#"#!/bin/sh
-if [ "$1" = --version ]; then
-    if [ -f "$STATE_DIR/version" ]; then
-        /bin/cat "$STATE_DIR/version"
-    else
-        echo 'agent-interface 0.5.9'
-    fi
-    exit
-fi
-if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
+        let version = dir.join("version");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then\n\
+                 if [ -f '{}' ]; then\n\
+                     /bin/cat '{}'\n\
+                 else\n\
+                     echo 'agent-interface 0.5.9'\n\
+                 fi\n\
+                 exit\n\
+             fi\n",
+            version.display(),
+            version.display(),
+        ) + r#"if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
     exit 9
 fi
 req=$(/bin/cat "$3")
@@ -1550,7 +1554,7 @@ sed "s/__REQ_ID__/$req_id/g" "$reply_file"
 printf '\n'
 exit $(/bin/cat "$exit_file")
 "#;
-        let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", script);
+        let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", &script);
         let client = Client::for_test(
             executable,
             dir.to_path_buf(),
