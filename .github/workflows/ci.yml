@@ -60,6 +60,8 @@ jobs:
           # red COMMIT PACKAGES FILTER [SED FILE]
           red() {
             git checkout -qf "$1" || { echo "MISS $1 is not here"; return; }
+            # A commit may need another native source than this branch prepared.
+            python3 scripts/prepare-native.py || { echo "MISS the native source of $1"; return; }
             if [ -n "$4" ]; then
               sed -i "$4" "$5"; git diff --quiet && { echo "MISS nothing taken away in $1"; return; }; git diff | cat
             fi
