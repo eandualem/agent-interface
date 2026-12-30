@@ -3142,7 +3142,7 @@ important colour overrides. Keep text selectable. For example:
 ## Choose and recover a library
 
 Omit `--data-dir` to use the library named by `AGENT_INTERFACE_DATA_DIR`,
-then the earlier library if you chose **Open library in place** at first start.
+then any earlier library kept via **Open library in place**.
 The default folder is `$XDG_DATA_HOME/agent-interface`, or
 `~/.local/share/agent-interface` when `XDG_DATA_HOME` is unset.
 On first launch, an absent library is created with one empty workspace. Add a

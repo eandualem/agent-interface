@@ -22,15 +22,15 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     views::artifact_web::initialize_linux()?;
     let source = crate::sessions::source_socket(None).map_err(|e| e.to_string());
-    let earlier = earlier_folders::Offer::at_launch(directory.as_deref());
-    let has_folder_step = !matches!(earlier, Ok(None));
+    let pending_move = earlier_folders::pending_move(directory.as_deref());
+    let has_folder_step = pending_move.is_some();
     let preferences = settings::load();
     preferences.apply();
     if let Some(settings) = settings::path() {
         agent_interface_code::git::keep_own_config_in(settings.with_file_name("git"));
     }
-    // On Linux the log and data roots can coincide. Reserve neither destination
-    // while the person is deciding what to do with the earlier folders.
+    // On Linux the log and data roots can coincide. Avoid initializing either
+    // destination while an unfinished folder move needs attention.
     let logging = Rc::new(RefCell::new(if has_folder_step {
         None
     } else {
@@ -230,7 +230,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // a fresh install, an upgrade and a changed version all ask once.
             if !has_folder_step && terms::accepted(&preferences) {
                 launch(cx);
-            } else if let Err(error) = terms::show(earlier, play_intro, launch, cx) {
+            } else if let Err(error) = terms::show(pending_move, play_intro, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             } else {
