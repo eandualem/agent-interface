@@ -1419,9 +1419,10 @@ code approves the join, so there is nothing to compare or approve.
 
 Each machine keeps a profile's work in a folder of its own, and the profile's
 agents work inside it. The page suggests one in `agent-interface` in your home
-folder, named after the profile; type another or pick one with **Choose…**. It
-is made if it isn't there. If it can't be, this machine has joined all the
-same, and the page names the folder for you to make.
+folder, named after the profile; type another or pick one with **Choose…**. Core
+creates the folder if it isn't there. If the folder can't be used or made, this
+machine does not join: choose another folder and try again with **Join with this
+folder**; your join code is kept.
 
 Once this machine has joined, **Open** with the profile's name shows the profile's
 workspace, and makes one if there is none yet: choose there which of its agents, or
