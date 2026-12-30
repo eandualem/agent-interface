@@ -273,8 +273,9 @@ person opens the next one. `blocks_an_open` is the one answer that the retry, th
 roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
 is shown whatever the roster lists, as that is older: an agent just registered may
 not be in it yet. When the pane opened without a known registration (for example
-restored from a saved layout), only the check after the open stands between the pane
-and another agent, and what it drops is left to a person in the same way.
+restored from a saved layout), the session opens by name; the post-open check drops
+a mismatch only once the pane knows a registration, and what it drops is left to a
+person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
