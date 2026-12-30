@@ -316,6 +316,11 @@ fn a_video_tells_its_moment_and_draws_nothing_for_it(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let files = Arc::new(Files::default());
     let videos = window(cx, &files, true);
+    // The list is read as the window is first drawn, and its answer draws too.
+    until(cx, "the list", |cx| {
+        let read = |videos: &Videos, _: &_| videos.next == super::super::Next::End;
+        videos.read_with(cx, read).unwrap()
+    });
     let moment = |cx: &mut TestAppContext| videos.read_with(cx, |v, _| v.moment()).unwrap();
     assert_eq!(moment(cx), None);
     open(cx, videos, "boats");
