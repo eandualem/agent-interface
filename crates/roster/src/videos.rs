@@ -249,6 +249,10 @@ pub trait Source: Send + Sync {
     fn version(&self, _: &str, _: Option<u64>, _: &StreamCancel) -> Result<Record, Error> {
         Err(Error::Missing)
     }
+    /// The versions of `video_id`, the newest first: the page after `before`.
+    fn versions(&self, _: &str, _: Option<u64>, _: &StreamCancel) -> Result<Page, Error> {
+        Err(Error::Missing)
+    }
     /// The file of the version `record`, to be read by ranges. A source of
     /// invented videos has none.
     fn file(&self, _: &Record, _: &StreamCancel) -> Result<media::Blocks, media::Error> {
@@ -441,6 +445,15 @@ impl Source for Client {
         first
             .filter(|record| record.id == id && record.video_id == video_id)
             .ok_or(Error::Missing)
+    }
+
+    fn versions(
+        &self,
+        video_id: &str,
+        before: Option<u64>,
+        cancel: &StreamCancel,
+    ) -> Result<Page, Error> {
+        self.revisions(video_id, before, cancel)
     }
 
     fn file(&self, record: &Record, cancel: &StreamCancel) -> Result<media::Blocks, media::Error> {

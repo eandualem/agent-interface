@@ -1,5 +1,5 @@
 //! Core's word that a video was published or corrected: one stream for each
-//! connection, open while a list of its videos is on screen, in any window.
+//! connection, open while a list of its videos or an open one is on screen, in any window.
 
 use std::time::Duration;
 

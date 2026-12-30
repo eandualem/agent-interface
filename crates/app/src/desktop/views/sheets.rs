@@ -1510,8 +1510,8 @@ impl Sheets {
         Some(ConversationAnchor {
             revision_id: Some(open.record.revision_id.to_string()),
             sheet,
-            code: None,
             label: self.anchor(open),
+            ..ConversationAnchor::default()
         })
     }
 

@@ -20,6 +20,11 @@
   on('webkitpresentationmodechanged', look);
   on('error', event => { if (event.target instanceof HTMLVideoElement) tell('failed'); });
   on('pointerdown', () => tell('pressed'));
+  // WebKit says the second one a few times a second while the video plays, and
+  // once more as it pauses, ends or has moved.
+  for (const name of ['seeking', 'timeupdate']) {
+    on(name, event => tell(`at ${event.target.currentTime}`));
+  }
   // Filling the screen, the video has Escape to itself.
   on('keydown', event => {
     if (event.key === 'Escape' && !event.repeat && !filling()) tell('escape');

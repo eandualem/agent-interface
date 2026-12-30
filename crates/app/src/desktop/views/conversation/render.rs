@@ -51,8 +51,8 @@ pub(in crate::desktop::views) fn toggle_pill(
 }
 
 impl Conversation {
-    /// What a sent message points at. Cells in a workbook and places in code show on
-    /// click.
+    /// What a sent message points at. Cells in a workbook, places in code and moments of
+    /// a video show on click.
     fn reference(
         id: String,
         label: Option<String>,
@@ -60,7 +60,9 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let label = label?;
-        let can_show = |anchor: &&stored::Anchor| anchor.sheet.is_some() || anchor.code.is_some();
+        let can_show = |anchor: &&stored::Anchor| {
+            anchor.sheet.is_some() || anchor.code.is_some() || anchor.video.is_some()
+        };
         let Some(anchor) = anchor.filter(can_show) else {
             return Some(ui::message_reference(label));
         };
@@ -888,8 +890,8 @@ impl Conversation {
                             let anchor = stored::Anchor {
                                 revision_id: Some(revision.to_owned()),
                                 sheet: Some(place.sheet.clone()),
-                                code: None,
                                 label: Some(place.label.clone()),
+                                ..stored::Anchor::default()
                             };
                             ui::changed_chip(
                                 format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
@@ -936,12 +938,34 @@ impl Conversation {
                 if !changed.is_empty() && !row.told {
                     subject.push_str(&format!(" · {}", changed.join(", ")));
                 }
-                ui::thread_pill(ui::thread_event(
+                let event = ui::thread_event(
                     ui::icon("history", t.size.icon - 2.0, c.muted),
                     "Published",
                     subject,
                     time,
-                ))
+                );
+                if stored.kind != Kind::Video {
+                    return Some(ui::thread_pill(event));
+                }
+                let version = stored::Anchor {
+                    revision_id: Some(revision.revision_id.clone()),
+                    label: Some(revision.label.clone()),
+                    ..stored::Anchor::default()
+                };
+                ui::thread_pill(
+                    event
+                        .id(SharedString::from(format!(
+                            "conversation-entry-{id}-version-{occurrence}"
+                        )))
+                        .debug_selector(|| "conversation-version".into())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(ui::wash(false)))
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label(format!("Show {}", revision.label))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(super::ConversationEvent::Show(version.clone()))
+                        })),
+                )
             }
         })
     }
@@ -1386,7 +1410,8 @@ impl Conversation {
         self.read_images(cx);
         let agent = self.agent();
         let chooser = self.chooser(cx);
-        let reference = self.anchor.clone().map(ui::composer_reference);
+        let reference = self.moment_chip(cx);
+        let reference = reference.or_else(|| self.anchor.clone().map(ui::composer_reference));
         let save_offer = self.save_offer(cx);
         let mut notices = Vec::new();
         if self.has_unresolved_refused() {

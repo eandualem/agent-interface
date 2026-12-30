@@ -1,0 +1,14 @@
+{
+  "text": "The button jumps here.",
+  "author": null,
+  "recipient": null,
+  "anchor": {
+    "revision_id": "42",
+    "label": "0:09",
+    "video": {
+      "at_ms": 9200
+    }
+  },
+  "in_reply_to": null,
+  "resulting_revision_id": null
+}

@@ -355,7 +355,7 @@ pub fn thread_latest(button: Stateful<Div>) -> Div {
 }
 
 /// A published revision in a thread: its event line in a centred pill.
-pub fn thread_pill(event: Div) -> Div {
+pub fn thread_pill(event: impl Styled + IntoElement) -> Div {
     let t = tokens();
     div()
         .flex()
