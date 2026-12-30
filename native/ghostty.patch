@@ -1,18 +1,21 @@
 diff --git a/build.zig b/build.zig
-index 8ef7701..f9a4907 100644
+index 8ef7701..00b961c 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -17,6 +17,10 @@ comptime {
- }
- 
- pub fn build(b: *std.Build) !void {
+@@ -39,6 +39,13 @@ pub fn build(b: *std.Build) !void {
+         file_version orelse app_zon_version,
+         lib_version,
+     );
++
 +    // The build's own tools, for any CPU: made for this machine's, they and all
 +    // that follows from them miss a cache that a machine with another CPU filled.
-+    b.graph.host = b.resolveTargetQuery(.{ .cpu_model = .baseline });
++    // Not with -Dcpu=native: Zig takes this target for the library's then.
++    if (!config.target.query.isNativeCpu())
++        b.graph.host = b.resolveTargetQuery(.{ .cpu_model = .baseline });
 +
-     // This defines all the available build options (e.g. `-D`). If you
-     // want to know what options are available, you can run `--help` or
-     // you can read `src/build/Config.zig`.
+     const test_filters = b.option(
+         [][]const u8,
+         "test-filter",
 diff --git a/pkg/highway/build.zig b/pkg/highway/build.zig
 index a024472..d0f62c6 100644
 --- a/pkg/highway/build.zig

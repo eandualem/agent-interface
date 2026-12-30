@@ -3837,7 +3837,8 @@ replaces the character in the last column with a variation selector or second
 regional indicator that follows, where the engine keeps the character and
 drops what follows. The patch also makes Ghostty's build give Zig's cache the
 same names on every machine: the build's own tools are compiled for the baseline
-CPU, and Highway's headers are installed one by one, in the order of their names.
+CPU, unless the library is built with the `native` one, and Highway's headers are
+installed one by one, in the order of their names.
 Without it a runner with another CPU or disk than the one that filled the cache
 compiles the terminal core from nothing. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
