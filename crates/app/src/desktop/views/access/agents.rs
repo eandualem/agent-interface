@@ -2764,7 +2764,7 @@ pub(super) fn fold_summary(
                 let runs = runs_summary(agent, refreshing);
                 let sure = runs.tone == Summary::Plain
                     && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
-                let own = sure && access.live_mode == Some(Mode::Sandboxed);
+                let own = sure && access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed;
                 let none = if own {
                     "Only its own folder"
                 } else {

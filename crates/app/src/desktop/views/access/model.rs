@@ -1910,6 +1910,15 @@ mod tests {
                 .value,
             "No folder grants"
         );
+        // A stopped sandboxed agent reports live_mode: None from Core 0.5.9
+        // and still confirms confinement to its own folder.
+        let mut stopped = agent("boxed", None, None, Mode::Sandboxed);
+        let mut stopped_ctx = sandboxed.access.restart_context.clone().unwrap();
+        stopped_ctx.launch_state = agent_interface_roster::profiles::access::LaunchState::Stopped;
+        stopped_ctx.launch_id = None;
+        stopped.access.restart_context = Some(stopped_ctx);
+        stopped.access.live_mode = None;
+        assert_eq!(summary(&stopped), "Only its own folder");
         // Waiting to become sandboxed, with what runs now not named.
         let mut waiting = agent("boxed", None, None, Mode::Sandboxed);
         waiting.access.mode_pending_until_restart = Some(true);

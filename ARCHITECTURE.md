@@ -7598,8 +7598,10 @@ of the original operator context are required before a restored request may
 execute.
 
 Setup request checkpoints retain both generated schema-4 bodies byte for byte,
-including cancellation's original ID, profile ID, project and brief. An invalid
-record blocks new first-agent requests until it is forgotten.
+including cancellation's original ID, profile ID, project and brief. Earlier-schema
+records are skipped by setup scans (and stay unreadable and unreplayable until
+forgotten), while a damaged or newer-schema record blocks new first-agent
+requests until it is forgotten.
 Restoration validates all choices and rejects changed or noncanonical bodies
 without discovery or allocation. The private format records request intent only:
 interrupted output streams and successful readiness/cancellation are not inferred

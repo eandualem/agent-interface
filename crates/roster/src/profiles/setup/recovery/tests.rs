@@ -55,3 +55,42 @@ fn unsupported_malformed_and_normalized_checkpoints_cannot_be_replayed() {
         .is_err()
     );
 }
+
+#[test]
+fn earlier_schema_detection_matches_only_older_first_agent_checkpoints() {
+    let checkpoint: Value = serde_json::from_slice(&original().checkpoint().unwrap()).unwrap();
+    let current = bytes(&checkpoint);
+    assert!(!Prepared::is_earlier_schema(&current));
+
+    let mut schema_3 = checkpoint.clone();
+    schema_3["first"] = json!(
+        checkpoint["first"]
+            .as_str()
+            .unwrap()
+            .replace("\"schema_version\":4", "\"schema_version\":3")
+    );
+    assert!(Prepared::is_earlier_schema(&bytes(&schema_3)));
+
+    let mut schema_5 = checkpoint.clone();
+    schema_5["first"] = json!(
+        checkpoint["first"]
+            .as_str()
+            .unwrap()
+            .replace("\"schema_version\":4", "\"schema_version\":5")
+    );
+    assert!(!Prepared::is_earlier_schema(&bytes(&schema_5)));
+
+    let mut cancel_action = schema_3.clone();
+    cancel_action["first"] = json!(
+        schema_3["first"]
+            .as_str()
+            .unwrap()
+            .replace("\"first_agent\"", "\"cancel_first_agent\"")
+    );
+    assert!(!Prepared::is_earlier_schema(&bytes(&cancel_action)));
+
+    let mut wrong_version = schema_3;
+    wrong_version["checkpoint_version"] = json!(2);
+    assert!(!Prepared::is_earlier_schema(&bytes(&wrong_version)));
+    assert!(!Prepared::is_earlier_schema(b"not json"));
+}

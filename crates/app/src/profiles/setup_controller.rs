@@ -19,8 +19,9 @@ pub enum Phase {
 /// Fixed diagnostics never include request bodies, provider prose or paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Invalid or unsupported stored envelope. It holds back every new
-    /// request until it is forgotten.
+    /// Invalid or unsupported stored envelope. A damaged or newer-schema record
+    /// holds back every new request until it is forgotten; an earlier-schema
+    /// record is skipped by setup scans and remains unreadable until forgotten.
     Invalid,
     /// No record exists under this key.
     Missing,
@@ -175,7 +176,8 @@ impl Controller {
     /// journal-wide admission check refuses a new request while one for the
     /// same profile is open, whatever agent it adds: a profile has one first
     /// agent, and an open request may still make it.
-    /// Invalid records fail closed.
+    /// Earlier-schema records are skipped; damaged or newer-schema records fail
+    /// closed.
     /// The scan has a bounded record count and an eight-second read budget.
     pub fn enqueue(&self, prepared: Prepared) -> Result<Snapshot, Error> {
         let setup = Setup::new(&self.client, prepared);
@@ -186,7 +188,9 @@ impl Controller {
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Client(super::Error::TimedOut));
             }
-            let (_, existing) = inspect(&record)?;
+            let Inspected::Current(_, existing) = inspect_record(&record)? else {
+                return Ok(());
+            };
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Client(super::Error::TimedOut));
             }
@@ -217,8 +221,9 @@ impl Controller {
     }
 
     /// Read open requests for one profile, to point at them from new choices.
-    /// Any unreadable record or interrupted scan fails closed. This is only an
-    /// observation; `enqueue` repeats admission under the journal lock.
+    /// Earlier-schema records are skipped; any damaged or newer-schema record
+    /// or interrupted scan fails closed. This is only an observation; `enqueue`
+    /// repeats admission under the journal lock.
     pub fn pending(
         &self,
         profile_id: &str,
@@ -234,7 +239,9 @@ impl Controller {
                 return Err(Error::Client(super::Error::TimedOut));
             }
             let record = self.journal.read_durable(&key)?.ok_or(Error::Missing)?;
-            let (_, snapshot) = inspect(&record)?;
+            let Inspected::Current(_, snapshot) = inspect_record(&record)? else {
+                continue;
+            };
             if snapshot.profile_id == profile_id && !snapshot.closed() {
                 pending.push(snapshot);
             }
@@ -409,10 +416,15 @@ impl Controller {
     }
 }
 
+enum Inspected {
+    Current(Envelope, Snapshot),
+    EarlierSchema,
+}
+
 // Validate the existing format-1 capsule and outcomes without constructing an
-// executor. Admission uses only this durable metadata. A request or outcome
-// the model refuses cannot be validated, and so can be forgotten.
-fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
+// executor. Admission and pending scans skip well-formed earlier-schema
+// checkpoints while failing closed on damaged or newer-schema records.
+fn inspect_record(record: &journal::Record) -> Result<Inspected, Error> {
     let envelope: Envelope =
         serde_json::from_slice(record.payload()).map_err(|_| Error::Invalid)?;
     if envelope.format != 1
@@ -424,8 +436,13 @@ fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
     let state = super::recovery::restore_checkpoint(
         super::recovery::Kind::Setup,
         envelope.capsule.as_bytes(),
-    )?;
-    let prepared = Prepared::restore(&state).map_err(|_| Error::Invalid)?;
+    )
+    .map_err(|_| Error::Invalid)?;
+    let prepared = match Prepared::restore(&state) {
+        Ok(prepared) => prepared,
+        Err(_) if Prepared::is_earlier_schema(&state) => return Ok(Inspected::EarlierSchema),
+        Err(_) => return Err(Error::Invalid),
+    };
     if Controller::key(prepared.request_id()) != record.id()
         || (envelope.phase == Phase::Prepared
             && (envelope.first.is_some() || envelope.cancel.is_some()))
@@ -456,7 +473,14 @@ fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
             .map(|bytes| outcome(Action::CancelFirstAgent, bytes))
             .transpose()?,
     };
-    Ok((envelope, snapshot))
+    Ok(Inspected::Current(envelope, snapshot))
+}
+
+fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
+    match inspect_record(record)? {
+        Inspected::Current(envelope, snapshot) => Ok((envelope, snapshot)),
+        Inspected::EarlierSchema => Err(Error::Invalid),
+    }
 }
 
 enum Invocation {

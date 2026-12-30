@@ -14,6 +14,12 @@ struct Checkpoint {
     cancel: String,
 }
 #[derive(Deserialize)]
+struct RequestHeader {
+    schema_version: u32,
+    action: Action,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     schema_version: u32,
@@ -37,6 +43,27 @@ impl Prepared {
             return Err(Error::Invalid);
         }
         Ok(bytes)
+    }
+
+    /// Report whether `bytes` is a well-formed format-1 first-agent checkpoint
+    /// written under an earlier setup schema version than [`SCHEMA_VERSION`].
+    pub fn is_earlier_schema(bytes: &[u8]) -> bool {
+        if bytes.len() > CHECKPOINT_LIMIT || bytes.first() != Some(&b'{') {
+            return false;
+        }
+        let Ok(checkpoint) = serde_json::from_slice::<Checkpoint>(bytes) else {
+            return false;
+        };
+        if checkpoint.checkpoint_version != 1
+            || checkpoint.first.len() > REQUEST_LIMIT
+            || checkpoint.cancel.len() > CANCEL_LIMIT
+        {
+            return false;
+        }
+        let Ok(request) = serde_json::from_str::<RequestHeader>(&checkpoint.first) else {
+            return false;
+        };
+        request.action == Action::FirstAgent && request.schema_version < SCHEMA_VERSION
     }
 
     /// Restore exact original setup/cancellation choices without discovery,
