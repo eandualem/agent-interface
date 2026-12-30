@@ -1,8 +1,12 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Account, AlertKind, BindingKind, Pool, Quota, QuotaState, Snapshot,
+    Account, AlertKind, BindingKind, NextAccountSource, Pool, Quota, QuotaState, Snapshot, Window,
 };
 use chrono::{TimeZone, Utc};
+
+fn windows(quota: &mut Quota) -> &mut Vec<Window> {
+    &mut quota.groups.as_mut().unwrap()[0].windows
+}
 
 /// An account's lines on the Accounts tab at `now`, each as "group |
 /// session | week | resets", a cell that is not plain with its level.
@@ -198,7 +202,7 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     let on: Vec<_> = editor.accounts.iter().map(|choice| choice.on).collect();
     assert_eq!(on, [true, false]);
     // Low this session alone: the session is named.
-    snapshot.runtimes[0].items[1].quota.session_used_pct = Some(95.0);
+    windows(&mut snapshot.runtimes[0].items[1].quota)[0].used_pct = Some(95.0);
     assert_eq!(
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · 5% left this session"
@@ -207,18 +211,19 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(words::state_tag(&work.quota), Some("Low"));
     // A session alone is still a reading.
     let mut alone = work.quota.clone();
-    (alone.week_used_pct, alone.week_resets_at) = (None, None);
+    windows(&mut alone).truncate(1);
     assert_eq!(words::state_tag(&alone), Some("Low"));
     // Nothing low: the pane reads the week as the row does, not whichever
     // window has less left.
-    snapshot.runtimes[0].items[1].quota.session_used_pct = Some(40.0);
+    windows(&mut snapshot.runtimes[0].items[1].quota)[0].used_pct = Some(40.0);
     assert_eq!(
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · 78% left this week"
     );
     // Limited marks both windows low: the one used up is named.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
-    (quota.state, quota.session_used_pct) = (QuotaState::Limited, Some(100.0));
+    quota.state = QuotaState::Limited;
+    windows(quota)[0].used_pct = Some(100.0);
     assert_eq!(
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · Used up this session"
@@ -236,7 +241,7 @@ fn a_signed_out_account_in_a_panes_menu_is_never_full_again() {
     let mut snapshot = snapshot();
     let later = (Utc::now() + chrono::Duration::days(2)).to_rfc3339();
     for item in &mut snapshot.runtimes[0].items {
-        item.quota.week_resets_at = Some(later.clone());
+        windows(&mut item.quota)[1].resets_at = Some(later.clone());
     }
     snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
     let menu = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
@@ -265,7 +270,7 @@ fn a_pane_leaves_out_a_name_its_cli_gave_while_the_cli_has_no_other_account() {
     snapshot.runtimes[0].items.truncate(1);
     // Low, it is said all the same: its colour is the header's warning.
     assert_eq!(tag(&snapshot).as_deref(), Some("2"));
-    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(10.0);
+    windows(&mut snapshot.runtimes[0].items[0].quota)[1].used_pct = Some(10.0);
     assert_eq!(tag(&snapshot), None);
     // A name its owner gave is always said.
     snapshot.runtimes[0].items[0].label = "Personal".into();
@@ -364,13 +369,13 @@ fn a_line_says_the_week_by_its_date_and_a_spent_session_by_its_countdown() {
     assert_eq!(read.session.unwrap().tip, "This session \u{b7} 66% left");
     assert_eq!(read.resets_tip, "Week resets Mon 21 Dec, 00:00 UTC");
     // The session spent, the line works again when it resets.
-    snapshot.runtimes[0].items[0].quota.session_used_pct = Some(100.0);
+    windows(&mut snapshot.runtimes[0].items[0].quota)[0].used_pct = Some(100.0);
     assert_eq!(
         drawn(snapshot.account("a").unwrap(), now),
         [" | 0% out | 9% low | in 1 h 40 min"]
     );
     // Both spent: when the later of the two does.
-    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(100.0);
+    windows(&mut snapshot.runtimes[0].items[0].quota)[1].used_pct = Some(100.0);
     assert_eq!(
         drawn(snapshot.account("a").unwrap(), now),
         [" | 0% out | 0% out | Mon 21 Dec"]
@@ -395,23 +400,25 @@ fn an_inherited_account_names_the_initiator_and_only_reports_a_real_move() {
         "binding": "managed", "pinned_account_id": null,
         "effective_account_id": "a", "next_account_id": "a"
     });
-    let legacy = read(&row);
-    assert_eq!(legacy.primary, "Use default");
+    let unknown = read(&row);
+    assert_eq!(unknown.primary, "Source unknown");
+    assert_eq!(unknown.secondary, "Personal");
+    assert_eq!(choice(&row), "No fixed account");
     let mut fixed = row.clone();
     fixed["pinned_account_id"] = json!("a");
     let pin = read(&fixed);
-    assert_eq!(choice(&fixed), "Use default · Personal");
+    assert_eq!(choice(&fixed), "No fixed account");
     fixed["next_account_source"] = json!("pin");
     assert_eq!(read(&fixed), pin);
     assert_eq!(choice(&fixed), "No fixed account");
     assert!(pin.pinned);
     row["next_account_source"] = json!("default");
-    assert_eq!(read(&row), legacy);
+    assert_eq!(read(&row).primary, "Use default");
     assert_eq!(choice(&row), "Use default · Personal");
     row["next_account_from"] = json!({"registration_id": "r2", "agent": "editor"});
     row["next_account_source"] = json!("future_source");
-    assert_eq!(read(&row), legacy);
-    assert_eq!(choice(&row), "Use default · Personal");
+    assert_eq!(read(&row), unknown);
+    assert_eq!(choice(&row), "No fixed account");
 
     // The member already runs on the initiator's account. The CLI default differs.
     row["next_account_source"] = json!("swarm_initiator");
@@ -1991,7 +1998,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     let snapshot_path = format!("/api/runtime-accounts?machine={machine}");
     // If another window stopped the agent between render and click while its
     // selection (registration/runtime/mode/next) stayed identical, Restart now
-    // must not post `start=true` (older peers do not check `running`).
+    // must not post `start=true`.
     let mut stopped = moved.clone();
     for binding in stopped["agents"].as_array_mut().unwrap() {
         if binding["registration_id"] == "r2" {
@@ -2727,8 +2734,10 @@ fn a_limited_account_with_no_spent_window_names_no_reset() {
     snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
     assert_eq!(said(&snapshot), ["Waiting for reset | 88% | 78% | "]);
     let quota = &mut snapshot.runtimes[0].items[1].quota;
-    (quota.week_used_pct, quota.session_used_pct) = (None, None);
-    assert!(quota.week_resets_at.is_some());
+    for window in windows(quota) {
+        window.used_pct = None;
+        assert!(window.resets_at.is_some());
+    }
     assert_eq!(said(&snapshot), ["Waiting for reset |  |  | "]);
 }
 
@@ -2738,15 +2747,15 @@ fn a_line_has_a_session_only_when_the_subscription_has_one() {
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
     let said = |snapshot: &Snapshot| drawn(snapshot.account("b").unwrap(), now);
     assert_eq!(said(&snapshot), [" | 88% | 78% | Mon 21 Dec"]);
-    // Only the week reported: no session anywhere, and the detail says so.
+    // Only the week reported.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
-    (quota.session_used_pct, quota.session_resets_at) = (None, None);
-    assert!(words::week_only_reported(quota));
+    let mut session = windows(quota).remove(0);
     assert_eq!(said(&snapshot), [" | - | 78% | Mon 21 Dec"]);
     // A reading that isn't fresh is drawn as one, and its tooltip says so.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
-    (quota.fresh, quota.session_used_pct) = (false, Some(9.0));
-    assert!(!words::week_only_reported(quota));
+    quota.fresh = false;
+    session.used_pct = Some(9.0);
+    windows(quota).insert(0, session);
     assert_eq!(said(&snapshot), [" | 91% stale | 78% stale | Mon 21 Dec"]);
     let line = words::lines(snapshot.account("b").unwrap(), now).remove(0);
     assert_eq!(
@@ -2755,15 +2764,12 @@ fn a_line_has_a_session_only_when_the_subscription_has_one() {
     );
     // Nothing reported: no bar, no figure that reads as 0%.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
-    (
-        quota.week_used_pct,
-        quota.week_resets_at,
-        quota.session_used_pct,
-    ) = (None, None, None);
+    let groups = quota.groups.replace(Vec::new());
     assert_eq!(said(&snapshot), ["No limits reported | - | - | "]);
     // Signed out, the week as last known stays, faded.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
-    (quota.state, quota.week_used_pct) = (QuotaState::SignedOut, Some(22.0));
+    quota.groups = groups;
+    quota.state = QuotaState::SignedOut;
     assert_eq!(said(&snapshot), ["Signed out | - | 78% stale | "]);
 }
 
@@ -2801,10 +2807,12 @@ fn zero_or_one_account_preserves_the_choice_in_either_mode() {
         agent.binding = BindingKind::Stopped;
         agent.effective_account_id = None;
         agent.pinned_account_id = None;
+        agent.next_account_source = Some(NextAccountSource::Default);
         let followed = words::agent_cell(&agent, &data);
         assert_eq!(followed.primary, "Use default");
         assert_eq!(followed.secondary, "Personal");
         agent.pinned_account_id = Some("a".into());
+        agent.next_account_source = Some(NextAccountSource::Pin);
         assert!(words::agent_cell(&agent, &data).pinned);
         assert!(!super::restartable(&data, &agent));
     }
@@ -2816,6 +2824,7 @@ fn zero_or_one_account_preserves_the_choice_in_either_mode() {
         agent.binding = BindingKind::Stopped;
         agent.effective_account_id = None;
         agent.pinned_account_id = None;
+        agent.next_account_source = Some(NextAccountSource::Default);
         agent.next_account_id = None;
         let cell = words::agent_cell(&agent, &data);
         assert_eq!(cell.primary, "No default");
@@ -3013,6 +3022,7 @@ fn both_modes_can_fix_todays_default_and_reset_after_it_changes(cx: &mut gpui::T
     fixture["machine"] = machine.into();
     for agent in fixture["agents"].as_array_mut().unwrap() {
         agent["pinned_account_id"] = json!(null);
+        agent["next_account_source"] = "default".into();
         agent["effective_account_id"] = "a".into();
         agent["pending_until_restart"] = false.into();
     }
@@ -3066,6 +3076,7 @@ fn both_modes_can_fix_todays_default_and_reset_after_it_changes(cx: &mut gpui::T
             fixture["config_revision"] = (expected + 1).into();
             let agent = &mut fixture["agents"][index];
             agent["pinned_account_id"] = json!(pin);
+            agent["next_account_source"] = if pin.is_some() { "pin" } else { "default" }.into();
             let next = pin.unwrap_or(new);
             agent["next_account_id"] = next.into();
             agent["pending_until_restart"] = (next != "a").into();
@@ -3272,7 +3283,7 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     let windows = |windows: serde_json::Value| -> Quota {
         serde_json::from_value(serde_json::json!({
             "state": "healthy", "fresh": true, "observed_at": "2026-12-14T09:59:00Z",
-            // The older fields say something else, and are not read.
+            // First-group summaries alone do not decide which limits apply.
             "week_used_pct": 1.0, "session_used_pct": 1.0,
             "groups": [{"id": "default", "windows": windows}]
         }))
@@ -3320,6 +3331,10 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     let mut none = off.clone();
     none.groups = Some(Vec::new());
     assert_eq!(lines(&none), ["No limits reported | - | - | "]);
+    assert_eq!(said(&none), "- | Not reported");
+    none.observed_at = None;
+    assert_eq!(lines(&none), ["Not read yet | - | - | "]);
+    assert_eq!(said(&none), "- | Not reported");
     // Low is Core's line: 90 used or more, in a window just read.
     let week = |used: f64| {
         windows(serde_json::json!([{"id": "week", "minutes": 10080, "used_pct": used}]))
@@ -3331,13 +3346,11 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
         {"id": "week", "minutes": 10080, "used_pct": 95.0}]));
     stale.fresh = false;
     assert_eq!(words::state_tag(&stale), None);
-    // An older Core sends no groups: the week and the session as before,
-    // and a session running low alone is said too.
+    // Missing groups leave usage unknown even with first-group summaries.
     quota.groups = None;
-    assert_eq!(lines(&quota), [" | - | 78% | "]);
-    assert_eq!(words::state_tag(&quota), None);
-    quota.session_used_pct = Some(95.0);
-    assert_eq!(words::state_tag(&quota), Some("Low"));
+    assert_eq!(lines(&quota), ["Usage unavailable | - | - | "]);
+    assert_eq!(said(&quota), "- | Not reported");
+    assert!(words::windows(&quota).is_empty());
 }
 
 #[test]
@@ -4623,7 +4636,8 @@ fn idle_roster_accounts_notify_on_changes_and_visible_refresh_completion(
     let changes = h.update(|_, _, cx| notifications(&accounts, cx));
     for changed in [false, true] {
         if changed {
-            snapshot["runtimes"][0]["items"][0]["quota"]["week_used_pct"] = 95.into();
+            snapshot["runtimes"][0]["items"][0]["quota"]["groups"][0]["windows"][1]["used_pct"] =
+                95.into();
             h.core.route("GET", path, FakeReply::ok(&snapshot));
         }
         h.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));

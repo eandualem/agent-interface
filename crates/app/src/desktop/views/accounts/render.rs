@@ -2077,7 +2077,7 @@ impl Pane {
             machine, binding.registration_id, binding.runtime
         );
         let moving = binding.pending_until_restart || restarting;
-        let button = if cell.inherited {
+        let button = if cell.inherited || (!cell.pinned && binding.next_account_source.is_none()) {
             let account = ui::text(div().truncate().text_color(c.muted), &t.text.meta)
                 .child(cell.secondary.clone());
             let text = div()

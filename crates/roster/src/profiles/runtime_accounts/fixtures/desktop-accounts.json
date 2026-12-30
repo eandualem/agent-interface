@@ -37,7 +37,26 @@
             "session_used_pct": 34,
             "session_resets_at": "2026-12-14T12:00:00Z",
             "observed_at": "2026-12-14T09:00:00Z",
-            "fresh": true
+            "fresh": true,
+            "groups": [
+              {
+                "id": "default",
+                "windows": [
+                  {
+                    "id": "session",
+                    "minutes": 300,
+                    "used_pct": 34,
+                    "resets_at": "2026-12-14T12:00:00Z"
+                  },
+                  {
+                    "id": "week",
+                    "minutes": 10080,
+                    "used_pct": 91,
+                    "resets_at": "2026-12-21T00:00:00Z"
+                  }
+                ]
+              }
+            ]
           },
           "week_start": "2026-12-14T00:00:00Z",
           "usage_coverage": "measured",
@@ -69,7 +88,26 @@
             "session_used_pct": 12,
             "session_resets_at": "2026-12-14T12:00:00Z",
             "observed_at": "2026-12-14T09:00:00Z",
-            "fresh": true
+            "fresh": true,
+            "groups": [
+              {
+                "id": "default",
+                "windows": [
+                  {
+                    "id": "session",
+                    "minutes": 300,
+                    "used_pct": 12,
+                    "resets_at": "2026-12-14T12:00:00Z"
+                  },
+                  {
+                    "id": "week",
+                    "minutes": 10080,
+                    "used_pct": 22,
+                    "resets_at": "2026-12-21T00:00:00Z"
+                  }
+                ]
+              }
+            ]
           },
           "week_start": "2026-12-14T00:00:00Z",
           "usage_coverage": "measured",
@@ -95,7 +133,8 @@
       "effective_account_id": "a",
       "next_account_id": "a",
       "pending_until_restart": false,
-      "binding": "managed"
+      "binding": "managed",
+      "next_account_source": "default"
     },
     {
       "agent": "editor",
@@ -106,7 +145,8 @@
       "effective_account_id": "b",
       "next_account_id": "a",
       "pending_until_restart": true,
-      "binding": "managed"
+      "binding": "managed",
+      "next_account_source": "pin"
     }
   ],
   "attention_count": 1

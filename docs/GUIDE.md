@@ -835,9 +835,10 @@ it.
 - **Use default** shows the CLI’s default when one is set.
 - **Always** followed by a name keeps that account fixed, even if you choose
   today’s default and the default changes later.
-- To clear a fixed account, choose **No fixed account** (**Use default**
-  on older versions of Core). The agent can then follow the CLI default
-  or inherit the account of the agent that started the swarm.
+- **Source unknown** means Core didn't say how the next account was chosen.
+- To clear a fixed account, choose **No fixed account**. The agent can then
+  follow the CLI default or inherit the account of the agent that started
+  the swarm.
 
 Changing the assignment requires no new sign-in. Changes apply at the next start.
 When the running account differs, the row marks the chosen account **after

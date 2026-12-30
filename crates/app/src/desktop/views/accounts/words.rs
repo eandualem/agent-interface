@@ -113,16 +113,7 @@ pub(super) fn session_left(quota: &Quota) -> Left {
 /// The session and week of the group an account is read by, with what is
 /// left of each and when it resets; a window switched off is left out.
 pub(super) fn windows(quota: &Quota) -> Vec<(&'static str, Left, Option<&str>)> {
-    let Some(groups) = &quota.groups else {
-        return vec![
-            (
-                "Session",
-                session_left(quota),
-                quota.session_resets_at.as_deref(),
-            ),
-            ("Week", week_left(quota), quota.week_resets_at.as_deref()),
-        ];
-    };
+    let groups = quota.groups.as_deref().unwrap_or_default();
     let Some(at) = tightest(quota).at else {
         return Vec::new();
     };
@@ -198,7 +189,7 @@ fn period(window: &Window) -> Cow<'_, str> {
 pub(super) struct Tight<'a> {
     /// That window as the week's fields, with one more of its group as
     /// the session's: `beside` names it.
-    pub quota: Cow<'a, Quota>,
+    pub quota: Quota,
     /// The provider's name for the window's group, when it has one.
     pub group: Option<&'a str>,
     /// That group's place among the reported ones; none when no window
@@ -327,43 +318,9 @@ pub(super) fn limit_alerted(
 /// stopped work, since that is what the warning is about, and of spent
 /// windows the one whose reset frees the account first; otherwise the
 /// week, or the longest open window without one. A window the provider has
-/// switched off is never read: nothing in it counts. A Core that sends
-/// the week and the session alone is read the same way, as one group of
-/// the two.
+/// switched off is never read.
 pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
-    fn own(quota: Cow<'_, Quota>) -> Tight<'_> {
-        Tight {
-            quota,
-            group: None,
-            at: None,
-            period: "week".into(),
-        }
-    }
-    let alone;
-    let groups = match &quota.groups {
-        Some(groups) => groups.as_slice(),
-        None => {
-            alone = [Group {
-                windows: vec![
-                    Window {
-                        id: "session".into(),
-                        used_pct: quota.session_used_pct,
-                        resets_at: quota.session_resets_at.clone(),
-                        ..Window::default()
-                    },
-                    Window {
-                        id: "week".into(),
-                        minutes: Some(10080),
-                        used_pct: quota.week_used_pct,
-                        resets_at: quota.week_resets_at.clone(),
-                        ..Window::default()
-                    },
-                ],
-                ..Group::default()
-            }];
-            alone.as_slice()
-        }
-    };
+    let groups = quota.groups.as_deref().unwrap_or_default();
     let open = |window: &&Window| !window.disabled && window.used_pct.is_some();
     let left = |window: &Window| window.left().unwrap_or(100.0);
     let counted = counted(quota, groups);
@@ -405,17 +362,19 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
             .or_else(|| windows().max_by_key(|window| window.minutes))?;
         Some((at, window))
     };
-    let Some((at, window)) = worst.or_else(usual) else {
-        // No window with a figure: a week or a session alone keeps its reset.
-        if quota.groups.is_none() && !unproven {
-            return own(Cow::Borrowed(quota));
-        }
-        let mut read = quota.clone();
-        (read.week_used_pct, read.week_resets_at) = (None, None);
-        (read.session_used_pct, read.session_resets_at) = (None, None);
-        return own(Cow::Owned(read));
+    let mut read = Quota {
+        state: quota.state,
+        fresh: quota.fresh,
+        ..Quota::default()
     };
-    let mut read = quota.clone();
+    let Some((at, window)) = worst.or_else(usual) else {
+        return Tight {
+            quota: read,
+            group: None,
+            at: None,
+            period: "week".into(),
+        };
+    };
     read.week_used_pct = window.used_pct;
     read.week_resets_at = window.resets_at.clone().filter(|_| !unproven);
     let beside = if window.id == "session" {
@@ -431,13 +390,10 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     read.session_used_pct = other.and_then(|other| other.used_pct);
     read.session_resets_at = other.and_then(|other| other.resets_at.clone());
     Tight {
-        quota: Cow::Owned(read),
-        group: quota
-            .groups
-            .as_ref()
-            .and_then(|groups| groups[at].label.as_deref()),
+        quota: read,
+        group: groups[at].label.as_deref(),
         at: Some(at),
-        period: period(window).into_owned().into(),
+        period: period(window),
     }
 }
 
@@ -494,12 +450,8 @@ pub(super) fn under(account: &Account, reported: bool) -> Option<String> {
     let lead = if quota.checking {
         // What is drawn meanwhile is the reading before it.
         Some("Checking what is left…".to_owned())
-    } else if let Some(why) = unavailable(account).filter(|_| reported) {
-        Some(why)
-    } else if quota.groups.is_none() && week_only_reported(quota) {
-        return Some("Only weekly data is reported.".into());
     } else {
-        None
+        unavailable(account).filter(|_| reported)
     };
     match (lead, checked) {
         (Some(lead), Some(checked)) => Some(format!("{lead} {checked}")),
@@ -584,28 +536,13 @@ fn unreported(quota: &Quota) -> bool {
     quota.unavailable_reason.as_deref() == Some("provider_unsupported")
 }
 
-/// The session window is drawn: it has a reading or a reset.
-pub(super) fn has_session(quota: &Quota) -> bool {
-    quota.session_left().is_some() || quota.session_resets_at.is_some()
-}
-
-/// The week window is drawn: it has a reading or a reset.
-pub(super) fn has_week(quota: &Quota) -> bool {
-    quota.week_left().is_some() || quota.week_resets_at.is_some()
-}
-
-/// Only the week is reported: it was just read and the session has neither
-/// a reading nor a reset. Not a claim about the subscription, whose session
-/// reading may have expired while the week's stays fresh.
-pub(super) fn week_only_reported(quota: &Quota) -> bool {
-    quota.fresh && has_week(quota) && !has_session(quota)
-}
-
 /// What is left on an account whose provider reports no window, said once
 /// instead of an empty tile.
 pub(super) fn nothing_reported(account: &Account) -> String {
     if let Some(why) = unavailable(account) {
         why
+    } else if account.quota.groups.is_none() {
+        "Usage is unavailable for this account.".into()
     } else if account.quota.observed_at.is_none() {
         "What is left on this account hasn't been read yet.".into()
     } else {
@@ -1601,6 +1538,8 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
         (format!("Same as {agent}"), target.to_owned())
     } else if let Some(id) = pinned {
         (label(snapshot, id).to_owned(), "Fixed".to_owned())
+    } else if binding.next_account_source != Some(NextAccountSource::Default) {
+        ("Source unknown".to_owned(), target.to_owned())
     } else if let Some(id) = default {
         ("Use default".to_owned(), label(snapshot, id).to_owned())
     } else {
@@ -1613,7 +1552,12 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
     let moves = match binding.binding {
         BindingKind::Stopped => Some(format!("Stopped · Next start · {target}")),
         BindingKind::Managed if running.is_some() => {
-            (running != next || (!inherited && next != pinned.or(default))).then(|| {
+            let expected = match binding.next_account_source {
+                Some(NextAccountSource::Default) => default,
+                Some(NextAccountSource::Pin) => pinned,
+                _ => next,
+            };
+            (running != next || next != expected).then(|| {
                 let now = running.map_or("Unknown", |id| label(snapshot, id));
                 format!("Running · {now} · Next start · {target}")
             })
@@ -1633,12 +1577,12 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
 /// whether the agent would inherit an account or follow the CLI default.
 pub(super) fn follow_choice(binding: &Binding, pool: &Pool, snapshot: &Snapshot) -> String {
     match binding.next_account_source {
-        Some(NextAccountSource::Pin) => "No fixed account".to_owned(),
+        None | Some(NextAccountSource::Pin) => "No fixed account".to_owned(),
         Some(NextAccountSource::SwarmInitiator) => {
             let cell = agent_cell(binding, snapshot);
             format!("{} · {}", cell.primary, cell.secondary)
         }
-        _ => pool.default_account_id.as_deref().map_or_else(
+        Some(NextAccountSource::Default) => pool.default_account_id.as_deref().map_or_else(
             || "Use default (none set)".to_owned(),
             |id| format!("Use default · {}", label(snapshot, id)),
         ),
@@ -1849,6 +1793,8 @@ fn no_figure(account: &Account) -> &'static str {
         "Checking\u{2026}"
     } else if failed(quota) {
         "Not read"
+    } else if quota.groups.is_none() {
+        "Usage unavailable"
     } else if quota.observed_at.is_none() && !unreported(quota) {
         "Not read yet"
     } else {
@@ -1858,62 +1804,32 @@ fn no_figure(account: &Account) -> &'static str {
 
 /// An account's lines on the Accounts tab: one for each quota group Core
 /// reports, more where a group has several windows of a kind; one line
-/// saying why where there is no window. A Core that sends the week and the
-/// session alone gives one line of the two.
+/// saying why where there is no window.
 pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
     let quota = &account.quota;
+    let groups = quota.groups.as_deref().unwrap_or_default();
     if quota.state == QuotaState::SignedOut {
         // Only the week as last known, faded.
-        let week = quota.week_left().map(|left| Reading {
-            figure: format!("{}%", left.round() as i64),
-            fraction: Some((left / 100.0) as f32),
-            level: Level::Stale,
-            tip: format!(
-                "This week \u{b7} {}% left \u{b7} {}",
-                left.round() as i64,
-                last_known(quota)
-            ),
-        });
+        let week = groups
+            .first()
+            .and_then(|group| group.windows.iter().find(|w| w.id == "week" && !w.disabled))
+            .and_then(Window::left)
+            .map(|left| Reading {
+                figure: format!("{}%", left.round() as i64),
+                fraction: Some((left / 100.0) as f32),
+                level: Level::Stale,
+                tip: format!(
+                    "This week \u{b7} {}% left \u{b7} {}",
+                    left.round() as i64,
+                    last_known(quota)
+                ),
+            });
         return vec![Line {
             group: "Signed out".into(),
             week,
             ..Line::default()
         }];
     }
-    let alone;
-    let groups = match &quota.groups {
-        Some(groups) => groups.as_slice(),
-        None => {
-            let own = |id: &str, minutes, used_pct, resets_at: &Option<String>| Window {
-                id: id.into(),
-                minutes,
-                used_pct,
-                resets_at: resets_at.clone(),
-                ..Window::default()
-            };
-            alone = [Group {
-                windows: [
-                    own(
-                        "session",
-                        None,
-                        quota.session_used_pct,
-                        &quota.session_resets_at,
-                    ),
-                    own(
-                        "week",
-                        Some(10080),
-                        quota.week_used_pct,
-                        &quota.week_resets_at,
-                    ),
-                ]
-                .into_iter()
-                .filter(|window| window.used_pct.is_some() || window.resets_at.is_some())
-                .collect(),
-                ..Group::default()
-            }];
-            alone.as_slice()
-        }
-    };
     let mut lines = Vec::new();
     for group in groups {
         let shorts: Vec<&Window> = group.windows.iter().filter(|w| short(w)).collect();
@@ -1974,7 +1890,7 @@ pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
                 .collect::<Vec<_>>()
                 .join(" \u{b7} ");
             lines.push(Line {
-                id: quota.groups.is_some().then(|| group.id.clone()),
+                id: Some(group.id.clone()),
                 group: group_name,
                 group_tip: None,
                 session: session.map(|window| reading(quota, window, now)),

@@ -1411,7 +1411,7 @@ fn a_sign_in_names_three_steps_and_where_it_stands() {
 }
 
 #[gpui::test]
-fn older_peers_never_start_sign_in_or_fall_back_to_local(cx: &mut gpui::TestAppContext) {
+fn local_sign_in_alone_never_enables_a_remote_start(cx: &mut gpui::TestAppContext) {
     let devbox = "devbox-id";
     let mut snapshot: Value = serde_json::from_str(include_str!(
         "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
@@ -1456,7 +1456,6 @@ fn older_peers_never_start_sign_in_or_fall_back_to_local(cx: &mut gpui::TestAppC
         assert!(dialog.place.local && dialog.read && dialog.machines.len() == 2);
     });
 
-    // The legacy local sign_in flag alone cannot enable a remote CLI.
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(devbox.into(), cx)));
     harness.drive_until_request(
@@ -2365,46 +2364,6 @@ fn remote_503_runtime_unsupported_returns_to_choose_and_paste_503_keeps_followin
     beat(&mut harness);
     harness.drive_until_request(since, "GET", &status);
     harness.wait_until(|_, cx| dialog.read(cx).wants_code());
-    harness.finish();
-}
-
-#[gpui::test]
-fn legacy_422_invalid_request_runtime_unsupported_holds_choose_for_reread(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (mut harness, dialog) = remote_dialog("claude", cx);
-    let collection = remote_path("/sign-ins");
-    harness.core.route(
-        "POST",
-        &collection,
-        FakeReply::json(
-            422,
-            json!({"detail": {
-                "code": "invalid_request",
-                "reason": "runtime_unsupported",
-                "message": "This peer cannot sign in to Claude remotely."
-            }}),
-        ),
-    );
-    let since = harness.core.request_cursor();
-    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
-    harness.drive_until_request(since, "POST", &collection);
-    harness.drive_until_request(since, "GET", &remote_path(""));
-    harness.wait_until(|_, cx| !dialog.read(cx).busy);
-    harness.read(|_, cx| {
-        let d = dialog.read(cx);
-        assert_eq!(d.stage, super::Stage::Choose);
-        assert!(!d.unsure);
-        assert_eq!(
-            d.note.as_deref(),
-            Some("This peer cannot sign in to Claude remotely.")
-        );
-    });
-    assert!(
-        !harness.core.requests()[since..]
-            .iter()
-            .any(|r| r.method == "GET" && r.path == collection)
-    );
     harness.finish();
 }
 
@@ -3901,6 +3860,7 @@ fn local_binding_guards_and_recovery_exclude_pane_sign_ins(cx: &mut gpui::TestAp
             d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
             // Wrong machine, runtime, id, registration_id, or extended deadline are rejected locally.
             for (field, val) in [
+                ("machine", Value::Null),
                 ("machine", json!("other-machine")),
                 ("runtime", json!("claude")),
                 ("id", json!("other-id")),
@@ -4496,13 +4456,12 @@ fn a_dropped_dialog_cancels_a_sign_in_still_waiting(cx: &mut gpui::TestAppContex
     };
     let mut waiting_renew = sign_in("s9", "waiting", "open_url", None);
     waiting_renew["account_id"] = "a".into();
-    let waiting_renew: super::SignIn = serde_json::from_value(waiting_renew).unwrap();
+    let mut waiting_renew: super::SignIn = serde_json::from_value(waiting_renew).unwrap();
     let code_received: super::SignIn =
         serde_json::from_value(sign_in("s9", "code_received", "none", None)).unwrap();
     assert!(super::can_abandon_start(
         &renew,
         MACHINE,
-        true,
         false,
         &waiting_renew
     ));
@@ -4510,20 +4469,24 @@ fn a_dropped_dialog_cancels_a_sign_in_still_waiting(cx: &mut gpui::TestAppContex
         &renew,
         MACHINE,
         true,
-        true,
         &waiting_renew
     ));
     assert!(!super::can_abandon_start(
         &renew,
         MACHINE,
-        true,
         false,
         &code_received
     ));
     assert!(!super::can_abandon_start(
         &renew,
         PEER,
-        true,
+        false,
+        &waiting_renew
+    ));
+    waiting_renew.machine = None;
+    assert!(!super::can_abandon_start(
+        &renew,
+        MACHINE,
         false,
         &waiting_renew
     ));
