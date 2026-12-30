@@ -86,10 +86,10 @@ with tempfile.TemporaryDirectory(prefix="ai-sessions-") as d:
         cli = root / ".local/bin/agent-interface"
         cli.rename(cli.with_name("running"))
         cli.write_text(r"""#!/bin/sh
-if [ "$1" = --version ]; then echo 'agent-interface 0.5.6'; exit 0; fi
+if [ "$1" = --version ]; then echo 'agent-interface 0.5.9'; exit 0; fi
 if [ "$*" = "upgrade --machine --status --json" ]; then
     if [ -f "$HOME/updating" ]; then
-        echo '{"upgrade":{"id":"example","phase":"verifying","from_version":"0.5.6","to_version":"0.5.7"}}'
+        echo '{"upgrade":{"id":"example","phase":"verifying","from_version":"0.5.9","to_version":"0.5.10"}}'
         touch "$HOME/blocked"
     else
         echo '{"upgrade":null}'
@@ -115,7 +115,7 @@ exec "$HOME/.local/bin/running" "$@"
         def do_GET(self):
             path = self.path.partition("?")[0]
             if path == "/health":
-                return send_json(self, 200, dict(status="ok", version="0.5.6"))
+                return send_json(self, 200, dict(status="ok", version="0.5.9"))
             if path == "/api/stream" or path.startswith("/api/conversations"):
                 return send_json(self, 404, {})
             send_json(self, 200, served if path == "/api/profile" else dict(items=[], has_more=False, total=0))
