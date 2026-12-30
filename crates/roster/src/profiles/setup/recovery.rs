@@ -16,7 +16,9 @@ struct Checkpoint {
 #[derive(Deserialize)]
 struct RequestHeader {
     schema_version: u32,
+    request_id: String,
     action: Action,
+    profile_id: String,
 }
 
 #[derive(Deserialize)]
@@ -45,25 +47,51 @@ impl Prepared {
         Ok(bytes)
     }
 
-    /// Report whether `bytes` is a well-formed format-1 first-agent checkpoint
-    /// written under an earlier setup schema version than [`SCHEMA_VERSION`].
-    pub fn is_earlier_schema(bytes: &[u8]) -> bool {
+    /// Return the request ID if `bytes` is a well-formed format-1 first-agent
+    /// checkpoint written under an earlier setup schema version.
+    pub fn earlier_schema_request_id(bytes: &[u8]) -> Option<String> {
         if bytes.len() > CHECKPOINT_LIMIT || bytes.first() != Some(&b'{') {
-            return false;
+            return None;
         }
-        let Ok(checkpoint) = serde_json::from_slice::<Checkpoint>(bytes) else {
-            return false;
-        };
+        let checkpoint: Checkpoint = serde_json::from_slice(bytes).ok()?;
         if checkpoint.checkpoint_version != 1
             || checkpoint.first.len() > REQUEST_LIMIT
             || checkpoint.cancel.len() > CANCEL_LIMIT
         {
-            return false;
+            return None;
         }
-        let Ok(request) = serde_json::from_str::<RequestHeader>(&checkpoint.first) else {
-            return false;
-        };
-        request.action == Action::FirstAgent && request.schema_version < SCHEMA_VERSION
+        if serde_json::to_vec(&json!({
+            "checkpoint_version": 1,
+            "first": &checkpoint.first,
+            "cancel": &checkpoint.cancel,
+        }))
+        .ok()?
+            != bytes
+        {
+            return None;
+        }
+        let first: RequestHeader = serde_json::from_str(&checkpoint.first).ok()?;
+        let cancel: RequestHeader = serde_json::from_str(&checkpoint.cancel).ok()?;
+        if first.action != Action::FirstAgent
+            || cancel.action != Action::CancelFirstAgent
+            || !(1..SCHEMA_VERSION).contains(&first.schema_version)
+            || cancel.schema_version != first.schema_version
+            || !super::request_id_form(&first.request_id)
+            || !crate::is_lower_hex(&first.profile_id, 12)
+            || first.request_id != cancel.request_id
+            || first.profile_id != cancel.profile_id
+        {
+            return None;
+        }
+        let mut first_obj: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&checkpoint.first).ok()?;
+        let cancel_obj: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&checkpoint.cancel).ok()?;
+        *first_obj.get_mut("action")? = json!("cancel_first_agent");
+        if first_obj != cancel_obj {
+            return None;
+        }
+        Some(first.request_id)
     }
 
     /// Restore exact original setup/cancellation choices without discovery,

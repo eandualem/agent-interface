@@ -188,7 +188,7 @@ impl Controller {
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Client(super::Error::TimedOut));
             }
-            let Inspected::Current(_, existing) = inspect_record(&record)? else {
+            let Some((_, existing)) = inspect_record(&record)? else {
                 return Ok(());
             };
             if std::time::Instant::now() >= deadline {
@@ -239,7 +239,7 @@ impl Controller {
                 return Err(Error::Client(super::Error::TimedOut));
             }
             let record = self.journal.read_durable(&key)?.ok_or(Error::Missing)?;
-            let Inspected::Current(_, snapshot) = inspect_record(&record)? else {
+            let Some((_, snapshot)) = inspect_record(&record)? else {
                 continue;
             };
             if snapshot.profile_id == profile_id && !snapshot.closed() {
@@ -416,19 +416,16 @@ impl Controller {
     }
 }
 
-enum Inspected {
-    Current(Envelope, Snapshot),
-    EarlierSchema,
-}
-
 // Validate the existing format-1 capsule and outcomes without constructing an
 // executor. Admission and pending scans skip well-formed earlier-schema
 // checkpoints while failing closed on damaged or newer-schema records.
-fn inspect_record(record: &journal::Record) -> Result<Inspected, Error> {
+fn inspect_record(record: &journal::Record) -> Result<Option<(Envelope, Snapshot)>, Error> {
     let envelope: Envelope =
         serde_json::from_slice(record.payload()).map_err(|_| Error::Invalid)?;
     if envelope.format != 1
         || envelope.kind != "setup"
+        || (envelope.phase == Phase::Prepared
+            && (envelope.first.is_some() || envelope.cancel.is_some()))
         || serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)? != record.payload()
     {
         return Err(Error::Invalid);
@@ -440,13 +437,15 @@ fn inspect_record(record: &journal::Record) -> Result<Inspected, Error> {
     .map_err(|_| Error::Invalid)?;
     let prepared = match Prepared::restore(&state) {
         Ok(prepared) => prepared,
-        Err(_) if Prepared::is_earlier_schema(&state) => return Ok(Inspected::EarlierSchema),
-        Err(_) => return Err(Error::Invalid),
+        Err(_) => {
+            let id = Prepared::earlier_schema_request_id(&state).ok_or(Error::Invalid)?;
+            if Controller::key(&id) != record.id() {
+                return Err(Error::Invalid);
+            }
+            return Ok(None);
+        }
     };
-    if Controller::key(prepared.request_id()) != record.id()
-        || (envelope.phase == Phase::Prepared
-            && (envelope.first.is_some() || envelope.cancel.is_some()))
-    {
+    if Controller::key(prepared.request_id()) != record.id() {
         return Err(Error::Invalid);
     }
     let outcome = |action, bytes: &String| {
@@ -473,14 +472,11 @@ fn inspect_record(record: &journal::Record) -> Result<Inspected, Error> {
             .map(|bytes| outcome(Action::CancelFirstAgent, bytes))
             .transpose()?,
     };
-    Ok(Inspected::Current(envelope, snapshot))
+    Ok(Some((envelope, snapshot)))
 }
 
 fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
-    match inspect_record(record)? {
-        Inspected::Current(envelope, snapshot) => Ok((envelope, snapshot)),
-        Inspected::EarlierSchema => Err(Error::Invalid),
-    }
+    inspect_record(record)?.ok_or(Error::Invalid)
 }
 
 enum Invocation {

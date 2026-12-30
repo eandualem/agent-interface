@@ -209,17 +209,17 @@ fn schema_3_records_are_skipped_by_scans_and_can_be_forgotten() {
     let open_key = controller.enqueue(intent_for(2, OTHER)).unwrap().key;
 
     let journal = journal::Journal::open(&fixture.journal).unwrap();
-    let rewrite_schema = |key: &str, version: u32| {
+    let rewrite_schema = |key: &str, fields: &[&str], version: u32| {
         let record = journal.read(key).unwrap().unwrap();
         let mut envelope: Envelope = serde_json::from_slice(record.payload()).unwrap();
         let mut capsule: Value = serde_json::from_str(&envelope.capsule).unwrap();
         let mut checkpoint: Value =
             serde_json::from_str(capsule["state"].as_str().unwrap()).unwrap();
-        for field in ["first", "cancel"] {
+        for field in fields {
             let mut body: Value =
-                serde_json::from_str(checkpoint[field].as_str().unwrap()).unwrap();
+                serde_json::from_str(checkpoint[*field].as_str().unwrap()).unwrap();
             body["schema_version"] = version.into();
-            checkpoint[field] = body.to_string().into();
+            checkpoint[*field] = body.to_string().into();
         }
         capsule["state"] = checkpoint.to_string().into();
         envelope.capsule = capsule.to_string();
@@ -239,8 +239,8 @@ fn schema_3_records_are_skipped_by_scans_and_can_be_forgotten() {
             )
             .unwrap();
     };
-    rewrite_schema(&done_key, 3);
-    rewrite_schema(&open_key, 3);
+    rewrite_schema(&done_key, &["first", "cancel"], 3);
+    rewrite_schema(&open_key, &["first", "cancel"], 3);
 
     // Schema-3 records stay unreadable/unreplayable with zero CLI calls, while
     // pending() and enqueue() skip them without forgetting anything.
@@ -276,11 +276,19 @@ fn schema_3_records_are_skipped_by_scans_and_can_be_forgotten() {
     assert!(controller.read(&p2_key).is_ok());
     assert!(controller.read(&p3_key).is_ok());
 
-    // Newer-schema and damaged records still fail closed on both pending() and enqueue().
-    rewrite_schema(&p3_key, 5);
+    // Mixed-schema, newer-schema, and damaged records still fail closed on both
+    // pending() and enqueue().
+    rewrite_schema(&p3_key, &["first"], 3);
     assert_eq!(controller.pending(PROFILE, &|| true), Err(Error::Invalid));
     assert_eq!(
-        controller.enqueue(intent_for(6, PROFILE)),
+        controller.enqueue(intent_for(6, THIRD)),
+        Err(Error::Invalid)
+    );
+
+    rewrite_schema(&p3_key, &["first", "cancel"], 5);
+    assert_eq!(controller.pending(PROFILE, &|| true), Err(Error::Invalid));
+    assert_eq!(
+        controller.enqueue(intent_for(6, THIRD)),
         Err(Error::Invalid)
     );
     controller.forget(&p3_key, None).unwrap();
