@@ -98,7 +98,17 @@ impl WindowLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_model::Attachment;
+    use agent_interface_model::{Attachment, RenameOutcome};
+
+    fn apply_tab_rename(model: &mut Layout, name: &str) {
+        let edit = model.edit_tab_name().unwrap();
+        assert_eq!(edit.apply(model, name), RenameOutcome::Applied);
+    }
+
+    fn apply_workspace_rename(model: &mut Layout, name: &str) {
+        let edit = model.edit_workspace_name().unwrap();
+        assert_eq!(edit.apply(model, name), RenameOutcome::Applied);
+    }
 
     #[test]
     fn save_completion_keeps_new_navigation_and_advances_the_edit_base() {
@@ -125,7 +135,7 @@ mod tests {
         let mut store =
             agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
         let mut window = WindowLayout::new(document);
-        window.model_mut().rename_tab("Renamed");
+        apply_tab_rename(window.model_mut(), "Renamed");
         let (mut base, local) = window.save_snapshot();
         // Selection changes while the database worker is in flight.
         window.model_mut().choose_tab(&first);
@@ -137,18 +147,18 @@ mod tests {
         assert!(!result.conflict && !result.active_tree_changed);
 
         window.model_mut().choose_tab(&second);
-        window.model_mut().rename_tab("Local retry");
+        apply_tab_rename(window.model_mut(), "Local retry");
         let (mut base, local) = window.save_snapshot();
         let mut peer = store.load().unwrap();
         let mut peer_model = peer.model().clone();
         peer_model.choose_tab(&second);
-        peer_model.rename_tab("Peer name");
+        apply_tab_rename(&mut peer_model, "Peer name");
         assert!(!store.save(&mut peer, &peer_model).unwrap().conflict);
         let result = store.save(&mut base, &local).unwrap();
         assert!(result.conflict);
         assert!(!window.saved(base, &result));
         assert_eq!(window.model().tab().unwrap().name, "Peer name");
-        window.model_mut().rename_tab("Retried");
+        apply_tab_rename(window.model_mut(), "Retried");
         let (mut base, local) = window.save_snapshot();
         let result = store.save(&mut base, &local).unwrap();
         assert!(!result.conflict);
@@ -156,7 +166,7 @@ mod tests {
         assert_eq!(store.load().unwrap().model().tab().unwrap().name, "Retried");
 
         // A peer removes the selected tab during the final rename save.
-        window.model_mut().rename_workspace("Updated");
+        apply_workspace_rename(window.model_mut(), "Updated");
         let (mut base, local) = window.save_snapshot();
         let mut peer = store.load().unwrap();
         let mut peer_model = peer.model().clone();
@@ -175,7 +185,7 @@ mod tests {
         let mut window = WindowLayout::new(Document::parse(raw.into(), path).unwrap());
 
         let mut peer = base.model().clone();
-        peer.rename_tab("Renamed");
+        apply_tab_rename(&mut peer, "Renamed");
         let result = window
             .refresh(base.with_model(&peer, path).unwrap(), path)
             .unwrap();
@@ -195,8 +205,8 @@ mod tests {
             .unwrap();
         assert!(!result.active_tree_changed);
 
-        window.model_mut().rename_tab("Local name");
-        peer.rename_tab("Peer name");
+        apply_tab_rename(window.model_mut(), "Local name");
+        apply_tab_rename(&mut peer, "Peer name");
         let result = window
             .refresh(base.with_model(&peer, path).unwrap(), path)
             .unwrap();

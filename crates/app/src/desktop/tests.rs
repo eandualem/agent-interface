@@ -1488,7 +1488,11 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
         .unwrap()
         .model_mut()
         .choose_tab(&second);
-    saved.rename_workspace("Updated workspace");
+    let edit = saved.edit_workspace_name().unwrap();
+    assert_eq!(
+        edit.apply(&mut saved, "Updated workspace"),
+        agent_interface_model::RenameOutcome::Applied
+    );
     browser.apply(Update {
         document: Some(base.with_model(&saved, path).unwrap()),
         error: None,
