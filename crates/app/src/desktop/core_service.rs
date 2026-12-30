@@ -10,7 +10,7 @@ use agent_interface_roster::{
     },
 };
 use std::{
-    io::Read,
+    os::unix::fs::FileExt,
     path::Path,
     process::{Command, Stdio},
     sync::Mutex,
@@ -26,11 +26,15 @@ pub(super) use recovery::Watch;
 /// [`MINIMUM_CORE`]. Unreadable, non-zero, timed-out, or up-to-date answers
 /// return `None` so callers proceed as today. Blocks; call on a worker.
 pub(super) fn too_old(core: &Path, path_env: &str) -> Option<String> {
+    // Output goes to a file, not a pipe: a background child started by a
+    // wrapper can keep a pipe open forever or fill a pipe buffer, whereas a
+    // regular file never blocks writes or reads.
+    let file = tempfile::tempfile().ok()?;
     let mut child = Command::new(core)
         .arg("--version")
         .env("PATH", path_env)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(file.try_clone().ok()?)
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
@@ -51,13 +55,17 @@ pub(super) fn too_old(core: &Path, path_env: &str) -> Option<String> {
     if !status.success() {
         return None;
     }
-    let mut stdout = Vec::new();
-    child
-        .stdout
-        .take()?
-        .take(1024)
-        .read_to_end(&mut stdout)
-        .ok()?;
+    let mut stdout = vec![0; 1024];
+    let mut length = 0;
+    while length < stdout.len() {
+        match file.read_at(&mut stdout[length..], length as u64) {
+            Ok(0) => break,
+            Ok(read) => length += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    stdout.truncate(length);
     let said = String::from_utf8(stdout).ok()?;
     let token = said
         .trim()
@@ -255,6 +263,26 @@ mod tests {
         assert_eq!(too_old(&newer, "/usr/bin:/bin"), None);
         assert_eq!(too_old(&unreadable, "/usr/bin:/bin"), None);
         assert_eq!(too_old(&failing, "/usr/bin:/bin"), None);
+
+        // A wrapper whose background child inherits stdout must not block reading --version.
+        let pid_file = dir.path().join("child.pid");
+        let inherited = fake(
+            "inherited",
+            &format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\necho 'agent-interface 0.5.8'\n",
+                pid_file.display(),
+            ),
+        );
+        let started = Instant::now();
+        let result = too_old(&inherited, "/usr/bin:/bin");
+        if let Ok(pid) = std::fs::read_to_string(&pid_file)
+            && let Ok(raw) = pid.trim().parse::<i32>()
+            && let Some(pid) = rustix::process::Pid::from_raw(raw)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert_eq!(result, Some(profile_picker::core_too_old("0.5.8")));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

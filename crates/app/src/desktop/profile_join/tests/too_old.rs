@@ -34,7 +34,7 @@ fn cancelled_reply() -> (i32, serde_json::Value) {
     )
 }
 
-/// The PATH once Core is upgraded or installed where a login shell finds it.
+/// The login shell's refreshed PATH read on Try again.
 const NEW_PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin";
 
 fn page(client: Client, cx: &mut Context<Pane>) -> Pane {
@@ -88,7 +88,7 @@ fn it_is_said_and_only_try_again_sends_the_join_once_upgraded(cx: &mut gpui::Tes
     assert_eq!(sent[0]["action"], "join_profile");
 }
 
-/// Core may be upgraded or installed in a folder only a login shell's PATH names.
+/// Try again refreshes the login shell's PATH before re-checking Core.
 #[gpui::test]
 fn try_again_looks_for_programs_where_a_new_terminal_does(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

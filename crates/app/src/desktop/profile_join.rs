@@ -651,10 +651,9 @@ impl Pane {
         });
     }
 
-    /// Send the same request again. Where Core was too old, the person may have
-    /// upgraded Core since, or installed it in a folder that only the shell's
-    /// startup files name: read the PATH first. Cancel, Back and closing drop
-    /// the wait for it.
+    /// Send the same request again. Where Core was too old, refresh the login
+    /// shell's PATH first and re-check the same Core executable with that PATH
+    /// before retrying. Cancel, Back and closing drop the wait for it.
     fn try_again(&mut self, cx: &mut Context<Self>) {
         let Stage::TooOld { name, .. } = &self.stage else {
             self.ask(cx);
