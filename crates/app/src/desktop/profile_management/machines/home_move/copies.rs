@@ -332,8 +332,7 @@ impl Section {
         };
         let name = self.machine_called(machine);
         let Some(copies) = &entry.home_copies else {
-            let connection = self.connection.as_ref();
-            let untold = connection.is_some_and(|connection| connection.home_moves_listed())
+            let untold = self.connection.is_some()
                 && !matches!(
                     self.home_move.latest,
                     Some(HomeMoves::NoneYet | HomeMoves::Unsupported)

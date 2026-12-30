@@ -7144,8 +7144,7 @@ generation pinning:
   away. What a view failed to read just before is hidden where it is drawn while
   `LiveAgents::away` holds, and stays unread, never shown as empty.
 - **Moving the home** (`profiles::home_move`):
-  `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
-  machine lists for itself. `GET /api/profile/home/move` keeps three answers
+  `GET /api/profile/home/move` keeps three answers
   apart: a home that knows no moves (`404` with code `not_found`, as an older
   home answers through a joined machine), none begun (`{"move":null}`), and the
   latest move; anything else is a failure. `POST /api/profile/home/check`

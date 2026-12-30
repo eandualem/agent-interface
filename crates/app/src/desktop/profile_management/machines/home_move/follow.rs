@@ -148,9 +148,6 @@ impl Section {
         let Some(reach) = self.reach() else {
             return;
         };
-        if matches!(&reach, Reach::Connection(connection) if !connection.home_moves_listed()) {
-            return;
-        }
         // Which machine is the home is said by the profile itself, anew by each
         // run of Core. The move alone can be ended before that, and one that ended
         // between two reads was never seen here to go on.
@@ -202,8 +199,7 @@ impl Section {
     /// followed, and closes a question of before, as the read right after it can
     /// still fail. A page without a connection follows already.
     pub(in crate::desktop::profile_management) fn home_moves(&mut self, cx: &mut Context<Self>) {
-        let connection = self.connection.as_ref();
-        if connection.is_some_and(Connection::home_moves_listed) {
+        if self.connection.is_some() {
             self.home_move.follow();
             self.home_move.close_check();
             self.read_home_move(cx);

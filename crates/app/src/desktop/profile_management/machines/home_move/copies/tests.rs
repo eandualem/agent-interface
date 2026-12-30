@@ -34,7 +34,7 @@ fn a_copy(move_id: &str, kind: &str) -> Value {
 #[gpui::test]
 fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
     let label = "copies";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
     let odd = a_copy("019a7e1f4c207b118a203c40d5e6f705", "snapshot");
     left(&server, label, true, "online", json!([first, second, odd]));
@@ -124,7 +124,7 @@ fn each_press_deletes_the_one_copy_it_names(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_next_deletion_waits_for_a_list_read_after_the_last(cx: &mut TestAppContext) {
     let label = "copies-outdated";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
     left(&server, label, true, "online", json!([first, second]));
     let (section, cx) = page(&server, cx);
@@ -150,7 +150,7 @@ fn the_next_deletion_waits_for_a_list_read_after_the_last(cx: &mut TestAppContex
 #[gpui::test]
 fn a_deletion_counts_on_every_page_of_the_profile(cx: &mut TestAppContext) {
     let label = "copies-pages";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
     left(&server, label, true, "online", json!([first, second]));
     let [mut one, mut two, mut three] = [(); 3].map(|()| cx.clone());
@@ -186,7 +186,7 @@ fn a_deletion_counts_on_every_page_of_the_profile(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_deletion_answered_during_the_first_read_leads_to_another(cx: &mut TestAppContext) {
     let label = "copies-first-read";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let left_over = json!([a_copy(FIRST, "before_move")]);
     left(&server, label, true, "online", left_over);
     let profile = server.profile();
@@ -208,7 +208,7 @@ fn a_deletion_answered_during_the_first_read_leads_to_another(cx: &mut TestAppCo
 fn a_note_names_the_copy_that_was_meant_by_what_is_listed(cx: &mut TestAppContext) {
     let mut told = Vec::new();
     for (label, listed) in [("meant-stays", FIRST), ("meant-gone", SECOND)] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let (first, second) = (a_copy(FIRST, "before_move"), a_copy(SECOND, "before_move"));
         left(&server, label, true, "online", json!([first, second]));
         let (section, cx) = page(&server, cx);
@@ -231,7 +231,7 @@ fn a_note_names_the_copy_that_was_meant_by_what_is_listed(cx: &mut TestAppContex
 #[gpui::test]
 fn copies_are_deleted_only_on_a_home_at_rest(cx: &mut TestAppContext) {
     let label = "copies-away";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     left(
         &server,
         label,
@@ -285,15 +285,12 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
     let before_move = a_copy(FIRST, "before_move");
     let set_aside = a_copy(SECOND, "set_aside");
     let both = json!([before_move, set_aside]);
-    let current: &[&str] = &["home_moves_v1"];
-    let older: &[&str] = &[];
     let untold = "desktop may keep copies from a move of the home that can\u{2019}t be seen now.";
     let again = "on desktop after the disconnect and can be deleted only once desktop has joined \
                  this profile again.";
-    for (nth, (capabilities, latest, state, copies, ends)) in [
+    for (nth, (latest, state, copies, ends)) in [
         (
-            current,
-            &moved,
+            Some(&moved),
             "online",
             both,
             vec![
@@ -306,8 +303,7 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
             ],
         ),
         (
-            current,
-            &moved,
+            Some(&moved),
             "online",
             json!([before_move, a_copy(SECOND, "before_move")]),
             vec![
@@ -320,8 +316,7 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
         ),
         // Not to be deleted now, or never.
         (
-            current,
-            &going,
+            Some(&going),
             "online",
             json!([set_aside]),
             vec![
@@ -330,8 +325,7 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
             ],
         ),
         (
-            current,
-            &moved,
+            Some(&moved),
             "online",
             json!([a_copy(FIRST, "snapshot")]),
             vec![
@@ -340,29 +334,26 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
             ],
         ),
         (
-            current,
-            &moved,
+            Some(&moved),
             "offline",
             Value::Null,
             vec![untold.to_owned()],
         ),
-        (
-            current,
-            &moved,
-            "online",
-            Value::Null,
-            vec![untold.to_owned()],
-        ),
-        (current, &moved, "online", json!([]), vec![]),
-        (current, &none, "offline", Value::Null, vec![]),
-        (older, &moved, "offline", Value::Null, vec![]),
+        (Some(&moved), "online", Value::Null, vec![untold.to_owned()]),
+        (Some(&moved), "online", json!([]), vec![]),
+        (Some(&none), "offline", Value::Null, vec![]),
+        (None, "offline", Value::Null, vec![]),
     ]
     .into_iter()
     .enumerate()
     {
         let label = format!("copies-disconnect-{nth}");
-        let server = two_machines(&label, capabilities);
-        server.route("GET", MOVE, FakeReply::ok(latest.clone()));
+        let server = two_machines(&label);
+        let reply = match latest {
+            Some(body) => FakeReply::ok(body.clone()),
+            None => FakeReply::refused(404, "not_found", "the API has no such route"),
+        };
+        server.route("GET", MOVE, reply);
         left(&server, &label, true, state, copies);
         let (section, vcx) = page(&server, cx);
         let lines = section.read_with(vcx, |section, cx| {

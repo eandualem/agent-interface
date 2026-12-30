@@ -1,9 +1,7 @@
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::profiles::{
-    machines::decode_machines_with_membership, secrets::tests::served, tests::swarm_access::connect,
-};
+use crate::profiles::{machines::decode_machines_with_membership, secrets::tests::served};
 
 const HOME: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 const DESKTOP: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
@@ -320,11 +318,7 @@ fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alon
 }
 
 #[test]
-fn an_older_core_lists_no_moves_and_says_nothing_of_copies() {
-    let (_dir, older, _server) = connect("runtime_skills_v1", Vec::new());
-    assert!(!older.home_moves_listed());
-    let (_dir, current, _server) = connect("home_moves_v1", Vec::new());
-    assert!(current.home_moves_listed());
+fn machines_without_home_copies_list_none() {
     let machines = include_str!("../machines/fixtures/machines.json");
     assert_eq!(left(&serde_json::from_str(machines).unwrap()), [None, None]);
 }

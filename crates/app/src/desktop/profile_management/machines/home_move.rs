@@ -187,7 +187,7 @@ impl Section {
     fn home_at_rest(&self, cx: &App) -> bool {
         self.connection
             .as_ref()
-            .is_some_and(|connection| connection.home() && connection.home_moves_listed())
+            .is_some_and(|connection| connection.home())
             && matches!(
                 self.home_move.latest,
                 Some(HomeMoves::NoneYet | HomeMoves::Latest(_))

@@ -624,14 +624,6 @@ impl Connection {
         self.answers.said().swarm_access_running_listed
     }
 
-    /// Whether the connected Core listed `home_moves_v1`, so that it can tell of
-    /// a move of the profile's home ([`Self::home_move`]). A joined machine's
-    /// Core lists it for itself: its home may still know no moves. Set and kept
-    /// as [`Self::document_streams_listed`] is.
-    pub fn home_moves_listed(&self) -> bool {
-        self.answers.said().home_moves_listed
-    }
-
     pub(crate) fn runtime_skills_listed(&self) -> bool {
         self.answers.said().runtime_skills_listed
     }

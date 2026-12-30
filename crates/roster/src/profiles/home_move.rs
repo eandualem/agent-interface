@@ -443,8 +443,8 @@ impl Connection {
     }
 
     /// How the latest move of the home stands. A joined machine asks its home,
-    /// so one that is older than moves is [`HomeMoves::Unsupported`] even where
-    /// [`Self::home_moves_listed`]. Any other failure says nothing of moves.
+    /// so one that is older than moves answers 404 (`not_found`), which reads
+    /// as [`HomeMoves::Unsupported`]. Any other failure says nothing of moves.
     /// Runs on an I/O worker.
     pub fn home_move(&self) -> Result<HomeMoves, Error> {
         #[derive(Deserialize)]

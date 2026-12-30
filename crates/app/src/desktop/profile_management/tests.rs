@@ -175,7 +175,7 @@ fn a_page_opened_while_the_home_moves_is_whole_afterwards(cx: &mut gpui::TestApp
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let server = FakeCore::start_listing("whole", &["home_moves_v1"]);
+    let server = FakeCore::start("whole");
     let route = |path: &str, body| server.route("GET", path, FakeReply::ok(body));
     route("/api/secrets", serde_json::json!({"secrets": []}));
     route("/api/profile/home/move", serde_json::json!({"move": null}));
