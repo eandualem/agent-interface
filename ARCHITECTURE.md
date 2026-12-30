@@ -3535,11 +3535,6 @@ build-time advisory exception are described below.
   forwards. MIT OR Apache-2.0 OR Zlib, pinned exactly; GPUI already builds
   this version, so it adds no package.
   The dependency graph remains unchanged.
-- **Plasma Wayland protocols:** GPUI's Linux backend uses the MIT-licensed
-  `wayland-protocols-plasma` wrapper. Its vendored protocol definitions also
-  carry LGPL-2.1-or-later, MIT-CMU and BSD terms, preserved in the
-  [Linux protocol notices](packaging/wayland-notices.txt). Cargo licence
-  metadata alone does not describe those generated-binding inputs.
 - **Bundled colour themes:** colour values from MIT-licensed theme projects
   (Dracula, One Dark Pro, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized,
   GitHub Primer, One Light), stored as the app's own theme JSON. Their
