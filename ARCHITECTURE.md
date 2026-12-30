@@ -7357,8 +7357,8 @@ sign-in, on the home's own service and the owner's `secret.manage` alone: read, 
 and cancel the one setup attempt (`GET`, `POST /api/github/bot-setup`, `DELETE
 /api/github/bot-setup/{id}`), confirm its installation under the preview revision shown
 (`PUT /api/github/bot-setup/{id}/installation`, refused 409 `preview_changed` with the
-fresh attempt), check one agent's reach (`POST /api/github/bot-setup/verify`), and start
-and read a sign-in (`POST /api/github/sign-in`, `GET /api/github/sign-in/{id}`).
+fresh attempt), and start and read a sign-in (`POST /api/github/sign-in`, `GET
+/api/github/sign-in/{id}`).
 Refusals keep Core's `reason` and what to do next (`home_machine`, `current`,
 `existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
 doesn't take. Pages it may open are offered only as Core's own on loopback with a port

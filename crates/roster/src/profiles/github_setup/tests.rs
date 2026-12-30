@@ -187,7 +187,6 @@ fn calls_send_what_the_contract_asks_and_read_the_reply() {
         (200, json(fixture!("github-bot-setup-verifying"))),
         (200, json(fixture!("github-bot-setup-confirmed"))),
         (200, json(fixture!("github-bot-setup-cancelled"))),
-        (200, json(fixture!("github-bot-setup-verified"))),
     ]);
     assert_eq!(connection.bot_setup(), Ok(None));
     assert_eq!(
@@ -228,27 +227,6 @@ fn calls_send_what_the_contract_asks_and_read_the_reply() {
         connection.cancel_bot_setup(ID).unwrap().state,
         SetupState::Cancelled
     );
-    let repositories: Vec<String> = json(fixture!("github-bot-setup-verify"))["repositories"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|repo| repo.as_str().unwrap().to_owned())
-        .collect();
-    let verified = connection.verify_github("builder", &repositories).unwrap();
-    let covered: Vec<_> = verified.repositories.iter().map(|r| r.covered).collect();
-    assert_eq!(
-        covered,
-        [
-            Covered::Covered,
-            Covered::Uncovered,
-            Covered::Uncovered,
-            Covered::Unknown
-        ]
-    );
-    let project = &verified.repositories[0];
-    assert_eq!(project.actions["push"], Evidence::Granted);
-    assert_eq!(project.denied_by["run_actions"], "app_permission");
-    assert_eq!(verified.repositories[3].actions["push"], Evidence::Unknown);
 
     let requests = server.join().unwrap();
     let body = |request: &String| -> Json {
@@ -268,8 +246,6 @@ fn calls_send_what_the_contract_asks_and_read_the_reply() {
     )));
     assert_eq!(body(&sent[4]), json(fixture!("github-bot-setup-confirm")));
     assert!(sent[5].starts_with(&format!("DELETE /api/github/bot-setup/{ID} ")));
-    assert!(sent[6].starts_with("POST /api/github/bot-setup/verify "));
-    assert_eq!(body(&sent[6]), json(fixture!("github-bot-setup-verify")));
 }
 
 #[test]
