@@ -947,6 +947,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if "Agents" in at:
                     ui.click_on(at["Agents"])
                     shot(v, "agents")
+                    ui.resize(900, 800)
+                    shot(v, "agents-narrow-900")
+                    ui.resize(W, H)
                     # The menu of the agent with an account of its own, the pointer on another one.
                     bottom = ui.size[1] - 40
                     row = ui.wait(CORE, min_x=280, max_x=W * 2 // 3, max_y=bottom)
