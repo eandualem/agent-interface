@@ -1,5 +1,4 @@
-//! The folder a join sends: made once Core has joined and did not, and named in
-//! Core's own words where Core refuses it.
+//! The folder a join sends, named in Core's own words where Core refuses it.
 
 use super::*;
 
@@ -22,45 +21,6 @@ fn joined_in<'a>(
     field.update(cx, |field, cx| field.set_value(root.to_str().unwrap(), cx));
     join_by_code(&pane, cx);
     (pane, capture, cx)
-}
-
-#[gpui::test]
-fn a_joined_profiles_folder_is_made_where_core_did_not_make_it(cx: &mut gpui::TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("work/team");
-    let (pane, _, cx) = joined_in(&dir, &root, &[joined_reply()], cx);
-    for made in [root.as_path(), root.parent().unwrap()] {
-        let mode = std::fs::metadata(made).expect("made").permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{}", made.display());
-    }
-    pane.read_with(cx, |view, _| {
-        assert_eq!(view.joined(), Some("Team"));
-        assert!(view.note.is_none());
-    });
-
-    // One joined before keeps what it has: nothing is made for it.
-    let root = dir.path().join("before/team");
-    let (exit, mut before) = joined_reply();
-    before["code"] = json!("already_joined");
-    let (pane, _, cx) = joined_in(&dir, &root, &[(exit, before)], cx);
-    pane.read_with(cx, |view, _| assert_eq!(view.joined(), Some("Team")));
-    assert!(!root.exists());
-}
-
-#[gpui::test]
-fn a_folder_that_cannot_be_made_is_said_and_the_join_stands(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("taken"), "").unwrap();
-    let root = dir.path().join("taken/team");
-    let (pane, _, cx) = joined_in(&dir, &root, &[joined_reply()], cx);
-    pane.read_with(cx, |view, _| {
-        assert_eq!(view.joined(), Some("Team"));
-        let note = view.note.as_ref().expect("it is said");
-        assert!(note.contains("joined Team"), "{note}");
-        assert!(note.contains(root.to_str().unwrap()), "{note}");
-    });
-    assert!(cx.debug_bounds("join-open").is_some(), "Open shows");
 }
 
 #[gpui::test]

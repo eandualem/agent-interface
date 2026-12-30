@@ -2538,8 +2538,7 @@ to the active window, it checks the clipboard once for a `ghp_` or
 to replace it. **Save** sends the token to Core, replaces any stored token, and
 never shows it again. **Remove** asks first, and agents acting as you are
 refused on GitHub until another token is stored. When Agent Interface Core
-reports device sign-in is available (or on an older Core that does not report
-availability), **Sign in with GitHub** shows a code to enter on GitHub's page
+reports device sign-in is available, **Sign in with GitHub** shows a code to enter on GitHub's page
 (**Copy code**, **Open GitHub**) and which agents act as you once you do. When
 Core reports sign-in is unavailable, the sign-in button is hidden. The tab
 follows an active sign-in until you are signed in, then shows your account and

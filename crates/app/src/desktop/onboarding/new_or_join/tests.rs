@@ -407,15 +407,11 @@ fn a_workspace_that_cannot_be_saved_keeps_first_run_until_it_is(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_folder_that_could_not_be_made_is_read_before_the_profile_opens(cx: &mut TestAppContext) {
+fn what_first_run_waits_to_say_is_read_before_the_profile_opens(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    machine.joins(true, &[machine.team(Some(false))]);
-    machine.write("taken", "");
+    machine.write("sandbox.json", &sandbox::lacks().to_string());
     let (_view, bound, cx) = alone(&machine, None, cx);
-    click("first-join", cx);
-    fill(&machine.dir.path().join("taken/team"), cx);
-    cx.simulate_keystrokes("enter");
-    settle(cx);
+    sandbox::joins(&machine, cx);
     assert!(shows("join-go-on", cx));
     // Nothing leaves it but its button; a restart carries on with the profile.
     cx.simulate_keystrokes("escape");

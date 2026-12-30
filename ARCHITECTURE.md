@@ -6759,14 +6759,8 @@ from the profile's name in the code (`named_in`, base64url of a JSON object with
 chooses one, even the suggested one. A chosen folder whose path can't be sent
 exactly (not UTF-8, a space at its end, a control character) is refused with a
 note, as setup cuts the space around a root off. Core makes that folder before
-it asks the profile's home. One from before 0.5.6 joins without it, so after
-`joined`, never after `already_joined`, the app makes it where nothing is there,
-with what is missing above it and for this user alone (0700,
-`profile_join/joined.rs`). For that the app asks for no version (a fresh join's
-version pre-flight check runs before sending setup, below). If it can't be made, the page says that the join went
-through and which folder is missing, and first run waits there for the person to
-go on. Beside each join it sends, the page asks `sandbox check --json`
-(`Client::sandbox_check`), which can take 15 seconds the first time, and the join
+it asks the profile's home. Beside each join it sends, the page asks `sandbox check --json`
+(`Client::sandbox_check`, `profile_join/joined.rs`), which can take 15 seconds the first time, and the join
 waits for none of it. First run stops at the joined page only where the answer is
 in by then and something is missing; ready, no answer or a later one stop
 nothing. The page shows the answer with `desktop/sandbox_help.rs`, as a new
@@ -6789,8 +6783,7 @@ that passes by itself stands in the way, the entry has `unused_but_for` instead,
 list of `terminal` and `busy`: the page says which, a terminal before busy, and
 reads the list again only when asked (Look again). An entry with
 neither reads as used, after one more look, and so does one where they are odd or a
-code is unknown; a list that can't be read offers nothing, so an
-older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
+code is unknown; a list that can't be read offers nothing. A 409 shows Core's sentences, a 404 means it is
 gone, and any other answer is settled by the list, in a read that may take as long
 as the removal: a profile being removed is listed as failed until its folder is set
 aside, so that is followed for up to two minutes, gone is removed, and served is

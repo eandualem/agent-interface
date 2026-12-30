@@ -154,8 +154,6 @@ pub(super) struct Pane {
     suggested: Option<String>,
     /// Whether that field took the keys since Core asked for a folder.
     root_focused: bool,
-    /// The folder the join under way sends.
-    folder: String,
     /// First run shows it: that draws the title and line, and goes on by
     /// itself once this machine has joined.
     first_run: bool,
@@ -232,7 +230,6 @@ impl Pane {
             root: None,
             suggested: Some(String::new()),
             root_focused: false,
-            folder: String::new(),
             first_run: false,
             waits: false,
             sandbox: None,
@@ -342,7 +339,6 @@ impl Pane {
         } else {
             Request::join_in(&id, code, Some(&root)).map_err(|_| root_error(&root))
         };
-        self.folder = root;
         made.inspect_err(|note: &SharedString| self.note = Some(note.clone()))
             .inspect_err(|_| cx.notify())
             .ok()
