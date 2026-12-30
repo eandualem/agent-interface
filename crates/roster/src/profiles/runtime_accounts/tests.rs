@@ -1492,7 +1492,7 @@ fn usage_on_a_joined_machine_rechecks_the_home_without_losing_accounts() {
         );
     }
     let requests = server.join().unwrap();
-    for pair in requests.chunks_exact(2) {
+    for pair in requests.as_chunks::<2>().0 {
         assert!(pair[0].0.starts_with("GET /api/runtime-accounts?machine="));
         assert!(pair[1].0.starts_with("GET /api/profile/home "));
     }
