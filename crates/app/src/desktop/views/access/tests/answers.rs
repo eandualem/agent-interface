@@ -349,6 +349,10 @@ fn a_sheet_says_what_was_refused_in_another_window(cx: &mut gpui::TestAppContext
             window.remove_window();
         })
         .unwrap();
+    // `settle` waits for this window's own orders alone.
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+        pane.orders.read(cx).under_way().next().is_none()
+    });
     h.settle();
     let unseen = h
         .window

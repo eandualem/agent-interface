@@ -301,13 +301,11 @@ fn idle_roster_a_late_overview_keeps_the_newer_detail_at_the_same_revision(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut h = AccessHarness::open(cx, "late-overview", r#"{"items":[]}"#);
-    let held = h
+    let held = h.hold_roster();
+    // A list begun after the record would rightly have it read again.
+    let next = h
         .core
         .enqueue_held("GET", "/api/agents", FakeReply::ok(&h.agents_json));
-    h.window
-        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
-        .unwrap();
-    held.wait_arrived();
 
     let path = "/api/agents/worker/access";
     let since = h.core.request_cursor();
@@ -327,7 +325,14 @@ fn idle_roster_a_late_overview_keeps_the_newer_detail_at_the_same_revision(
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         unknown(pane)
     });
+    let listed = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.listing_seq)
+        .unwrap();
     held.release();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.listing_seq > listed
+    });
     h.settle();
     assert!(
         h.window
@@ -341,6 +346,7 @@ fn idle_roster_a_late_overview_keeps_the_newer_detail_at_the_same_revision(
             .count(),
         1
     );
+    next.release();
     h.finish();
 }
 
