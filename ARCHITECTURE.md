@@ -1403,9 +1403,10 @@ list enables none. On the profile's home machine, Core 0.5.9 advertises the
 `terminal_registration_v1`, `workspace_roots_batch_v1`,
 `preview_browsers_v1`, `browser_release_expected_holder_v1`,
 `browser_grants_registration_v1`, `agent_start_restart_registration_v1`, and
-`home_moves_v1`). A joined machine advertises only `terminal_registration_v1`
-and `home_moves_v1` because it forwards other requests to a potentially older
-home. Neither advertises `conversation_body_refs_v1`. [Browser discovery](#agent-browsers) uses
+`home_moves_v1`). A joined Core 0.5.9 machine advertises only
+`terminal_registration_v1` and `home_moves_v1` while forwarding document stream
+routes (`/manifest`, `/html`, `/media/{id}`) to its home. Neither advertises
+`conversation_body_refs_v1`. [Browser discovery](#agent-browsers) uses
 session files and Core's browser records independently of profile capabilities.
 
 `roster::profiles::access`
@@ -2080,12 +2081,10 @@ once. A pending reply can introduce an author absent from the displayed
 rows. New registrations alone trigger no refresh. Badge reads and the
 open Document's revision check keep their own schedules.
 
-The connection knows whether the Core that runs now lists `document_streams_v1`
-in `/api/profile`. Without it, and for any peer-shared revision (`origin`
-present), Document reads use the single-JSON route with its wire limit and
-digest validation; with it, non-share Documents
-stream over `transport::local` with a 95-second no-byte stall guard (no total
-deadline). `roster::media` provides a transport-independent 64-bit ranged
+Local Document reads always use the streamed route over `transport::local` with
+a 95-second no-byte stall guard (no total deadline). Only peer-shared revisions
+(`origin` present) fall back to the single-JSON route with its wire limit and
+digest validation. `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
 transport, for a Document's linked media and, through `Media::open_video`, for
 the file of one version of a video, which the player reads. Transport
@@ -2277,7 +2276,7 @@ Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
 membership use indexed lookup. The connection keeps `runtime_skills_v1`
-from `GET /api/profile` as it does `document_streams_v1`.
+from `GET /api/profile` as it does other profile capabilities.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from
@@ -3033,26 +3032,25 @@ search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native record lists retain their usual rendering cache.
 
-On the single-JSON route (used whenever the connected Core does not list
-`document_streams_v1`, and always for peer-shared revisions), exact-document
+On the single-JSON route (used only for peer-shared revisions, where `origin`
+is present), exact-document
 reads allow a response of `6 × 32 MiB + 8192` bytes, covering JSON escaping of
 the bounded 32 MiB UTF-8 HTML, and the native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
 HTML to the same isolated system-webview surface. Reading a document on that
 route and publishing one wait up to 95 seconds, since on a joined machine Agent
 Interface Core may take up to 90 seconds to carry a large one from the home;
-the list waits the usual 15. A listed document larger than the app's limit
+the list waits the usual 15. A listed peer share larger than `DOCUMENT_HTML_LIMIT`
 stays in the list, so a limit Agent Interface Core raises later never hides the
 rest of a page; it is not read, and the reader says to update the app. A
-revision learned to be too large only by reading it, such as a pinned
-document's newer revision, keeps its metadata, checked as strictly as an
+peer-shared revision learned to be too large only by reading it, such as a
+pinned document's newer revision, keeps its metadata, checked as strictly as an
 openable one's, and drops only its HTML: the reader shows its size and revision
 links, its pin keeps the size, and opening it again reads no HTML. A missing
 list is an error, distinct from an empty catalog.
 
-The streamed route is used only when the connected Core lists
-`document_streams_v1` and the revision has no `origin`; it removes the 32 MiB
-HTML limit and 56 MiB limit with embedded assets. Before opening a streamed
+Local Documents (`origin` absent) always use the streamed route, with no 32 MiB
+HTML limit or 56 MiB embedded-asset limit. Before opening a streamed
 download, the manifest pages (up to 200 entries and a 32 MiB per-page memory
 guard) must agree on the fixed revision fields, names must be unique within
 media and within assets, and the asset count and total must match. HTML and
@@ -7387,10 +7385,10 @@ set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),
 `supported_token_kinds` (`classic`, `fine_grained`, or unknown kind names kept
 verbatim), `required_scopes`, and `fine_grained_permissions` (`repository` and
-`account` maps). When `sign_in_available` is `Some(false)`, the GitHub tab
-hides and blocks device-flow sign-in. An absent flag leaves sign-in available
-unless Core already reported `github.oauth_client_id` unavailable. An explicit
-`true` clears that refusal. Token permission guidance is rendered strictly from Core's fields
+`account` maps). Device-flow sign-in is offered only when `sign_in_available` is
+`Some(true)` (missing or `false` hides and guards it). A runtime refusal naming
+`github.oauth_client_id` disables it for the visit, and an explicit `true`
+clears that refusal. Token permission guidance is rendered strictly from Core's fields
 separated by token kind (never hard-coded or mixed across classic and
 fine-grained tokens, showing unknown kinds by name alone, and labelling
 fine-grained permissions as guidance for GitHub intake only without implying

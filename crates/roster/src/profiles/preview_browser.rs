@@ -59,7 +59,7 @@ fn decode(body: &[u8]) -> Result<PreviewBrowser, Error> {
 
 impl Connection {
     /// Whether the connected Core listed `preview_browsers_v1`. Set and kept
-    /// as [`Self::document_streams_listed`] is.
+    /// as [`Self::reviews_listed`] is.
     pub fn preview_browsers_listed(&self) -> bool {
         self.answers.said().preview_browsers_listed
     }

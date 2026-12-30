@@ -3090,7 +3090,7 @@ mod view_tests {
                         "next_before_id": null
                     })),
                 );
-                core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                core.route_document(41, &doc);
                 core.route(
                     "GET",
                     &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
@@ -3398,8 +3398,8 @@ mod view_tests {
                         "next_before_id": null
                     })),
                 );
-                core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
-                core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                core.route_document(42, &rev42);
+                core.route_document(41, &rev41);
                 core.route(
                     "GET",
                     &format!("/api/documents/{DOC_ID}/revisions?limit=1"),

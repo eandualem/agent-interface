@@ -100,11 +100,11 @@ impl DocumentMetadata {
     /// Whether this app can open it. A larger one is still listed, so a
     /// limit raised by Agent Interface Core never hides the rest of the list.
     ///
-    /// When `streamed` is true (the connected Core listed `document_streams_v1`),
-    /// local Documents have no size limit of ours; peer shares (`origin.is_some()`)
-    /// always keep today's route and [`DOCUMENT_HTML_LIMIT`].
-    pub fn openable(&self, streamed: bool) -> bool {
-        (streamed && self.origin.is_none()) || self.content_bytes <= DOCUMENT_HTML_LIMIT
+    /// Local Documents always use the streamed route with no size limit of
+    /// ours; peer shares (`origin.is_some()`) stay on the single-JSON route
+    /// and [`DOCUMENT_HTML_LIMIT`].
+    pub fn openable(&self) -> bool {
+        self.origin.is_none() || self.content_bytes <= DOCUMENT_HTML_LIMIT
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -494,14 +494,10 @@ pub(super) fn read(
     if !valid_id(id) {
         return Err(UNREADABLE);
     }
-    if api.connection().document_streams_listed() {
-        streamed::read(api, id, staging_dir)
-    } else {
-        read_legacy(api, id)
-    }
+    streamed::read(api, id, staging_dir)
 }
 
-pub(super) fn read_legacy(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static str> {
+pub(super) fn read_share(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static str> {
     let path = format!("/api/documents/{id}");
     decode(&fetch(api, &path, WIRE_LIMIT, true, DOCUMENT_WAIT)?, id)
 }
@@ -696,11 +692,7 @@ fn decode_versions(body: &[u8], before: Option<u64>) -> Result<DocumentVersions,
 /// title, size and digest stay as last read, since the history lists none,
 /// except a size too large to open: the new revision's own is read when it
 /// is opened.
-pub(super) fn advance(
-    known: &DocumentMetadata,
-    newest: &Newest,
-    streamed: bool,
-) -> DocumentMetadata {
+pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMetadata {
     let mut metadata = known.clone();
     metadata.author_name = newest.author_name.clone();
     metadata.agent_name = newest.agent_name.clone();
@@ -709,7 +701,7 @@ pub(super) fn advance(
         metadata.created_at = newest.created_at.clone();
         metadata.supersedes_id = None;
         metadata.superseded_by = None;
-        if !metadata.openable(streamed) {
+        if !metadata.openable() {
             metadata.content_bytes = 0;
         }
     }
@@ -993,9 +985,10 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
     {
         return Err(UNREADABLE);
     }
-    // One too large to open keeps its checked size and revision links, so
-    // the reader can say so and step to the others; its HTML is dropped.
-    let html = if !metadata.openable(false) {
+    // One too large to open on the single-JSON route keeps its checked size
+    // and revision links, so the reader can say so and step to the others; its
+    // HTML is dropped.
+    let html = if metadata.content_bytes > DOCUMENT_HTML_LIMIT {
         String::new()
     } else if decoded.assets.is_empty() {
         // Without assets the HTML is literal, a reference's text included.
@@ -1167,7 +1160,7 @@ mod tests {
             {
                 return Err(UNREADABLE);
             }
-            let html = if metadata.openable(false) {
+            let html = if metadata.content_bytes <= DOCUMENT_HTML_LIMIT {
                 DocumentBody::Memory(Arc::new(html))
             } else {
                 DocumentBody::default()
@@ -1343,19 +1336,17 @@ mod tests {
     fn document_validation_openable_limit_paging_guards_and_newest_head_enforce_invariants() {
         let mut meta: DocumentMetadata = serde_json::from_value(record("hello")).unwrap();
         assert!(meta.valid());
-        assert!(meta.openable(false));
-        assert!(meta.openable(true));
+        assert!(meta.openable());
 
         // Oversized document stays valid metadata (so it can still be listed):
-        // refused on the legacy route, openable on the streamed route unless it
-        // is a peer share (any origin, including Unknown).
+        // local Documents are openable on the streamed route, while peer shares
+        // (any origin, including Unknown) stay subject to DOCUMENT_HTML_LIMIT.
         meta.content_bytes = DOCUMENT_HTML_LIMIT + 1;
         assert!(meta.valid());
-        assert!(!meta.openable(false));
-        assert!(meta.openable(true));
+        assert!(meta.openable());
         let mut shared = meta.clone();
         shared.origin = Some(crate::origin::Origin::Unknown);
-        assert!(!shared.openable(true));
+        assert!(!shared.openable());
 
         // Invalid UUID, bad supersedes ordering (supersedes_id >= id), or bad superseded_by (<= id) fail valid().
         let mut bad_sup = meta.clone();

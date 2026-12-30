@@ -50,12 +50,12 @@ pub(super) fn github_pat_candidate(raw: &str) -> Option<&str> {
     Some(token)
 }
 
-/// Whether device-flow sign-in is offered for this read. `Some(false)` hides
-/// and guards sign-in; `None` means unknown (older service) and keeps the
-/// legacy fallback where Core's refusal disables it.
+/// Whether device-flow sign-in is offered for this read. Only an explicit
+/// `Some(true)` offers sign-in; `Some(false)` and `None` (missing or
+/// unreadable) hide and guard it.
 pub(super) fn offers_sign_in(identity: Option<&Identity>, sign_in_off: Option<&str>) -> bool {
     sign_in_off.is_none()
-        && !identity.is_some_and(|identity| identity.sign_in_available == Some(false))
+        && identity.is_some_and(|identity| identity.sign_in_available == Some(true))
 }
 
 /// One token-kind guidance entry built strictly from Core's `Identity` fields.
@@ -960,7 +960,7 @@ impl GitHub {
             !identity.personal_token_stored && !app_configured(Some(identity))
         });
         let sign_in_unavailable =
-            identity.is_some_and(|identity| identity.sign_in_available == Some(false));
+            identity.is_some_and(|identity| identity.sign_in_available != Some(true));
         // When the token was stored where Core says; none for one whose
         // time it doesn't give; nothing while GitHub is unread.
         let token = identity.map(token_marker);

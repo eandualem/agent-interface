@@ -133,7 +133,9 @@ pub(super) fn request_id(request: &RecordedRequest) -> &str {
 }
 
 #[gpui::test]
-fn an_older_home_without_moves_offers_no_move_button(cx: &mut TestAppContext) {
+fn a_home_refusing_moves_with_not_found_leaves_moves_unknown_and_offers_no_move_button(
+    cx: &mut TestAppContext,
+) {
     let server = two_machines("move-older");
     server.route(
         "GET",
@@ -141,9 +143,13 @@ fn an_older_home_without_moves_offers_no_move_button(cx: &mut TestAppContext) {
         FakeReply::refused(404, "not_found", "the API has no such route"),
     );
     let (section, cx) = page(&server, cx);
-    section.read_with(cx, |section, _| {
+    section.read_with(cx, |section, cx| {
         assert_eq!(section.machine_entries().len(), 2);
-        assert_eq!(section.home_move.latest, Some(HomeMoves::Unsupported));
+        assert_eq!(section.home_move.latest, None);
+        assert_eq!(
+            section.copies_before_disconnect(DESKTOP, cx),
+            vec!["desktop may keep copies from a move of the home that can\u{2019}t be seen now."]
+        );
     });
     assert!(cx.debug_bounds("machine-move-home-1").is_none());
 }

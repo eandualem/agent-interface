@@ -374,13 +374,13 @@ pub(super) struct Open {
 /// What a Reports pane reads: its open record, or else its section's feed.
 /// Another section, such as Plans, reads the record section it would go back
 /// to.
-fn reports_request(reports: &reports::State, streamed: bool) -> Request {
+fn reports_request(reports: &reports::State) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
         // One too large for this app to open is not read; the reader says so,
         // and the pane reads its section as with nothing open.
-        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable(streamed)) => {
+        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
             Request::Document(item.id)
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
@@ -1956,12 +1956,7 @@ impl ViewPane {
             ViewKind::Activity => Request::Activity(self.activity.span()),
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
-            ViewKind::Reports => reports_request(
-                &self.reports,
-                self.connection
-                    .as_ref()
-                    .is_some_and(Connection::document_streams_listed),
-            ),
+            ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             ViewKind::Usage => unreachable!("usage reads through its accounts pane"),

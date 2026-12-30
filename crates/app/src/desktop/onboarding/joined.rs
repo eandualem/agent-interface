@@ -89,7 +89,7 @@ fn reach(client: &Client, kept: &mut Kept, id: Option<&str>) -> Result<FirstBind
     loop {
         let reason = match client.list(&|| true) {
             // Core answers, and neither a start nor waiting changes this.
-            Err(error @ Error::Profile(ProfileError::Earlier | ProfileError::Unsupported)) => {
+            Err(error @ Error::Profile(ProfileError::Unsupported)) => {
                 return Err(Service::Failed(message(&error).into()));
             }
             Err(_) if !started => {

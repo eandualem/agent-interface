@@ -566,8 +566,7 @@ fn standing(
         Ok(items) => items,
         Err(
             error @ crate::profiles::Error::Profile(
-                agent_interface_roster::profiles::Error::Earlier
-                | agent_interface_roster::profiles::Error::Unsupported,
+                agent_interface_roster::profiles::Error::Unsupported,
             ),
         ) => {
             return Core::Outdated(super::super::profile_picker::message(&error).into());

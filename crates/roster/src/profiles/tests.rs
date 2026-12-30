@@ -579,10 +579,10 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
 }
 
 #[test]
-fn document_streams_capability_is_scoped_to_each_connected_instance() {
+fn capability_is_scoped_to_each_connected_instance() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let fixture: Value = serde_json::from_slice(include_bytes!(
-        "../views/fixtures/profile-capabilities.json"
+        "../views/fixtures/profile-capabilities-sprint-b.json"
     ))
     .unwrap();
     let mut entry = fixture.clone();
@@ -613,14 +613,14 @@ fn document_streams_capability_is_scoped_to_each_connected_instance() {
     );
 
     let first = profile.connect().unwrap();
-    assert!(first.document_streams_listed());
+    assert!(first.runtime_skills_listed());
     // verify() checks the binding without rewriting the capability observed at connect().
     first.verify().unwrap();
-    assert!(first.document_streams_listed());
+    assert!(first.runtime_skills_listed());
 
     // A fresh connection reads its own /api/profile reply and never inherits an earlier one.
     let second = profile.connect().unwrap();
-    assert!(!second.document_streams_listed());
+    assert!(!second.runtime_skills_listed());
 
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 3);

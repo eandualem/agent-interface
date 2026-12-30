@@ -284,7 +284,7 @@ fn decode(body: &[u8]) -> Result<SwarmPreflight, Error> {
 
 impl Connection {
     /// Whether the connected Core listed `swarm_preflight_v1`. Set and kept
-    /// as [`Self::document_streams_listed`] is.
+    /// as [`Self::reviews_listed`] is.
     pub fn swarm_preflight_listed(&self) -> bool {
         self.answers.said().swarm_preflight_listed
     }

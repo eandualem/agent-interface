@@ -123,6 +123,7 @@ pub struct Workload {
 pub struct Reply {
     pub status: u16,
     pub content_type: &'static str,
+    pub etag: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -240,6 +241,12 @@ impl Served {
         if method == "GET" && matches("/api/documents/*", &segments) {
             return document_detail_reply(self, &segments);
         }
+        if method == "GET" && matches("/api/documents/*/manifest", &segments) {
+            return document_manifest_reply(self, &segments);
+        }
+        if method == "GET" && matches("/api/documents/*/html", &segments) {
+            return document_html_reply(self, &segments);
+        }
         if method == "GET" && matches("/api/conversations/*/*/attachments/*", &segments) {
             return conversation_attachment_reply(self, &segments);
         }
@@ -265,6 +272,7 @@ impl Served {
         Reply {
             status,
             content_type: "application/json",
+            etag: None,
             body: serde_json::to_vec(&body).expect("JSON values serialize"),
         }
     }
@@ -452,6 +460,7 @@ fn document_detail_reply(served: &Served, segments: &[&str]) -> Reply {
         return Reply {
             status: 404,
             content_type: "application/json",
+            etag: None,
             body: b"{}".to_vec(),
         };
     };
@@ -460,6 +469,7 @@ fn document_detail_reply(served: &Served, segments: &[&str]) -> Reply {
         return Reply {
             status: 500,
             content_type: "application/json",
+            etag: None,
             body: b"{}".to_vec(),
         };
     };
@@ -473,7 +483,68 @@ fn document_detail_reply(served: &Served, segments: &[&str]) -> Reply {
     Reply {
         status: 200,
         content_type: "application/json",
+        etag: None,
         body,
+    }
+}
+
+fn document_manifest_reply(served: &Served, segments: &[&str]) -> Reply {
+    let Some(revision) = segments[2]
+        .parse::<u64>()
+        .ok()
+        .and_then(|id| served.revisions.iter().find(|revision| revision.id == id))
+    else {
+        return Reply {
+            status: 404,
+            content_type: "application/json",
+            etag: None,
+            body: b"{}".to_vec(),
+        };
+    };
+    let mut record = revision.metadata();
+    record["assets_count"] = json!(0);
+    record["assets_bytes"] = json!(0);
+    let body = json!({
+        "record": record,
+        "media": [],
+        "assets": [],
+        "next_after": null,
+    });
+    Reply {
+        status: 200,
+        content_type: "application/json",
+        etag: None,
+        body: serde_json::to_vec(&body).expect("manifest serializes"),
+    }
+}
+
+fn document_html_reply(served: &Served, segments: &[&str]) -> Reply {
+    let Some(revision) = segments[2]
+        .parse::<u64>()
+        .ok()
+        .and_then(|id| served.revisions.iter().find(|revision| revision.id == id))
+    else {
+        return Reply {
+            status: 404,
+            content_type: "application/json",
+            etag: None,
+            body: b"{}".to_vec(),
+        };
+    };
+    let Ok(html) = document::generate_with(revision.seed, revision.bytes, served.workload.doc_spec)
+    else {
+        return Reply {
+            status: 500,
+            content_type: "application/json",
+            etag: None,
+            body: b"{}".to_vec(),
+        };
+    };
+    Reply {
+        status: 200,
+        content_type: "text/html; charset=utf-8",
+        etag: Some(format!("\"{}\"", revision.sha256)),
+        body: html.into_bytes(),
     }
 }
 
@@ -996,6 +1067,7 @@ fn conversation_attachment_reply(served: &Served, segments: &[&str]) -> Reply {
             return Reply {
                 status: 200,
                 content_type,
+                etag: None,
                 body,
             };
         }
@@ -1003,6 +1075,7 @@ fn conversation_attachment_reply(served: &Served, segments: &[&str]) -> Reply {
     Reply {
         status: 404,
         content_type: "application/json",
+        etag: None,
         body: b"{}".to_vec(),
     }
 }
@@ -1197,10 +1270,14 @@ fn exchange(
         record["sha256"] = json!(hex(&Sha256::digest(&reply.body)));
     }
     let reason = if reply.status == 200 { "OK" } else { "Error" };
+    let etag = reply
+        .etag
+        .as_deref()
+        .map_or_else(String::new, |etag| format!("ETag: {etag}\r\n"));
     let mut stream = stream;
     stream.write_all(
         format!(
-            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n",
             reply.status,
             reply.content_type,
             reply.body.len()

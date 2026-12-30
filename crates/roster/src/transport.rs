@@ -26,13 +26,6 @@ pub(super) mod tests {
         served_connection_with(true, None)
     }
 
-    /// As [`served_connection`], with `document_streams_v1` listed in
-    /// `GET /api/profile`'s `capabilities`.
-    pub(crate) fn served_streamed_connection()
-    -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
-        served_connection_with(true, Some(&["document_streams_v1"]))
-    }
-
     /// The same for a machine that is the profile's home or one that joined it, with
     /// what it lists there.
     pub(crate) fn served_connection_with(

@@ -333,10 +333,7 @@ impl Section {
         let name = self.machine_called(machine);
         let Some(copies) = &entry.home_copies else {
             let untold = self.connection.is_some()
-                && !matches!(
-                    self.home_move.latest,
-                    Some(HomeMoves::NoneYet | HomeMoves::Unsupported)
-                );
+                && !matches!(self.home_move.latest, Some(HomeMoves::NoneYet));
             let text = format!(
                 "{name} may keep copies from a move of the home that can\u{2019}t be seen now."
             );

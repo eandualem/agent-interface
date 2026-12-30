@@ -116,7 +116,7 @@ pub struct Identity {
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub home: Option<Home>,
     /// Whether device-flow sign-in is configured on this profile; `None` means
-    /// unknown (older service or unreadable), never `false`.
+    /// unknown (missing or unreadable), so sign-in is not offered.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub sign_in_available: Option<bool>,
     /// Personal access token kinds Core supports, in Core's order.

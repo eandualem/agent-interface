@@ -1245,6 +1245,7 @@ impl Pane {
                 access.restart_context.as_deref(),
                 access.skip_prompts_pending_until_restart,
             ) {
+                (None, _) => "Skip prompts (next start)",
                 (Some(ctx), _)
                     if ctx.launch_state
                         == agent_interface_roster::profiles::access::LaunchState::Stopped =>
@@ -1272,10 +1273,10 @@ impl Pane {
         }
         if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
             card = card.child(attention(format!("{waiting}.")));
-        } else if let Some(ctx) = access.restart_context.as_deref()
-            && ctx.launch_state != agent_interface_roster::profiles::access::LaunchState::Stopped
-            && access.mode_pending_until_restart.is_none()
-        {
+        } else if access.restart_context.as_deref().is_none_or(|ctx| {
+            ctx.launch_state != agent_interface_roster::profiles::access::LaunchState::Stopped
+                && access.mode_pending_until_restart.is_none()
+        }) {
             card = card.child(attention(
                 "Whether the running launch has this mode is not known.",
             ));
@@ -2920,20 +2921,14 @@ pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'stati
         return ("Mode", "This version can't change this.".to_owned());
     }
     let waiting = crate::desktop::agent_status::waiting_mode(access.confinement()).is_some();
-    let has_live_fields = access.live_unsandboxed_skip_prompts.is_some()
-        || access.skip_prompts_pending_until_restart.is_some();
     let next_start_only = waiting
         || refreshing
-        || access.restart_context.as_deref().is_some_and(|ctx| {
+        || access.restart_context.as_deref().is_none_or(|ctx| {
             ctx.launch_state != LaunchState::Running
                 || !ctx.has_identifiable_running_launch()
                 || access.mode_pending_until_restart != Some(false)
                 || access.live_mode != Some(mode)
-        })
-        || (access.restart_context.is_none()
-            && has_live_fields
-            && (access.mode_pending_until_restart != Some(false)
-                || access.live_mode != Some(mode)));
+        });
     let reaches = match (mode, next_start_only) {
         (Mode::Sandboxed, false) => "OS-confined to its workspace and the grants below.".to_owned(),
         (Mode::Sandboxed, true) => {
@@ -2989,10 +2984,10 @@ fn live_skip_prompts_summary(
 }
 
 /// Summary line for the Runs row. Displays live state only from `live_mode`
-/// and `live_unsandboxed_skip_prompts`, and next-start settings only from
-/// top-level `mode` and `unsandboxed_skip_prompts` (never from
-/// `restart_context.mode`). Keeps legacy wording only when neither
-/// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
+/// and `live_unsandboxed_skip_prompts` when confirmed by `restart_context`,
+/// and next-start settings only from top-level `mode` and
+/// `unsandboxed_skip_prompts` (never from `restart_context.mode`). Missing
+/// `restart_context` or an active refresh hold fails closed as unknown.
 fn live_unknown_summary(access: &agent_interface_roster::profiles::access::AgentAccess) -> Said {
     match access.mode {
         Mode::Sandboxed => Said::noted(
@@ -3024,31 +3019,11 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
     if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
         return Said::new(waiting, Summary::Warm);
     }
-    let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
-        || access.skip_prompts_pending_until_restart.is_some();
+    if refreshing {
+        return live_unknown_summary(access);
+    }
     let Some(ctx) = access.restart_context.as_deref() else {
-        if has_live_skip && access.live_mode == Some(Mode::Unsandboxed) {
-            return live_skip_prompts_summary(access);
-        }
-        if refreshing {
-            return live_unknown_summary(access);
-        }
-        return match access.mode {
-            Mode::Sandboxed => Said::new("Sandboxed", Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
-                "Unsandboxed",
-                Summary::Plain,
-                "runs commands without asking",
-                Summary::Quiet,
-            ),
-            Mode::Unsandboxed => Said::noted(
-                "Unsandboxed",
-                Summary::Plain,
-                "asks before running commands",
-                Summary::Quiet,
-            ),
-            Mode::Unknown => Said::new("Not known", Summary::Quiet),
-        };
+        return live_unknown_summary(access);
     };
     if ctx.launch_state == LaunchState::Unknown
         || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
@@ -3120,19 +3095,19 @@ pub(super) fn skip_prompts_state_note(
 ) -> Option<&'static str> {
     use agent_interface_roster::profiles::access::LaunchState;
 
-    let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
-        || access.skip_prompts_pending_until_restart.is_some();
-    if let Some(ctx) = access.restart_context.as_deref() {
-        if ctx.launch_state == LaunchState::Stopped {
-            return Some("Saved for the agent's next start.");
-        }
-        if ctx.launch_state == LaunchState::Unknown
-            || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
-        {
-            return Some("Whether the running launch has this setting is not known.");
-        }
-    } else if !has_live_skip {
-        return refreshing.then_some("Whether the running launch has this setting is not known.");
+    if refreshing {
+        return Some("Whether the running launch has this setting is not known.");
+    }
+    let Some(ctx) = access.restart_context.as_deref() else {
+        return Some("Whether the running launch has this setting is not known.");
+    };
+    if ctx.launch_state == LaunchState::Stopped {
+        return Some("Saved for the agent's next start.");
+    }
+    if ctx.launch_state == LaunchState::Unknown
+        || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
+    {
+        return Some("Whether the running launch has this setting is not known.");
     }
     match (
         access.live_unsandboxed_skip_prompts,

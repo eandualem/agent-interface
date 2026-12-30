@@ -224,9 +224,9 @@ impl Utf8Checker {
     }
 }
 
-/// Read one streamed Document revision on a Core that listed
-/// `document_streams_v1`, staging verified HTML and raw assets into an unnamed
-/// private file inside `staging_dir`. Peer shares fall back to today's route.
+/// Read one streamed Document revision, staging verified HTML and raw assets
+/// into an unnamed private file inside `staging_dir`. Peer shares fall back
+/// to the single-JSON route via [`super::read_share`].
 pub(super) fn read(
     api: &Api<'_>,
     id: u64,
@@ -239,7 +239,7 @@ pub(super) fn read(
         return Err(UNAVAILABLE);
     }
     let manifest = match read_manifest(api, id)? {
-        ManifestResult::ShareFallback => return super::read_legacy(api, id),
+        ManifestResult::ShareFallback => return super::read_share(api, id),
         ManifestResult::Streamed(manifest) => manifest,
     };
     if !api.live() || api.has_error() {
@@ -917,7 +917,7 @@ mod tests {
         page2["assets"][0]["size_bytes"] = json!(asset_bytes.len());
         page2["assets"][0]["version"] = json!(asset_sha);
 
-        let (_dir, conn, listener) = crate::transport::tests::served_streamed_connection();
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
         let staging = tempfile::tempdir().unwrap();
         let server = serve_bytes(
             listener,
@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn manifest_rejects_oversized_page_bad_paging_duplicates_totals_and_404_words() {
-        let (_dir, conn, listener) = crate::transport::tests::served_streamed_connection();
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
         let staging = tempfile::tempdir().unwrap();
         let html = b"<p>ok</p>";
         let asset_sha = sha256_hex(b"png");
@@ -1116,7 +1116,7 @@ mod tests {
 
     #[test]
     fn streamed_download_checks_utf8_integrity_assets_lists_and_write_errors() {
-        let (_dir, conn, listener) = crate::transport::tests::served_streamed_connection();
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
         let staging = tempfile::tempdir().unwrap();
 
         // 1. Same name in BOTH media and assets + multi-byte UTF-8 split across chunks.
@@ -1396,7 +1396,7 @@ mod tests {
 
     #[test]
     fn peer_shares_with_known_or_unknown_origin_fall_back_to_legacy_route_without_media_requests() {
-        let (_dir, conn, listener) = crate::transport::tests::served_streamed_connection();
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
         let staging = tempfile::tempdir().unwrap();
         let html = "<p>{{media:demo.mp4}}</p>";
         let html_sha = sha256_hex(html.as_bytes());
@@ -1470,7 +1470,7 @@ mod tests {
 
     #[test]
     fn cancelling_mid_body_closes_socket_and_leaves_no_temp_file() {
-        let (_dir, conn, listener) = crate::transport::tests::served_streamed_connection();
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
         let staging = tempfile::tempdir().unwrap();
         let html_len = 1024u64;
         let html_sha = "a".repeat(64);
@@ -1528,6 +1528,47 @@ mod tests {
 
         killer.join().unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn joined_core_without_document_streams_capability_still_opens_streamed_document() {
+        let (_dir, conn, listener) = crate::transport::tests::served_connection_with(
+            false,
+            Some(&["terminal_registration_v1", "home_moves_v1"]),
+        );
+        let staging = tempfile::tempdir().unwrap();
+        let html = b"<p>forwarded from home</p>";
+        let html_sha = sha256_hex(html);
+        let manifest = manifest_json(html, json!([]), json!([]), Value::Null);
+        let server = serve_bytes(
+            listener,
+            vec![
+                ok_json(&manifest.to_string()).into_bytes(),
+                ok_raw(html, &html_sha),
+            ],
+        );
+
+        let read = content::read_knowing(
+            &conn,
+            &Request::Document(44),
+            None,
+            Some(staging.path()),
+            &|| true,
+        );
+        let content::Data::Document(rev) = read.result.unwrap() else {
+            panic!("expected streamed document");
+        };
+        let DocumentBody::Staged(staged) = &rev.html else {
+            panic!("expected staged body");
+        };
+        assert_eq!(
+            staged.read_html_string().unwrap(),
+            std::str::from_utf8(html).unwrap()
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /api/documents/44/manifest?limit=200 HTTP/1.1\r\n"));
+        assert!(requests[1].starts_with("GET /api/documents/44/html HTTP/1.1\r\n"));
     }
 
     #[test]

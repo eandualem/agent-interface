@@ -188,10 +188,7 @@ impl Section {
         self.connection
             .as_ref()
             .is_some_and(|connection| connection.home())
-            && matches!(
-                self.home_move.latest,
-                Some(HomeMoves::NoneYet | HomeMoves::Latest(_))
-            )
+            && self.home_move.latest.is_some()
             && self.home_move.under_way().is_none()
             && !self.home_move.following
             && self.pending_start(cx).is_none()

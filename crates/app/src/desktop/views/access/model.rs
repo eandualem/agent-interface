@@ -1888,10 +1888,13 @@ mod tests {
         };
         let said = |agent: &Agent| fold_summary(Fold::Folders, agent, &Model::default(), false);
         let summary = |agent: &Agent| said(agent).unwrap().value;
-        let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        let mut sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        // Without live_mode or restart_context, confinement is not confirmed.
+        assert_eq!(summary(&sandboxed), "No folder grants");
+        sandboxed.access.live_mode = Some(Mode::Sandboxed);
         assert_eq!(summary(&sandboxed), "Only its own folder");
         // Waiting to become sandboxed, with what runs now not named.
-        let mut waiting = sandboxed.clone();
+        let mut waiting = agent("boxed", None, None, Mode::Sandboxed);
         waiting.access.mode_pending_until_restart = Some(true);
         assert_eq!(summary(&waiting), "No folder grants");
         let mut loose = agent("loose", None, None, Mode::Unsandboxed);

@@ -40,7 +40,7 @@ fn left(machines: &Json) -> Vec<Option<Vec<HomeCopy>>> {
 }
 
 #[test]
-fn a_home_without_moves_one_that_never_moved_and_a_failure_stay_apart() {
+fn a_home_that_never_moved_and_a_failure_stay_apart() {
     let (connection, server) = served(vec![
         (
             404,
@@ -54,7 +54,7 @@ fn a_home_without_moves_one_that_never_moved_and_a_failure_stay_apart() {
         ),
         (200, json!({})),
     ]);
-    assert_eq!(connection.home_move(), Ok(HomeMoves::Unsupported));
+    assert_eq!(connection.home_move(), Err(Error::Refused(404)));
     assert_eq!(connection.home_move(), Ok(HomeMoves::NoneYet));
     assert_eq!(connection.home_move(), Err(Error::Refused(404)));
     assert_eq!(connection.home_move(), Err(Error::Refused(503)));

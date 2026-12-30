@@ -250,18 +250,7 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<Item>, Error> {
     struct Catalog {
         profiles: Vec<Entry>,
     }
-    /// What the earlier Agent Interface Core's `profiles list` writes.
-    #[derive(Deserialize)]
-    struct Earlier {
-        #[serde(rename = "schema_version")]
-        _schema: u32,
-        #[serde(rename = "items")]
-        _items: Vec<serde::de::IgnoredAny>,
-    }
-    let catalog: Catalog = object(bytes).map_err(|error| match object::<Earlier>(bytes) {
-        Ok(_) => Error::Earlier,
-        Err(_) => error,
-    })?;
+    let catalog: Catalog = object(bytes)?;
     let mut items = Vec::new();
     let mut ids = std::collections::HashSet::new();
     for entry in catalog.profiles {
@@ -288,9 +277,6 @@ pub(super) struct LocalMachine {
     pub name: Option<String>,
     /// Whether it said that it is the profile's home. Only a plain `true` does.
     pub home: bool,
-    /// Whether the connected Core listed `document_streams_v1` in
-    /// `GET /api/profile`'s `capabilities`.
-    pub document_streams_listed: bool,
     /// Whether it listed `review_runs_v1` there.
     pub reviews_listed: bool,
     /// Whether it listed `conversations_changed_v1` there.
@@ -365,7 +351,6 @@ pub(super) fn verify(
         instance: reply.instance_id,
         name,
         home,
-        document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
         conversations_changed_listed: listed("conversations_changed_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
@@ -590,10 +575,10 @@ mod tests {
             Some(Error::Invalid)
         );
 
-        // Legacy schema (`schema_version` + `items`) reports Error::Earlier; positional arrays are rejected.
+        // Legacy schema (`schema_version` + `items`) and positional arrays are rejected as Invalid.
         assert_eq!(
             list(br#"{"schema_version": 1, "items": []}"#).err(),
-            Some(Error::Earlier)
+            Some(Error::Invalid)
         );
         assert_eq!(list(br#"[]"#).err(), Some(Error::Invalid));
 
@@ -685,11 +670,10 @@ mod tests {
             lifecycle_id: "5f2c9e0d1b7a4e38".into(),
         };
         let local = verify(fixture, &expected, Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d")).unwrap();
-        assert!(local.document_streams_listed);
         assert!(!local.runtime_skills_listed);
         let current = include_bytes!("../views/fixtures/profile-capabilities-sprint-b.json");
         let current = verify(current, &expected, Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d")).unwrap();
-        assert!(current.document_streams_listed && current.runtime_skills_listed);
+        assert!(current.runtime_skills_listed);
         assert_eq!(local.name.as_deref(), Some("laptop"));
         assert_eq!(
             verify(fixture, &expected, Some("other-instance")),
@@ -706,17 +690,17 @@ mod tests {
                 Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d"),
             )
             .unwrap()
-            .document_streams_listed
+            .runtime_skills_listed
         );
 
         for value in [
             json!([]),
             json!(["conversation_body_refs_v1"]),
-            json!(["document_streams_v2", "runtime_skills_v2"]),
+            json!(["review_runs_v2", "runtime_skills_v2"]),
             json!(null),
-            json!("document_streams_v1"),
-            json!({"document_streams_v1": true}),
-            json!(["document_streams_v1", "runtime_skills_v1", 7]),
+            json!("runtime_skills_v1"),
+            json!({"runtime_skills_v1": true}),
+            json!(["review_runs_v1", "runtime_skills_v1", 7]),
         ] {
             let mut reply = base.clone();
             reply["capabilities"] = value;
@@ -726,13 +710,13 @@ mod tests {
                 Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d"),
             )
             .unwrap();
-            assert!(!local.document_streams_listed && !local.runtime_skills_listed);
+            assert!(!local.reviews_listed && !local.runtime_skills_listed);
             assert!(!local.setup_agent_mode_listed);
         }
         let mut reply = base;
         reply["capabilities"] = json!(["setup_agent_mode_v1"]);
         let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
-        assert!(local.setup_agent_mode_listed && !local.document_streams_listed);
+        assert!(local.setup_agent_mode_listed && !local.reviews_listed);
         assert!(!local.conversations_changed_listed);
         reply["capabilities"] = json!(["conversations_changed_v1"]);
         let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
@@ -748,7 +732,7 @@ mod tests {
         };
         let listed = |fixture: &[u8]| {
             let local = verify(fixture, &expected, None).unwrap();
-            (local.document_streams_listed, local.runtime_extras_listed)
+            (local.development_access_listed, local.runtime_extras_listed)
         };
         assert_eq!(
             listed(include_bytes!(
@@ -760,7 +744,7 @@ mod tests {
             listed(include_bytes!(
                 "../views/fixtures/profile-capabilities.json"
             )),
-            (true, false)
+            (false, false)
         );
     }
 }

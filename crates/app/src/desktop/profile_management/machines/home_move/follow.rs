@@ -287,20 +287,15 @@ impl Section {
     }
 
     /// The machines were asked for, and `read` or not. The page knows the profile
-    /// as the move left it once a list read after its end names its home; one
-    /// without a word on the home, as of an older Core, can't. The reads go on
-    /// while that list has no report of the move's other machine.
+    /// as the move left it once a list read after its end names its home. The reads
+    /// go on while that list has no report of the move's other machine.
     pub(in super::super) fn listed_after_move(&mut self, read: bool, cx: &App) {
         if !std::mem::take(&mut self.home_move.listing) || !read {
             return;
         }
-        let untold = || {
-            let mut entries = self.machine_entries().iter();
-            entries.all(|entry| entry.machine.home.is_none())
-        };
         let ended = self.home_move.ended();
         let named = ended.filter(|ended| self.listed_home() == Some(home_after(ended)));
-        let agrees = ended.is_none() || named.is_some() || untold();
+        let agrees = ended.is_none() || named.is_some();
         self.home_move.unreported = named.is_some_and(|ended| self.other_is_unreported(ended));
         if agrees && self.home_move.under_way().is_none() {
             self.home_move.following = false;

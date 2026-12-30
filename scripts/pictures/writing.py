@@ -642,6 +642,29 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 else:
                     items = [doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
                 body = dict(items=items, has_more=False, next_before_id=None)
+            elif len(parts) == 4 and parts[:2] == ["api", "documents"] and parts[2].isdigit() and parts[3] == "manifest":
+                rev = int(parts[2])
+                if rev in REVISIONS:
+                    body = dict(
+                        record=dict(doc_metadata(rev), assets_count=0, assets_bytes=0),
+                        media=[],
+                        assets=[],
+                        next_after=None,
+                    )
+                else:
+                    status, body = 404, dict(detail=dict(code="not_found"))
+            elif len(parts) == 4 and parts[:2] == ["api", "documents"] and parts[2].isdigit() and parts[3] == "html":
+                rev = int(parts[2])
+                if rev in REVISIONS:
+                    raw = REVISIONS[rev][2].encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("ETag", f'"{hashlib.sha256(raw).hexdigest()}"')
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                status, body = 404, dict(detail=dict(code="not_found"))
             elif len(parts) == 3 and parts[:2] == ["api", "documents"] and parts[2].isdigit():
                 rev = int(parts[2])
                 if rev in REVISIONS:
@@ -898,7 +921,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         else:
             print("missing Add document")
         doc1_since = len(requests)
-        if not ui.open_record("sandboxed", "/api/documents/3", exact=True):
+        if not ui.open_record("sandboxed", "/api/documents/3/html", exact=True):
             return
         ui.shot("09-document")
         if ui.open_chat("Reply", conv_prefix=f"/api/conversations/document/{DOC1}", since=doc1_since):
@@ -933,7 +956,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         # Escape stays in the document while its chat is open.
         ui.click("Documents", max_y=110)
         doc2_since = len(requests)
-        if ui.open_record("homepage", "/api/documents/4", exact=True):
+        if ui.open_record("homepage", "/api/documents/4/html", exact=True):
             if ui.open_chat("Message", conv_prefix=f"/api/conversations/document/{DOC2}", since=doc2_since):
                 ui.shot("12-chat-empty")
         ui.key("Escape")
@@ -983,7 +1006,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 raise RuntimeError(f"Decisions is not open in {name}")
 
         ui.feed("/api/documents?", "Documents")
-        ui.open_record("sandboxed", "/api/documents/3", exact=True)
+        ui.open_record("sandboxed", "/api/documents/3/html", exact=True)
         if not ui.find("Decisions", min_y=H - 48):
             ui.click("you", min_y=H - 48, tries=5)  # A narrow status row folds it under For you.
         ui.click("Decisions", min_y=H - 48, tries=5, last=True)
@@ -1050,7 +1073,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         x0, y0 = W // 2, int(H * 0.40)
         ui.shot("13c-split")
         doc_since = len(requests)
-        if not ui.open_record("sandboxed", "/api/documents/3", min_x=x0, min_y=y0, exact=True):
+        if not ui.open_record("sandboxed", "/api/documents/3/html", min_x=x0, min_y=y0, exact=True):
             return
         if ui.open_chat("Reply", min_x=x0, min_y=y0,
                         conv_prefix=f"/api/conversations/document/{DOC1}", since=doc_since):
@@ -1072,7 +1095,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
     def empty_run(ui):
         ui.feed("/api/documents?", "Documents")
         since = len(requests)
-        if ui.open_record("homepage", "/api/documents/4", exact=True):
+        if ui.open_record("homepage", "/api/documents/4/html", exact=True):
             ui.open_chat("Message", conv_prefix=f"/api/conversations/document/{DOC2}", since=since)
             ui.shot("12-chat-empty")
 
@@ -1083,7 +1106,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.feed("/api/documents?", "Documents")
         y0 = int(H * 0.65)
         doc_since = len(requests)
-        if not ui.open_record("sandboxed", "/api/documents/3", min_y=y0, exact=True):
+        if not ui.open_record("sandboxed", "/api/documents/3/html", min_y=y0, exact=True):
             return
         if ui.open_chat("Reply", min_y=y0,
                         conv_prefix=f"/api/conversations/document/{DOC1}", since=doc_since):
@@ -1101,7 +1124,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
 
     def menus_run(ui):
         ui.feed("/api/documents?", "Documents")
-        if not ui.open_record("verification", "/api/documents/7", exact=True):
+        if not ui.open_record("verification", "/api/documents/7/html", exact=True):
             return
         chat = ui.poll(lambda: ui.find("Chat", max_y=110), 10)
         if not chat:
@@ -1198,7 +1221,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.feed("/api/documents?", "Documents")
         pane_min_x = (270 + W) // 2 if W >= 1000 else 270
         doc_since = len(requests)
-        if not ui.open_record("sandboxed", "/api/documents/3", min_x=pane_min_x, exact=True):
+        if not ui.open_record("sandboxed", "/api/documents/3/html", min_x=pane_min_x, exact=True):
             return
         chat_btn = ui.poll(lambda: ui.find("Chat", min_x=pane_min_x, max_y=110), 10)
         if not chat_btn:
@@ -1222,7 +1245,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
 
     def share_run(ui):
         ui.feed("/api/documents?", "Documents")
-        if not ui.open_record("homepage", "/api/documents/4", exact=True):
+        if not ui.open_record("homepage", "/api/documents/4/html", exact=True):
             return
         share = ui.click("Share", min_x=W // 2, max_y=110)
         if share:
@@ -1240,13 +1263,13 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         from change import TOKENS, find_card
 
         ui.feed("/api/documents?", "Documents")
-        if ui.open_record("sandboxed", "/api/documents/3", exact=True):
+        if ui.open_record("sandboxed", "/api/documents/3/html", exact=True):
             ui.shot("50-white-sheet-on-grey")
             ui.key("Escape")
-        if ui.open_record("overlay", "/api/documents/7", exact=True):
+        if ui.open_record("overlay", "/api/documents/7/html", exact=True):
             ui.shot("50-white-paper-on-a-dark-page")
             ui.key("Escape")
-        if not ui.open_record("homepage", "/api/documents/4", exact=True):
+        if not ui.open_record("homepage", "/api/documents/4/html", exact=True):
             raise AssertionError("missing the document for the theme changes")
         ui.shot("51-page-of-the-theme")
         # Appearance starts after the compact icon rail or the full page list.

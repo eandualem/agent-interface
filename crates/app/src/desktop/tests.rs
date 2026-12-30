@@ -604,6 +604,42 @@ impl FakeCore {
         state.routes.insert(key, reply);
     }
 
+    /// Route a streamed Document revision (`GET /api/documents/{id}/manifest?limit=200`
+    /// and `GET /api/documents/{id}/html`) from a document fixture JSON object.
+    /// Also routes `GET /api/documents/{id}` when `origin` is present (peer share).
+    pub fn route_document(&self, id: u64, doc: impl std::borrow::Borrow<serde_json::Value>) {
+        let doc = doc.borrow();
+        let html = doc["html"].as_str().unwrap_or_default().as_bytes().to_vec();
+        let mut record = doc.clone();
+        if let Some(map) = record.as_object_mut() {
+            map.remove("html");
+            map.remove("assets");
+            map.entry("assets_count")
+                .or_insert_with(|| serde_json::json!(0));
+            map.entry("assets_bytes")
+                .or_insert_with(|| serde_json::json!(0));
+        }
+        let manifest = serde_json::json!({
+            "record": record,
+            "media": [],
+            "assets": [],
+            "next_after": null,
+        });
+        self.route(
+            "GET",
+            &format!("/api/documents/{id}/manifest?limit=200"),
+            FakeReply::ok(manifest),
+        );
+        self.route(
+            "GET",
+            &format!("/api/documents/{id}/html"),
+            FakeReply::bytes(html),
+        );
+        if doc.get("origin").is_some_and(|v| !v.is_null()) {
+            self.route("GET", &format!("/api/documents/{id}"), FakeReply::ok(doc));
+        }
+    }
+
     /// Take the standing reply of [`Self::route`] away again.
     pub fn unroute(&self, method: &str, path: &str) {
         let mut state = self.shared.0.lock().expect("lock fake core state");

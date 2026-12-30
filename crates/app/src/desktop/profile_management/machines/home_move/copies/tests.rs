@@ -342,7 +342,7 @@ fn disconnecting_names_the_copies_and_what_is_not_told(cx: &mut TestAppContext) 
         (Some(&moved), "online", Value::Null, vec![untold.to_owned()]),
         (Some(&moved), "online", json!([]), vec![]),
         (Some(&none), "offline", Value::Null, vec![]),
-        (None, "offline", Value::Null, vec![]),
+        (None, "offline", Value::Null, vec![untold.to_owned()]),
     ]
     .into_iter()
     .enumerate()

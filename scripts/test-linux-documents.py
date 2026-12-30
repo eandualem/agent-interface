@@ -250,6 +250,22 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 body = dict(status='ok', version='0.5.9')
             elif path == '/api/profile':
                 body = served
+            elif path == '/api/documents/1/manifest':
+                body = dict(
+                    record=dict(metadata, assets_count=0, assets_bytes=0),
+                    media=[],
+                    assets=[],
+                    next_after=None,
+                )
+            elif path == '/api/documents/1/html':
+                raw = html.encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('ETag', f'"{metadata["content_sha256"]}"')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             elif path == '/api/documents/1':
                 body = dict(metadata, html=html)
             elif path == f'/api/documents/{metadata["document_id"]}/revisions':
