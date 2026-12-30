@@ -396,17 +396,15 @@ pub(super) fn column_bar_frame(
         .into_any_element()
 }
 
-/// A quick view's header saying `about` beside its name, with `controls`
-/// at its end; then `under` it, such as a path, and the content.
+/// A quick view's header with `controls` at its end, over `content`.
 pub(super) fn quick_frame(
     pane: &ViewPane,
-    about: &str,
     controls: gpui::Div,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let header = div()
-        .child(bar(pane, Some(about.to_owned()), cx))
+        .child(bar(pane, None, cx))
         .child(div().flex_1())
         .child(controls);
     div()

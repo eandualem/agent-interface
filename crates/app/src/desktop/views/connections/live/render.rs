@@ -579,22 +579,16 @@ impl Pane {
         id: &'static str,
         label: &'static str,
         local: String,
-        entry: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let copied = self.copied.as_deref() == Some(id);
-        let button = self.live_button(
+        self.live_button(
             id,
             if copied { "Copied" } else { label },
             ui::Button::Secondary,
             cx,
             move |p, _, cx| p.copy(id.into(), local.clone(), cx),
-        );
-        if entry {
-            button.track_focus(&self.entry)
-        } else {
-            button
-        }
+        )
     }
 
     pub(super) fn live_older(&mut self, cx: &mut Context<Self>) {

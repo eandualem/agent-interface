@@ -122,25 +122,6 @@ pub fn discover_repositories(folders: &[PathBuf]) -> Vec<Place> {
     out
 }
 
-/// Resolve all `folders` into unique worktrees (one [`Place`] per canonical
-/// `(common, top)` pair, preserving first-seen order, with no folder cap).
-pub fn discover_worktrees(folders: &[PathBuf]) -> Vec<Place> {
-    let mut seen_folders = HashSet::new();
-    let mut seen_worktrees = HashSet::new();
-    let mut out = Vec::new();
-    for folder in folders {
-        if !seen_folders.insert(folder) {
-            continue;
-        }
-        if let Some(place) = find(folder)
-            && seen_worktrees.insert((place.common.clone(), place.top.clone()))
-        {
-            out.push(place);
-        }
-    }
-    out
-}
-
 fn read_pointer_line(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
@@ -253,15 +234,10 @@ mod tests {
         assert_eq!(find(&root.join("missing")), None);
         assert_eq!(find(Path::new("relative/path")), None);
 
-        // Grouping deduplicates repositories by common, while discover_worktrees keeps both.
+        // Grouping deduplicates repositories by common.
         let repos = discover_repositories(&[plain, link_wt_sub, link_main, sub]);
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].common, p_main.common);
-
-        let wts = discover_worktrees(&[wt_sub, main.clone(), wt.clone()]);
-        assert_eq!(wts.len(), 2);
-        assert_eq!(wts[0].top, wt);
-        assert_eq!(wts[1].top, main);
     }
 
     #[test]

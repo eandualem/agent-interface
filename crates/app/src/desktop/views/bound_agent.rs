@@ -248,15 +248,7 @@ fn should_start_initial_read(can_poll: bool, started: bool, in_flight: bool) -> 
     can_poll && !started && !in_flight
 }
 
-fn take_refresh_reader(
-    reader: &mut Option<Reader>,
-    pending_refresh: &mut bool,
-    can_poll: bool,
-) -> Option<Reader> {
-    if !can_poll {
-        *pending_refresh = false;
-        return None;
-    }
+fn take_refresh_reader(reader: &mut Option<Reader>, pending_refresh: &mut bool) -> Option<Reader> {
     if let Some(reader) = reader.take() {
         *pending_refresh = false;
         Some(reader)
@@ -571,8 +563,7 @@ impl Card {
         // Restart the poll timer before checking whether a read is already in
         // flight, so waking during an in-flight read still resumes polling.
         self.ensure_polling(cx);
-        let Some(mut reader) =
-            take_refresh_reader(&mut self.reader, &mut self.pending_refresh, true)
+        let Some(mut reader) = take_refresh_reader(&mut self.reader, &mut self.pending_refresh)
         else {
             return;
         };

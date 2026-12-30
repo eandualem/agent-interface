@@ -1952,11 +1952,7 @@ impl Pane {
             card = card.child(
                 line(at == 0)
                     .pr(px(t.space.s12))
-                    .child(super::browsers::letter_mark(
-                        &browser.name,
-                        t.space.s20,
-                        true,
-                    ))
+                    .child(super::browsers::letter_mark(&browser.name, t.space.s20))
                     .child(div().text_color(c.text).child(browser.name.clone()))
                     .child(ui::text(
                         ui::mono(super::browsers::sites(browser)).text_color(c.muted),
