@@ -812,9 +812,11 @@ alerts and checks again on the next reading.
 
 The rule stays on after a change. If you choose a default that has
 already reached the threshold, either tab warns you that Core may switch
-again at the next reading. Usage shows when the default last changed and
-who changed it, or the percentage that triggered the change. Running
-agents finish on their current account. Agents that follow the default
+again at the next reading. **Accounts** shows when the default last changed
+and who changed it or which percentage triggered it. When automatic
+switching is off, it hides the last change if you made it yourself.
+
+Running agents finish on their current account. Agents that follow the default
 take the new one at their next start. Fixed accounts stay fixed. While
 a machine is offline, you can see its last known setting but cannot
 change it.

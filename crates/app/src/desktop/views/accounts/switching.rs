@@ -2,7 +2,7 @@
 //! only to warn about a manual choice that may be short-lived.
 use super::{Change, Pane, Popup, Snapshot, words};
 use agent_interface_roster::profiles::runtime_accounts::{
-    AutoSwitch, DefaultSwitching, LastDefaultSwitch, Pool, Quota, SwitchBy,
+    AutoSwitch, DefaultSwitching, Pool, Quota, SwitchBy,
 };
 use chrono::{DateTime, Local, Utc};
 use gpui::Context;
@@ -75,7 +75,11 @@ pub(super) fn next(snapshot: &Snapshot, rule: &AutoSwitch) -> String {
     }
 }
 
-pub(super) fn last(snapshot: &Snapshot, change: &LastDefaultSwitch) -> String {
+pub(super) fn last(snapshot: &Snapshot, setting: &DefaultSwitching) -> Option<String> {
+    let change = setting.last_default_switch.as_ref()?;
+    if change.by == SwitchBy::Owner && setting.auto_switch.is_none() {
+        return None;
+    }
     let label = words::label(snapshot, &change.to_account_id);
     let mut line = format!("Default switched to {label}");
     match change.by {
@@ -101,7 +105,7 @@ pub(super) fn last(snapshot: &Snapshot, change: &LastDefaultSwitch) -> String {
         };
         line.push_str(&format!(", {}", local.format(format)));
     }
-    line
+    Some(line)
 }
 
 pub(super) fn offline_body(snapshot: Option<&Snapshot>) -> String {

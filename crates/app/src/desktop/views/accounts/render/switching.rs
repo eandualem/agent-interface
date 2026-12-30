@@ -54,12 +54,11 @@ impl Pane {
                         .child(selection::text(self, &next(snapshot, rule), cx)),
                 );
         }
-        if let Some(change) = &setting.last_default_switch {
-            line =
-                line.child(
-                    ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
-                        .child(selection::text(self, &last(snapshot, change), cx)),
-                );
+        if let Some(change) = last(snapshot, setting) {
+            line = line.child(
+                ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
+                    .child(selection::text(self, &change, cx)),
+            );
         }
         let mut detail = String::from("Top-level orchestrators can also change the default.");
         if on {

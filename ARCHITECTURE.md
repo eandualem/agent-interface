@@ -6309,7 +6309,8 @@ The home picks the least used eligible account and reports it in
 `next_account_id`, null when none has room. An `account.changed` event
 with `change: default_switched` carries the new and previous account IDs.
 Usage rereads the snapshot as for other changes, including the last
-switch's time and the threshold or actor. The app checks usage only for
+switch's time and the threshold or actor. Accounts hides an owner change
+only while `auto_switch` is null. The app checks usage only for
 the warning beside a manual default choice on either tab. It checks
 active account-wide windows, or all groups where the provider names no
 account-wide group, ignoring disabled and reset windows. No change of

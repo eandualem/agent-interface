@@ -469,16 +469,21 @@ def accounts(machine, empty):
     runtimes = [dict(runtime="antigravity", default_account_id="ag", capabilities=caps, items=[account("ag", "antigravity", "Antigravity CLI", "e\u2022\u2022\u2022@example.org", [
                     dict(id="gemini", label="Gemini", windows=[span("session", 300, 5.0, at(3)), span("week", 10080, 27.0, at(118))])], by("ag"))]),
                 dict(runtime="claude", default_account_id="cc4", capabilities=caps, items=[
-                    account("cc3", "claude", "Claude Code 3", "w\u2022\u2022\u2022@example.org", week(2.0, 142), by("cc3")),
+                    account("cc3", "claude", "Claude Code — Platform Engineering Team", "w\u2022\u2022\u2022@example.org", week(2.0, 142), by("cc3")),
                     account("cc4", "claude", "Claude Code 4", "p\u2022\u2022\u2022@example.org", week(34.0, 46), by("cc4")),
                     account("cc2", "claude", "Claude Code 2", None, [], [], out=True)]),
-                dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2"))])]
+                dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[
+                    account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2")),
+                    account("cx1", "codex", "Codex 1", "w\u2022\u2022\u2022@example.org", week(12.0, 92), by("cx1"))])]
     for pool in runtimes:
         pool.update(auto_switch=None, last_default_switch=None)
         if pool["runtime"] == "claude":
             pool.update(auto_switch=dict(used_pct=95, next_account_id="cc3"),
                         last_default_switch=dict(at=ago(24), from_account_id="cc3", to_account_id="cc4",
                                                  used_pct=None, by="agent", agent="atlas"))
+        elif pool["runtime"] == "codex":
+            pool["last_default_switch"] = dict(at=ago(48), from_account_id="cx1", to_account_id="cx2",
+                                               used_pct=None, by="owner", agent=None)
     rows = [dict(registration_id=ID[a], agent=a, runtime=next(r[1] for r in ROSTER if r[0] == a), mode="sandboxed", live_mode="sandboxed", mode_pending_until_restart=False,
                  binding="managed", pinned_account_id="cc3" if a == CORE else None, effective_account_id=x, next_account_id=x, pending_until_restart=False) for a, x, _ in USE]
     for row in rows:

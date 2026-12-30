@@ -45,10 +45,14 @@ fn the_next_account_and_the_last_change_come_from_core() {
             "by": by, "agent": agent, "used_pct": used_pct
         }))
         .unwrap();
-        assert!(
-            last(&snapshot, &change)
-                .starts_with(&format!("Default switched to Work Max {expected}, "))
-        );
+        let mut setting = DefaultSwitching {
+            auto_switch: Some(rule.clone()),
+            last_default_switch: Some(change),
+        };
+        let line = last(&snapshot, &setting).unwrap();
+        assert!(line.starts_with(&format!("Default switched to Work Max {expected}, ")));
+        setting.auto_switch = None;
+        assert_eq!(last(&snapshot, &setting), (by != "owner").then_some(line));
     }
 }
 
