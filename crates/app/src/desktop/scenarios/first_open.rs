@@ -16,9 +16,7 @@ use super::reconnecting::{
     find_profile_at, resolve_the_profile_again, resolve_the_profile_unseen, show_tab,
     worker_on_another_machine,
 };
-use super::taken_name::{
-    ANOTHER, CHECKS, CHECKS_NOTHING, NO_LONGER, expected, list_another, listed,
-};
+use super::taken_name::{ANOTHER, NO_LONGER, expected, list_another, listed};
 use super::{
     close_browser, end_session, jump_chord, open_bound_browser, route_default_core,
     start_tmux_session, terminal_screen_text, wait_for_save, wait_for_terminal_text, wait_until,
@@ -45,8 +43,8 @@ struct Unopened {
 type Way = fn(&mut Unopened);
 
 impl Unopened {
-    fn start(label: &str, capabilities: &[&str], cx: &mut TestAppContext) -> Self {
-        let core = FakeCore::start_listing(label, capabilities);
+    fn start(label: &str, cx: &mut TestAppContext) -> Self {
+        let core = FakeCore::start(label);
         route_default_core(&core);
         place_worker(&core, "other-machine", "busy");
         let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
@@ -188,7 +186,7 @@ fn whichever_way_a_person_opens_an_agent_they_get_that_one_or_none(cx: &mut Test
         ("tab", Unopened::open_in_a_new_tab),
     ];
     for (way, open) in ways {
-        let mut first = Unopened::start(&format!("first-open-{way}"), CHECKS, cx);
+        let mut first = Unopened::start(&format!("first-open-{way}"), cx);
         let own = listed(first.window, &first.vcx);
         assert!(own.is_some());
         first.give_the_name_away();
@@ -205,39 +203,34 @@ fn whichever_way_a_person_opens_an_agent_they_get_that_one_or_none(cx: &mut Test
 }
 
 /// A menu goes on naming the agent it was opened on while the roster lists another
-/// one under the name. An older Core opens that one's session, and the pane drops it.
+/// one under the name.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_menu_opens_the_agent_it_was_opened_on_or_none(cx: &mut TestAppContext) {
-    for (label, capabilities) in [
-        ("first-open-listed", CHECKS),
-        ("first-open-unchecked", CHECKS_NOTHING),
-    ] {
-        let mut first = Unopened::start(label, capabilities, cx);
-        let own = listed(first.window, &first.vcx).filter(|_| !capabilities.is_empty());
-        first.open_its_menu();
-        first.give_the_name_away();
-        list_another(&first.core, ANOTHER);
-        wait_until(&mut first.vcx, first.window, |browser, _| {
-            let agents = browser.active_agents().unwrap();
-            agents.registration_id("worker").as_deref() == Some(ANOTHER)
-        });
-        first.press_open_in_its_menu();
-        let pane = first.opened();
-        pass_a_minute(&mut first.vcx);
-        assert_eq!(first.sent_and_shown(&pane), (vec![own], false), "{label}");
-        assert_eq!(first.error(&pane).as_deref(), Some(NO_LONGER), "{label}");
-        first.vcx.refresh().unwrap();
-        let says = first.vcx.debug_bounds("name-is-anothers");
-        assert!(says.is_some(), "{label}: as the roster does");
+    let mut first = Unopened::start("first-open-listed", cx);
+    let own = listed(first.window, &first.vcx);
+    first.open_its_menu();
+    first.give_the_name_away();
+    list_another(&first.core, ANOTHER);
+    wait_until(&mut first.vcx, first.window, |browser, _| {
+        let agents = browser.active_agents().unwrap();
+        agents.registration_id("worker").as_deref() == Some(ANOTHER)
+    });
+    first.press_open_in_its_menu();
+    let pane = first.opened();
+    pass_a_minute(&mut first.vcx);
+    assert_eq!(first.sent_and_shown(&pane), (vec![own], false));
+    assert_eq!(first.error(&pane).as_deref(), Some(NO_LONGER));
+    first.vcx.refresh().unwrap();
+    let says = first.vcx.debug_bounds("name-is-anothers");
+    assert!(says.is_some(), "as the roster does");
 
-        press_open_again(&mut first.vcx);
-        wait_for_terminal_text(first.window, &mut first.vcx, &pane, "SOMEONE_ELSE");
-        first.close();
-    }
+    press_open_again(&mut first.vcx);
+    wait_for_terminal_text(first.window, &mut first.vcx, &pane, "SOMEONE_ELSE");
+    first.close();
 }
 
 /// A pane in a tab that was not shown since the app started has no terminal yet, so
@@ -248,7 +241,7 @@ fn a_menu_opens_the_agent_it_was_opened_on_or_none(cx: &mut TestAppContext) {
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_row_that_goes_to_a_pane_not_shown_yet_opens_its_agent_or_none(cx: &mut TestAppContext) {
-    let mut first = Unopened::start("first-open-restored", CHECKS, cx);
+    let mut first = Unopened::start("first-open-restored", cx);
     let own = listed(first.window, &first.vcx);
     let worker = Attachment {
         session: "worker".into(),
@@ -290,7 +283,7 @@ fn a_row_that_goes_to_a_pane_not_shown_yet_opens_its_agent_or_none(cx: &mut Test
 /// newer than a roster that lists nobody.
 #[gpui::test]
 fn an_agent_opens_also_before_the_roster_lists_it(cx: &mut TestAppContext) {
-    let mut first = Unopened::start("first-open-new", CHECKS, cx);
+    let mut first = Unopened::start("first-open-new", cx);
     let own = listed(first.window, &first.vcx);
     unlist_worker(&first.core);
     wait_until(&mut first.vcx, first.window, |browser, _| {
@@ -323,7 +316,7 @@ fn an_agent_opens_also_before_the_roster_lists_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_swarms_tab_names_each_agent_it_opens(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("first-open-swarm", CHECKS);
+    let core = FakeCore::start("first-open-swarm");
     route_default_core(&core);
     let agents = ["builder", "research-coordinator", "research-coder"];
     route_research_swarm(&core, &agents);
@@ -351,7 +344,7 @@ fn a_swarms_tab_names_each_agent_it_opens(cx: &mut TestAppContext) {
 /// the swarm chooses nothing for that one, which goes on with its own agent.
 #[gpui::test]
 fn a_swarms_tab_keeps_the_agent_of_a_pane_beside_the_swarm(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("first-open-beside", CHECKS);
+    let core = FakeCore::start("first-open-beside");
     route_default_core(&core);
     let agents = [
         "builder",
@@ -399,7 +392,7 @@ fn a_swarms_tab_keeps_the_agent_of_a_pane_beside_the_swarm(cx: &mut TestAppConte
 /// Every pane of a profile gets a new terminal once the profile is resolved again.
 #[gpui::test]
 fn a_pane_names_its_agent_also_once_its_profile_is_resolved_again(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("first-open-resolved", CHECKS);
+    let core = FakeCore::start("first-open-resolved");
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let own = listed(window, &vcx);
     let _cli = find_profile_at(&core, window, &mut vcx);
@@ -425,7 +418,7 @@ fn a_pane_without_a_terminal_moves_only_with_its_own_agent(cx: &mut TestAppConte
         let tmux = TmuxServer::start().expect("start tmux server");
         start_tmux_session(&tmux, "worker", "RUNS_HERE");
         let socket = tmux.socket().expect("tmux socket");
-        let core = FakeCore::start_with(label, Some(socket), CHECKS);
+        let core = FakeCore::start_with_tmux(label, Some(socket));
         let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
         let own = listed(window, &vcx).unwrap();
         let _cli = resolve_the_profile_unseen(&core, window, &mut vcx);
@@ -471,7 +464,7 @@ fn a_pane_without_a_terminal_moves_only_with_its_own_agent(cx: &mut TestAppConte
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn open_again_opens_also_where_the_profile_is_resolved_first(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("first-open-again", CHECKS);
+    let core = FakeCore::start("first-open-again");
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let _cli = find_profile_at(&core, window, &mut vcx);
     let screen = b"SOMEONE_ELSE".to_vec();

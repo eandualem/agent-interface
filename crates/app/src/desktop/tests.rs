@@ -424,7 +424,6 @@ impl FakeCore {
             peer_streams: Arc::clone(&peer_streams),
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
-            checks_registration: capabilities.contains(&"terminal_registration_v1"),
             identity_body: identity.to_string(),
             health_body: json!({
                 "version": MINIMUM_CORE.to_string(),
@@ -560,8 +559,8 @@ impl FakeCore {
     }
 
     /// From now on the name `agent` is that of the agent registered as
-    /// `registration`, or nobody's. One that lists `terminal_registration_v1`
-    /// refuses an open that expects another, as Core does.
+    /// `registration`, or nobody's. Opens expecting another registration are
+    /// refused with `registration_changed`, as Core does.
     pub fn register(&self, agent: &str, registration: Option<&str>) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         let registration = registration.map(str::to_owned);
@@ -859,7 +858,6 @@ struct ServeContext {
     peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
-    checks_registration: bool,
     identity_body: String,
     health_body: String,
 }
@@ -965,7 +963,6 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         let key = RouteKey::new(&recorded.method, &recorded.path);
         let opens = key.method == "POST" && key.path == "/api/terminals/open";
         let changed = opens
-            && ctx.checks_registration
             && serde_json::from_slice::<serde_json::Value>(&recorded.body).is_ok_and(|open| {
                 let named = open["agent"].as_str().and_then(|a| state.registered.get(a));
                 let expected = open["expected_registration_id"].as_str();

@@ -255,9 +255,8 @@ nothing. A swarm's tab that is there already is given only what the press named,
 a pane beside the swarm keeps its agent.
 A row without a registration, a run's view and a pane of the saved layout that no row
 led to name none, and local panes attach over tmux by the name.
-The roster may be older than the open. So a remote open also carries the
-registration that its pane knows (`expected_registration_id`), if the service listed
-`terminal_registration_v1` in the read of the profile right before it. Core then
+The roster may be older than the open. So a remote open always carries the
+registration that its pane knows (`expected_registration_id`). Core then
 opens nothing for another agent, nor when nobody has the name, and answers 409
 `registration_changed`. The pane says that its agent is no longer registered under
 the name, and names another agent only while a roster lists one. It opens by itself
@@ -266,16 +265,16 @@ back, whatever state that gives the agent: Core checks the open and says the res
 roster read before the refusal still lists that agent, so the pane remembers the
 registration refused (`LiveTerminal::refused`) until a roster lists someone else or
 nobody, or a read begun after the refusal lists the agent. Until then no card offers
-to start a stopped agent, as the roster that lists it is the older one and an older
-service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
+to start a stopped agent, as the roster that lists it is the older one and a joined
+machine's service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
 itself, whatever Core refused. If it loses a session that a person opened so before
 a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
 person opens the next one. `blocks_an_open` is the one answer that the retry, the
 roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
 is shown whatever the roster lists, as that is older: an agent just registered may
-not be in it yet. An older service is not told the registration.
-There only the check after the open stands between the pane and the other agent, and
-what it drops is left to a person in the same way.
+not be in it yet. When the pane opened without a known registration (for example
+restored from a saved layout), only the check after the open stands between the pane
+and another agent, and what it drops is left to a person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -1370,7 +1369,7 @@ lowest Agent Interface Core the app works with, by semantic-version precedence. 
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.6: Agent Interface Core and Agent
+treated as compatible. The minimum is 0.5.9: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
 Interface Core of its own release or newer.
 
@@ -1398,13 +1397,18 @@ once they came, so a restart between the two, or a failed read, has them asked f
 again. Any verified reply of another run, a terminal's check too, replaces them as a
 whole, so a capability that is gone goes; a reply to an earlier question than the last
 one answered is left out. The machine's name stays as first read. A missing or malformed
-list enables none. Core 0.5.2 advertises
-`review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
-`development_access_v1` on the profile's home machine. A joined machine
-advertises none because it forwards requests to a potentially older home.
-Neither advertises `document_streams_v1` or `conversation_body_refs_v1`.
-The app therefore reads Documents as single JSON responses even though Core
-implements the streaming routes. [Browser discovery](#agent-browsers) uses
+list enables none. On the profile's home machine, Core 0.5.9 advertises the
+20 v1 capabilities (`development_access_v1`, `swarm_access_v1`,
+`swarm_access_running_v1`, `swarm_preflight_v1`, `document_streams_v1`,
+`runtime_extras_v1`, `runtime_skills_v1`, `review_runs_v1`,
+`setup_agent_mode_v1`, `code_conversations_v1`, `videos_v1`,
+`conversations_changed_v1`, `conversation_request_ids_v1`,
+`terminal_registration_v1`, `workspace_roots_batch_v1`,
+`preview_browsers_v1`, `browser_release_expected_holder_v1`,
+`browser_grants_registration_v1`, `agent_start_restart_registration_v1`, and
+`home_moves_v1`). A joined machine advertises only `terminal_registration_v1`
+and `home_moves_v1` because it forwards other requests to a potentially older
+home. Neither advertises `conversation_body_refs_v1`. [Browser discovery](#agent-browsers) uses
 session files and Core's browser records independently of profile capabilities.
 
 `roster::profiles::access`
@@ -1485,7 +1489,7 @@ The agent's own schema-2 record and mutation replies carry
 `available` and `note` describe the next start on the agent's machine.
 Core selects the folders in `read_only` for reading and running tools.
 The pane lists any additional write access separately under `writable`.
-Core 0.5.2 leaves it empty. Tools needing credentials from
+Tools needing credentials from
 the owner's home or writes to their installation may fail. This setting
 neither uses nor changes approvals to run commands outside the sandbox.
 

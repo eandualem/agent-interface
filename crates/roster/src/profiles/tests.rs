@@ -152,10 +152,11 @@ fn connect_refuses_an_older_or_unreadable_core_before_its_handshake() {
         (200, health("0.0.9"), Some("0.0.9")),
         // Protocol 1 builds report 0.1.0.
         (200, health("0.1.0"), Some("0.1.0")),
-        // A release before the minimum.
+        // Releases before the minimum.
         (200, health("0.3.0"), Some("0.3.0")),
+        (200, health("0.5.8"), Some("0.5.8")),
         // A pre-release of the minimum is older than it.
-        (200, health("0.5.6-rc.1"), Some("0.5.6-rc.1")),
+        (200, health("0.5.9-rc.1"), Some("0.5.9-rc.1")),
         (200, json!({"status": "ok"}), None),
         (200, json!({"version": 1}), None),
         (200, json!(["0.1.0"]), None),
@@ -479,7 +480,7 @@ fn a_start_and_a_restart_name_the_agent_they_are_meant_for() {
 
 #[test]
 fn a_core_that_checks_no_registration_is_sent_none() {
-    let (sent, _) = starts_of_one_agent("terminal_registration_v1");
+    let (sent, _) = starts_of_one_agent("home_moves_v1");
     assert_eq!(
         sent,
         [

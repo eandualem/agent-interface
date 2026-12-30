@@ -79,7 +79,7 @@ pub struct DocumentMetadata {
     /// Direct correction, if any; refreshed only on request.
     pub superseded_by: Option<u64>,
     /// What the document is about in one line, as its author wrote it;
-    /// absent when none was given, or from a service older than summaries.
+    /// absent when none was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// Where it came from, when it was not made here.

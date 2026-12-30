@@ -503,7 +503,7 @@ fn a_new_pane_left_to_a_person_before_it_opens_is_opened_by_one(cx: &mut TestApp
 /// who chose, while that open was under way, whichever has the name now.
 #[gpui::test]
 fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("chosen-meanwhile", &["terminal_registration_v1"]);
+    let core = FakeCore::start("chosen-meanwhile");
     core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
     core.register("worker", Some("another"));
     let profile = core.profile_id().to_owned();

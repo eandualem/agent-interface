@@ -321,7 +321,7 @@ fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alon
 
 #[test]
 fn an_older_core_lists_no_moves_and_says_nothing_of_copies() {
-    let (_dir, older, _server) = connect("terminal_registration_v1", Vec::new());
+    let (_dir, older, _server) = connect("runtime_skills_v1", Vec::new());
     assert!(!older.home_moves_listed());
     let (_dir, current, _server) = connect("home_moves_v1", Vec::new());
     assert!(current.home_moves_listed());

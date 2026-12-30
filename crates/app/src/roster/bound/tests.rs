@@ -442,7 +442,8 @@ fn what_core_says_of_tmux_follows_the_roster_and_holds_nothing_up() {
     let fits = json!({
         "healthy": true,
         "components": {"home": {"healthy": true}, "journal": {"healthy": true}, "service": {"healthy": true}},
-        "version": "0.5.6", "started": "2026-12-24T23:37:12.743784488Z"
+        "version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+        "started": "2026-12-24T23:37:12.743784488Z"
     });
     let said = Some("The tmux server here is of another version.".to_owned());
     let mut differs = fits.clone();
