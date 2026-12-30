@@ -126,19 +126,6 @@ pub(super) fn socket_key(path: &Path) -> Option<&str> {
         .filter(|key| valid_key(key))
 }
 
-fn legacy_socket_key(root: &Path, library: &Path) -> io::Result<String> {
-    let key = legacy_key(library)?;
-    let socket = existing_socket_in(
-        root,
-        uzers::get_current_uid(),
-        &format!("{key}-terminals.sock"),
-    )?;
-    Ok(socket
-        .as_deref()
-        .and_then(socket_key)
-        .map_or(key, str::to_owned))
-}
-
 fn registry(root: &Path) -> io::Result<Registry> {
     let records: Registry = read(&root.join(REGISTRY), REGISTRY_LIMIT)?.unwrap_or_default();
     if records.keys().any(|key| !valid_key(key)) {
@@ -153,18 +140,6 @@ fn marker(library: &Path) -> io::Result<Option<Marker>> {
         return Err(io::Error::other("Invalid shell-server key"));
     }
     Ok(mark)
-}
-
-pub(super) fn legacy_key(library: &Path) -> io::Result<String> {
-    if !library.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected a resolved library path",
-        ));
-    }
-    Ok(super::socket_name(library)
-        .trim_end_matches("-terminals.sock")
-        .to_owned())
 }
 
 impl Owner {
@@ -299,24 +274,14 @@ fn owned_key(records: &Registry, identity: Identity) -> Option<String> {
         .map(|(key, _)| key.clone())
 }
 
-/// Reads can use a committed binding or the legacy socket at its original
-/// path. Only a writer may transfer ownership across devices.
+/// Reads use only a committed binding in the registry. Only a writer may
+/// create or transfer ownership.
 pub(super) fn lookup(root: &Path, library: &Path) -> io::Result<Option<String>> {
     let Some(identity) = Identity::existing(library)? else {
         return Ok(None);
     };
-    let legacy = legacy_socket_key(root, library)?;
-    // Writers commit the registry before publishing the marker. Seeing the
-    // new marker must also let this read see the corresponding ownership.
-    let mark = marker(library)?;
     let records = registry(root)?;
-    if records.is_empty() && mark.is_none() {
-        return Ok(Some(legacy));
-    }
-    if let Some(key) = owned_key(&records, identity) {
-        return Ok(Some(key));
-    }
-    Ok((mark.is_none() && !records.contains_key(&legacy)).then_some(legacy))
+    Ok(owned_key(&records, identity))
 }
 
 pub(super) enum Use<'a> {
@@ -401,8 +366,7 @@ fn unclaimed_recovery(
     leaves: &[String],
 ) -> io::Result<Option<&'static str>> {
     // Start with existing sockets, so obsolete owners on unavailable volumes
-    // do not participate. Apply ownership to the final socket, including when
-    // an old path-named alias points at it.
+    // do not participate. Apply ownership to the final socket.
     let mut visited = BTreeSet::new();
     let mut remount_guidance = None;
     for entry in fs::read_dir(root)? {
@@ -418,17 +382,17 @@ fn unclaimed_recovery(
         if !visited.insert(key.to_owned()) {
             continue;
         }
-        let owner = records.get(key);
-        match owner {
-            Some(owner) if !owner.may_have_moved(root) => continue,
-            None if key.len() != 16 => continue,
-            _ => {}
+        let Some(owner) = records.get(key) else {
+            continue;
+        };
+        if !owner.may_have_moved(root) {
+            continue;
         }
-        // Unknown ownership and an exact live match require explicit recovery.
+        // A moved owner with an exact live match requires explicit recovery.
         if sessions_match(&socket, leaves)? {
-            let Some(owner) = owner.filter(|o| o.changed_device_at(library, identity)) else {
+            if !owner.changed_device_at(library, identity) {
                 return Ok(Some(RECOVERY));
-            };
+            }
             // A later socket may allow ordinary recovery at this path.
             if remount_guidance != Some(COPIED_VOLUME) {
                 remount_guidance = Some(owner.remount_refusal(root));
@@ -450,36 +414,34 @@ fn recovery_key(
     marked: Option<(&Marker, &Owner)>,
     leaves: &[String],
 ) -> io::Result<String> {
+    super::require_absolute(former)?;
     let remount_at_former = former == library
         && records
             .values()
             .any(|o| o.changed_device_at(library, identity));
-    let eligible = |key: &str, owner: Option<&Owner>| -> io::Result<bool> {
-        if let Some(owner) = owner {
-            // A separate server created after the device change already owns
-            // the current identity. Only a completed recovery can reuse it.
-            if remount_at_former && owner.identity == identity {
-                return Ok(false);
-            }
-            // A historical marker can lead here through a different former
-            // name. The physical destination still determines the proof.
-            if owner.changed_device_at(library, identity) {
-                if marked.is_none_or(|(marker, _)| marker.key != key)
-                    || !live_match(root, key, leaves)?
-                {
-                    return Ok(false);
-                }
-                owner.verify_remount(root, identity)?;
-                if former != library {
-                    return Err(io::Error::other(REMOUNT_RECOVERY));
-                }
-                return Ok(true);
-            }
-            if owner.identity != identity
-                && (owner.at_recorded_path()? || owner.original_removed(root)? == Some(false))
+    let eligible = |key: &str, owner: &Owner| -> io::Result<bool> {
+        // A separate server created after the device change already owns
+        // the current identity. Only a completed recovery can reuse it.
+        if remount_at_former && owner.identity == identity {
+            return Ok(false);
+        }
+        // A historical marker can lead here through a different former
+        // name. The physical destination still determines the proof.
+        if owner.changed_device_at(library, identity) {
+            if marked.is_none_or(|(marker, _)| marker.key != key) || !live_match(root, key, leaves)?
             {
                 return Ok(false);
             }
+            owner.verify_remount(root, identity)?;
+            if former != library {
+                return Err(io::Error::other(REMOUNT_RECOVERY));
+            }
+            return Ok(true);
+        }
+        if owner.identity != identity
+            && (owner.at_recorded_path()? || owner.original_removed(root)? == Some(false))
+        {
+            return Ok(false);
         }
         live_match(root, key, leaves)
     };
@@ -487,11 +449,10 @@ fn recovery_key(
         && let Some((marker, owner)) = marked
         && owner.changed_device_at(library, identity)
     {
-        return eligible(&marker.key, Some(owner))?
+        return eligible(&marker.key, owner)?
             .then(|| marker.key.clone())
             .ok_or_else(|| io::Error::other(NO_SAVED_SHELL));
     }
-    let legacy = legacy_socket_key(root, former)?;
     if let Some((key, _)) = records.iter().find(|(_, o)| {
         o.identity == identity && o.recovered_from.as_deref() == Some(former.as_os_str().as_bytes())
     }) && live_match(root, key, leaves)?
@@ -500,37 +461,19 @@ fn recovery_key(
     }
     if let Some((marker, owner)) = marked
         && owner.path() == former
-        && eligible(&marker.key, Some(owner))?
+        && eligible(&marker.key, owner)?
     {
         return Ok(marker.key.clone());
     }
-    let mut candidates: Vec<_> = records
-        .iter()
-        .filter(|(_, owner)| owner.path() == former)
-        .map(|(key, owner)| (key.as_str(), Some(owner)))
-        .collect();
-    if !remount_at_former && !records.contains_key(&legacy) && live_match(root, &legacy, leaves)? {
-        // A symlink here opens its target, whose legacy key is different.
-        let former_owns_legacy = !former.is_symlink()
-            && match Identity::existing(former)? {
-                Some(id) if id != identity && owned_key(records, id).is_none() => {
-                    live_match(root, &legacy, &super::read_leaves(former)?)?
-                }
-                _ => false,
-            };
-        if !former_owns_legacy {
-            candidates.push((&legacy, None));
-        }
-    }
     let mut found = None;
-    for (key, owner) in candidates {
+    for (key, owner) in records.iter().filter(|(_, owner)| owner.path() == former) {
         if eligible(key, owner)? {
             if found.is_some() {
                 return Err(io::Error::other(
                     "Multiple live shell servers match the former library",
                 ));
             }
-            found = Some(key.to_owned());
+            found = Some(key.clone());
         }
     }
     if let Some(key) = found {
@@ -557,7 +500,7 @@ fn recovery_key(
             Err(e) if super::missing(&e) => true,
             Err(e) => return Err(e),
         }
-        && eligible(&marker.key, Some(owner))?
+        && eligible(&marker.key, owner)?
     {
         return Ok(marker.key.clone());
     }
@@ -567,7 +510,7 @@ fn recovery_key(
 /// Serialize ownership changes across windows. The private registry is the
 /// commit point. Its filesystem identity also recovers a missing sidecar.
 pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Option<String>> {
-    let legacy = legacy_socket_key(root, library)?;
+    super::require_absolute(library)?;
     // Which tmux is asked below is settled before the lock: one may take long
     // to say its version, and other windows give up on the lock after ten seconds.
     // Opening a library seldom needs one, and its first content waits for this.
@@ -636,8 +579,6 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
             return Err(io::Error::other(RECOVERY));
         }
         uuid::Uuid::new_v4().simple().to_string()
-    } else if !records.contains_key(&legacy) && live_match(root, &legacy, &leaves)? {
-        legacy
     } else {
         if matches!(mode, Use::Open) {
             return Ok(None);
@@ -705,6 +646,20 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
         let _ = fs::remove_file(path);
     }
     Ok(Some(key))
+}
+
+#[cfg(test)]
+pub(super) fn seed_registered_owner(root: &Path, key: &str, library: &Path) -> io::Result<()> {
+    let mut records = registry(root)?;
+    let owner = Owner {
+        token: uuid::Uuid::new_v4(),
+        library: library.as_os_str().as_bytes().to_owned(),
+        identity: Identity::read(library)?,
+        recovered_from: None,
+    };
+    records.insert(key.to_owned(), owner);
+    save(&root.join(REGISTRY), &records, REGISTRY_LIMIT)?;
+    records[key].publish_marker(root, key, None)
 }
 
 #[cfg(test)]

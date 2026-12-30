@@ -1,9 +1,7 @@
 mod binding;
 
-use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -42,8 +40,18 @@ fn existing_library_socket(resolved_directory: &Path) -> io::Result<Option<PathB
     lookup_in(&socket_directory(uid)?, uid, resolved_directory)
 }
 
+fn require_absolute(library: &Path) -> io::Result<()> {
+    if !library.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a resolved library path",
+        ));
+    }
+    Ok(())
+}
+
 fn lookup_in(root: &Path, uid: u32, resolved_directory: &Path) -> io::Result<Option<PathBuf>> {
-    binding::legacy_key(resolved_directory)?;
+    require_absolute(resolved_directory)?;
     if !private_socket_directory(root, uid)? {
         return Ok(None);
     }
@@ -53,8 +61,8 @@ fn lookup_in(root: &Path, uid: u32, resolved_directory: &Path) -> io::Result<Opt
     existing_socket_in(root, uid, &format!("{key}-terminals.sock"))
 }
 
-/// Register a running pre-binding server before its library moves, or refresh
-/// the recorded location of a server whose library has already moved.
+/// Refresh the recorded location and marker of a registered shell server
+/// whose library has moved on the same filesystem.
 pub(super) fn remember_server(library: &Path) -> io::Result<()> {
     let uid = uzers::get_current_uid();
     let root = socket_directory(uid)?;
@@ -81,7 +89,7 @@ fn read_leaves(library: &Path) -> io::Result<Vec<String>> {
     Ok(saved_leaves(document.model()))
 }
 
-/// Reconnect a library moved before its first registration, using the former
+/// Reconnect a moved library to its registered shell server, using the former
 /// folder supplied by its owner. Only an existing saved session can be recovered.
 pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Result<()> {
     let library = super::library_directory(directory).map_err(io::Error::other)?;
@@ -195,7 +203,7 @@ fn creation_in(
     ordinary_session(leaf_id).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "Invalid saved shell identity")
     })?;
-    binding::legacy_key(library)?;
+    require_absolute(library)?;
     ensure_socket_directory(root, uid)?;
     let key = binding::bind(
         root,
@@ -222,14 +230,6 @@ fn ensure_socket_directory(directory: &Path, uid: u32) -> io::Result<()> {
     } else {
         Err(io::Error::other("Missing shell socket directory"))
     }
-}
-
-fn socket_name(resolved_directory: impl AsRef<std::ffi::OsStr>) -> String {
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(resolved_directory.as_ref().as_bytes())
-    );
-    format!("{}-terminals.sock", &hash[..16])
 }
 
 fn missing(error: &io::Error) -> bool {
@@ -482,10 +482,24 @@ mod tests {
         ensure_socket_directory(&root, uid).unwrap();
         let leaf = saved.as_str();
         let session = ordinary_session(leaf).unwrap();
-        let legacy = root.join(socket_name(original.to_str().unwrap()));
-        let server = expose_private_server(&root, &legacy, leaf);
-        let before = read_attachment_policy(&legacy, &session).unwrap();
-        binding::bind(&root, &original, binding::Use::Open).unwrap();
+        // Seed a 16-hex owner entry as 0.5.9 recorded in library-shell-owners.json.
+        let key16 = "0123456789abcdef";
+        binding::seed_registered_owner(&root, key16, &original).unwrap();
+        let registered = root.join(format!("{key16}-terminals.sock"));
+        let server = expose_private_server(&root, &registered, leaf);
+        let before = read_attachment_policy(&registered, &session).unwrap();
+        assert_eq!(
+            lookup_in(&root, uid, &original).unwrap(),
+            Some(registered.clone())
+        );
+        assert_eq!(
+            creation_in(&root, uid, &original, leaf, true).unwrap(),
+            registered
+        );
+        assert_eq!(
+            binding::bind(&root, &original, binding::Use::Open).unwrap(),
+            Some(key16.to_owned())
+        );
 
         let moved = base.path().join(if cfg!(target_os = "linux") {
             OsStr::from_bytes(b"moved-\xff")
@@ -500,7 +514,7 @@ mod tests {
         }
         assert!(lookup_in(&root, uid, &copy).unwrap().is_none());
         let copy_socket = creation_in(&root, uid, &copy, leaf, true).unwrap();
-        assert_ne!(copy_socket, legacy);
+        assert_ne!(copy_socket, registered);
         let second = expose_private_server(&root, &copy_socket, leaf);
         ensure_fixture_session(&copy_socket, leaf);
         assert_ne!(
@@ -514,7 +528,11 @@ mod tests {
         let found = select_socket(lookup_in(&root, uid, &moved).unwrap(), leaf, false)
             .unwrap()
             .unwrap();
-        assert_eq!(creation_in(&root, uid, &moved, leaf, true).unwrap(), legacy);
+        assert_eq!(found, registered);
+        assert_eq!(
+            creation_in(&root, uid, &moved, leaf, true).unwrap(),
+            registered
+        );
         ensure_fixture_session(&found, leaf);
         assert_eq!(read_attachment_policy(&found, &session).unwrap(), before);
         for server in [&server, &second] {
@@ -528,6 +546,104 @@ mod tests {
             );
             assert!(server.run(&["list-clients"]).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn recovery_reconnects_registered_owners_and_ignores_unregistered_sockets() {
+        use std::fs;
+        let base = tempfile::Builder::new()
+            .prefix("ai-s-")
+            .tempdir_in(short_temp_dir())
+            .unwrap();
+        let root = base.path().join("s");
+        let uid = uzers::get_current_uid();
+        ensure_socket_directory(&root, uid).unwrap();
+
+        // Registered 16-hex owner moved across paths/volumes (new inodes, original removed).
+        let former16 = base.path().join("f16");
+        fs::create_dir(&former16).unwrap();
+        let leaf16 = create_saved_shell(&former16);
+        let key16 = "0123456789abcdef";
+        binding::seed_registered_owner(&root, key16, &former16).unwrap();
+        let sock16 = root.join(format!("{key16}-terminals.sock"));
+        let _server16 = expose_private_server(&root, &sock16, &leaf16);
+
+        let dest16 = base.path().join("d16");
+        fs::create_dir(&dest16).unwrap();
+        fs::copy(former16.join("layouts.db"), dest16.join("layouts.db")).unwrap();
+        fs::remove_dir_all(&former16).unwrap();
+        assert!(lookup_in(&root, uid, &dest16).unwrap().is_none());
+        let automatic_err = creation_in(&root, uid, &dest16, &leaf16, true).unwrap_err();
+        assert!(automatic_err.to_string().contains(binding::RECOVERY));
+        assert_eq!(
+            binding::bind(&root, &dest16, binding::Use::Recover(&former16)).unwrap(),
+            Some(key16.to_owned())
+        );
+        assert_eq!(lookup_in(&root, uid, &dest16).unwrap(), Some(sock16));
+
+        // Registered 32-hex owner moved across paths/volumes (new inodes, original removed).
+        let former32 = base.path().join("f32");
+        fs::create_dir(&former32).unwrap();
+        let leaf32 = create_saved_shell(&former32);
+        let sock32 = creation_in(&root, uid, &former32, &leaf32, false).unwrap();
+        let key32 = binding::socket_key(&sock32)
+            .expect("32-hex socket key")
+            .to_owned();
+        assert_eq!(key32.len(), 32);
+        let _server32 = expose_private_server(&root, &sock32, &leaf32);
+
+        let dest32 = base.path().join("d32");
+        fs::create_dir(&dest32).unwrap();
+        for file in ["layouts.db", ".shell-server.json"] {
+            fs::copy(former32.join(file), dest32.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&former32).unwrap();
+        assert_eq!(
+            binding::bind(&root, &dest32, binding::Use::Recover(&former32)).unwrap(),
+            Some(key32)
+        );
+        assert_eq!(lookup_in(&root, uid, &dest32).unwrap(), Some(sock32));
+
+        // An unregistered 16-hex socket is never adopted by lookup, Open, or Recover.
+        let unreg_former = base.path().join("uf");
+        fs::create_dir(&unreg_former).unwrap();
+        let leaf_unreg = create_saved_shell(&unreg_former);
+        let unreg_sock = root.join("fedcba9876543210-terminals.sock");
+        let _server_unreg = expose_private_server(&root, &unreg_sock, &leaf_unreg);
+        assert!(lookup_in(&root, uid, &unreg_former).unwrap().is_none());
+        assert!(
+            binding::bind(&root, &unreg_former, binding::Use::Open)
+                .unwrap()
+                .is_none()
+        );
+        let unreg_dest = base.path().join("ud");
+        fs::create_dir(&unreg_dest).unwrap();
+        fs::copy(
+            unreg_former.join("layouts.db"),
+            unreg_dest.join("layouts.db"),
+        )
+        .unwrap();
+        fs::remove_dir_all(&unreg_former).unwrap();
+        assert!(binding::bind(&root, &unreg_dest, binding::Use::Recover(&unreg_former)).is_err());
+        let fresh = creation_in(&root, uid, &unreg_dest, &leaf_unreg, true).unwrap();
+        assert_ne!(fresh, unreg_sock);
+    }
+
+    #[test]
+    fn relative_library_path_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let uid = uzers::get_current_uid();
+        let relative = Path::new("relative/library");
+        assert_eq!(
+            lookup_in(root.path(), uid, relative).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            creation_in(root.path(), uid, relative, "0123456789ab", false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
@@ -559,28 +675,28 @@ mod tests {
         };
         let (directory, outside) = (private("s"), private("o"));
         let uid = uzers::get_current_uid();
-        let name = socket_name("/tmp/example library");
-        let socket = directory.join(&name);
+        let name = "0123456789abcdef-terminals.sock";
+        let socket = directory.join(name);
         let _listener = UnixListener::bind(&socket).unwrap();
         assert_eq!(
-            existing_socket_in(&directory, uid, &name).unwrap(),
+            existing_socket_in(&directory, uid, name).unwrap(),
             Some(socket)
         );
         // A link to a validly named socket in another private folder.
-        let _elsewhere = UnixListener::bind(outside.join(&name)).unwrap();
-        let alias = socket_name("/tmp/alias library");
-        std::os::unix::fs::symlink(outside.join(&name), directory.join(&alias)).unwrap();
-        assert!(existing_socket_in(&directory, uid, &alias).is_err());
+        let _elsewhere = UnixListener::bind(outside.join(name)).unwrap();
+        let alias = "fedcba9876543210-terminals.sock";
+        std::os::unix::fs::symlink(outside.join(name), directory.join(alias)).unwrap();
+        assert!(existing_socket_in(&directory, uid, alias).is_err());
         // A file under a socket's name is refused and left as it is.
-        let file = socket_name("/tmp/file library");
-        std::fs::write(directory.join(&file), b"preserve").unwrap();
+        let file = "0123456789abcdef0123456789abcdef-terminals.sock";
+        std::fs::write(directory.join(file), b"preserve").unwrap();
         assert_eq!(
-            existing_socket_in(&directory, uid, &file)
+            existing_socket_in(&directory, uid, file)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
         );
-        assert_eq!(std::fs::read(directory.join(&file)).unwrap(), b"preserve");
+        assert_eq!(std::fs::read(directory.join(file)).unwrap(), b"preserve");
     }
 
     #[test]

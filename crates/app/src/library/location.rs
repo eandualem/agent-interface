@@ -56,7 +56,8 @@ pub(crate) fn library_location(explicit: Option<&Path>) -> Result<PathBuf, Error
 }
 
 /// Resolve the previous library location, including a folder whose ancestors
-/// no longer exist. Resolution must preserve the spelling used to name its server.
+/// no longer exist. Resolution must preserve the spelling recorded in the
+/// shell-server registry.
 pub(crate) fn former_library(path: &Path) -> io::Result<PathBuf> {
     validate_path_bytes(path)?;
     if path.as_os_str().is_empty() {
@@ -73,7 +74,8 @@ pub(crate) fn former_library(path: &Path) -> io::Result<PathBuf> {
             )
         })?;
     // The final folder may now be a compatibility symlink pointing at the
-    // destination. Its original name is the legacy socket lookup key.
+    // destination. Its original name matches the path recorded in the
+    // shell-server registry.
     validate_path_bytes(&expanded)?;
     let resolved = match (expanded.parent(), expanded.file_name()) {
         (Some(parent), Some(name)) => resolve_path(parent)?.join(name),

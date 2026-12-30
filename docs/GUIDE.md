@@ -1124,8 +1124,8 @@ never asked, and a `claude`, `codex`, `opencode` or `agy` function of your own i
 Ordinary shells use the library's persistent tmux shell server; attachments use
 their saved source socket, or the source resolved from the launch environment.
 Moving the whole library folder on the same filesystem keeps its running ordinary
-shells when the app has previously registered the library. A copy can use its
-own server. For a move between volumes or one made before registration,
+shells for a registered library. A copy can use its
+own server. For a move between volumes,
 close the app and identify the intended destination and the former absolute
 folder path. With the standard Linux installation, run
 `"$HOME/.local/lib/agent-interface/bin/agent-interface-desktop" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.

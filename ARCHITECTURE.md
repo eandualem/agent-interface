@@ -3932,10 +3932,7 @@ evidence is missing or differs. Moving the copy to a different path allows
 the usual explicit move checks. A copy that presents all the same evidence,
 such as a block-for-block clone, is indistinguishable from the original volume
 during explicit recovery.
-A library without a registered binding can still use its original path-based
-socket key. Registration adopts that key only if it is unclaimed and the
-server has a saved pane's exact session. The guide covers recovery across
-volumes and after moving a library before registration.
+The guide covers recovery across volumes and after a manual move.
 The Linux launcher uses the packaged Agent Interface icon.
 Under WSL, the installer installs missing Ubuntu runtime packages through apt
 and registers its desktop entry in `/usr/share/applications`, which
