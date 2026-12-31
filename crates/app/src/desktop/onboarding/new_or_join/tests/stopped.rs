@@ -164,6 +164,53 @@ fn an_upgrade_between_offer_and_press_prevents_start(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+#[cfg(debug_assertions)]
+fn service_words(window: WindowHandle<Browser>, cx: &mut VisualTestContext) -> Option<String> {
+    window
+        .update(cx, |browser, _, cx| {
+            let notice = browser.service_notice(cx);
+            notice.map(|notice| notice.words().to_owned())
+        })
+        .unwrap()
+}
+
+/// Its update is taken back between the look at its version and the one at its record.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_core_that_went_back_to_an_older_version_on_the_press_is_not_started(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    machine.write("rollback", "agent-interface 0.5.8\n");
+    click("start-core", &mut vcx);
+    let too_old = crate::desktop::profile_picker::core_too_old("0.5.8");
+    assert_eq!(service_words(window, &mut vcx), Some(too_old));
+    assert!(machine.sent().is_empty());
+    close_browser(window, &mut vcx);
+}
+
+/// Only the app was updated: starting that Core would not help.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_stopped_core_that_is_too_old_says_how_to_update_it(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    machine.write("version", "agent-interface 0.5.8\n");
+    let (_library, window, mut vcx) = cold_workspace(&machine, cx);
+    second_check(&mut vcx);
+    let too_old = crate::desktop::profile_picker::core_too_old("0.5.8");
+    assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
+    // Try again looks at it again.
+    click("start-core", &mut vcx);
+    assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
+    assert!(machine.sent().is_empty());
+
+    machine.write("version", "agent-interface 0.5.9\n");
+    click("start-core", &mut vcx);
+    wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
+    assert_eq!(machine.actions(), ["start_service"]);
+    close_browser(window, &mut vcx);
+}
+
 /// Core can begin its update after the app looked and before setup answers.
 #[cfg(debug_assertions)]
 #[gpui::test]

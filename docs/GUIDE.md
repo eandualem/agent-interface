@@ -1429,8 +1429,8 @@ choose **Open** before any of that is done; only while the service restarts does
 wait.
 
 While Agent Interface Core can't take the join on yet, the page says that this
-machine hasn't joined yet, with the reason, and the app keeps trying. If it is too
-old for the tmux that comes with the app, the page says so: update it as it says,
+machine hasn't joined yet, with the reason, and the app keeps trying. If it is older
+than this app needs, the page says so before it sends the join: update it as it says,
 then choose **Try again**, which keeps your join code and folder.
 If Core says to start its service yourself, follow its instructions and choose
 **Start again**. The code and folder are still there. Paste a new code over

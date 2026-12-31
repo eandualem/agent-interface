@@ -189,7 +189,12 @@ fn a_late_answer_to_the_join_hides_no_cancellation(cx: &mut gpui::TestAppContext
             }
         })
     });
-    join_by_code_and(&pane, |view, cx| view.cancel(cx), cx);
+    let cancel = |view: &mut Pane, cx: &mut Context<Pane>| {
+        // Its version was read: the join is on its way.
+        view.sent.set(true).unwrap();
+        view.cancel(cx);
+    };
+    join_by_code_and(&pane, cancel, cx);
     let actions: Vec<_> = read_captured(&capture)
         .iter()
         .map(|sent| sent["action"].as_str().unwrap().to_owned())

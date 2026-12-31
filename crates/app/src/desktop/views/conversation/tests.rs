@@ -1142,6 +1142,17 @@ mod view_tests {
                 .detach();
             })
             .unwrap();
+        // Opened from a link there is no workbook to show them in.
+        draw_window(&mut harness.visual);
+        let chip = harness.visual.debug_bounds("conversation-changed");
+        assert!(chip.is_none(), "a button that does nothing");
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.shows_places = true;
+                cx.notify();
+            })
+            .unwrap();
         draw_window(&mut harness.visual);
         let chip = harness
             .visual

@@ -35,7 +35,7 @@ use gpui::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -136,6 +136,9 @@ pub(super) struct Pane {
     retry: Option<gpui::Task<()>>,
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
+    /// Whether the join under way goes to Core, settled once by whoever is first: its
+    /// worker, with the version read, or the person who gives it up before that.
+    sent: Arc<OnceLock<bool>>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
     _released: gpui::Subscription,
     /// The field a join code is typed in, made when the page asks for one.
@@ -223,6 +226,7 @@ impl Pane {
             following: Arc::new(AtomicBool::new(false)),
             retry: None,
             live: Arc::new(AtomicBool::new(true)),
+            sent: Arc::default(),
             sender,
             code: None,
             started: None,
@@ -270,6 +274,7 @@ impl Pane {
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
         if self.join_live()
+            && *self.sent.get_or_init(|| false)
             && let Some(join) = self.join.take()
         {
             let held = giving_up::Held::hold();
@@ -499,6 +504,7 @@ impl Pane {
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
         (self.unanswered, self.not_yet, self.cancel_unanswered) = (false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
+        self.sent = Arc::default();
         self.stage = Stage::Joining { name };
         self.note = None;
         self.ask(cx);
@@ -565,9 +571,10 @@ impl Pane {
         self.changed = false;
         self.retry = None;
         let (live, sender, generation) = (self.live.clone(), self.sender.clone(), self.generation);
-        // Only a fresh join checks Core's version first; Cancel, Back, and
-        // following a join in Stage::Waiting are never blocked.
-        let check_version = matches!(self.stage, Stage::Joining { .. }) && action == Action::Join;
+        // Core's version is checked only before the join is first sent: one that
+        // may have reached Core is followed and cancelled whatever runs there now.
+        let sent = self.sent.clone();
+        let check_version = sent.get().is_none();
         let client = self.client.clone();
         cx.background_executor()
             .spawn(async move {
@@ -575,6 +582,9 @@ impl Pane {
                     && let Some(line) = core_service::too_old(client.program(), &client.path_env())
                 {
                     Update::TooOld(line.into())
+                } else if !*sent.get_or_init(|| true) {
+                    // Given up meanwhile: the page has left this join.
+                    return;
                 } else {
                     let ran = join.run(action, &|| live.load(Ordering::Acquire), &mut |_| {});
                     Update::Ran(
@@ -691,6 +701,16 @@ impl Pane {
             return;
         }
         if !self.join_live() {
+            return;
+        }
+        if !*self.sent.get_or_init(|| false) {
+            // Core knows of no join, and none is sent any more.
+            self.join = None;
+            let leaving = std::mem::take(&mut self.leaving);
+            self.start_over(cx);
+            if leaving {
+                self.leave(cx);
+            }
             return;
         }
         self.cancelling = true;

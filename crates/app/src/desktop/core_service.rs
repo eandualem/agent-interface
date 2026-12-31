@@ -178,10 +178,14 @@ pub(super) fn start(client: &Client, kept: &mut Kept) -> Result<(), StartError> 
 
 fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, String> {
     let _starting = Starting::reserve(client)?;
-    let now = client.service_availability(&|| true);
-    if now != Availability::Stopped {
-        return Ok(now);
+    match client.service_availability(&|| true) {
+        Availability::Stopped => {}
+        Availability::TooOld(version) => {
+            return Err(super::profile_picker::core_too_old(version));
+        }
+        now => return Ok(now),
     }
+    // An update can have been taken back since its version was read.
     if let Some(line) = too_old(client.program(), &client.path_env()) {
         return Err(line);
     }

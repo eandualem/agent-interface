@@ -86,12 +86,12 @@ fn pending_move_from(
     let pending = settings?.parent()?.with_file_name(PENDING);
     match pending.symlink_metadata() {
         Ok(_) => Some(format!(
-            "An earlier folder move did not finish. Your folders are still on disk; check them and move {} aside while the app is closed, then reopen Agent Interface.",
+            "An earlier folder move did not finish. Your folders are still on disk. Install Agent Interface 0.5.9 and open it once to finish the move, then update again. {} records the move; leave it in place.",
             pending.display()
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => Some(format!(
-            "Could not check whether an earlier folder move finished at {} ({error}). Your folders are still on disk; check them and move that file aside while the app is closed, then reopen Agent Interface.",
+            "Could not check whether an earlier folder move finished at {} ({error}). Your folders are still on disk. Make that file readable, then reopen Agent Interface.",
             pending.display()
         )),
     }
@@ -164,6 +164,9 @@ mod tests {
             message.contains(&pending.display().to_string()),
             "expected pending path in message: {message}"
         );
+        // Without the record the app would open an empty library beside the old one.
+        assert!(message.contains("0.5.9"), "{message}");
+        assert!(!message.contains("aside"), "{message}");
         assert!(pending_move_from(None, Some(OsString::new()), Some(settings.clone())).is_some());
 
         // Explicit --data-dir or nonempty AGENT_INTERFACE_DATA_DIR bypasses the default-launch stop.

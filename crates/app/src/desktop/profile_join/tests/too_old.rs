@@ -163,6 +163,19 @@ fn back_and_cancel_leave_at_once_and_send_nothing(cx: &mut gpui::TestAppContext)
     }
 }
 
+/// The version turns out fine, but the join was given up by then.
+#[gpui::test]
+fn back_and_cancel_while_the_version_is_read_send_no_join(cx: &mut gpui::TestAppContext) {
+    for leave in [Pane::back, Pane::cancel] {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(dir.path(), &[joined_reply()]);
+        let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+        join_by_code_and(&pane, leave, cx);
+        assert!(read_captured(&capture).is_empty());
+        pane.read_with(cx, |view, _| assert!(!view.join_live() && !view.busy));
+    }
+}
+
 #[gpui::test]
 fn an_unreadable_version_proceeds_with_the_join(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -220,4 +233,35 @@ fn cancel_goes_through_with_older_core_while_joining_and_waiting(cx: &mut gpui::
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["action"], "cancel_join_profile");
     assert_eq!(sent[1]["request_id"], sent[0]["request_id"]);
+}
+
+/// Its answer was lost, and Core is another one by the time it is asked again.
+#[gpui::test]
+fn a_join_that_was_sent_is_followed_whatever_core_is_there_now(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [service_unavailable_reply(), approval_required_reply()];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+    join_by_code(&pane, cx);
+    set_version(dir.path(), "agent-interface 0.5.8\n");
+    pane.update(cx, Pane::ask);
+    cx.run_until_parked();
+    pane.read_with(cx, |view, _| {
+        assert!(view.join_live(), "it can still be cancelled");
+        assert!(matches!(view.stage, Stage::Waiting(_)));
+    });
+    let sent = read_captured(&capture);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["request_id"], sent[0]["request_id"]);
+}
+
+#[gpui::test]
+fn closing_while_the_version_is_read_sends_nothing(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, capture) = fake_setup_cli(dir.path(), &[cancelled_reply()]);
+    let (pane, vcx) = cx.add_window_view(|_, cx| page(client, cx));
+    join_by_code_and(&pane, |view, _| view.give_up_in_background(), vcx);
+    // Quitting waits for a cancellation under way.
+    cx.quit();
+    assert!(read_captured(&capture).is_empty());
 }

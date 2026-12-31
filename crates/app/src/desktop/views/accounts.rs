@@ -427,6 +427,16 @@ impl Pane {
         self.notice_remove = None;
     }
 
+    /// What a change on `machine` came to, with its name where another is shown.
+    fn about(&self, machine: &str, notice: String) -> String {
+        if machine == self.chosen {
+            return notice;
+        }
+        let name = self.machine_name(machine);
+        let on = words::on_machine(&name, machine == self.local());
+        format!("On {on}: {notice}")
+    }
+
     fn clear_notice(&mut self) {
         self.notice = None;
         self.notice_remove = None;
@@ -1481,7 +1491,7 @@ impl Pane {
             Some(after) if now != Some(after) => {
                 // Another change came between: what is left isn't sent over it.
                 self.pinning = None;
-                self.set_notice(words::PINNING_STOPPED.into());
+                self.set_notice(self.about(&machine, words::PINNING_STOPPED.into()));
                 self.unseen = true;
                 cx.notify();
                 return;
@@ -1971,10 +1981,9 @@ impl Pane {
                         if let Failure::Refused(refusal) = &failure {
                             held.floor = held.floor.max(refusal.current_revision.unwrap_or(0));
                         }
-                        pane.notice = Some(words::refusal(
-                            failure,
-                            pane.held_of(&machine).snapshot.as_ref(),
-                        ));
+                        let refusal =
+                            words::refusal(failure, pane.held_of(&machine).snapshot.as_ref());
+                        pane.notice = Some(pane.about(&machine, refusal));
                         pane.notice_remove = removed.map(|account| (machine.clone(), account));
                         pane.unseen = true;
                     }
