@@ -2234,8 +2234,10 @@ impl Render for SettingsWindow {
                 // Settings over something under way.
                 .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        // Escape first lets go of a dragged row where it began.
-                        if cx.has_active_drag() {
+                        if super::held::is_held(event) {
+                            // It has closed one thing, and closes no other.
+                        } else if cx.has_active_drag() {
+                            // Escape first lets go of a dragged row where it began.
                             cx.stop_active_drag(window);
                         } else if view.import_open {
                             view.import_open = false;

@@ -529,6 +529,9 @@ struct Browser {
     profile_client_loading: bool,
     service_watch: Option<core_service::Watch>,
     service_press: Option<String>,
+    /// The last press of Escape went to the terminal with the keys. Only then do
+    /// its repeats: an agent takes Escape as the order to stop.
+    escape_in_terminal: bool,
     profile_picker_requested: bool,
     /// The requested picker chooses this workspace's profile instead of
     /// making a new workspace.
