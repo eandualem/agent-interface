@@ -4069,6 +4069,8 @@ mod tests {
                 (&[images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
                 (&[lines][..], "", NOTE_REFUSED),
                 (&[lines, images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[line, lines, images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[lines, lines][..], "", NOTE_REFUSED),
                 (&[line][..], "", ""),
             ] {
                 // The session answers nothing while this is held.
@@ -4168,6 +4170,40 @@ mod tests {
                 [PASTE_REFUSED.to_owned(), no_room.clone(), no_room],
                 "after a paste behind a note with images, then after a note the full queue \
                  refused behind one of two lines, answered before, then late"
+            );
+        }
+
+        /// Nor of a paste whose pane has ended.
+        #[gpui::test]
+        fn a_paste_into_an_ended_pane_is_said_for_its_own_reason(cx: &mut TestAppContext) {
+            let said = [false, true].map(|late| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                // The session answers nothing while this is held.
+                let unanswered = late.then(|| session.sent.lock().unwrap());
+                assert!(view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                if !late {
+                    wait_answered(&view, vcx);
+                }
+                vcx.refresh().unwrap();
+                view.update(vcx, |view, _| view.grid.borrow_mut().screens.clear());
+                vcx.write_to_clipboard(ClipboardItem::new_string("text".into()));
+                vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                    "cmd-v"
+                } else {
+                    "ctrl-shift-v"
+                });
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                view.read_with(vcx, |view, _| view.message())
+            });
+            let not_sent = Some(until_clicked(remote::NOT_SENT));
+            assert_eq!(
+                said,
+                [not_sent.clone(), not_sent],
+                "the note before it answered before, then late"
             );
         }
 
