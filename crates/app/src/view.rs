@@ -3976,6 +3976,42 @@ mod tests {
             );
         }
 
+        /// Why a note was refused is said also while something older is, which
+        /// stays until the terminal is clicked.
+        #[gpui::test]
+        fn a_refused_note_is_said_beside_what_was_said_before(cx: &mut TestAppContext) {
+            let mut after = Vec::new();
+            for older in [NOT_TAKEN, NOT_PASTED] {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                if older == NOT_TAKEN {
+                    // The session takes nothing while this is held.
+                    let stalled = session.sent.lock().unwrap();
+                    vcx.simulate_keystrokes(&["a"; INPUT_SLOTS + 1].join(" "));
+                    drop(stalled);
+                    wait_answered(&view, vcx);
+                } else {
+                    view.update(vcx, |view, _| view.say_undelivered(None, Some(older)));
+                }
+                let before = view.read_with(vcx, |view, _| view.message());
+                assert_eq!(before, Some(until_clicked(older)), "before the note");
+
+                assert!(view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                wait_answered(&view, vcx);
+                after.push(view.read_with(vcx, |view, _| view.message()).unwrap());
+            }
+            assert_eq!(
+                after,
+                [NOT_TAKEN, NOT_PASTED]
+                    .map(|older| format!("{NOTE_REFUSED} {}", until_clicked(older))),
+                "after the note: behind a key the full queue refused, then behind files"
+            );
+        }
+
         /// A key typed before the note's answer comes was typed last, and arrived.
         #[gpui::test]
         fn a_key_right_behind_a_refused_note_holds_nothing_back(cx: &mut TestAppContext) {
