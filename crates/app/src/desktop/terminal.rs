@@ -1618,9 +1618,12 @@ impl LiveTerminal {
         }
         // Keep the old client attached until its replacement is ready. A source
         // with destroy-unattached enabled must not disappear during navigation.
-        if let Some(view) = &self.view {
-            view.update(cx, |view, _| view.suspend_input());
-        }
+        let settled = self.view.as_ref().map(|view| {
+            view.update(cx, |view, _| {
+                view.suspend_input();
+                view.input_settled()
+            })
+        });
         // Retain the last output and error while retrying, instead of flashing
         // an empty Connecting panel on every automatic attempt.
         self.connecting = true;
@@ -1666,6 +1669,11 @@ impl LiveTerminal {
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = connection.await;
+            // Replaced sooner, the view shown is released with input still on
+            // its way, and nobody would hear what became of it.
+            if let Some(settled) = settled {
+                settled.await;
+            }
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {

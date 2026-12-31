@@ -615,11 +615,14 @@ document: dictation tools can locate the input and send a normal
 paste, while replacing the output buffer through a value setter is unsupported.
 
 Closing a pane allows queued input, including a final mouse release, up to one
-second to drain, then cancels the connection. A control client that cannot
-detach within another second is terminated; its tmux session is not terminated.
-An input write that times out terminates its connection before returning, so
-queued input cannot arrive later. Disconnect diagnostics retain tmux exit
-reasons and transport failures.
+second to drain, then cancels the connection. Another window of the session, or
+the same one connected again, takes the pane only once every input the view
+shown had taken is answered, so a long paste is sent whole or said to have
+arrived in part. Until then the pane says that it connects and takes no new
+input. A control client that cannot detach within another second is terminated;
+its tmux session is not terminated. An input write that times out terminates
+its connection before returning, so queued input cannot arrive later.
+Disconnect diagnostics retain tmux exit reasons and transport failures.
 
 The app uses background workers for storage and terminal work. The library
 crates expose synchronous operations; `app` owns scheduling, cancellation and

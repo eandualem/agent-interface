@@ -19,7 +19,7 @@ use agent_interface_term::{
 };
 use agent_interface_tmux::control::PaneId;
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::{mpsc::UnboundedReceiver, oneshot};
 use gpui::{
     App, Bounds, Context, FocusHandle, Font, FontFeatures, FontStyle, FontWeight, Hsla,
     IntoElement, KeyDownEvent, Keystroke, Pixels, Render, Rgba, SharedString, Size,
@@ -1064,6 +1064,19 @@ impl TerminalView {
         self.input_queue.sender.take();
     }
 
+    /// Ends once the session has answered every input it was given.
+    pub(crate) fn input_settled(&self) -> impl Future<Output = ()> + use<> {
+        let (awaited, settled) = oneshot::channel();
+        if !self.input_queue.is_idle() {
+            self.input_queue.awaited.replace(Some(awaited));
+        }
+        // Its sender is only ever dropped: here, with the last answer, or
+        // with the view.
+        async move {
+            let _ = settled.await;
+        }
+    }
+
     /// Drain the final update and signal disconnection even in a hidden tab.
     pub(crate) fn refresh_connection(&mut self, cx: &mut Context<Self>) {
         self.take_update();
@@ -2103,6 +2116,8 @@ pub(crate) struct InputQueue {
     /// Of each input taken whose result has not been [`Self::answered`],
     /// the oldest first, whether it was typed.
     unanswered: RefCell<VecDeque<bool>>,
+    /// Told once there is none of these.
+    awaited: RefCell<Option<oneshot::Sender<()>>>,
 }
 
 /// Whether the program misses `input` if it is lost, unlike a scroll or a click.
@@ -2220,6 +2235,9 @@ impl InputQueue {
     /// The result of the oldest input has been reported. Whether it was typed.
     fn answered(&self) -> bool {
         let oldest = self.unanswered.borrow_mut().pop_front();
+        if self.is_idle() {
+            self.awaited.take();
+        }
         oldest.expect("an input was on its way")
     }
 
@@ -2260,6 +2278,7 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
         drained: Some(drained),
         budget,
         unanswered: Default::default(),
+        awaited: Default::default(),
     }
 }
 
@@ -3074,6 +3093,7 @@ mod tests {
             drained: None,
             budget: Arc::new(InputBudget::default()),
             unanswered: Default::default(),
+            awaited: Default::default(),
         };
         let pane = PaneId(1);
         for _ in 0..2 {
@@ -3112,6 +3132,7 @@ mod tests {
             drained: None,
             budget: Arc::new(InputBudget::default()),
             unanswered: Default::default(),
+            awaited: Default::default(),
         };
         let pane = PaneId(1);
         let key = |ch: &str| {
@@ -3193,6 +3214,7 @@ mod tests {
             drained: None,
             budget: Arc::new(InputBudget::default()),
             unanswered: Default::default(),
+            awaited: Default::default(),
         };
         let pane = PaneId(1);
         let scroll = |turn: usize| {
