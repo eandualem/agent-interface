@@ -428,6 +428,15 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 still_open = 'Document still open after the Escape that closed its dialog'
                 wait_for(lambda: find('DIALOGSHUT'), still_open)
                 assert find('DIALOGSHUT'), still_open
+                # In an expanded pane the first Escape brings the layout back, and the
+                # next one is a press of its own.
+                command('xdotool', 'key', 'ctrl+shift+Return')
+                wait_for(lambda: focused() == window, 'keyboard back in the window of an expanded page')
+                click('DOCUMENTREADY')
+                wait_for(lambda: focused() != window, 'press in an expanded page')
+                command('xdotool', 'key', 'Escape')
+                time.sleep(1)
+                assert find('DOCUMENTREADY'), 'the Escape that brought the layout back closed the Document'
                 command('xdotool', 'key', 'Escape')
                 wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
                 click('Renderer')

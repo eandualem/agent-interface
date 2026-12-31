@@ -553,6 +553,23 @@ fn escape_on_an_agent_chosen_closes_a_chat_about_a_document(cx: &mut TestAppCont
     chat.close();
 }
 
+/// Held on, Escape has closed an image that lay over the chat.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn escape_held_on_leaves_a_chat_about_a_document_open(cx: &mut TestAppContext) {
+    let core = FakeCore::start("document-escape-held");
+    let nobody = page(None, &["builder", "writer"], json!([]));
+    let mut chat = Chat::about_document(&core, nobody, cx);
+    chat.act(|chat, window, cx| chat.take_keys(window, cx));
+    assert!(chat.has_keys() && chat.shown().1);
+    crate::desktop::held::repeat_escape(&mut chat.visual);
+    chat.visual.run_until_parked();
+    assert!(chat.shown().1, "held on");
+    chat.escape();
+    assert!(!chat.shown().1);
+    chat.close();
+}
+
 /// They go with the message that is sent, with the chat, and once nobody else is there.
 #[cfg(debug_assertions)]
 #[gpui::test]
