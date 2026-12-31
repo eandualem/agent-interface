@@ -56,7 +56,7 @@ fn required<'a>(name: &str, id: Option<&'a str>) -> Result<&'a str, Refusal> {
 }
 
 impl Connection {
-    fn home_lists(&self, capability: &str) -> Result<bool, Refusal> {
+    pub(in crate::profiles) fn home_lists(&self, capability: &str) -> Result<bool, Refusal> {
         #[derive(Deserialize)]
         struct Home {
             profile_id: String,

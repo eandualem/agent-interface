@@ -1,0 +1,20 @@
+{
+  "on": {
+    "auto_switch": {
+      "used_pct": 95,
+      "next_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4"
+    },
+    "last_default_switch": null
+  },
+  "off": {
+    "auto_switch": null,
+    "last_default_switch": null
+  },
+  "none_eligible": {
+    "auto_switch": {
+      "used_pct": 95,
+      "next_account_id": null
+    },
+    "last_default_switch": null
+  }
+}

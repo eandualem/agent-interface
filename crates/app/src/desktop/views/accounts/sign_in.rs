@@ -967,28 +967,24 @@ impl Dialog {
         let started = cx.background_executor().spawn(async move {
             let (result, recovered) =
                 match connection.start_account_sign_in(&machine, &start, choose_plan) {
-                    Err(failure) if maybe_started(&failure, &start) => (
-                        recover(&connection, &machine, !remote, &start).ok_or(failure),
-                        true,
-                    ),
+                    Err(failure) if maybe_started(&failure, &start) => {
+                        (recover(&connection, &machine, &start).ok_or(failure), true)
+                    }
                     started => (started, false),
                 };
             let ours = result
                 .as_ref()
                 .ok()
-                .filter(|action| can_abandon_start(&start, &machine, remote, recovered, action));
+                .filter(|action| can_abandon_start(&start, &machine, recovered, action));
             answered.answered(ours.map(|action| cancel(&connection, &machine, &action.id)));
-            // An explicit `runtime_unsupported` refusal on a new remote start
-            // (`503 unavailable` on current Core, `422 invalid_request` on older
-            // peers) proves no sign-in began. A spoofed `422 unavailable` stays
-            // uncertain, and the same reason on an existing ID says nothing about
-            // its outcome.
+            // Only Core's explicit refusal of a new remote start proves
+            // nothing began. The same reason on an existing ID says
+            // nothing about its outcome.
             let unsupported = remote
                 && new
                 && matches!(&result, Err(Failure::Refused(r))
                     if r.reason.as_deref() == Some("runtime_unsupported")
-                        && ((r.status == 503 && r.code == "unavailable")
-                            || (r.status == 422 && r.code == "invalid_request")));
+                        && r.status == 503 && r.code == "unavailable");
             // A summary can warn of a pending login, never identify ours.
             let pending = remote
                 && !unsupported
@@ -1292,14 +1288,6 @@ impl Dialog {
     /// Never adopt another machine's, CLI's, agent's or account's response,
     /// or extend a challenge by polling.
     fn matches_target(&self, action: &SignIn) -> bool {
-        let machine_ok = if self.here() {
-            action
-                .machine
-                .as_deref()
-                .is_none_or(|machine| machine == self.machine())
-        } else {
-            action.machine.as_deref() == Some(self.machine())
-        };
         let registration_ok = if self.agent.is_some() {
             self.registration_id.as_deref().is_some_and(|expected| {
                 !expected.trim().is_empty() && action.registration_id.as_deref() == Some(expected)
@@ -1375,7 +1363,7 @@ impl Dialog {
                     }
             })
         };
-        machine_ok
+        action.machine.as_deref() == Some(self.machine())
             && Some(&action.runtime) == self.runtime.as_ref()
             && !action.id.trim().is_empty()
             && registration_ok
@@ -2021,13 +2009,7 @@ fn is_outcome_unknown(action: &SignIn) -> bool {
 
 /// Whether a start reply arriving after the dialog dropped may be cancelled:
 /// only a direct, matching sign-in still waiting on the owner.
-fn can_abandon_start(
-    start: &Start,
-    machine: &str,
-    remote: bool,
-    recovered: bool,
-    action: &SignIn,
-) -> bool {
+fn can_abandon_start(start: &Start, machine: &str, recovered: bool, action: &SignIn) -> bool {
     if recovered || action.state != SignInState::Waiting || action.id.trim().is_empty() {
         return false;
     }
@@ -2038,21 +2020,16 @@ fn can_abandon_start(
             account_id,
         } => (runtime.as_str(), Some(account_id.as_str())),
     };
-    let machine_ok = if remote {
-        action.machine.as_deref() == Some(machine)
-    } else {
-        action
-            .machine
-            .as_deref()
-            .is_none_or(|found| found == machine)
-    };
     let account_ok = match account {
         Some(expected) => {
             action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
         }
         None => action.account_id.is_none(),
     };
-    action.runtime == runtime && action.registration_id.is_none() && machine_ok && account_ok
+    action.runtime == runtime
+        && action.registration_id.is_none()
+        && action.machine.as_deref() == Some(machine)
+        && account_ok
 }
 
 /// Cancels a sign-in no dialog shows. Unconfirmed, it ends as it expires.
@@ -2124,7 +2101,7 @@ fn lost(failure: &Failure) -> bool {
 
 /// The sign-in under way for the account `start` signs in to again. A new
 /// account's is never taken up: nothing ties one running to this dialog.
-fn recover(connection: &Connection, machine: &str, local: bool, start: &Start) -> Option<SignIn> {
+fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<SignIn> {
     let Start::Renew {
         runtime,
         account_id,
@@ -2145,15 +2122,10 @@ fn recover(connection: &Connection, machine: &str, local: bool, start: &Start) -
             Some((active.id, action))
         })
         .find_map(|(expected_id, action)| {
-            let machine_ok = if local {
-                action.machine.as_deref().is_none_or(|m| m == machine)
-            } else {
-                action.machine.as_deref() == Some(machine)
-            };
             (!action.state.ended()
                 && action.id == expected_id
                 && action.runtime == *runtime
-                && machine_ok
+                && action.machine.as_deref() == Some(machine)
                 && action.registration_id.is_none()
                 && action.account_id.as_deref() == Some(account_id.as_str()))
             .then_some(action)

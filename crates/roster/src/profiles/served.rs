@@ -308,6 +308,8 @@ pub(super) struct LocalMachine {
     /// Whether it listed `code_conversations_v1` there; none where it did not and did
     /// not say either that it is the home, which alone lists what the profile has.
     pub code_conversations: Option<bool>,
+    /// Whether this home listed `default_account_switch_v1`.
+    pub default_account_switch_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -370,6 +372,7 @@ pub(super) fn verify(
         } else {
             home.then_some(false)
         },
+        default_account_switch_listed: listed("default_account_switch_v1"),
     })
 }
 

@@ -125,5 +125,17 @@
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a17"
     }
+  },
+  {
+    "event": "account.changed",
+    "data": {
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "revision": 23,
+      "kind": "slot",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+      "change": "default_switched"
+    }
   }
 ]

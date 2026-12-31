@@ -52,11 +52,6 @@
       "config_revision": 11
     }
   },
-  "remove": {
-    "method": "DELETE",
-    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c4?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=11",
-    "status": 204
-  },
   "refresh": {
     "method": "POST",
     "path": "/api/runtime-accounts/refresh?machine=0101010101010101010101010101010101010101010101010101010101010101",
@@ -109,5 +104,124 @@
         "registration_id": "019a7b201f007a528b136c4d2e9f0a17"
       }
     }
-  ]
+  ],
+  "set_auto_switch": {
+    "method": "PUT",
+    "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 200,
+    "request": {
+      "used_pct": 95,
+      "expected_revision": 11
+    },
+    "reply": {
+      "revision": 17,
+      "config_revision": 12
+    }
+  },
+  "clear_auto_switch": {
+    "method": "DELETE",
+    "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=12",
+    "status": 200,
+    "reply": {
+      "revision": 18,
+      "config_revision": 13
+    }
+  },
+  "remove": {
+    "method": "DELETE",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c4?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=13",
+    "status": 204
+  },
+  "auto_switch_refusals": {
+    "set_stale_revision": {
+      "method": "PUT",
+      "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101",
+      "status": 409,
+      "request": {
+        "used_pct": 95,
+        "expected_revision": 11
+      },
+      "reply": {
+        "detail": {
+          "code": "conflict",
+          "message": "Refresh the account list before saving.",
+          "reason": "stale_revision",
+          "current_revision": 14
+        }
+      }
+    },
+    "set_not_operator": {
+      "method": "PUT",
+      "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101",
+      "status": 403,
+      "request": {
+        "used_pct": 95,
+        "expected_revision": 11
+      },
+      "reply": {
+        "detail": {
+          "code": "forbidden",
+          "message": "Only the owner can manage runtime accounts.",
+          "reason": "not_operator"
+        }
+      }
+    },
+    "set_out_of_range": {
+      "method": "PUT",
+      "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101",
+      "status": 422,
+      "request": {
+        "used_pct": 101,
+        "expected_revision": 11
+      },
+      "reply": {
+        "detail": {
+          "code": "invalid_request",
+          "message": "Choose a percentage from 1 to 100.",
+          "reason": "out_of_range"
+        }
+      }
+    },
+    "clear_stale_revision": {
+      "method": "DELETE",
+      "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=12",
+      "status": 409,
+      "reply": {
+        "detail": {
+          "code": "conflict",
+          "message": "Refresh the account list before saving.",
+          "reason": "stale_revision",
+          "current_revision": 14
+        }
+      }
+    },
+    "clear_not_operator": {
+      "method": "DELETE",
+      "path": "/api/runtime-accounts/auto-switch/claude?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=12",
+      "status": 403,
+      "reply": {
+        "detail": {
+          "code": "forbidden",
+          "message": "Only the owner can manage runtime accounts.",
+          "reason": "not_operator"
+        }
+      }
+    },
+    "set_quota_unsupported": {
+      "method": "PUT",
+      "path": "/api/runtime-accounts/auto-switch/opencode?machine=0101010101010101010101010101010101010101010101010101010101010101",
+      "status": 409,
+      "request": {
+        "used_pct": 95,
+        "expected_revision": 11
+      },
+      "reply": {
+        "detail": {
+          "code": "conflict",
+          "reason": "quota_unsupported",
+          "message": "Core cannot read usage for this CLI."
+        }
+      }
+    }
+  }
 }

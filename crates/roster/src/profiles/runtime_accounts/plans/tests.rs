@@ -129,7 +129,7 @@ fn a_start_says_the_owner_can_choose_a_plan_only_when_asked_to() {
     assert_eq!(
         bodies,
         [
-            // What a Core without the choice takes, to the letter.
+            // Without plan choice, omit the field on all three routes.
             r#"{"runtime":"antigravity","surface":"usage"}"#,
             "{}",
             "{}",

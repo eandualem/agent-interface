@@ -12,7 +12,8 @@ pub(super) fn read(served: &Served, path: &str) -> Option<Value> {
         "/health" => json!({"status": "ok", "version": "0.5.9"}),
         "/api/profile" => {
             let mut reply = profile.served();
-            reply["capabilities"] = json!(["conversations_changed_v1"]);
+            reply["capabilities"] =
+                json!(["conversations_changed_v1", "default_account_switch_v1"]);
             reply["machine"] = machine;
             reply
         }
@@ -27,7 +28,7 @@ pub(super) fn read(served: &Served, path: &str) -> Option<Value> {
             "by_machine": [{"machine_id": id, "attention_count": 0, "online": true}]
         }),
         "/api/runtime-accounts" => json!({
-            "schema_version": 1, "contract_version": 2, "machine": id, "machine_name": name,
+            "schema_version": 1, "contract_version": 3, "machine": id, "machine_name": name,
             "revision": 1, "config_revision": 1,
             "runtimes": [], "agents": [], "attention_count": 0
         }),

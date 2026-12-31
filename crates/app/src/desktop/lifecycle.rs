@@ -2071,7 +2071,7 @@ mod tests {
             ] {
                 let (harness, mut vcx) = restart_coder(label, cx);
                 let server = harness.server.as_ref().unwrap();
-                let pending = serde_json::json!([listed(7, "pending", None)]);
+                let pending = serde_json::json!({ "items": [listed(7, "pending", None)], "next_cursor": null });
                 server.enqueue("GET", RESTARTS, FakeReply::ok(pending));
                 let page = serde_json::json!({ "items": ended, "next_cursor": null });
                 server.route("GET", RESTARTS, FakeReply::ok(page));
@@ -2125,7 +2125,7 @@ mod tests {
                 let (harness, mut vcx) = restart_coder(label, cx);
                 let server = harness.server.as_ref().unwrap();
                 let held = server.enqueue_held("POST", "/api/agents/coder/restart", taken(8));
-                let history = serde_json::json!([listed(8, "pending", None), first]);
+                let history = serde_json::json!({ "items": [listed(8, "pending", None), first], "next_cursor": null });
                 server.route("GET", RESTARTS, FakeReply::ok(history));
                 choose_restart(&harness, &mut vcx);
                 held.wait_arrived();
@@ -2138,7 +2138,7 @@ mod tests {
                     let notice = asked_again(&harness, &mut vcx);
                     assert_eq!(notice.as_deref(), Some("Restarting coder…"), "{label}");
                 }
-                let history = serde_json::json!([second, first]);
+                let history = serde_json::json!({ "items": [second, first], "next_cursor": null });
                 server.route("GET", RESTARTS, FakeReply::ok(history));
                 let notice = asked_again(&harness, &mut vcx);
                 assert_eq!(notice.as_deref(), end, "{label}");
@@ -2152,7 +2152,8 @@ mod tests {
                 BrowserHarness::start(Some("lc-late"), true, coder_snapshot("busy", None), cx);
             let server = harness.server.as_ref().unwrap();
             let held = server.enqueue_held("POST", "/api/agents/coder/restart", taken(7));
-            let history = serde_json::json!([listed(7, "completed", None)]);
+            let history =
+                serde_json::json!({ "items": [listed(7, "completed", None)], "next_cursor": null });
             server.route("GET", RESTARTS, FakeReply::ok(history));
             choose_restart(&harness, &mut vcx);
             held.wait_arrived();
