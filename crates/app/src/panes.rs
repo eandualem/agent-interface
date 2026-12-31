@@ -1006,18 +1006,13 @@ impl Panes {
             state.push_urgent_input(request);
         }
         self.shared.changed.notify_all();
-        let encoded = match encoded.recv_timeout(crate::seed::TIMEOUT) {
-            Ok(encoded) => encoded.map_err(io::Error::other)?,
-            // The worker ended with the connection and answers no more.
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let mut state = self.shared.lock();
-                return state.undelivered(typed, crate::view::remote::NOT_SENT);
-            }
-            Err(error) => {
-                let error = format!("Waiting for input encoding: {error}");
-                return Err(io::Error::other(error));
-            }
+        // Nothing is written yet where the worker ends with its client, or does
+        // not answer in time.
+        let Ok(encoded) = encoded.recv_timeout(crate::seed::TIMEOUT) else {
+            let mut state = self.shared.lock();
+            return state.undelivered(typed, crate::view::remote::NOT_SENT);
         };
+        let encoded = encoded.map_err(io::Error::other)?;
         let mut begun = false;
         let sent = {
             let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
