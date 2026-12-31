@@ -29,8 +29,12 @@ The local changes in `src/window.rs` and `src/pasteboard.rs` are:
   menu's native `copy:` and `selectAll:` reach the page whatever GPUI element
   has GPUI focus. A click in the page never moves GPUI focus by itself.
 
+- Tell the repeats of a held key as repeats also where the input methods hand
+  the key back, as they do Escape and the arrows. Upstream tells each one as a
+  new press. `crates/app/tests/macos_held_keys.rs` checks it in a real window.
+
 The workspace patches this existing dependency locally; it keeps the rest of
 the GPUI package family at 0.3.9. Remove this override when a pinned upstream
-version supplies equivalent native focus, image staging and web-page edit
-keys. Keep these sources separate from application code so an upstream update
-can be compared directly.
+version supplies equivalent native focus, image staging, web-page edit
+keys and repeats of held keys. Keep these sources separate from application
+code so an upstream update can be compared directly.

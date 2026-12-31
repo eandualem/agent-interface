@@ -65,7 +65,7 @@ pub(super) fn repeat_escape(cx: &mut gpui::VisualTestContext) {
     repeat_x11("escape", cx);
 }
 
-/// Elsewhere GPUI says it.
+/// Elsewhere GPUI says it, on macOS with our change to `native/gpui-macos`.
 #[cfg(not(target_os = "linux"))]
 mod elsewhere {
     use gpui::{App, Context, KeyUpEvent, Window};
