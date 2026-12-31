@@ -2407,6 +2407,47 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_cut_by_the_end_of_its_client_may_have_arrived_in_part() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (mut panes, _woken) = start_panes(&server, &layout);
+        let (original, held) = hold_commands(&mut panes);
+        let pane = layout.panes[0].id;
+        let paste = Input::Paste("x".repeat(2 * INPUT_CHUNK));
+        let cut = thread::scope(|scope| {
+            let sending = scope.spawn(|| panes.send_reserved_input(pane, paste, None));
+            let Ok(WriteRequest::Command {
+                sent: Some(sent), ..
+            }) = held.recv_timeout(Duration::from_secs(5))
+            else {
+                panic!("the first part of the paste was not written");
+            };
+            // The client dies after it took the first part, before the second.
+            panes.client.lock().unwrap().kill().unwrap();
+            let mut state = panes.shared.lock();
+            while !state.closed {
+                state = panes.shared.wait(state);
+            }
+            drop(state);
+            sent.send(Ok(())).unwrap();
+            sending.join().unwrap()
+        });
+        // Neither the next key nor a wheel says that it was not sent.
+        let later = [
+            Input::Paste("later".into()),
+            Input::Wheel(Default::default(), -1),
+        ]
+        .map(|input| panes.send_reserved_input(pane, input, None));
+        panes.control = original;
+        for said in [cut].into_iter().chain(later) {
+            assert_eq!(
+                said.map_err(|error| error.to_string()),
+                Err(crate::view::remote::SENT_IN_PART.into())
+            );
+        }
+    }
+
+    #[test]
     fn a_client_that_has_gone_says_only_of_typed_input_that_it_was_not_sent() {
         let server = TmuxServer::start().unwrap();
         let layout = layout(&server);
