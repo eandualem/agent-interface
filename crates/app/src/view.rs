@@ -278,8 +278,8 @@ pub struct TerminalView {
     transferring: bool,
     /// What went wrong with the input the session answered last.
     input_error: Option<String>,
-    /// Whether the terminal was clicked since that answer, or it refused a note
-    /// and another was dropped: it is no longer said.
+    /// Whether the terminal was clicked since that answer, or it refused a paste
+    /// or a note and another came: it is no longer said.
     answer_dismissed: bool,
     /// What is said of typed input that was not sent, or only in part, until the
     /// terminal is clicked, whatever else is said meanwhile.
@@ -1402,6 +1402,9 @@ impl TerminalView {
         // session has come cannot be known here: none goes to it before its
         // screen is seen.
         let typed = is_typed(&operation);
+        if matches!(operation, Input::Paste(_) | Input::Place(_)) {
+            self.end_earlier_paste(cx);
+        }
         if typed && self.refused_typing && !self.has_own_screen() {
             // What is said already says as much, or more.
             let said = self.unsent().unwrap_or(remote::NOT_SENT);
@@ -1484,9 +1487,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> bool {
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
-            self.end_earlier_note();
+            self.end_earlier_paste(cx);
             self.input_rejection = Some(NOTE_HAS_IMAGES.into());
-            cx.notify();
             return false;
         }
         let Some(input) = self.drop_target(window.mouse_position()) else {
@@ -1495,16 +1497,16 @@ impl TerminalView {
         // Only a paste taken moves the keys to the pane.
         let pasted = self.send_input(input, Input::Place(text), cx);
         if pasted {
-            self.end_earlier_note();
             self.focus_drop(input, window, cx);
         }
         pasted
     }
 
-    /// Why an earlier note was refused is not said of the one dropped now.
-    fn end_earlier_note(&mut self) {
+    /// Why an earlier paste or note was refused is not said of the one given now.
+    fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
         self.dismiss_paste_refusal();
         self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
+        cx.notify();
     }
 
     /// As a click does, but only if a paste or a note was refused.
