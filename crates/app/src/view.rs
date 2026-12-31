@@ -9,7 +9,7 @@
 //! own and placed at its own column.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -995,11 +995,10 @@ impl TerminalView {
             .or_else(|| self.said_error().map(Into::into))
     }
 
-    /// As if an input were on its way, until [`Self::take_answer`].
+    /// As if a key were on its way, until [`Self::take_answer`].
     #[cfg(test)]
     pub(crate) fn await_an_answer(&self) {
-        let unanswered = &self.input_queue.unanswered;
-        unanswered.set(unanswered.get() + 1);
+        self.input_queue.unanswered.borrow_mut().push_back(true);
     }
 
     /// As if its queue had no room for another input.
@@ -1075,11 +1074,15 @@ impl TerminalView {
 
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
-        self.input_queue.answered();
-        let dismissed = std::mem::take(&mut self.answer_dismissed);
-        if dismissed || self.input_error != error {
-            self.input_error = error;
-            cx.notify();
+        let typed = self.input_queue.answered();
+        // A scroll or a click does not bring lost typing back, and a session
+        // that drops one only repeats what it said of that typing.
+        if typed || unsent_in(self.input_error.as_deref()).is_none() {
+            let dismissed = std::mem::take(&mut self.answer_dismissed);
+            if dismissed || self.input_error != error {
+                self.input_error = error;
+                cx.notify();
+            }
         }
         self.report_settled(cx);
     }
@@ -1367,7 +1370,7 @@ impl TerminalView {
         // It may be the rest of a line whose beginning was refused. How far the
         // session has come cannot be known here: none goes to it before its
         // screen is seen.
-        let typed = matches!(operation, Input::Key(_) | Input::Paste(_) | Input::Place(_));
+        let typed = is_typed(&operation);
         if typed && self.refused_typing && !self.has_own_screen() {
             self.refuse_typed(cx);
             return false;
@@ -2092,8 +2095,14 @@ pub(crate) struct InputQueue {
     sender: Option<std::sync::mpsc::Sender<(PaneId, Input, Arc<InputReservation>)>>,
     drained: Option<std::sync::mpsc::Receiver<()>>,
     budget: Arc<InputBudget>,
-    /// How many inputs were taken whose result has not been [`Self::answered`].
-    unanswered: std::cell::Cell<usize>,
+    /// Of each input taken whose result has not been [`Self::answered`],
+    /// the oldest first, whether it was typed.
+    unanswered: RefCell<VecDeque<bool>>,
+}
+
+/// Whether the program misses `input` if it is lost, unlike a scroll or a click.
+fn is_typed(input: &Input) -> bool {
+    matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_))
 }
 
 /// The least an ended session's text is scaled to fit a narrower view.
@@ -2165,6 +2174,7 @@ impl InputQueue {
         let scroll = matches!(event.1, Input::Scroll(_) | Input::Wheel(..));
         let bytes = event.1.size();
         let is_paste = matches!(event.1, Input::Paste(_) | Input::Place(_));
+        let typed = is_typed(&event.1);
         let byte_limit = INPUT_BYTES + if release { 64 } else { 0 };
         let oversized = {
             let mut state = self.budget.lock();
@@ -2198,18 +2208,19 @@ impl InputQueue {
         sender
             .send((event.0, event.1, reservation))
             .map_err(|_| ())?;
-        self.unanswered.set(self.unanswered.get() + 1);
+        self.unanswered.borrow_mut().push_back(typed);
         Ok(())
     }
 
-    /// The result of the oldest input has been reported.
-    fn answered(&self) {
-        self.unanswered.set(self.unanswered.get() - 1);
+    /// The result of the oldest input has been reported. Whether it was typed.
+    fn answered(&self) -> bool {
+        let oldest = self.unanswered.borrow_mut().pop_front();
+        oldest.expect("an input was on its way")
     }
 
     /// Whether the result of every input it took has been [`Self::answered`].
     fn is_idle(&self) -> bool {
-        self.unanswered.get() == 0
+        self.unanswered.borrow().is_empty()
     }
 }
 
