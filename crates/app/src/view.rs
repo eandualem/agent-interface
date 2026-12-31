@@ -3813,6 +3813,20 @@ mod tests {
             );
         }
 
+        /// Another program in the pane, whose view keeps no last screen, never
+        /// had the beginning of that line.
+        #[gpui::test]
+        fn a_refused_key_holds_nothing_back_from_another_program(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (exited, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+            let (other, vcx) = mount_terminal(TestBackend::with_text(pane, b"new text"), vcx);
+            exited.update(vcx, |exited, _| exited.refused_typing = true);
+            other.update(vcx, |other, cx| other.replace(exited.read(cx)));
+            assert!(other.read_with(vcx, |other, _| other.has_own_screen()));
+            let sent = sent_before_the_new_screen(&other, vcx);
+            assert_eq!(sent, 2, "sent once the other program's connection was lost");
+        }
+
         /// Files still on their way go nowhere once their view is gone, and
         /// it may have said so a moment before. Typed input comes first.
         #[gpui::test]
