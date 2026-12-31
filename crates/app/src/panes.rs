@@ -2856,15 +2856,22 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
 
+        let wait_until_shown = |shown: bool| {
+            while !panes
+                .take_update()
+                .is_some_and(|update| update.layout.iter().any(|pane| pane.id == moved) == shown)
+            {
+                assert!(Instant::now() < deadline, "not seen: shown {shown}");
+                let _ = woken.recv_timeout(Duration::from_millis(20));
+            }
+        };
+        wait_until_shown(false);
         let join = ["join-pane", "-d", "-s", &away, "-t", &beside];
         server.run(&join).unwrap();
-        while !panes
-            .take_update()
-            .is_some_and(|update| update.screens.iter().any(|(id, _)| *id == moved))
-        {
-            assert!(Instant::now() < deadline, "the pane was not shown again");
-            let _ = woken.recv_timeout(Duration::from_millis(20));
-        }
+        wait_until_shown(true);
+        // The rest of what was cut does not follow, without its middle.
+        let rest = panes.send_input(moved, b"rest").unwrap_err();
+        assert_eq!(rest.to_string(), format!("pane {away} has exited"));
         let typed = panes.send_reserved_input(moved, Input::Paste("typed".into()), None);
         assert_eq!(typed.map_err(|error| error.to_string()), Ok(()));
         wait_for_row(&panes, &woken, moved, "typed");
