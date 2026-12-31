@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use agent_interface_test_support::TmuxServer;
-use gpui::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext, WindowHandle, point, px};
 use serde_json::json;
 
 use super::{
@@ -15,10 +15,10 @@ use super::{
 };
 use crate::{
     desktop::{
-        Browser,
+        AgentAction, Browser,
         profile_management::{Management, Open, flow},
         settings_profiles::Origin,
-        tests::{FakeCore, write_test_script},
+        tests::{FakeCore, FakeReply, write_test_script},
     },
     profiles::Client,
 };
@@ -199,6 +199,53 @@ fn the_window_setup_runs_in_stays_in_front_while_the_person_is_there(cx: &mut Te
     let window = setup.window.into();
     setup.goes_to_its_agent(&flow, Some(window));
     setup.close();
+}
+
+/// Core's answer closes an agent's menu that was opened over New profile meanwhile.
+#[gpui::test]
+fn new_profile_has_the_keys_again_once_an_answer_closes_a_menu(cx: &mut TestAppContext) {
+    let mut setup = Setup::start("setup-menu-answered", cx);
+    wait_until(&mut setup.vcx, setup.window, |browser, _| {
+        let agents = browser.active_agents();
+        agents.is_some_and(|agents| agents.registered("worker") == Some(true))
+    });
+    setup.new_profile();
+    let panel_has_keys = |setup: &mut Setup| {
+        setup.vcx.run_until_parked();
+        setup.vcx.refresh().unwrap();
+        setup
+            .window
+            .update(&mut setup.vcx, |browser, window, _| {
+                browser.navigation.as_ref().unwrap().is_focused(window)
+            })
+            .unwrap()
+    };
+    let before = panel_has_keys(&mut setup);
+    let refused = FakeReply::refused(409, "conflict", "A restart is under way.");
+    let path = "/api/agents/worker/restart";
+    let held = setup.core.enqueue_held("POST", path, refused);
+    for restart in [true, false] {
+        setup
+            .window
+            .update(&mut setup.vcx, |browser, window, cx| {
+                browser.open_agent_menu("worker", None, point(px(80.0), px(120.0)), window, cx);
+                if restart {
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let restart = AgentAction::Restart { resume: false };
+                    browser.agent_action(&ticket, restart, window, cx);
+                }
+            })
+            .unwrap();
+    }
+    held.wait_arrived();
+    let during = panel_has_keys(&mut setup);
+    held.release();
+    wait_until(&mut setup.vcx, setup.window, |browser, _| {
+        browser.agent_menu.is_none()
+    });
+    let after = panel_has_keys(&mut setup);
+    setup.close();
+    assert_eq!((before, during, after), (false, true, false));
 }
 
 /// Two windows show one library: the agent opens under the Settings that

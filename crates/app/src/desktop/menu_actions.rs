@@ -353,7 +353,7 @@ impl Browser {
         let connection = menu.connection;
         let name = menu.name;
         let registration = menu.registration_id;
-        let elsewhere = format!("{name} in {}", connection.profile_name());
+        let agent = format!("{name} in {}", connection.profile_name());
         let restart = matches!(action, AgentAction::Restart { .. }).then(|| {
             Rc::new(MenuRestart {
                 name: name.clone(),
@@ -423,6 +423,14 @@ impl Browser {
                     return;
                 }
                 browser.agent_actions_in_flight.remove(&key);
+                // Opened meanwhile, it takes no press and shows what the agent did before.
+                let old = browser.agent_menu.as_ref();
+                if old.is_some_and(|menu| action_key(&menu.connection, &menu.name) == key) {
+                    browser.close_menus();
+                    // The panel had the keys for it: they go back as it is drawn.
+                    browser.menu_dismissed = true;
+                    cx.notify();
+                }
                 if let Some(restart) = restart {
                     if let Some(id) = taken {
                         // Core takes one only when the agent's last has ended:
@@ -435,13 +443,9 @@ impl Browser {
                     }
                     browser.restarts.retain(|own| !Rc::ptr_eq(own, &restart));
                 }
-                // The person may have moved on: the result still replaces the
-                // notice of what was asked, naming the agent it is about.
-                browser.save_notice = Some(if browser.selected_origin_is_current(Some(&origin)) {
-                    message
-                } else {
-                    format!("{elsewhere}: {message}")
-                });
+                // The person may have moved on, or asked something of another agent:
+                // the result replaces whatever is said by now.
+                browser.save_notice = Some(format!("{agent}: {message}"));
                 cx.notify();
             });
         })

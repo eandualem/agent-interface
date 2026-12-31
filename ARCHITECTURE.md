@@ -6225,9 +6225,12 @@ line turns into why a restart failed.
 
 The navigation panel's agent menu allows one start, stop or restart at a time
 per profile ID and agent name in a window. The menu and its press handler
-check the same key across fresh connections. Opening another library clears
-the pending actions. A late reply checks `library_generation` before releasing
-the key or showing a notice, since the new library can use the same profile.
+check the same key across fresh connections. A menu opened while the key is
+pending takes no press and closes with the answer, since what it shows is from
+before. The answer always names the agent and its profile: by then the status
+row can speak of another. Opening another library clears the pending actions. A
+late reply checks `library_generation` before releasing the key or showing a
+notice, since the new library can use the same profile.
 
 A restart from the navigation panel's agent menu is followed by its number too, but
 not through the roster, since another workspace's may be shown by then. The window

@@ -100,7 +100,8 @@ fn restart_reply_after_reconnecting_and_a_refusal_comes_from_a_fresh_read(cx: &m
     let reply = FakeReply::refused(409, "conflict", refusal);
     let (harness, mut vcx, waiting) = restart_while_failure_queued("coder", reply, true, cx);
     assert_eq!(waiting.as_deref(), Some("Restarting coder…"));
-    assert_eq!(said(&harness, &vcx).as_deref(), Some(refusal));
+    let answer = format!("coder in panel: {refusal}");
+    assert_eq!(said(&harness, &vcx), Some(answer));
 
     // Core never took another restart, so job 7 still needs an answer.
     let server = harness.server.as_ref().unwrap();
