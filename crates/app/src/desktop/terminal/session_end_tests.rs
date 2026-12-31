@@ -271,9 +271,17 @@ fn another_window_waits_for_the_answer_to_the_last_input(cx: &mut TestAppContext
     });
     lost.read_with(cx, |view, _| view.await_an_answer());
     let [(second, _), (third, _)] = others.try_into().unwrap();
+    let attempts = || CONNECTION_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed);
+    let before = attempts();
+    let drawn_again = Rc::new(Cell::new(false));
+    let told = drawn_again.clone();
+    cx.update(|cx| cx.observe(&pane.terminal, move |_, _| told.set(true)))
+        .detach();
     for window in [second, third.clone()] {
         pane.terminal
             .update(cx, |terminal, cx| terminal.select_window(window, cx));
+        cx.run_until_parked();
+        assert!(drawn_again.take(), "the pane does not show that it waits");
         // Far longer than a window takes to connect.
         let end = Instant::now() + Duration::from_millis(500);
         while Instant::now() < end {
@@ -283,6 +291,8 @@ fn another_window_waits_for_the_answer_to_the_last_input(cx: &mut TestAppContext
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+
+    assert_eq!(attempts(), before, "connected before the answer");
 
     answered_in_part(&pane, &lost, cx);
     let shown = pane
