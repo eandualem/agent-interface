@@ -427,6 +427,8 @@ impl Browser {
                 let old = browser.agent_menu.as_ref();
                 if old.is_some_and(|menu| action_key(&menu.connection, &menu.name) == key) {
                     browser.close_menus();
+                    // The panel had the keys for it: they go back as it is drawn.
+                    browser.menu_dismissed = true;
                     cx.notify();
                 }
                 if let Some(restart) = restart {
