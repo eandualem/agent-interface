@@ -284,8 +284,8 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
-    /// Whether it refused typing after its session ended, or goes on for a
-    /// view that did and has no screen of its own yet.
+    /// Whether what was typed last was refused here, by its full queue or
+    /// after its session ended, or in the view it took the place of.
     refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
@@ -606,7 +606,6 @@ impl TerminalView {
                             view.take_update();
                             if view.has_own_screen() {
                                 view.first_screen_reported = true;
-                                view.refused_typing &= view.ended();
                                 cx.emit(FirstScreen);
                             }
                         }
@@ -1398,6 +1397,7 @@ impl TerminalView {
             // A scroll that is not taken is no loss worth a word, least of all
             // over what is said of typed input.
             if typed {
+                self.refused_typing = true;
                 // That a part may have arrived says more, and stays.
                 if self.typed_lost != Some(remote::SENT_IN_PART) {
                     self.typed_lost = Some(NOT_TAKEN);
@@ -1409,6 +1409,9 @@ impl TerminalView {
             }
             false
         } else {
+            if typed {
+                self.refused_typing = false;
+            }
             if !scroll {
                 self.clear_selection(cx);
             }
