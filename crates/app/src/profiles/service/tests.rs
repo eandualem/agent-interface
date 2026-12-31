@@ -43,9 +43,13 @@ fn an_upgrade_including_an_unfamiliar_phase_blocks_start_until_it_ends() {
 fn only_explicit_no_upgrade_from_a_supported_command_permits_start() {
     let none = r#"echo '{"upgrade":null}'"#;
     assert_eq!(check("0.5.9", none), Stopped);
-    for unsupported in ["0.5.8", "0.5.9-rc.1", "unknown"] {
-        assert_eq!(check(unsupported, none), Unknown);
+    for older in ["0.5.8", "0.5.9-rc.1"] {
+        assert_eq!(check(older, none), TooOld(older.into()));
     }
+    assert_eq!(check("0.5.8", "exit 1"), TooOld("0.5.8".into()));
+    let updating = r#"echo '{"upgrade":{"id":"upgrade","phase":"swapping","from_version":"0.5.8","to_version":"0.5.9"}}'"#;
+    assert_eq!(check("0.5.8", updating), Updating);
+    assert_eq!(check("unknown", none), Unknown);
     for unreadable in [
         "exit 1",
         "echo '{}'",

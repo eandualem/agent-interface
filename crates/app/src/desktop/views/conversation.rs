@@ -354,6 +354,9 @@ pub(super) struct Conversation {
     code: Option<code::About>,
     /// What only a conversation about a video has.
     video: Option<video::About>,
+    /// Whether what a message points at can be shown: a recorded link opens the
+    /// conversation alone, without the workbook or the video.
+    shows_places: bool,
     /// Input is held while the owning view cannot accept a message.
     blocked: bool,
     field: Entity<NameField>,
@@ -1040,6 +1043,11 @@ impl Conversation {
         conversation.visible = visible;
         conversation.open = true;
         conversation.anchor = Some(format!("{} {}", target.kind.name(), target.id));
+        conversation.shows_places = false;
+        if target.kind == Kind::Video {
+            // No video stands anywhere here, but the draft may point at a moment.
+            conversation.video = Some(video::About::new(Box::new(|_| None)));
+        }
         let origin = target.connection.identity().clone();
         let draft_binding = DraftBinding {
             store: origin.profile_id.clone(),
@@ -1448,6 +1456,7 @@ impl Conversation {
             place: None,
             code: None,
             video: None,
+            shows_places: true,
             blocked: false,
             field,
             surface: None,

@@ -86,12 +86,12 @@ fn pending_move_from(
     let pending = settings?.parent()?.with_file_name(PENDING);
     match pending.symlink_metadata() {
         Ok(_) => Some(format!(
-            "An earlier folder move did not finish. Your folders are still on disk; check them and move {} aside while the app is closed, then reopen Agent Interface.",
+            "An earlier folder move did not finish. Your folders are still on disk. Install Agent Interface 0.5.9 and open it once to finish the move, then update again. {} records the move; leave it in place.",
             pending.display()
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => Some(format!(
-            "Could not check whether an earlier folder move finished at {} ({error}). Your folders are still on disk; check them and move that file aside while the app is closed, then reopen Agent Interface.",
+            "Could not check whether an earlier folder move finished at {} ({error}). Your folders are still on disk. Make that file readable, then reopen Agent Interface.",
             pending.display()
         )),
     }

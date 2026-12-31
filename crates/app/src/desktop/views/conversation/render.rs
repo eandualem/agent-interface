@@ -864,7 +864,7 @@ impl Conversation {
                     let reference = Self::reference(
                         format!("conversation-entry-{id}-show-{occurrence}"),
                         label,
-                        entry.anchor.as_ref(),
+                        entry.anchor.as_ref().filter(|_| self.shows_places),
                         cx,
                     );
                     ui::message_sent(group, reference, body, failed, meta)
@@ -944,7 +944,7 @@ impl Conversation {
                     subject,
                     time,
                 );
-                if stored.kind != Kind::Video {
+                if stored.kind != Kind::Video || !self.shows_places {
                     return Some(ui::thread_pill(event));
                 }
                 let version = stored::Anchor {
@@ -1162,7 +1162,7 @@ impl Conversation {
         let reference = Self::reference(
             format!("conversation-local-{index}-show"),
             message.anchor.clone(),
-            message.stored_anchor.as_ref(),
+            message.stored_anchor.as_ref().filter(|_| self.shows_places),
             cx,
         );
         Some(ui::message_sent(

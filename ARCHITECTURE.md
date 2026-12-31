@@ -1155,7 +1155,8 @@ On a default launch (no `--data-dir` and empty `AGENT_INTERFACE_DATA_DIR`),
 an older release. That check precedes diagnostic logging because the XDG state
 and data roots can coincide; when the marker is present (or cannot be checked),
 the Terms window stops with an attention message and Quit so launch never opens
-an empty library beside it. `desktop::earlier_folders` also continues reading
+an empty library beside it. The message names 0.5.9, the last release that finishes
+such a move; the record has to stay for that. `desktop::earlier_folders` also continues reading
 any existing `earlier-folder-acceptance.json` receipt beside `settings.toml`
 for saved Terms acceptance and an in-place library path (checked by default
 library lookup after CLI and environment overrides).
@@ -4292,7 +4293,8 @@ player and the keyboard from the press on, while its record is read
   it rest with its draft. A message names the version that is open and the moment
   at which writing began, which `conversation::video` asks for as the first letter
   comes and keeps with the draft, as code keeps its place. A press on a message's
-  moment has the video stand there, paused; for another version `Videos::look_for`
+  moment has the video stand there, paused (in a conversation that a link in
+  Interactions opened, without a video, it is a plain label); for another version `Videos::look_for`
   reads its record first, and the conversation stays meanwhile. While its
   panel is open and another pane takes the player, the video ends but the
   conversation stays. A panel over the video is cut out of the page, as over a
@@ -6807,8 +6809,8 @@ follows the join nor asks again by itself. Try again reads the login shell's PAT
 anew (`probe::login_path`), keeps that PATH on the same Core executable
 (`Client::with_path`), and re-checks its version with the refreshed PATH before
 sending the same request. Meanwhile and before, Cancel, Back or closing the page
-sends nothing. Cancel, Back, and following a join in `Stage::Waiting` are never
-blocked by the version pre-flight check.
+sends nothing. Once the join may have reached Core (`Pane::sent`), the version is
+not checked again: it is followed and cancelled whatever Core is there by then.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
