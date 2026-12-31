@@ -3326,6 +3326,8 @@ mod tests {
 
         /// What the test session answers to a note of several lines.
         const NOTE_REFUSED: &str = crate::panes::NOTE_WOULD_RUN;
+        /// And to such a paste, as before it knows whether the program takes it.
+        const PASTE_REFUSED: &str = crate::panes::PASTE_REFUSALS[0];
 
         struct TestBackend {
             pending: Mutex<Option<Update>>,
@@ -3418,6 +3420,9 @@ mod tests {
                 // As by a program without bracketed paste.
                 if matches!(&input, Input::Place(text) if text.contains('\n')) {
                     return Err(io::Error::other(NOTE_REFUSED));
+                }
+                if matches!(&input, Input::Paste(text) if text.contains('\n')) {
+                    return Err(io::Error::other(PASTE_REFUSED));
                 }
                 guard.push((pane, input));
                 self.sent_cv.notify_all();
@@ -4099,6 +4104,39 @@ mod tests {
                 view.message()
             });
             assert_eq!(said, Some(failed));
+        }
+
+        /// Nor of a paste behind it, or of a note that found no room.
+        #[gpui::test]
+        fn a_paste_or_a_note_not_taken_is_said_for_its_own_reason(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut said = Vec::new();
+            for (text, has_images) in [("one", true), ("one\ntwo", false)] {
+                let (view, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer(text.into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+                view.update_in(vcx, |view, window, cx| {
+                    if has_images {
+                        view.send_input(pane, Input::Paste("one\ntwo".into()), cx)
+                    } else {
+                        view.fill_queue();
+                        view.place_at_pointer("one".into(), false, window, cx)
+                    }
+                });
+                wait_answered(&view, vcx);
+                said.push(view.read_with(vcx, |view, _| view.message()).unwrap());
+            }
+            assert_eq!(
+                said,
+                [PASTE_REFUSED.to_owned(), until_clicked(NOT_TAKEN)],
+                "after a paste behind a note with images, then after a note the full queue \
+                 refused behind one of two lines"
+            );
         }
 
         /// A key typed before the note's answer comes was typed last, and arrived.
