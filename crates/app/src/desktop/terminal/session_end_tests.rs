@@ -251,41 +251,44 @@ fn answered_in_part(pane: &Pane, lost: &Entity<TerminalView>, cx: &mut TestAppCo
 }
 
 /// tmux can take longer over a long paste than another window takes to connect.
-/// That one waits for it too, or the paste is cut and nobody says so.
+/// That one waits for it too, or the paste is cut and nobody says so. The window
+/// chosen last is the one shown then.
 #[gpui::test]
 fn another_window_waits_for_the_answer_to_the_last_input(cx: &mut TestAppContext) {
     let server = TmuxServer::start().unwrap();
     session_on(&server, "worker");
-    server
-        .run(&["new-window", "-d", "-t", "=worker:", "cat"])
-        .unwrap();
+    for _ in 0..2 {
+        server
+            .run(&["new-window", "-d", "-t", "=worker:", "cat"])
+            .unwrap();
+    }
     let pane = open("worker", &server.socket().unwrap(), cx);
     pane.wait("first attach", NO_TICK, cx, attached);
-    let (lost, other) = pane.terminal.update(cx, |terminal, cx| {
-        let windows = terminal.windows_for_header();
-        let (other, _) = windows.into_iter().find(|(_, shown)| !shown).unwrap();
-        let lost = terminal.view.clone().unwrap();
-        lost.read(cx).await_an_answer();
-        terminal.select_window(other.clone(), cx);
-        (lost, other)
+    let (lost, others) = pane.terminal.read_with(cx, |terminal, _| {
+        let windows = terminal.windows_for_header().into_iter();
+        let others: Vec<_> = windows.filter(|(_, shown)| !shown).collect();
+        (terminal.view.clone().unwrap(), others)
     });
-    pane.wait("client of the other window", NO_TICK, cx, |_, _| {
-        server.run(&["list-clients"]).unwrap().lines().count() == 2
-    });
-    // It has all it needs to be shown in a moment.
-    let ready = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < ready {
-        cx.run_until_parked();
-        let shown = pane.view(cx);
-        assert_eq!(shown, Some(lost.entity_id()), "shown before the answer");
-        std::thread::sleep(Duration::from_millis(5));
+    lost.read_with(cx, |view, _| view.await_an_answer());
+    let [(second, _), (third, _)] = others.try_into().unwrap();
+    for window in [second, third.clone()] {
+        pane.terminal
+            .update(cx, |terminal, cx| terminal.select_window(window, cx));
+        // Far longer than a window takes to connect.
+        let end = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < end {
+            cx.run_until_parked();
+            let shown = pane.view(cx);
+            assert_eq!(shown, Some(lost.entity_id()), "shown before the answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     answered_in_part(&pane, &lost, cx);
     let shown = pane
         .terminal
         .read_with(cx, |terminal, _| terminal.selected_window.clone());
-    assert_eq!(shown, Some(other));
+    assert_eq!(shown, Some(third), "not the window chosen last");
 }
 
 /// The first attempt gets no answer in time, and a later one does.
