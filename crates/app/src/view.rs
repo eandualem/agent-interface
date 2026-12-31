@@ -287,6 +287,9 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
+    /// Whether the last note was not pasted for its images, until the terminal is
+    /// clicked or another paste or note is given.
+    note_has_images: bool,
     /// Whether what was typed last was refused: here, by its full queue or for
     /// want of a pane to type into, by the session, or in the lost view of the
     /// same session.
@@ -689,6 +692,7 @@ impl TerminalView {
             before_last_paste: 0,
             typed_lost: None,
             input_rejection: None,
+            note_has_images: false,
             refused_typing: false,
             file_route: None,
             transferring: false,
@@ -742,12 +746,13 @@ impl TerminalView {
 
     /// What stays until the terminal is clicked, typed input that was lost first.
     fn rejection(&self) -> Option<String> {
-        let rejection = self.input_rejection.as_deref();
-        match (self.typed_lost, rejection) {
-            (None, rejection) => rejection.map(Into::into),
-            (Some(typed), None) => Some(until_clicked(typed)),
-            (Some(typed), Some(rejection)) => Some(until_clicked(&format!("{typed} {rejection}"))),
+        let note = self.note_has_images.then_some(NOTE_HAS_IMAGES);
+        let said = [self.typed_lost, note, self.input_rejection.as_deref()];
+        let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if self.typed_lost.is_some() {
+            return Some(until_clicked(&said));
         }
+        (!said.is_empty()).then_some(said)
     }
 
     /// The same notice at the foot of the terminal or above a stopped agent's card.
@@ -1109,9 +1114,15 @@ impl TerminalView {
             self.refused_typing = true;
         }
         let same = self.input_error == error;
-        // A scroll or a click does not bring lost typing back, and a session
-        // that drops one only repeats what it said before.
-        let news = typed || !same && unsent_in(self.input_error.as_deref()).is_none();
+        let news = if self.said_error().is_some_and(is_paste_refusal) {
+            // What the person gives next ends it at once. A good answer is to a
+            // scroll, to files dropped before, or to a key before it was said.
+            typed && error.is_some()
+        } else {
+            // A scroll or a click does not bring lost typing back, and a session
+            // that drops one only repeats what it said before.
+            typed || !same && unsent_in(self.input_error.as_deref()).is_none()
+        };
         if news && (std::mem::take(&mut self.answer_dismissed) || !same) {
             self.input_error = error;
             cx.notify();
@@ -1407,6 +1418,8 @@ impl TerminalView {
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
         if matches!(operation, Input::Paste(_) | Input::Place(_)) {
             self.end_earlier_paste(cx);
+        } else if matches!(operation, Input::Key(_)) {
+            self.dismiss_paste_refusal();
         }
         self.queue_input(input, operation, cx)
     }
@@ -1501,7 +1514,7 @@ impl TerminalView {
     ) -> bool {
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
             self.end_earlier_paste(cx);
-            self.input_rejection = Some(NOTE_HAS_IMAGES.into());
+            self.note_has_images = true;
             return false;
         }
         let Some(input) = self.drop_target(window.mouse_position()) else {
@@ -1520,7 +1533,7 @@ impl TerminalView {
     fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
         self.dismiss_paste_refusal();
         self.before_last_paste = self.input_queue.unanswered.borrow().len();
-        self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
+        self.note_has_images = false;
         cx.notify();
     }
 
@@ -1984,6 +1997,7 @@ impl Render for TerminalView {
                     }
                     view.typed_lost = None;
                     view.input_rejection = None;
+                    view.note_has_images = false;
                     view.answer_dismissed = true;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());

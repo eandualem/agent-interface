@@ -599,7 +599,9 @@ bounds). Input retained by an encoding request after its caller times out stays
 charged until released. Scrolls take at most half of the slots, so a trackpad
 leaves room for what is typed. Excess input is rejected visibly without
 blocking the UI, but a scroll that is not taken is dropped without a word: it
-leaves what the pane says of typed input.
+leaves what the pane says of typed input. Why a note or paste was refused is said
+until the person clicks, types or gives another; a scroll, a pointer movement or
+the end of an earlier upload leaves it.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters
