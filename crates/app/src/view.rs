@@ -1318,6 +1318,9 @@ impl TerminalView {
             // yet. One that takes no typing has nothing to say of it.
             let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
             if typed && !self.panes().read_only() {
+                if paste {
+                    self.end_earlier_paste(cx);
+                }
                 self.refuse_typed(cx);
                 self.refused_typing = true;
             }
