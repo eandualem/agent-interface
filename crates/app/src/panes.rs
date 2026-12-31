@@ -154,6 +154,8 @@ struct State {
     unsent: Option<&'static str>,
     /// A pipe failure is reported without abandoning already queued output.
     transport_failure: Option<String>,
+    /// Panes tmux no longer found in the window, until new input for one that
+    /// is back.
     gone: Vec<PaneId>,
     /// Last size queued for this client, retained when its view is hidden.
     declared_size: Option<(u16, u16)>,
@@ -1494,6 +1496,11 @@ fn work(
         let mut wake_reader = false;
         while let Some(request) = state.pop_ready_urgent_input() {
             window.idle_resize = false;
+            // A pane can come back from another window under its own ID. Only
+            // new input goes to it: the rest of a cut paste stays refused.
+            if window.layout.panes.iter().any(|p| p.id == request.pane) {
+                state.gone.retain(|gone| *gone != request.pane);
+            }
             window.inputs.push(request);
             wake_reader |= state.reader_waiting && state.queued <= QUEUE_LIMIT;
         }
@@ -2816,6 +2823,57 @@ mod tests {
             .run(&["kill-pane", "-t", &format!("%{}", second.0)])
             .unwrap();
         wait(&content_layout());
+    }
+
+    /// Another client can move a pane to a window of its own and back.
+    #[test]
+    fn a_pane_joined_back_takes_input_again() {
+        let server = TmuxServer::start().unwrap();
+        let session = server
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                TmuxServer::SESSION,
+                "#{session_id}",
+            ])
+            .unwrap();
+        let split = ["split-window", "-d", "-t", TmuxServer::SESSION, "exec cat"];
+        server.run(&split).unwrap();
+        let initial = layout(&server);
+        let [stays, moved] = [0, 1].map(|index| initial.panes[index].id);
+        let session = session.trim()[1..].parse().unwrap();
+        let (panes, woken) = start_panes_in(&server, &initial, Some(session));
+        let [beside, away] = [stays, moved].map(|pane| format!("%{}", pane.0));
+
+        server.run(&["break-pane", "-d", "-s", &away]).unwrap();
+        // As input on its way while the pane leaves: tmux refuses it.
+        panes.send_input(moved, b"lost").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !panes.shared.lock().gone.contains(&moved) {
+            assert!(Instant::now() < deadline, "tmux took the input");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let wait_until_shown = |shown: bool| {
+            while !panes
+                .take_update()
+                .is_some_and(|update| update.layout.iter().any(|pane| pane.id == moved) == shown)
+            {
+                assert!(Instant::now() < deadline, "not seen: shown {shown}");
+                let _ = woken.recv_timeout(Duration::from_millis(20));
+            }
+        };
+        wait_until_shown(false);
+        let join = ["join-pane", "-d", "-s", &away, "-t", &beside];
+        server.run(&join).unwrap();
+        wait_until_shown(true);
+        // The rest of what was cut does not follow, without its middle.
+        let rest = panes.send_input(moved, b"rest").unwrap_err();
+        assert_eq!(rest.to_string(), format!("pane {away} has exited"));
+        let typed = panes.send_reserved_input(moved, Input::Paste("typed".into()), None);
+        assert_eq!(typed.map_err(|error| error.to_string()), Ok(()));
+        wait_for_row(&panes, &woken, moved, "typed");
     }
 
     #[test]
