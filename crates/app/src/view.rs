@@ -1009,7 +1009,6 @@ impl TerminalView {
     }
 
     /// Whether every input it took has been sent or refused.
-    #[cfg(test)]
     pub(crate) fn input_answered(&self) -> bool {
         self.input_queue.is_idle()
     }

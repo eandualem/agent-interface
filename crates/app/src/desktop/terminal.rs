@@ -1632,6 +1632,11 @@ impl LiveTerminal {
         let opened_shell = environment.is_some();
         let automatic = self.restoring;
         let connection = cx.background_executor().spawn(async move {
+            // Replaced sooner, the view shown is released with input still on
+            // its way, and nobody would hear what became of it.
+            if let Some(settled) = settled {
+                settled.await;
+            }
             let attempt = CONNECTION_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let span = tracing::debug_span!("terminal_connect", attempt, pane_id = %target.leaf.id, attached = target.leaf.attachment.is_some(), explicit_open = environment.is_some());
             let _entered = span.enter();
@@ -1669,11 +1674,6 @@ impl LiveTerminal {
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = connection.await;
-            // Replaced sooner, the view shown is released with input still on
-            // its way, and nobody would hear what became of it.
-            if let Some(settled) = settled {
-                settled.await;
-            }
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
@@ -1808,7 +1808,11 @@ impl LiveTerminal {
 
     /// Show another of the session's windows.
     pub fn select_window(&mut self, window: SessionWindow, cx: &mut Context<Self>) {
-        if !self.connecting {
+        // While the view shown still waits for an answer no connection has begun,
+        // and the window chosen last is the one to connect.
+        let view = self.view.as_ref();
+        let waits = view.is_some_and(|view| !view.read(cx).input_answered());
+        if !self.connecting || waits {
             self.switching = true;
             self.start_window(Some(window), None, false, cx);
         }

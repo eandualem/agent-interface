@@ -308,6 +308,7 @@ impl TerminalView {
                 view.transferring = false;
                 view.take_update();
                 if view.ended()
+                    || view.input_queue.sender.is_none()
                     || !view.grid.borrow().screens.contains_key(&pane)
                     || !route.same_upload(&view.destination(cx))
                 {
