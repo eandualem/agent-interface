@@ -1478,9 +1478,6 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // What was said of a note before it is not true of this one.
-        self.input_error.take_if(|error| is_paste_refusal(error));
-        self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
             self.input_rejection = Some(NOTE_HAS_IMAGES.into());
             cx.notify();
@@ -1492,6 +1489,8 @@ impl TerminalView {
         // Only a paste taken moves the keys to the pane.
         let pasted = self.send_input(input, Input::Place(text), cx);
         if pasted {
+            // That was said of a note before this one.
+            self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
             self.focus_drop(input, window, cx);
         }
         pasted
@@ -2086,11 +2085,6 @@ const NOT_TAKEN: &str = "Input was not sent: terminal queue is busy or disconnec
 const NOTE_HAS_IMAGES: &str =
     "Note not pasted. Paste or drop images directly into the agent’s terminal.";
 
-/// Whether `error` is why a paste or a note was refused.
-fn is_paste_refusal(error: &str) -> bool {
-    crate::panes::PASTE_REFUSALS.contains(&error)
-}
-
 /// What is said while files are on their way to the agent (`files.rs`).
 const SENDING_FILES: &str = "Sending files to the agent…";
 
@@ -2111,7 +2105,7 @@ fn until_clicked(said: &str) -> String {
 /// error, nor is input that failed because of it. That typed input was not
 /// sent, or only in part, is still said, and so is a rejection of input, the
 /// two together. Why a paste or a note was refused is said beside a rejection
-/// too, which hides any other error of input.
+/// too, unless that is of a later note, and any other error of input is hidden.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -2123,7 +2117,13 @@ fn painted(
     let unsent = unsent_in(input_error);
     let ended_quietly = || quiet && (finished() || closed() || failure().is_some());
     if let Some(rejection) = rejection {
-        let refused = || input_error.filter(|error| is_paste_refusal(error) && !ended_quietly());
+        let refused = || {
+            input_error.filter(|error| {
+                crate::panes::PASTE_REFUSALS.contains(error)
+                    && !rejection.contains(NOTE_HAS_IMAGES)
+                    && !ended_quietly()
+            })
+        };
         return Some(match unsent.or_else(refused) {
             Some(said) if !rejection.starts_with(said) => format!("{said} {rejection}"),
             _ => rejection.into(),
