@@ -1051,6 +1051,8 @@ impl Panes {
                     crate::view::remote::NOT_SENT
                 }
             }
+            // The pane has left the window, perhaps with its program.
+            Err(_) if begun => return Err(io::Error::other(crate::view::remote::SENT_IN_PART)),
             sent => return sent,
         };
         self.shared.lock().undelivered(typed, said)
