@@ -4282,6 +4282,51 @@ mod tests {
             assert_eq!(said, [not_sent; 2], "answered before, then late");
         }
 
+        /// A file whose path a paste can't carry as it is: nothing is pasted, not
+        /// even of the files beside it, and the pane says why.
+        #[gpui::test]
+        fn a_file_whose_name_cannot_be_pasted_says_so(cx: &mut TestAppContext) {
+            use std::os::unix::ffi::OsStrExt;
+            let mut said = Vec::new();
+            for name in [&b"/tmp/a\nb.txt"[..], b"/tmp/Icon\r", b"/tmp/\xff.txt"] {
+                for pasted in [false, true] {
+                    let session = TestBackend::with_text(PaneId(1), b"$ ");
+                    let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                    assert!(
+                        view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx))
+                    );
+                    vcx.refresh().unwrap();
+                    let name = PathBuf::from(std::ffi::OsStr::from_bytes(name));
+                    let files =
+                        ExternalPaths([PathBuf::from("/tmp/a.txt"), name].into_iter().collect());
+                    if pasted {
+                        vcx.write_to_clipboard(ClipboardItem {
+                            entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
+                        });
+                        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                            "cmd-v"
+                        } else {
+                            "ctrl-shift-v"
+                        });
+                    } else {
+                        view.update_in(vcx, |view, window, cx| view.drop_files(&files, window, cx));
+                    }
+                    wait_answered(&view, vcx);
+                    assert!(session.sent.lock().unwrap().is_empty(), "nothing is pasted");
+                    said.push(
+                        view.read_with(vcx, |view, _| view.message())
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            assert_eq!(
+                said,
+                ["No paths were pasted. A file or folder name has a line break or another \
+                  character that can’t be pasted. Rename it, then try again."; 6],
+                "dropped, then pasted: a line break, a carriage return, no valid text"
+            );
+        }
+
         /// Nor of a paste behind it, or of a note that found no room.
         #[gpui::test]
         fn a_paste_or_a_note_not_taken_is_said_for_its_own_reason(cx: &mut TestAppContext) {
