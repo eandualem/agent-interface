@@ -3866,6 +3866,24 @@ mod tests {
             );
         }
 
+        /// A session that drops a scroll or a click repeats its last refusal.
+        #[gpui::test]
+        fn a_dismissed_refusal_is_said_again_only_of_typed_input(cx: &mut TestAppContext) {
+            const REFUSAL: &str = "Watch-only terminal";
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let answer = |typed, vcx: &mut gpui::VisualTestContext| {
+                view.update(vcx, |view, cx| {
+                    view.input_queue.unanswered.borrow_mut().push_back(typed);
+                    view.take_answer(Some(REFUSAL.into()), cx);
+                    view.message()
+                })
+            };
+            assert_eq!(answer(true, vcx).as_deref(), Some(REFUSAL));
+            assert_eq!(click_inside(&view, vcx), None);
+            assert_eq!(answer(false, vcx), None, "after a dropped scroll");
+            assert_eq!(answer(true, vcx).as_deref(), Some(REFUSAL));
+        }
+
         /// The program still lacks a dismissed key, also when it takes the click
         /// itself. A session that drops the click only repeats what it said.
         #[gpui::test]
