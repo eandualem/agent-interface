@@ -281,6 +281,8 @@ pub struct TerminalView {
     /// Whether the terminal was clicked since that answer, or it refused a paste
     /// or a note and another came: it is no longer said.
     answer_dismissed: bool,
+    /// How many of the inputs on their way came before the last paste or note.
+    before_last_paste: usize,
     /// What is said of typed input that was not sent, or only in part, until the
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
@@ -684,6 +686,7 @@ impl TerminalView {
             input_queue,
             input_error: None,
             answer_dismissed: false,
+            before_last_paste: 0,
             typed_lost: None,
             input_rejection: None,
             refused_typing: false,
@@ -1094,6 +1097,8 @@ impl TerminalView {
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         let typed = self.input_queue.answered();
+        let before_last_paste = self.before_last_paste > 0;
+        self.before_last_paste = self.before_last_paste.saturating_sub(1);
         // Whatever the reason, the program misses it: a note it would run at
         // once too. What was typed behind it has an answer of its own.
         if typed
@@ -1111,8 +1116,7 @@ impl TerminalView {
             self.input_error = error;
             cx.notify();
         }
-        if self.input_rejection.as_deref() == Some(NOTE_HAS_IMAGES) {
-            // It is said of a later note than the one answered now.
+        if before_last_paste {
             self.dismiss_paste_refusal();
         }
         self.report_settled(cx);
@@ -1502,9 +1506,11 @@ impl TerminalView {
         pasted
     }
 
-    /// Why an earlier paste or note was refused is not said of the one given now.
+    /// Why an earlier paste or note was refused is not said of the one given
+    /// now, also if the session has yet to answer it.
     fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
         self.dismiss_paste_refusal();
+        self.before_last_paste = self.input_queue.unanswered.borrow().len();
         self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
         cx.notify();
     }
