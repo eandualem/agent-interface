@@ -36,6 +36,8 @@ impl Render for Browser {
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
+                    // One that is down now may have been pressed in another window.
+                    browser.escape_in_terminal = false;
                     if !window.is_window_active() {
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
