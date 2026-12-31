@@ -1618,9 +1618,12 @@ impl LiveTerminal {
         }
         // Keep the old client attached until its replacement is ready. A source
         // with destroy-unattached enabled must not disappear during navigation.
-        if let Some(view) = &self.view {
-            view.update(cx, |view, _| view.suspend_input());
-        }
+        let settled = self.view.as_ref().map(|view| {
+            view.update(cx, |view, _| {
+                view.suspend_input();
+                view.input_settled()
+            })
+        });
         // Retain the last output and error while retrying, instead of flashing
         // an empty Connecting panel on every automatic attempt.
         self.connecting = true;
@@ -1628,7 +1631,7 @@ impl LiveTerminal {
         let target = self.target.clone();
         let opened_shell = environment.is_some();
         let automatic = self.restoring;
-        let connection = cx.background_executor().spawn(async move {
+        let connect = async move {
             let attempt = CONNECTION_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let span = tracing::debug_span!("terminal_connect", attempt, pane_id = %target.leaf.id, attached = target.leaf.attachment.is_some(), explicit_open = environment.is_some());
             let _entered = span.enter();
@@ -1658,14 +1661,35 @@ impl LiveTerminal {
                 }
             })();
             match &result {
-                Ok(ready) => tracing::debug!(event = "terminal_connected", attempt, window_id = ready.window, "Terminal connected"),
-                Err(_) => tracing::debug!(event = "terminal_connect_failed", attempt, "Terminal connection failed"),
+                Ok(ready) => tracing::debug!(
+                    event = "terminal_connected",
+                    attempt,
+                    window_id = ready.window,
+                    "Terminal connected"
+                ),
+                Err(_) => tracing::debug!(
+                    event = "terminal_connect_failed",
+                    attempt,
+                    "Terminal connection failed"
+                ),
             }
-            tracing::trace!(event = "terminal_connect_finished", attempt, elapsed_ms = started.elapsed().as_millis() as u64, success = result.is_ok(), "Terminal connection finished");
+            tracing::trace!(
+                event = "terminal_connect_finished",
+                attempt,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                success = result.is_ok(),
+                "Terminal connection finished"
+            );
             result
-        });
+        };
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result = connection.await;
+            // Replaced sooner, the view shown is released with input still on
+            // its way, and nobody would hear what became of it. Waited for
+            // here, so that a later choice drops this one before it connects.
+            if let Some(settled) = settled {
+                settled.await;
+            }
+            let result = cx.background_executor().spawn(connect).await;
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
@@ -1800,9 +1824,14 @@ impl LiveTerminal {
 
     /// Show another of the session's windows.
     pub fn select_window(&mut self, window: SessionWindow, cx: &mut Context<Self>) {
-        if !self.connecting {
+        // While the view shown still waits for an answer no connection has begun,
+        // and the window chosen last is the one to connect.
+        let view = self.view.as_ref();
+        let waits = view.is_some_and(|view| !view.read(cx).input_answered());
+        if !self.connecting || waits {
             self.switching = true;
             self.start_window(Some(window), None, false, cx);
+            cx.notify();
         }
     }
 

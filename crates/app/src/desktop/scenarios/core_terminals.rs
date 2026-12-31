@@ -903,6 +903,38 @@ fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &m
     );
 }
 
+/// A pane takes no more input while it changes to another view. The next one says
+/// only the whole sentence again.
+#[gpui::test]
+fn a_file_that_arrives_while_a_pane_takes_no_input_is_said_not_to_be_pasted(
+    cx: &mut TestAppContext,
+) {
+    let core = FakeCore::start("file-while-changing");
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let copy = FakeReply::json(201, copy);
+    core.route("POST", "/api/agents/worker/files?name=a.txt", copy);
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    let position = bounds.center();
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        view.update(cx, |view, _| view.suspend_input());
+    });
+    wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
+    let said = view.read_with(&vcx, |view, _| view.message());
+    let whole = "The agent or pane changed. No paths were pasted. Click the terminal to dismiss.";
+    assert_eq!(said.as_deref(), Some(whole));
+    close_browser(window, &mut vcx);
+}
+
 /// The file is given up after the key was refused, and must not hide that.
 #[gpui::test]
 fn a_key_refused_while_a_file_is_on_its_way_is_said_beside_it(cx: &mut TestAppContext) {

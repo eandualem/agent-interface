@@ -225,6 +225,14 @@ fn a_lost_shell_waits_for_the_answer_to_its_last_input(cx: &mut TestAppContext) 
     });
     assert_eq!(pane.view(cx), first, "opened again before the answer");
 
+    answered_in_part(&pane, &lost, cx);
+}
+
+/// The view that takes the place of `lost` says what became of its last input,
+/// which is answered only now.
+#[track_caller]
+fn answered_in_part(pane: &Pane, lost: &Entity<TerminalView>, cx: &mut TestAppContext) {
+    let first = Some(lost.entity_id());
     let said = crate::view::remote::SENT_IN_PART;
     lost.update(cx, |view, cx| view.take_answer(Some(said.into()), cx));
     pane.wait(
@@ -240,6 +248,57 @@ fn a_lost_shell_waits_for_the_answer_to_its_last_input(cx: &mut TestAppContext) 
         message.as_ref().is_some_and(|now| now.starts_with(said)),
         "{message:?}"
     );
+}
+
+/// tmux can take longer over a long paste than another window takes to connect.
+/// That one waits for it too, or the paste is cut and nobody says so. The window
+/// chosen last is the one shown then.
+#[gpui::test]
+fn another_window_waits_for_the_answer_to_the_last_input(cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, "worker");
+    for _ in 0..2 {
+        server
+            .run(&["new-window", "-d", "-t", "=worker:", "cat"])
+            .unwrap();
+    }
+    let pane = open("worker", &server.socket().unwrap(), cx);
+    pane.wait("first attach", NO_TICK, cx, attached);
+    let (lost, others) = pane.terminal.read_with(cx, |terminal, _| {
+        let windows = terminal.windows_for_header().into_iter();
+        let others: Vec<_> = windows.filter(|(_, shown)| !shown).collect();
+        (terminal.view.clone().unwrap(), others)
+    });
+    lost.read_with(cx, |view, _| view.await_an_answer());
+    let [(second, _), (third, _)] = others.try_into().unwrap();
+    let attempts = || CONNECTION_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed);
+    let before = attempts();
+    let drawn_again = Rc::new(Cell::new(false));
+    let told = drawn_again.clone();
+    cx.update(|cx| cx.observe(&pane.terminal, move |_, _| told.set(true)))
+        .detach();
+    for window in [second, third.clone()] {
+        pane.terminal
+            .update(cx, |terminal, cx| terminal.select_window(window, cx));
+        cx.run_until_parked();
+        assert!(drawn_again.take(), "the pane does not show that it waits");
+        // Far longer than a window takes to connect.
+        let end = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < end {
+            cx.run_until_parked();
+            let shown = pane.view(cx);
+            assert_eq!(shown, Some(lost.entity_id()), "shown before the answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    assert_eq!(attempts(), before, "connected before the answer");
+
+    answered_in_part(&pane, &lost, cx);
+    let shown = pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.selected_window.clone());
+    assert_eq!(shown, Some(third), "not the window chosen last");
 }
 
 /// The first attempt gets no answer in time, and a later one does.
