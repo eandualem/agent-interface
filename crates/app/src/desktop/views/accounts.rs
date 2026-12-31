@@ -1931,6 +1931,7 @@ impl Pane {
             _ => None,
         };
         self.sending = Some((machine.clone(), change.clone()));
+        let shown = self.chosen.clone();
         self.clear_notice();
         self.failures.clear();
         self.menu = None;
@@ -1971,10 +1972,15 @@ impl Pane {
                         if let Failure::Refused(refusal) = &failure {
                             held.floor = held.floor.max(refusal.current_revision.unwrap_or(0));
                         }
-                        pane.notice = Some(words::refusal(
-                            failure,
-                            pane.held_of(&machine).snapshot.as_ref(),
-                        ));
+                        let mut notice =
+                            words::refusal(failure, pane.held_of(&machine).snapshot.as_ref());
+                        // Another machine was chosen since: this is not about it.
+                        if pane.chosen != shown && pane.chosen != machine {
+                            let name = pane.machine_name(&machine);
+                            let on = words::on_machine(&name, machine == pane.local());
+                            notice = format!("On {on}: {notice}");
+                        }
+                        pane.notice = Some(notice);
                         pane.notice_remove = removed.map(|account| (machine.clone(), account));
                         pane.unseen = true;
                     }
