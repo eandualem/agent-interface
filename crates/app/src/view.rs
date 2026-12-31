@@ -1389,7 +1389,8 @@ impl TerminalView {
         let typed = is_typed(&operation);
         if typed && self.refused_typing && !self.has_own_screen() {
             // What is said already says as much, or more.
-            self.typed_lost.get_or_insert(remote::NOT_SENT);
+            let said = self.unsent().unwrap_or(remote::NOT_SENT);
+            self.typed_lost.get_or_insert(said);
             cx.notify();
             return false;
         }
@@ -3839,10 +3840,18 @@ mod tests {
             let said = until_clicked(&format!("{NOT_TAKEN} No paths were pasted."));
             let before = view.read_with(vcx, |view, _| view.message());
             assert_eq!(before.as_ref(), Some(&said), "before the next key");
-            vcx.simulate_keystrokes("b");
-            let after = view.read_with(vcx, |view, _| view.message());
             drop(stalled);
-            assert_eq!(after, Some(said), "after the next key");
+            wait_answered(&view, vcx);
+            // There is room for it now: it is held back.
+            vcx.simulate_keystrokes("b");
+            wait_answered(&view, vcx);
+            let after = view.read_with(vcx, |view, _| view.message());
+            let sent = session.sent.lock().unwrap().len();
+            assert_eq!(
+                (after, sent),
+                (Some(said), INPUT_SLOTS),
+                "after the next key"
+            );
         }
 
         /// Another program in the pane, whose view keeps no last screen, never
