@@ -1890,6 +1890,9 @@ fn work(
             drop(state);
             wake();
             return;
+        } else if state.has_ready_urgent_input() {
+            // It came while the lock was free, so its notice is over.
+            continue;
         } else if let Some((_, deadline, _, _)) = &recovering {
             if state.closed {
                 state
@@ -3052,6 +3055,21 @@ mod tests {
             .unwrap();
         wait_for_row(&panes, &woken, pane, "live-readyxxx");
         assert_eq!(panes.failure(), None);
+    }
+
+    /// Nothing else wakes the worker in a quiet terminal.
+    #[test]
+    fn input_that_follows_a_scroll_at_once_is_not_left_waiting() {
+        use agent_interface_term::input::Scroll;
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (panes, _woken) = start_panes(&server, &layout);
+        let pane = layout.panes[0].id;
+        for nth in 0..200 {
+            // At the bottom already, so it moves nothing and sends nothing.
+            let said = panes.send_reserved_input(pane, Input::Scroll(Scroll::Bottom), None);
+            assert!(said.is_ok(), "input {nth}: {said:?}");
+        }
     }
 
     #[test]
