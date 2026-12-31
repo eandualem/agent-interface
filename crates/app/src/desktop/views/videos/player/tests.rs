@@ -412,7 +412,7 @@ fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppCon
         .unwrap();
     assert_eq!(
         shown(cx, videos),
-        Shown::Words("Only MP4 videos can be played here".into())
+        Shown::Words("Only MP4 videos can be played here. Ask for one with H.264 in Chat".into())
     );
     let without = window(cx, &files, false);
     open(cx, without, "boats");

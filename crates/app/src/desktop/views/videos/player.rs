@@ -356,7 +356,8 @@ impl Videos {
         let state = if let Some(lacks) = &self.lacks {
             State::Refused(lacks.clone())
         } else if record.media_type != "video/mp4" {
-            State::Refused("Only MP4 videos can be played here".into())
+            let why = "Only MP4 videos can be played here. Ask for one with H.264 in Chat";
+            State::Refused(why.into())
         } else {
             State::Plays(self.play(&record, starts, window, cx))
         };
@@ -475,7 +476,10 @@ impl Videos {
                 );
             }
             Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
-            Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
+            Told::Said(page::Word::Failed) => {
+                let why = "This video can't be played. Ask for an MP4 with H.264 in Chat";
+                self.end(Some(why), cx);
+            }
             Told::Said(page::Word::Escape) => self.back(window, cx),
             Told::Said(page::Word::Pressed) => {
                 // Said late, when something hides it, it must not count. On
