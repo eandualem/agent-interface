@@ -315,7 +315,7 @@ impl TerminalView {
                 {
                     errors.push(NOT_PASTED.into());
                 } else if let Some(text) = clipboard::paths(&paths)
-                    && !view.send_input(pane, Input::Paste(text), cx)
+                    && !view.queue_input(pane, Input::Paste(text), cx)
                 {
                     // What was said of a key before it may stand for its reason.
                     errors.push("No paths were pasted.".into());

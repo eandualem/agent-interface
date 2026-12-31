@@ -1405,13 +1405,19 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
+        if matches!(operation, Input::Paste(_) | Input::Place(_)) {
+            self.end_earlier_paste(cx);
+        }
+        self.queue_input(input, operation, cx)
+    }
+
+    /// Send what the person gave earlier, as the paths of files that took a
+    /// while: what is said of a paste or a note since then stays.
+    fn queue_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
         // It may be the rest of a line whose beginning was refused. How far the
         // session has come cannot be known here: none goes to it before its
         // screen is seen.
         let typed = is_typed(&operation);
-        if matches!(operation, Input::Paste(_) | Input::Place(_)) {
-            self.end_earlier_paste(cx);
-        }
         if typed && self.refused_typing && !self.has_own_screen() {
             // What is said already says as much, or more.
             let said = self.unsent().unwrap_or(remote::NOT_SENT);
