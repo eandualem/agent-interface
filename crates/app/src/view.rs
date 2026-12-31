@@ -4178,6 +4178,35 @@ mod tests {
             );
         }
 
+        /// Also one whose pane has ended: that it was not sent is said alone.
+        #[gpui::test]
+        fn a_key_into_an_ended_pane_ends_why_a_note_was_refused(cx: &mut TestAppContext) {
+            let after = [false, true].map(|has_images| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                let said = view.read_with(vcx, |view, _| view.message());
+                assert!(said.is_some(), "before the key");
+                view.update(vcx, |view, _| view.grid.borrow_mut().screens.clear());
+                vcx.simulate_keystrokes("c");
+                view.read_with(vcx, |view, _| view.message())
+            });
+            let not_sent = Some(until_clicked(remote::NOT_SENT));
+            assert_eq!(
+                after,
+                [not_sent.clone(), not_sent],
+                "after a note of two lines, then after one with images"
+            );
+        }
+
         /// Of several notes only the last one's reason is said, also while the
         /// session has not answered it, or answers the one before late.
         #[gpui::test]
