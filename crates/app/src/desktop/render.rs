@@ -1481,12 +1481,10 @@ impl Render for Browser {
                         && let Some(layout) = &mut browser.layout
                         && layout.model().focus_mode()
                     {
-                        layout.model_mut().set_focus_mode(false);
-                        browser.pane_drag = None;
-                        // The page that handed the key on stays. It would keep the
-                        // release too, and the next press would count as a repeat.
-                        for (view, _) in browser.views.values() {
-                            view.read(cx).focus_native();
+                        // Held on, it has closed what lay over the pane.
+                        if !super::held::is_held(event) {
+                            layout.model_mut().set_focus_mode(false);
+                            browser.pane_drag = None;
                         }
                         cx.stop_propagation();
                         cx.notify();

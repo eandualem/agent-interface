@@ -22,7 +22,7 @@ pub fn is_held(event: &KeyDownEvent) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use x11::{asks, let_go, watch};
+pub use x11::{asks, from_page, let_go, watch};
 
 #[cfg(test)]
 pub(super) fn repeat_enter(cx: &mut gpui::VisualTestContext) {
@@ -79,8 +79,11 @@ pub use elsewhere::{asks, let_go, watch};
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use gpui::{App, Context, KeyUpEvent, Window, WindowId};
-    use std::{cell::RefCell, collections::HashSet};
+    use gpui::{App, Context, KeyUpEvent, Keystroke, Window, WindowId};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashSet,
+    };
     use x11rb::{
         connection::Connection as _, protocol::xproto::ConnectionExt as _,
         rust_connection::RustConnection,
@@ -177,6 +180,11 @@ mod x11 {
         static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        /// The key that is being told comes from a page.
+        static FROM_PAGE: Cell<bool> = const { Cell::new(false) };
+    }
+
     impl Watch {
         fn new() -> Result<Self, Box<dyn std::error::Error>> {
             let (server, _) = x11rb::connect(None)?;
@@ -242,11 +250,21 @@ mod x11 {
             with(|watch| {
                 let ours = watch.windows.contains(&id);
                 if let Some(key) = watch.key(&event.keystroke.key) {
-                    key.repeats = ours && key.mark.press();
+                    key.repeats = ours && !FROM_PAGE.get() && key.mark.press();
                 }
             });
         })
         .detach();
+    }
+
+    /// Give `window` a key that a web page of it has no use for, and tell whether it
+    /// was used. It is not noted: its release stays with the page, so the next press
+    /// would be taken for a repeat.
+    pub fn from_page(key: Keystroke, window: &mut Window, cx: &mut App) -> bool {
+        FROM_PAGE.set(true);
+        let used = window.dispatch_keystroke(key, cx);
+        FROM_PAGE.set(false);
+        used
     }
 
     /// `window`'s guards ask [`super::is_held`]. Its root has [`let_go`] as a
