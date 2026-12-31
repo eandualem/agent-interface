@@ -799,7 +799,8 @@ guards of first run, the Terms and the profile's screens ask it, and so do Setti
 the views and the quick view, where Escape held on closes one thing alone, and every
 `NameField` before Enter sends what is in it. An agent takes Escape as the order to
 stop, so a terminal gets the repeats of one only where it got the press
-(`Browser::escape_in_terminal`). The finder and the profile picker
+(`Browser::escape_in_terminal`). A release that X lost costs it the next press, as it
+does every guard here. The finder and the profile picker
 check for a held Enter before their fields hear it. Both the window and the
 finder pass the full key event to `NewPane::key`. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn

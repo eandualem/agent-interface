@@ -2,7 +2,7 @@
 //! the order to stop.
 
 use gpui::{
-    Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
     VisualTestContext, Window, WindowHandle, point,
 };
 
@@ -99,13 +99,16 @@ fn an_escape_held_on_from_settings_reaches_no_agent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_escape_held_on_from_the_account_menu_reaches_no_agent(cx: &mut TestAppContext) {
     let close = |window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str| {
-        // Closed before it is drawn: with no account known, it would go by itself.
-        window
-            .update(vcx, |browser, _, _| {
+        let browser = window.entity(vcx).unwrap();
+        // With no account known, the menu goes once it is drawn. So all is drawn
+        // before, and it opens and is closed in one go.
+        vcx.update(|_, _| ());
+        vcx.update(|window, cx| {
+            browser.update(cx, |browser, _| {
                 browser.account_menu = Some(pane.to_owned());
-            })
-            .unwrap();
-        vcx.simulate_keystrokes("escape");
+            });
+            window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        });
     };
     assert_eq!(gets("held-over-menu", close, cx), "x");
 }
