@@ -588,8 +588,8 @@ carried over to a later connection, but the pane goes on saying either of these
 after it reconnects, until it is clicked. If what was typed last did not arrive
 whole, the pane's next view of the session sends nothing typed before its own
 screen is there, or the program would get the rest of a line alone. That holds
-for a refused note or paste as for a key. A click or a scroll in between,
-dismissing what is said or not, does not change that.
+for a note or paste that the queue or the session refuses as for a key. A click
+or a scroll in between, dismissing what is said or not, does not change that.
 Each view admits at most 64 outstanding input operations (plus a reserved slot
 and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
 tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
