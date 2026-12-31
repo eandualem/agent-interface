@@ -201,9 +201,10 @@ fn the_window_setup_runs_in_stays_in_front_while_the_person_is_there(cx: &mut Te
     setup.close();
 }
 
-/// Core's answer closes an agent's menu that was opened over New profile meanwhile.
+/// Restart is chosen in an agent's menu over New profile, and Core's answer
+/// closes the menu that was opened meanwhile.
 #[gpui::test]
-fn new_profile_has_the_keys_again_once_an_answer_closes_a_menu(cx: &mut TestAppContext) {
+fn new_profile_has_the_keys_again_once_a_menu_closes(cx: &mut TestAppContext) {
     let mut setup = Setup::start("setup-menu-answered", cx);
     wait_until(&mut setup.vcx, setup.window, |browser, _| {
         let agents = browser.active_agents();
@@ -224,7 +225,7 @@ fn new_profile_has_the_keys_again_once_an_answer_closes_a_menu(cx: &mut TestAppC
     let refused = FakeReply::refused(409, "conflict", "A restart is under way.");
     let path = "/api/agents/worker/restart";
     let held = setup.core.enqueue_held("POST", path, refused);
-    for restart in [true, false] {
+    let open_menu = |setup: &mut Setup, restart: bool| {
         setup
             .window
             .update(&mut setup.vcx, |browser, window, cx| {
@@ -236,7 +237,10 @@ fn new_profile_has_the_keys_again_once_an_answer_closes_a_menu(cx: &mut TestAppC
                 }
             })
             .unwrap();
-    }
+    };
+    open_menu(&mut setup, true);
+    let chosen = panel_has_keys(&mut setup);
+    open_menu(&mut setup, false);
     held.wait_arrived();
     let during = panel_has_keys(&mut setup);
     held.release();
@@ -245,7 +249,7 @@ fn new_profile_has_the_keys_again_once_an_answer_closes_a_menu(cx: &mut TestAppC
     });
     let after = panel_has_keys(&mut setup);
     setup.close();
-    assert_eq!((before, during, after), (false, true, false));
+    assert_eq!((before, chosen, during, after), (false, false, true, false));
 }
 
 /// Two windows show one library: the agent opens under the Settings that
