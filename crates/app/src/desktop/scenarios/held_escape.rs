@@ -3,7 +3,7 @@
 
 use gpui::{
     Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext, Window, WindowHandle, point,
+    VisualTestContext, Window, WindowHandle, point, px,
 };
 
 use super::core_terminals::typed;
@@ -14,11 +14,11 @@ use super::{
 };
 use crate::desktop::{Browser, held, quick::Quick, settings_profiles::Origin, tests::FakeCore};
 
-/// What an agent gets of one long Escape over its terminal, and of an x after it.
-/// `open` puts something there first that Escape closes.
+/// What an agent gets of an Escape held on after `press`, and of an x after it. Its
+/// terminal has had an Escape of its own before.
 fn gets(
     label: &str,
-    open: impl FnOnce(WindowHandle<Browser>, &mut VisualTestContext, &str),
+    press: impl FnOnce(WindowHandle<Browser>, &mut VisualTestContext, &str),
     cx: &mut TestAppContext,
 ) -> String {
     let core = FakeCore::start(label);
@@ -29,11 +29,11 @@ fn gets(
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "READY");
     focus_terminal_pane(window, &mut vcx, &pane);
-    open(window, &mut vcx, &pane);
-    vcx.run_until_parked();
-    vcx.refresh().unwrap();
-
     vcx.simulate_keystrokes("escape");
+    wait_until(&mut vcx, window, |_, _| typed(&received) == ["\x1b"]);
+    received.lock().unwrap().clear();
+
+    press(window, &mut vcx, &pane);
     vcx.run_until_parked();
     vcx.refresh().unwrap();
     window
@@ -54,7 +54,8 @@ fn gets(
     typed(&received).concat()
 }
 
-fn opens(
+/// The same of one long Escape that closes what `open` has put over the terminal.
+fn closes(
     label: &str,
     open: fn(&mut Browser, &mut Window, &mut Context<Browser>),
     cx: &mut TestAppContext,
@@ -66,8 +67,15 @@ fn opens(
                 cx.notify();
             })
             .unwrap();
+        escape(vcx);
     };
     gets(label, open, cx)
+}
+
+fn escape(vcx: &mut VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    vcx.simulate_keystrokes("escape");
 }
 
 #[gpui::test]
@@ -76,7 +84,7 @@ fn an_escape_held_on_from_a_quick_view_reaches_no_agent(cx: &mut TestAppContext)
         browser.open_quick(Quick::Usage, window, cx);
         assert!(browser.quick.open().is_some());
     };
-    assert_eq!(opens("held-over-quick", open, cx), "x");
+    assert_eq!(closes("held-over-quick", open, cx), "x");
 }
 
 #[gpui::test]
@@ -84,15 +92,16 @@ fn an_escape_held_on_from_settings_reaches_no_agent(cx: &mut TestAppContext) {
     let open = |browser: &mut Browser, window: &mut Window, cx: &mut Context<Browser>| {
         browser.open_settings(Origin::capture(cx), window, cx);
     };
-    assert_eq!(opens("held-over-settings", open, cx), "x");
+    assert_eq!(closes("held-over-settings", open, cx), "x");
 }
 
 #[gpui::test]
 fn an_escape_held_on_from_a_menu_reaches_no_agent(cx: &mut TestAppContext) {
-    let open = |browser: &mut Browser, _: &mut Window, _: &mut Context<Browser>| {
-        browser.workspace_menu = true;
+    let open = |browser: &mut Browser, window: &mut Window, cx: &mut Context<Browser>| {
+        browser.open_workspace_menu(point(px(40.0), px(40.0)), window, cx);
+        assert!(browser.menu_open());
     };
-    assert_eq!(opens("held-over-menu", open, cx), "x");
+    assert_eq!(closes("held-over-menu", open, cx), "x");
 }
 
 #[gpui::test]
@@ -101,7 +110,7 @@ fn an_escape_held_on_from_an_expanded_pane_reaches_no_agent(cx: &mut TestAppCont
         let layout = browser.layout.as_mut().unwrap();
         layout.model_mut().set_focus_mode(true);
     };
-    assert_eq!(opens("held-over-expanded", open, cx), "x");
+    assert_eq!(closes("held-over-expanded", open, cx), "x");
 }
 
 #[gpui::test]
@@ -129,14 +138,27 @@ fn an_escape_held_on_from_a_selection_reaches_no_agent(cx: &mut TestAppContext) 
                 click_count,
             });
         }
+        escape(vcx);
     };
     assert_eq!(gets("held-over-selection", select, cx), "x");
+}
+
+/// Pressed there, as to close that window, and still down when this one is back.
+#[gpui::test]
+fn an_escape_held_on_from_another_window_reaches_no_agent(cx: &mut TestAppContext) {
+    let leave = |window: WindowHandle<Browser>, vcx: &mut VisualTestContext, _: &str| {
+        vcx.deactivate_window();
+        window
+            .update(vcx, |_, window, _| window.activate_window())
+            .unwrap();
+    };
+    assert_eq!(gets("held-over-window", leave, cx), "x");
 }
 
 /// Its own Escape goes on for as long as it is held.
 #[gpui::test]
 fn an_escape_held_in_a_terminal_repeats_there(cx: &mut TestAppContext) {
-    let got = gets("held-in-terminal", |_, _, _| (), cx);
+    let got = gets("held-in-terminal", |_, vcx, _| escape(vcx), cx);
     // On Linux it is held on twice: as GPUI tells it, and as X11 does.
     let repeats = if cfg!(target_os = "linux") { 2 } else { 1 };
     assert_eq!(got, format!("{}x", "\x1b".repeat(1 + repeats)));
