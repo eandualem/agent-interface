@@ -2629,6 +2629,85 @@ fn several_machines_list_in_the_header_menu_and_one_that_cant_be_read_says_so(
     harness.finish();
 }
 
+/// The answer comes once another machine is shown, which it says nothing of.
+#[gpui::test]
+fn a_change_that_failed_names_its_machine_once_another_is_shown(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::{FakeCore, FakeReply};
+    use agent_interface_model::{View, ViewKind};
+    const DEVBOX: &str = "devbox-late";
+    const BUILDBOX: &str = "buildbox-late";
+    let on = |machine: &str| {
+        let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+        ))
+        .unwrap();
+        snapshot["machine"] = machine.into();
+        FakeReply::ok(snapshot)
+    };
+    let mut harness = BoundViewHarness::open_on(
+        FakeCore::start("usage-late"),
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(serde_json::json!({"machines": [
+                    {"id": "machine-usage-late", "name": "macbook", "home": true, "state": "online"},
+                    {"id": DEVBOX, "name": "devbox", "home": false, "state": "online"},
+                    {"id": BUILDBOX, "name": "buildbox", "home": false, "state": "online"},
+                ]})),
+            );
+            for machine in ["machine-usage-late", DEVBOX, BUILDBOX] {
+                let path = format!("/api/runtime-accounts?machine={machine}");
+                core.route("GET", &path, on(machine));
+            }
+            core.route(
+                "PATCH",
+                &format!("/api/runtime-accounts/b?machine={DEVBOX}"),
+                FakeReply::refused(409, "conflict", "Choose another name."),
+            );
+        },
+        |pane, _, cx| pane.make_quick(cx),
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            let pane = accounts.read(cx);
+            pane.writable(DEVBOX) && pane.writable(BUILDBOX)
+        })
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let mut refused_while_showing = |then: &str| {
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| pane.choose_machine(DEVBOX.into(), cx));
+        });
+        harness.wait_until(|_, cx| accounts.read(cx).writable(DEVBOX));
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                let rename = super::Change::Rename {
+                    account: "b".into(),
+                    label: "Work".into(),
+                };
+                pane.send(DEVBOX.into(), rename, cx);
+                assert!(pane.sending.is_some());
+                pane.choose_machine(then.into(), cx);
+            });
+        });
+        harness.wait_until(|_, cx| accounts.read(cx).sending.is_none());
+        harness.read(|_, cx| accounts.read(cx).notice.clone())
+    };
+    assert_eq!(
+        refused_while_showing(DEVBOX).as_deref(),
+        Some("Choose another name.")
+    );
+    assert_eq!(
+        refused_while_showing(BUILDBOX).as_deref(),
+        Some("On devbox: Choose another name.")
+    );
+    harness.finish();
+}
+
 /// A machine read before it went offline keeps its accounts as last read,
 /// with nothing to change on them.
 #[gpui::test]
