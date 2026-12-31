@@ -1075,14 +1075,13 @@ impl TerminalView {
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         let typed = self.input_queue.answered();
+        let same = self.input_error == error;
         // A scroll or a click does not bring lost typing back, and a session
-        // that drops one only repeats what it said of that typing.
-        if typed || unsent_in(self.input_error.as_deref()).is_none() {
-            let dismissed = std::mem::take(&mut self.answer_dismissed);
-            if dismissed || self.input_error != error {
-                self.input_error = error;
-                cx.notify();
-            }
+        // that drops one only repeats what it said before.
+        let news = typed || !same && unsent_in(self.input_error.as_deref()).is_none();
+        if news && (std::mem::take(&mut self.answer_dismissed) || !same) {
+            self.input_error = error;
+            cx.notify();
         }
         self.report_settled(cx);
     }
