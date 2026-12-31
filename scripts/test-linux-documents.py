@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 
 from linux_smoke import (
     ROOT,
@@ -444,9 +445,13 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 command('xdotool', 'type', '--delay', '50', 'FORTHEAPP ')
                 wait_for(lambda: find('FORTHEAPP'), 'letters for the chat over a page nobody pressed')
                 # Closed from its field, the chat hands the focus to the page, which is
-                # still not pressed: the reader goes on scrolling it.
-                command('xdotool', 'key', 'Escape')
+                # still not pressed: the reader goes on scrolling it. Held until X repeats
+                # it, Escape closes the chat alone.
+                command('xdotool', 'keydown', 'Escape')
+                time.sleep(1.5)
+                command('xdotool', 'keyup', 'Escape')
                 wait_for(lambda: not find('FORTHEAPP'), 'chat closed')
+                assert not back_in_the_list(), 'an Escape held on closed the Document under its chat'
                 command('xdotool', 'key', 'shift+space')
                 wait_for(lambda: find('DOCUMENTREADY'), 'Shift+Space back up the page once the chat was closed')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
