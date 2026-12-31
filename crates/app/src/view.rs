@@ -4025,32 +4025,38 @@ mod tests {
             );
         }
 
-        /// Of two notes that were refused, only the later one's reason is said.
+        /// Of two notes that were refused, only the later one's reason is said,
+        /// also if the session answers the earlier one last.
         #[gpui::test]
         fn a_refused_note_is_not_said_to_have_failed_as_the_one_before(cx: &mut TestAppContext) {
             let session = TestBackend::with_text(PaneId(1), b"$ ");
-            let (view, vcx) = mount_terminal(session, cx);
+            let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
             view.update(vcx, |view, _| {
                 view.route_files(|_| files::Route::Unavailable);
             });
-            let mut drop_note = |text: &str, has_images| {
-                view.update_in(vcx, |view, window, cx| {
-                    view.place_at_pointer(text.into(), has_images, window, cx)
-                });
+            let (lines, images) = (("one\ntwo", false), ("one", true));
+            let said = [&[lines][..], &[images], &[lines], &[lines, images]].map(|notes| {
+                // The session answers nothing while this is held.
+                let unanswered = session.sent.lock().unwrap();
+                for (text, has_images) in notes {
+                    view.update_in(vcx, |view, window, cx| {
+                        view.place_at_pointer((*text).into(), *has_images, window, cx)
+                    });
+                }
+                drop(unanswered);
                 wait_answered(&view, vcx);
                 let said = view.read_with(vcx, |view, _| view.message()).unwrap();
                 (
                     said.contains(NOTE_REFUSED),
                     said.contains("Note not pasted."),
                 )
-            };
-            let said = [("one\ntwo", false), ("one", true), ("one\ntwo", false)]
-                .map(|(text, has_images)| drop_note(text, has_images));
+            });
             assert_eq!(
                 said,
-                [(true, false), (false, true), (true, false)],
-                "whether its lines and whether its images are given as the reason: \
-                 for a note of two lines, for one with images, for one of two lines"
+                [(true, false), (false, true), (true, false), (false, true)],
+                "whether its lines and whether its images are given as the reason: for a note \
+                 of two lines, for one with images, for one of two lines, for one with images \
+                 right behind one of two lines"
             );
         }
 
