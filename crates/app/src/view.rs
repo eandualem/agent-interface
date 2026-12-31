@@ -4087,25 +4087,38 @@ mod tests {
             }
         }
 
-        /// Nor when files that could not be pasted are said in place of it.
+        /// Nor when files that could not be pasted are said in place of it, also
+        /// if the earlier note is answered only then.
         #[gpui::test]
         fn a_file_that_failed_brings_no_earlier_notes_reason_back(cx: &mut TestAppContext) {
-            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
-            view.update(vcx, |view, _| {
-                view.route_files(|_| files::Route::Unavailable);
-            });
-            for (text, has_images) in [("one\ntwo", false), ("one", true)] {
-                view.update_in(vcx, |view, window, cx| {
-                    view.place_at_pointer(text.into(), has_images, window, cx)
-                });
-                wait_answered(&view, vcx);
-            }
             let failed = until_clicked("No paths were pasted.");
-            let said = view.update(vcx, |view, _| {
-                view.input_rejection = Some(failed.clone());
-                view.message()
+            let said = [false, true].map(|late| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                // The session answers nothing while this is held.
+                let unanswered = session.sent.lock().unwrap();
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                });
+                let unanswered = if late {
+                    Some(unanswered)
+                } else {
+                    drop(unanswered);
+                    wait_answered(&view, vcx);
+                    None
+                };
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one".into(), true, window, cx);
+                    view.input_rejection = Some(failed.clone());
+                });
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                view.read_with(vcx, |view, _| view.message()).unwrap()
             });
-            assert_eq!(said, Some(failed));
+            assert_eq!(said, [failed.clone(), failed], "answered before, then late");
         }
 
         /// Nor of a paste behind it, or of a note that found no room.
@@ -4113,15 +4126,24 @@ mod tests {
         fn a_paste_or_a_note_not_taken_is_said_for_its_own_reason(cx: &mut TestAppContext) {
             let pane = PaneId(1);
             let mut said = Vec::new();
-            for (text, has_images) in [("one", true), ("one\ntwo", false)] {
-                let (view, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+            for (text, has_images, late) in [
+                ("one", true, false),
+                ("one\ntwo", false, false),
+                ("one\ntwo", false, true),
+            ] {
+                let session = TestBackend::with_text(pane, b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
                 view.update(vcx, |view, _| {
                     view.route_files(|_| files::Route::Unavailable);
                 });
+                // The session answers nothing while this is held.
+                let unanswered = late.then(|| session.sent.lock().unwrap());
                 view.update_in(vcx, |view, window, cx| {
                     view.place_at_pointer(text.into(), has_images, window, cx)
                 });
-                wait_answered(&view, vcx);
+                if !late {
+                    wait_answered(&view, vcx);
+                }
                 view.update_in(vcx, |view, window, cx| {
                     if has_images {
                         view.send_input(pane, Input::Paste("one\ntwo".into()), cx)
@@ -4130,14 +4152,16 @@ mod tests {
                         view.place_at_pointer("one".into(), false, window, cx)
                     }
                 });
+                drop(unanswered);
                 wait_answered(&view, vcx);
                 said.push(view.read_with(vcx, |view, _| view.message()).unwrap());
             }
+            let no_room = until_clicked(NOT_TAKEN);
             assert_eq!(
                 said,
-                [PASTE_REFUSED.to_owned(), until_clicked(NOT_TAKEN)],
+                [PASTE_REFUSED.to_owned(), no_room.clone(), no_room],
                 "after a paste behind a note with images, then after a note the full queue \
-                 refused behind one of two lines"
+                 refused behind one of two lines, answered before, then late"
             );
         }
 
