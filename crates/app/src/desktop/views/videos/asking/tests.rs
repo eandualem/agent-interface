@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{TestAppContext, px, size};
+use gpui::{TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 use super::*;
@@ -11,6 +11,7 @@ use crate::desktop::{
     tests::HeldReply,
     views::{
         Section,
+        conversation::ReferenceTarget,
         test_core::{BoundViewHarness, FakeCore, FakeReply},
     },
 };
@@ -399,6 +400,66 @@ fn a_draft_keeps_its_moment_over_a_restart_and_beside_another_version(cx: &mut T
     assert_eq!(desk.written(), "hi");
     assert!(desk.has_moment());
     desk.stand_at(20_000);
+    assert_eq!(desk.ask("hi there"), moment("7", 9_200, "0:09"));
+    drop(desk.videos);
+    desk.harness.finish();
+}
+
+/// Interactions opens it so, where no video is there to show.
+#[gpui::test]
+fn a_chat_opened_from_a_link_keeps_the_drafts_moment_and_shows_none(cx: &mut TestAppContext) {
+    let said = json!({
+        "id": 10,
+        "kind": "message",
+        "created_at": "2026-12-24T09:00:00Z",
+        "author": {"type": "owner"},
+        "text": "It jumps",
+        "delivery": "delivered",
+        "anchor": moment("7", 4_000, "0:04")
+    });
+    let mut desk = Desk::with("video-chat-link", &[said], cx);
+    desk.keys("c");
+    desk.stand_at(9_200);
+    desk.keys("h i");
+    let connection = desk.harness.core.connection();
+    let window = desk.harness.visual.add_window(|window, cx| {
+        let target = ReferenceTarget {
+            connection,
+            kind: Kind::Video,
+            id: BOATS.into(),
+        };
+        let visible = Rc::new(Cell::new(true));
+        let mut chat = Conversation::about_reference(target, visible, window, cx);
+        chat.set_active(true, cx);
+        chat
+    });
+    let linked = window.root(&mut desk.harness.visual).unwrap();
+    desk.harness
+        .wait_until(|_, cx| linked.read(cx).stored_for_test().0 == Some(true));
+    let mut there = VisualTestContext::from_window(window.into(), &desk.harness.visual);
+    there.refresh().unwrap();
+    there.run_until_parked();
+    assert!(there.debug_bounds(TAKE_OFF).is_some());
+    assert!(
+        there.debug_bounds("conversation-reference").is_none(),
+        "a button that does nothing"
+    );
+
+    linked.update(&mut there, |chat, cx| {
+        chat.set_draft_for_test("hi there", cx)
+    });
+    there.run_until_parked();
+    window
+        .update(&mut there, |chat, window, cx| {
+            chat.set_active(false, cx);
+            window.remove_window();
+        })
+        .unwrap();
+    drop(linked);
+    desk.stand_at(20_000);
+    desk.harness.draw();
+    assert_eq!(desk.written(), "hi there");
+    assert!(desk.has_moment());
     assert_eq!(desk.ask("hi there"), moment("7", 9_200, "0:09"));
     drop(desk.videos);
     desk.harness.finish();

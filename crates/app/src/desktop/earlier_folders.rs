@@ -164,6 +164,9 @@ mod tests {
             message.contains(&pending.display().to_string()),
             "expected pending path in message: {message}"
         );
+        // Without the record the app would open an empty library beside the old one.
+        assert!(message.contains("0.5.9"), "{message}");
+        assert!(!message.contains("aside"), "{message}");
         assert!(pending_move_from(None, Some(OsString::new()), Some(settings.clone())).is_some());
 
         // Explicit --data-dir or nonempty AGENT_INTERFACE_DATA_DIR bypasses the default-launch stop.

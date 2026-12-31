@@ -53,7 +53,7 @@ impl Machine {
                 r#"#!/bin/sh
 cd '{root}' || exit 9
 case "$1 $2" in
-  '--version ') echo 'agent-interface 0.5.9' ;;
+  '--version ') cat version 2>/dev/null || echo 'agent-interface 0.5.9' ;;
   'upgrade --machine') [ "$3 $4" = '--status --json' ] && cat upgrade ;;
   'profiles list') cat list 2>/dev/null || exit 3 ;;
   'runtimes --json') cat runtimes.json 2>/dev/null || exit 1 ;;
