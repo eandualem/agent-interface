@@ -3,7 +3,7 @@
 
 use gpui::{
     Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext, Window, WindowHandle, point, px,
+    VisualTestContext, Window, WindowHandle, point,
 };
 
 use super::core_terminals::typed;
@@ -95,13 +95,19 @@ fn an_escape_held_on_from_settings_reaches_no_agent(cx: &mut TestAppContext) {
     assert_eq!(closes("held-over-settings", open, cx), "x");
 }
 
+/// The one menu that leaves a terminal its keys: that of the accounts in its header.
 #[gpui::test]
-fn an_escape_held_on_from_a_menu_reaches_no_agent(cx: &mut TestAppContext) {
-    let open = |browser: &mut Browser, window: &mut Window, cx: &mut Context<Browser>| {
-        browser.open_workspace_menu(point(px(40.0), px(40.0)), window, cx);
-        assert!(browser.menu_open());
+fn an_escape_held_on_from_the_account_menu_reaches_no_agent(cx: &mut TestAppContext) {
+    let close = |window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str| {
+        // Closed before it is drawn: with no account known, it would go by itself.
+        window
+            .update(vcx, |browser, _, _| {
+                browser.account_menu = Some(pane.to_owned());
+            })
+            .unwrap();
+        vcx.simulate_keystrokes("escape");
     };
-    assert_eq!(closes("held-over-menu", open, cx), "x");
+    assert_eq!(gets("held-over-menu", close, cx), "x");
 }
 
 #[gpui::test]
