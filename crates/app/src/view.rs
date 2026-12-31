@@ -3286,6 +3286,13 @@ mod tests {
                 })
             }
 
+            /// Refuse the next input at once.
+            fn refuse_next(&self) {
+                let (release, released) = std::sync::mpsc::channel();
+                release.send(()).unwrap();
+                *self.refuses.lock().unwrap() = Some(released);
+            }
+
             fn wait_sent(&self, count: usize) -> Vec<(PaneId, Input)> {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut guard = self.sent.lock().unwrap();
@@ -3785,32 +3792,41 @@ mod tests {
             assert_eq!(session.sent.lock().unwrap().len(), 1);
         }
 
-        /// Type a key that the session refuses, wait for its answer, and click.
-        /// Returns what was said before the click.
-        fn click_after_a_refused_key(
+        fn wait_answered(view: &gpui::Entity<TerminalView>, vcx: &mut gpui::VisualTestContext) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !view.read_with(vcx, |view, _| view.input_answered()) {
+                assert!(Instant::now() < deadline, "the input was not answered");
+                std::thread::sleep(Duration::from_millis(1));
+                vcx.run_until_parked();
+            }
+        }
+
+        /// Type a key that the session refuses. Returns what is said then.
+        fn refuse_a_key(
             view: &gpui::Entity<TerminalView>,
             session: &TestBackend,
             vcx: &mut gpui::VisualTestContext,
         ) -> Option<String> {
             assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
             vcx.refresh().unwrap();
-            let (release, released) = std::sync::mpsc::channel();
-            *session.refuses.lock().unwrap() = Some(released);
-            release.send(()).unwrap();
+            session.refuse_next();
             vcx.simulate_keystrokes("a");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !view.read_with(vcx, |view, _| view.input_answered()) {
-                assert!(Instant::now() < deadline, "the key was not answered");
-                std::thread::sleep(Duration::from_millis(1));
-                vcx.run_until_parked();
-            }
-            let said = view.read_with(vcx, |view, _| view.message());
+            wait_answered(view, vcx);
+            view.read_with(vcx, |view, _| view.message())
+        }
+
+        /// Click a cell. Returns what is said once the program has the click.
+        fn click_inside(
+            view: &gpui::Entity<TerminalView>,
+            vcx: &mut gpui::VisualTestContext,
+        ) -> Option<String> {
             let (bounds, cell) = view
                 .read_with(vcx, |view, _| view.grid_bounds_and_cell())
                 .unwrap();
             let inside = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
             vcx.simulate_click(inside, Modifiers::none());
-            said
+            wait_answered(view, vcx);
+            view.read_with(vcx, |view, _| view.message())
         }
 
         /// The click dismisses it alone and beside files, and the view opened
@@ -3824,9 +3840,9 @@ mod tests {
                 let session = TestBackend::with_text(pane, b"$ ");
                 let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
                 view.update(vcx, |view, _| view.say_undelivered(None, files));
-                let said = click_after_a_refused_key(&view, &session, vcx);
+                let said = refuse_a_key(&view, &session, vcx);
                 assert_eq!(said.as_deref(), Some(before), "before the click");
-                let clicked = view.read_with(vcx, |view, _| view.message());
+                let clicked = click_inside(&view, vcx);
 
                 let (next, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), vcx);
                 next.update(vcx, |next, cx| next.replace(view.read(cx)));
@@ -3839,34 +3855,50 @@ mod tests {
             );
         }
 
-        /// The program still lacks that key, whether or not it is said.
+        /// The program still lacks a dismissed key, also when it takes the click
+        /// itself. A session that drops the click only repeats what it said.
         #[gpui::test]
         fn a_dismissed_key_still_holds_back_the_rest_of_its_line(cx: &mut TestAppContext) {
             let pane = PaneId(1);
-            let session = TestBackend::with_text(pane, b"$ ");
-            let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
-            click_after_a_refused_key(&lost, &session, vcx);
+            let mut after = Vec::new();
+            for (screen, press_refused, taken) in [
+                (&b"$ "[..], false, 0),
+                (&b"\x1b[?1000h$ "[..], false, 2),
+                (&b"\x1b[?1000h$ "[..], true, 0),
+            ] {
+                let session = TestBackend::with_text(pane, screen);
+                let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+                refuse_a_key(&lost, &session, vcx);
+                if press_refused {
+                    session.refuse_next();
+                }
+                let clicked = click_inside(&lost, vcx);
+                if press_refused {
+                    assert!(session.refuses.lock().unwrap().is_none(), "no press came");
+                } else {
+                    let sent = session.sent.lock().unwrap();
+                    assert_eq!(sent.len(), taken, "the press and its release");
+                }
 
-            let session = TestBackend::with_text(pane, b"$ ");
-            session.take_update();
-            let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
-            next.update(vcx, |next, cx| {
-                next.keep_last_screen(lost.read(cx));
-                next.replace(lost.read(cx));
-            });
-            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
-            vcx.refresh().unwrap();
-            vcx.simulate_keystrokes("b enter");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !next.read_with(vcx, |next, _| next.input_answered()) {
-                assert!(Instant::now() < deadline, "the input was not answered");
-                std::thread::sleep(Duration::from_millis(1));
-                vcx.run_until_parked();
+                let session = TestBackend::with_text(pane, b"$ ");
+                session.take_update();
+                let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
+                next.update(vcx, |next, cx| {
+                    next.keep_last_screen(lost.read(cx));
+                    next.replace(lost.read(cx));
+                });
+                assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes("b enter");
+                wait_answered(&next, vcx);
+                after.push((clicked, session.sent.lock().unwrap().len()));
             }
-            let sent = session.sent.lock().unwrap().len();
-            assert_eq!(sent, 0, "the rest of a line went out without its beginning");
-            let message = next.read_with(vcx, |next, _| next.message());
-            assert_eq!(message, Some(until_clicked(remote::NOT_SENT)));
+            assert_eq!(
+                after,
+                [(None, 0), (None, 0), (None, 0)],
+                "what is said after the click, and the keys sent without the first: \
+                 a click in the view, one the program took, one the session dropped"
+            );
         }
 
         #[gpui::test]
