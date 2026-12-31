@@ -2377,6 +2377,91 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        /// A menu opened while a request about its agent runs takes no other, and shows
+        /// what the agent did before. It goes with Core's answer; the next one is of use.
+        #[gpui::test]
+        fn a_menu_opened_during_a_request_goes_with_the_answer(cx: &mut TestAppContext) {
+            let refused = FakeReply::refused(409, "conflict", "A restart is under way.");
+            for (label, open, answer, stays) in [
+                ("lc-freed", "coder", taken(7), false),
+                ("lc-freed-refused", "coder", refused, false),
+                ("lc-freed-other", "reviewer", taken(7), true),
+            ] {
+                let mut snapshot = coder_snapshot("busy", None);
+                snapshot.states.insert("reviewer".into(), "busy".into());
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let held = server.enqueue_held("POST", "/api/agents/coder/restart", answer);
+                let menu_of = |vcx: &mut VisualTestContext, name: &str| {
+                    harness
+                        .window
+                        .update(vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu(name, None, at, window, cx);
+                            browser.agent_menu.as_ref().unwrap().in_flight
+                        })
+                        .unwrap()
+                };
+                choose_restart(&harness, &mut vcx);
+                held.wait_arrived();
+                let waits = menu_of(&mut vcx, open);
+                held.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                let still = harness
+                    .window
+                    .read_with(&vcx, |b, _| b.agent_menu.is_some());
+                let waits_again = menu_of(&mut vcx, open);
+                harness.close(&mut vcx);
+                assert_eq!((waits, waits_again), (!stays, false), "{label}");
+                assert_eq!(still.unwrap(), stays, "{label}");
+            }
+        }
+
+        /// The answer about one agent can replace the words about another.
+        #[gpui::test]
+        fn answers_about_two_agents_name_the_agent_they_are_about(cx: &mut TestAppContext) {
+            for (label, action, path) in [
+                ("lc-two", AgentAction::Start { resume: false }, "start"),
+                (
+                    "lc-two-again",
+                    AgentAction::Restart { resume: false },
+                    "restart",
+                ),
+            ] {
+                let mut snapshot = coder_snapshot("offline", None);
+                snapshot.states.insert("reviewer".into(), "offline".into());
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let both = [
+                    ("coder", "Its folder is gone."),
+                    ("reviewer", "Its CLI is missing."),
+                ];
+                let held = both.map(|(name, why)| {
+                    let refused = FakeReply::refused(409, "start_refused", why);
+                    let path = format!("/api/agents/{name}/{path}");
+                    let held = server.enqueue_held("POST", &path, refused);
+                    harness
+                        .window
+                        .update(&mut vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu(name, None, at, window, cx);
+                            let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                            browser.agent_action(&ticket, action, window, cx);
+                        })
+                        .unwrap();
+                    held.wait_arrived();
+                    held
+                });
+                for (at, (held, (name, why))) in held.into_iter().zip(both).enumerate() {
+                    held.release();
+                    harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.len() == 1 - at);
+                    let notice = said(&harness, &vcx);
+                    assert_eq!(notice, Some(format!("{name} in {label}: {why}")));
+                }
+                harness.close(&mut vcx);
+            }
+        }
+
         #[cfg(debug_assertions)]
         #[gpui::test]
         fn a_stop_question_does_not_carry_over_to_another_agent(cx: &mut TestAppContext) {
