@@ -54,7 +54,10 @@ impl Machine {
 cd '{root}' || exit 9
 case "$1 $2" in
   '--version ') cat version 2>/dev/null || echo 'agent-interface 0.5.9' ;;
-  'upgrade --machine') [ "$3 $4" = '--status --json' ] && cat upgrade ;;
+  'upgrade --machine')
+    [ "$3 $4" = '--status --json' ] && cat upgrade || exit 1
+    [ ! -e rollback ] || mv rollback version
+    ;;
   'profiles list') cat list 2>/dev/null || exit 3 ;;
   'runtimes --json') cat runtimes.json 2>/dev/null || exit 1 ;;
   'profiles show') [ ! -e lookups ] || echo asked >> lookups; [ -e list ] || exit 3; cat "show-$5" 2>/dev/null || exit 1 ;;

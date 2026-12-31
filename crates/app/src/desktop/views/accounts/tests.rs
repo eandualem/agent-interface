@@ -2678,9 +2678,9 @@ fn a_change_that_failed_names_its_machine_once_another_is_shown(cx: &mut gpui::T
         })
     });
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
-    let mut refused_while_showing = |then: &str| {
+    let mut refused_while_showing = |first: &str, then: &str| {
         harness.update(|_, _, cx| {
-            accounts.update(cx, |pane, cx| pane.choose_machine(DEVBOX.into(), cx));
+            accounts.update(cx, |pane, cx| pane.choose_machine(first.into(), cx));
         });
         harness.wait_until(|_, cx| accounts.read(cx).writable(DEVBOX));
         harness.update(|_, _, cx| {
@@ -2698,13 +2698,17 @@ fn a_change_that_failed_names_its_machine_once_another_is_shown(cx: &mut gpui::T
         harness.read(|_, cx| accounts.read(cx).notice.clone())
     };
     assert_eq!(
-        refused_while_showing(DEVBOX).as_deref(),
+        refused_while_showing(DEVBOX, DEVBOX).as_deref(),
         Some("Choose another name.")
     );
-    assert_eq!(
-        refused_while_showing(BUILDBOX).as_deref(),
-        Some("On devbox: Choose another name.")
-    );
+    // The second: one of several that go out by themselves after a new account.
+    for first in [DEVBOX, BUILDBOX] {
+        assert_eq!(
+            refused_while_showing(first, BUILDBOX).as_deref(),
+            Some("On devbox: Choose another name."),
+            "{first}"
+        );
+    }
     harness.finish();
 }
 

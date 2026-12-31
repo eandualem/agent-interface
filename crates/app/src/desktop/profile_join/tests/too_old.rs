@@ -163,6 +163,19 @@ fn back_and_cancel_leave_at_once_and_send_nothing(cx: &mut gpui::TestAppContext)
     }
 }
 
+/// The version turns out fine, but the join was given up by then.
+#[gpui::test]
+fn back_and_cancel_while_the_version_is_read_send_no_join(cx: &mut gpui::TestAppContext) {
+    for leave in [Pane::back, Pane::cancel] {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(dir.path(), &[joined_reply()]);
+        let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
+        join_by_code_and(&pane, leave, cx);
+        assert!(read_captured(&capture).is_empty());
+        pane.read_with(cx, |view, _| assert!(!view.join_live() && !view.busy));
+    }
+}
+
 #[gpui::test]
 fn an_unreadable_version_proceeds_with_the_join(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
