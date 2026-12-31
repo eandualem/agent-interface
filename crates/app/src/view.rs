@@ -4025,8 +4025,8 @@ mod tests {
             );
         }
 
-        /// Of two notes that were refused, only the later one's reason is said,
-        /// also if the session answers the earlier one last.
+        /// Of several notes only the last one's reason is said, also while the
+        /// session has not answered it, or answers the one before late.
         #[gpui::test]
         fn a_refused_note_is_not_said_to_have_failed_as_the_one_before(cx: &mut TestAppContext) {
             let session = TestBackend::with_text(PaneId(1), b"$ ");
@@ -4034,8 +4034,14 @@ mod tests {
             view.update(vcx, |view, _| {
                 view.route_files(|_| files::Route::Unavailable);
             });
-            let (lines, images) = (("one\ntwo", false), ("one", true));
-            let said = [&[lines][..], &[images], &[lines], &[lines, images]].map(|notes| {
+            let (line, lines, images) = (("one", false), ("one\ntwo", false), ("one", true));
+            for (notes, before, after) in [
+                (&[lines][..], "", NOTE_REFUSED),
+                (&[images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[lines][..], "", NOTE_REFUSED),
+                (&[lines, images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[line][..], "", ""),
+            ] {
                 // The session answers nothing while this is held.
                 let unanswered = session.sent.lock().unwrap();
                 for (text, has_images) in notes {
@@ -4043,21 +4049,40 @@ mod tests {
                         view.place_at_pointer((*text).into(), *has_images, window, cx)
                     });
                 }
+                let said = |vcx: &mut gpui::VisualTestContext| {
+                    view.read_with(vcx, |view, _| view.message())
+                        .unwrap_or_default()
+                };
+                let unanswered_said = said(vcx);
                 drop(unanswered);
                 wait_answered(&view, vcx);
-                let said = view.read_with(vcx, |view, _| view.message()).unwrap();
-                (
-                    said.contains(NOTE_REFUSED),
-                    said.contains("Note not pasted."),
-                )
+                assert_eq!(
+                    (unanswered_said.as_str(), said(vcx).as_str()),
+                    (before, after),
+                    "before and after the answer to {notes:?}"
+                );
+            }
+        }
+
+        /// Nor when files that could not be pasted are said in place of it.
+        #[gpui::test]
+        fn a_file_that_failed_brings_no_earlier_notes_reason_back(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            view.update(vcx, |view, _| {
+                view.route_files(|_| files::Route::Unavailable);
             });
-            assert_eq!(
-                said,
-                [(true, false), (false, true), (true, false), (false, true)],
-                "whether its lines and whether its images are given as the reason: for a note \
-                 of two lines, for one with images, for one of two lines, for one with images \
-                 right behind one of two lines"
-            );
+            for (text, has_images) in [("one\ntwo", false), ("one", true)] {
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer(text.into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+            }
+            let failed = until_clicked("No paths were pasted.");
+            let said = view.update(vcx, |view, _| {
+                view.input_rejection = Some(failed.clone());
+                view.message()
+            });
+            assert_eq!(said, Some(failed));
         }
 
         /// A key typed before the note's answer comes was typed last, and arrived.
