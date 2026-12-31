@@ -1427,7 +1427,7 @@ impl Render for Browser {
                         } else {
                             if navigating
                                 && shortcuts::command_for(key).is_none()
-                                && !(event.is_held && escape)
+                                && !(super::held::is_held(event) && escape)
                                 && browser.quick.shown().is_some_and(|quick| {
                                     quick.update(cx, |view, cx| view.key(key, window, cx))
                                 })
@@ -1438,7 +1438,7 @@ impl Render for Browser {
                             // A field in the view takes its own Escape; a
                             // held Escape's repeats never close the view.
                             if escape && navigating {
-                                if !event.is_held {
+                                if !super::held::is_held(event) {
                                     browser.close_quick(cx);
                                 }
                                 cx.stop_propagation();
@@ -1618,7 +1618,7 @@ impl Render for Browser {
                         && let Some((view, _)) = browser.views.get(&pane)
                         // A held Escape's repeats never step out of a view
                         // or confirm leaving it.
-                        && !(event.is_held && key.key == "escape")
+                        && !(super::held::is_held(event) && key.key == "escape")
                         && view.update(cx, |view, cx| view.key(key, window, cx))
                     {
                         cx.stop_propagation();

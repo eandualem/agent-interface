@@ -25,6 +25,7 @@ use super::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    held,
     notes::NoteDrag,
     settings,
 };
@@ -1368,7 +1369,7 @@ impl Conversation {
                 cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
                     let is_escape = key.key == "escape" && !key.modifiers.modified();
-                    if is_escape && !event.is_held {
+                    if is_escape && !held::is_held(event) {
                         conversation.escape(window, cx);
                     } else if !conversation.selection.borrow_mut().key(key, cx) {
                         return;
@@ -1608,7 +1609,7 @@ impl Conversation {
             // Held on, Escape has put the agents to choose from away, and does no more.
             .when(self.code.is_some(), |card| {
                 card.capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
-                    if event.is_held && event.keystroke.key == "escape" {
+                    if held::is_held(event) && event.keystroke.key == "escape" {
                         cx.stop_propagation();
                     }
                 })

@@ -20,6 +20,7 @@ use super::test_core;
 use super::{listing, seen};
 use crate::desktop::{
     design::colors,
+    held,
     name::{NameEvent, NameField},
 };
 
@@ -338,7 +339,7 @@ impl Code {
         if !in_file && !self.focus.is_focused(window) {
             return;
         } else if key.key == "escape" && !key.modifiers.modified() {
-            if event.is_held {
+            if held::is_held(event) {
                 return;
             }
             if !self.escape(cx) {
@@ -369,7 +370,7 @@ impl Code {
     ) -> bool {
         let key = &event.keystroke;
         // One that is still held from opening the file asks for nothing.
-        let is_enter = key.key == "enter" && !key.modifiers.modified() && !event.is_held;
+        let is_enter = key.key == "enter" && !key.modifiers.modified() && !held::is_held(event);
         let file = self.file.clone();
         is_enter && file.update(cx, |file, cx| file.type_in_empty(window, cx))
     }
@@ -398,7 +399,10 @@ impl Code {
             .capture_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 let is_escape = key.key == "escape" && !key.modifiers.modified();
-                if is_escape && !code.is_in_chat(window, cx) && code.close_top(event.is_held, cx) {
+                if is_escape
+                    && !code.is_in_chat(window, cx)
+                    && code.close_top(held::is_held(event), cx)
+                {
                     code.focus_file(window, cx);
                     window.prevent_default();
                     cx.stop_propagation();

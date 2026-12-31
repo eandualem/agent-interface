@@ -26,7 +26,7 @@ use super::{
     web_placing::Placing,
 };
 use crate::desktop::{
-    components as ui,
+    components as ui, held,
     name::{NameEvent, NameField},
 };
 
@@ -731,7 +731,7 @@ impl Videos {
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             // Held down, it goes back one level all the same.
-            if event.is_held {
+            if held::is_held(event) {
                 return;
             }
             if !self.key(key, window, cx) {
