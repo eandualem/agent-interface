@@ -50,6 +50,8 @@ jobs:
           COMMIT: ${{ inputs.commit }}
         run: |
           git checkout -qf "$COMMIT"
+          # The commit may need another native source than this branch prepared.
+          python3 scripts/prepare-native.py
           cargo test --no-run --locked --lib -p agent-interface-app --message-format=json > "$RUNNER_TEMP/out"
           t=$(python3 -I - "$RUNNER_TEMP/out" <<'E'
           import json, sys
