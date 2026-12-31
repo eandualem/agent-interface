@@ -276,7 +276,10 @@ pub struct TerminalView {
     input_queue: InputQueue,
     file_route: Option<files::Destination>,
     transferring: bool,
+    /// What went wrong with the input the session answered last.
     input_error: Option<String>,
+    /// Whether the terminal was clicked since that answer: it is no longer said.
+    answer_dismissed: bool,
     /// What is said of typed input that was not sent, or only in part, until the
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
@@ -679,6 +682,7 @@ impl TerminalView {
             embedded,
             input_queue,
             input_error: None,
+            answer_dismissed: false,
             typed_lost: None,
             input_rejection: None,
             refused_typing: false,
@@ -717,13 +721,19 @@ impl TerminalView {
     pub(crate) fn message(&self) -> Option<String> {
         painted(
             self.rejection().as_deref(),
-            self.input_error.as_deref(),
+            self.said_error(),
             self.quiet_end,
             || self.panes().is_finished(),
             || self.panes().closed(),
             || self.panes().failure(),
         )
         .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
+    }
+
+    /// What the session answered last went wrong, until the terminal is clicked.
+    fn said_error(&self) -> Option<&str> {
+        let error = self.input_error.as_deref();
+        error.filter(|_| !self.answer_dismissed)
     }
 
     /// What stays until the terminal is clicked, typed input that was lost first.
@@ -820,7 +830,7 @@ impl TerminalView {
     }
 
     /// Whether what was typed last did not arrive, so that the program would
-    /// get what is typed next without it.
+    /// get what is typed next without it, also once a click has dismissed that.
     fn leaves_a_gap(&self) -> bool {
         self.refused_typing || unsent_in(self.input_error.as_deref()).is_some()
     }
@@ -843,7 +853,7 @@ impl TerminalView {
 
     /// What it says of typed input that was not sent, or only in part.
     fn unsent(&self) -> Option<&'static str> {
-        let said = [self.typed_lost, unsent_in(self.input_error.as_deref())];
+        let said = [self.typed_lost, unsent_in(self.said_error())];
         UNSENT.into_iter().find(|one| said.contains(&Some(*one)))
     }
 
@@ -981,7 +991,8 @@ impl TerminalView {
 
     #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
-        self.rejection().or_else(|| self.input_error.clone())
+        self.rejection()
+            .or_else(|| self.said_error().map(Into::into))
     }
 
     /// As if an input were on its way, until [`Self::take_answer`].
@@ -1065,7 +1076,8 @@ impl TerminalView {
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.input_queue.answered();
-        if self.input_error != error {
+        let dismissed = std::mem::take(&mut self.answer_dismissed);
+        if dismissed || self.input_error != error {
             self.input_error = error;
             cx.notify();
         }
@@ -1902,6 +1914,7 @@ impl Render for TerminalView {
                     }
                     view.typed_lost = None;
                     view.input_rejection = None;
+                    view.answer_dismissed = true;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     if let Some(pane) = hit {
