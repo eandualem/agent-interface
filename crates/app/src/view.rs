@@ -4098,11 +4098,11 @@ mod tests {
             }
         }
 
-        /// Nor when files that could not be pasted are said in place of it, also
-        /// if the earlier note is answered only then.
+        /// Nor of files behind it that are not sent, also if the note is answered
+        /// only then.
         #[gpui::test]
         fn a_file_that_failed_brings_no_earlier_notes_reason_back(cx: &mut TestAppContext) {
-            let failed = until_clicked("No paths were pasted.");
+            let file = ExternalPaths([PathBuf::from("/tmp/a.txt")].into_iter().collect());
             let said = [false, true].map(|late| {
                 let session = TestBackend::with_text(PaneId(1), b"$ ");
                 let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
@@ -4121,15 +4121,13 @@ mod tests {
                     wait_answered(&view, vcx);
                     None
                 };
-                view.update_in(vcx, |view, window, cx| {
-                    view.place_at_pointer("one".into(), true, window, cx);
-                    view.input_rejection = Some(failed.clone());
-                });
+                view.update(vcx, |view, cx| view.receive_paths(PaneId(1), &file, cx));
                 drop(unanswered);
                 wait_answered(&view, vcx);
                 view.read_with(vcx, |view, _| view.message()).unwrap()
             });
-            assert_eq!(said, [failed.clone(), failed], "answered before, then late");
+            let not_sent = "File not sent. Check the agent’s profile and machine, then try again.";
+            assert_eq!(said, [not_sent; 2], "answered before, then late");
         }
 
         /// Nor of a paste behind it, or of a note that found no room.
