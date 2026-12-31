@@ -1839,7 +1839,7 @@ mod tests {
                 .window
                 .read_with(&vcx, |b, _| b.save_notice.clone())
                 .unwrap();
-            assert_eq!(notice.as_deref(), Some("Starting…"));
+            assert_eq!(notice.as_deref(), Some("coder in lc-start: Starting…"));
             harness.close(&mut vcx);
         }
 
@@ -1881,7 +1881,7 @@ mod tests {
             harness.close(&mut vcx);
             assert_eq!(first, "Resuming coder…");
             assert_eq!(still, "Still resuming coder. This can take a few minutes.");
-            assert_eq!(answered, WHY);
+            assert_eq!(answered, format!("coder in lc-slow: {WHY}"));
         }
 
         /// Another workspace's status row may speak of an agent of the same name.
@@ -1956,7 +1956,8 @@ mod tests {
                     .unwrap();
                 assert_eq!(server.wait_for_request(cursor, "POST", path).json(), sent);
                 harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
-                assert_eq!(said(&harness, &vcx).as_deref(), Some(changed));
+                let answer = format!("coder in lc-names: {changed}");
+                assert_eq!(said(&harness, &vcx), Some(answer));
             }
             harness.close(&mut vcx);
         }
@@ -2231,7 +2232,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 notice.as_deref(),
-                Some("Cleared the previous session record for coder.")
+                Some("coder in lc-stop: Cleared the previous session record for coder.")
             );
             harness.close(&mut vcx);
         }
