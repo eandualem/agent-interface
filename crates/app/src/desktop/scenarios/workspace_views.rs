@@ -1898,6 +1898,8 @@ fn escape_ends_an_expansion_begun_on_the_header_of_connections(cx: &mut TestAppC
     assert!(has_keys, "Connections takes the keys");
     press(&mut vcx, header, 2);
     assert!(is_expanded(window, &vcx));
+    held::repeat_escape(&mut vcx);
+    assert!(is_expanded(window, &vcx), "held on from what it closed");
     vcx.simulate_keystrokes("escape");
     assert!(!is_expanded(window, &vcx));
     let is_there = window
