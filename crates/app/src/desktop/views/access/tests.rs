@@ -5859,13 +5859,31 @@ fn github_oauth_hides_only_on_missing_client_setting_when_available(cx: &mut gpu
     }
 
     // Confirmed unavailable + github.oauth_client_id hides OAuth while keeping Paste a token.
+    // On Core 0.5.9, missing github.oauth_client_id also makes the follow-up identity read
+    // report sign_in_available = false; drain the previous read before switching the route.
+    h.wait_github(|github| !github.reading());
+    let mut unavailable_identity: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+    unavailable_identity["sign_in_available"] = json!(false);
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::ok(unavailable_identity),
+    );
     h.core.enqueue(
         "POST",
         "/api/github/sign-in",
         FakeReply::raw(503, github_fixture!("github-signin-client-missing.json")),
     );
     h.github(|github, cx| github.sign_in(false, cx));
-    h.wait_github(|github| github.sign_in_off.is_some());
+    h.wait_github(|github| {
+        !github.reading()
+            && github
+                .read
+                .as_ref()
+                .and_then(|read| read.identity.as_ref())
+                .is_some_and(|identity| identity.sign_in_available == Some(false))
+    });
+    h.github(|github, _| assert!(github.sign_in_off.is_some()));
     #[cfg(debug_assertions)]
     {
         assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
