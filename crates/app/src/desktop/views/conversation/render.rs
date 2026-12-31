@@ -1606,13 +1606,12 @@ impl Conversation {
             .child(thread)
             .children(alert);
         let card = ui::conversation_card()
-            // Held on, Escape has put the agents to choose from away, and does no more.
-            .when(self.code.is_some(), |card| {
-                card.capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
-                    if held::is_held(event) && event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                    }
-                })
+            // Held on, Escape has closed an image or put the agents to choose from
+            // away, and does no more.
+            .capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                if held::is_held(event) && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                }
             })
             .child(self.reading(said, cx))
             .child(composer);
