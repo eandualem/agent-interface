@@ -834,14 +834,25 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
             .is_some_and(|said| said.contains("may have arrived")),
         "after the file the pane says {said:?}"
     );
-    // One that arrives when the queue is full is said beside it.
-    view.read_with(&vcx, |view, _| view.fill_queue());
-    vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
-    wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
+    // One that arrives when the queue is full is said beside it, and so is why
+    // a note dropped after it was refused.
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        view.update(cx, |view, cx| {
+            assert!(view.place_at_pointer("one\ntwo".into(), false, window, cx));
+            view.fill_queue();
+        });
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        let view = view.read(cx);
+        !view.transferring() && view.input_answered()
+    });
     let said = view.read_with(&vcx, |view, _| view.message());
     assert!(
         said.as_ref().is_some_and(|said| {
-            said.contains("may have arrived") && said.contains("No paths were pasted.")
+            said.contains("may have arrived")
+                && said.contains("No paths were pasted.")
+                && said.contains("The note was not dropped")
         }),
         "after the refused file the pane says {said:?}"
     );
