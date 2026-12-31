@@ -853,7 +853,12 @@ impl TerminalView {
 
     /// What it says of typed input that was not sent, or only in part.
     fn unsent(&self) -> Option<&'static str> {
-        let said = [self.typed_lost, unsent_in(self.said_error())];
+        // A full queue is this view's own: elsewhere only the loss is true.
+        let typed = self.typed_lost.map(|said| match said {
+            NOT_TAKEN => remote::NOT_SENT,
+            said => said,
+        });
+        let said = [typed, unsent_in(self.said_error())];
         UNSENT.into_iter().find(|one| said.contains(&Some(*one)))
     }
 
