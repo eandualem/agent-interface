@@ -792,8 +792,11 @@ repeat counts for that too. So a screen drops a held Enter or Esc, and a held Sp
 where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
 press of its own, so `desktop::held` tracks Enter, Esc, Space and Tab across
 the app. It uses the releases GPUI reports and asks the X server whether a
-key is down on release and when a window of ours gets the keys. The
-guards of first run, the Terms and the profile's screens ask it, and so does every
+key is down on release and when a window of ours gets the keys. A key that a
+web page hands on is not noted, as its release stays with the page
+(`held::from_page`): while the page stays, each repeat of it is a press. The
+guards of first run, the Terms and the profile's screens ask it, and so do the views
+and the quick view, where Escape held on closes one thing alone, and every
 `NameField` before Enter sends what is in it. The finder and the profile picker
 check for a held Enter before their fields hear it. Both the window and the
 finder pass the full key event to `NewPane::key`. When a focused button or field goes,

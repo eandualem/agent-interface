@@ -17,6 +17,8 @@ use super::web_placing::{LinuxXErrorTrap, dispatch};
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) use super::web_placing::{dispatch::window_shown, window_of_focused_page};
 pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
+#[cfg(target_os = "linux")]
+use crate::desktop::held;
 
 /// One replacement or insertion applied to a Document's original HTML bytes
 /// when assembling a WebView reply.
@@ -833,7 +835,7 @@ impl Surface {
                                         ..Default::default()
                                     };
                                     let _ = handle.update(cx, |_, window, cx| {
-                                        window.dispatch_keystroke(escape, cx)
+                                        held::from_page(escape, window, cx)
                                     });
                                 }
                             })
@@ -979,7 +981,7 @@ pub(super) fn linux_dispatch(
     move |key| {
         handle
             .update(&mut *context.borrow_mut(), |_, window, cx| {
-                window.dispatch_keystroke(key, cx)
+                held::from_page(key, window, cx)
             })
             .unwrap_or(false)
     }

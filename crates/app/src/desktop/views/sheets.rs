@@ -8,6 +8,7 @@ use crate::desktop::{
     components as ui,
     design::{colors, tokens},
     drafts::{self, DiscussionKey, DraftKey, Outgoing, OutgoingPayload, ReplayCheck},
+    held,
 };
 use agent_interface_roster::{
     conversations::{
@@ -422,7 +423,7 @@ impl Sheets {
         } else if key.key == "escape" && !key.modifiers.modified() {
             // Up one level; on the shelf, the view itself is left, but
             // never by a held key's repeats.
-            if event.is_held {
+            if held::is_held(event) {
                 return;
             }
             if !self.escape(cx) {
