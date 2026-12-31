@@ -3602,7 +3602,12 @@ mod tests {
                 }
                 let sent = backend.sent.lock().unwrap().len();
                 let message = view.read_with(vcx, |view, _| view.message());
-                // What is typed later is taken again.
+                // What is typed later is taken again, once the queue has let
+                // go of the refused key: until then it looks for more behind it.
+                while view.read_with(vcx, |view, _| view.input_queue.budget.lock().count > 0) {
+                    assert!(Instant::now() < deadline, "the queue is still refusing");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 view.update(vcx, |view, cx| view.show(cx));
                 vcx.simulate_keystrokes("c");
                 backend.wait_sent(1);
