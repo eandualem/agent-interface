@@ -278,8 +278,11 @@ pub struct TerminalView {
     transferring: bool,
     /// What went wrong with the input the session answered last.
     input_error: Option<String>,
-    /// Whether the terminal was clicked since that answer: it is no longer said.
+    /// Whether the terminal was clicked since that answer, or it refused a paste
+    /// or a note and another came: it is no longer said.
     answer_dismissed: bool,
+    /// How many of the inputs on their way came before the last paste or note.
+    before_last_paste: usize,
     /// What is said of typed input that was not sent, or only in part, until the
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
@@ -683,6 +686,7 @@ impl TerminalView {
             input_queue,
             input_error: None,
             answer_dismissed: false,
+            before_last_paste: 0,
             typed_lost: None,
             input_rejection: None,
             refused_typing: false,
@@ -1093,6 +1097,8 @@ impl TerminalView {
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         let typed = self.input_queue.answered();
+        let before_last_paste = self.before_last_paste > 0;
+        self.before_last_paste = self.before_last_paste.saturating_sub(1);
         // Whatever the reason, the program misses it: a note it would run at
         // once too. What was typed behind it has an answer of its own.
         if typed
@@ -1109,6 +1115,9 @@ impl TerminalView {
         if news && (std::mem::take(&mut self.answer_dismissed) || !same) {
             self.input_error = error;
             cx.notify();
+        }
+        if before_last_paste {
+            self.dismiss_paste_refusal();
         }
         self.report_settled(cx);
     }
@@ -1309,6 +1318,9 @@ impl TerminalView {
             // yet. One that takes no typing has nothing to say of it.
             let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
             if typed && !self.panes().read_only() {
+                if paste {
+                    self.end_earlier_paste(cx);
+                }
                 self.refuse_typed(cx);
                 self.refused_typing = true;
             }
@@ -1393,6 +1405,15 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
+        if matches!(operation, Input::Paste(_) | Input::Place(_)) {
+            self.end_earlier_paste(cx);
+        }
+        self.queue_input(input, operation, cx)
+    }
+
+    /// Send what the person gave earlier, as the paths of files that took a
+    /// while: what is said of a paste or a note since then stays.
+    fn queue_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
         // It may be the rest of a line whose beginning was refused. How far the
         // session has come cannot be known here: none goes to it before its
         // screen is seen.
@@ -1479,10 +1500,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> bool {
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
-            self.input_rejection = Some(
-                "Note not pasted. Paste or drop images directly into the agent’s terminal.".into(),
-            );
-            cx.notify();
+            self.end_earlier_paste(cx);
+            self.input_rejection = Some(NOTE_HAS_IMAGES.into());
             return false;
         }
         let Some(input) = self.drop_target(window.mouse_position()) else {
@@ -1494,6 +1513,21 @@ impl TerminalView {
             self.focus_drop(input, window, cx);
         }
         pasted
+    }
+
+    /// Why an earlier paste or note was refused is not said of the one given
+    /// now, also if the session has yet to answer it.
+    fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_paste_refusal();
+        self.before_last_paste = self.input_queue.unanswered.borrow().len();
+        self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
+        cx.notify();
+    }
+
+    /// As a click does, but only if a paste or a note was refused.
+    fn dismiss_paste_refusal(&mut self) {
+        let error = self.input_error.as_deref();
+        self.answer_dismissed |= error.is_some_and(is_paste_refusal);
     }
 
     fn focus_drop(&mut self, input: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -2081,6 +2115,15 @@ fn unsent_in(message: Option<&str>) -> Option<&'static str> {
 /// What is said of input the view's own queue did not take.
 const NOT_TAKEN: &str = "Input was not sent: terminal queue is busy or disconnected.";
 
+/// What is said of a note whose images the session can't be given.
+const NOTE_HAS_IMAGES: &str =
+    "Note not pasted. Paste or drop images directly into the agent’s terminal.";
+
+/// Whether `error` is why a paste or a note was refused.
+fn is_paste_refusal(error: &str) -> bool {
+    crate::panes::PASTE_REFUSALS.contains(&error)
+}
+
 /// What is said while files are on their way to the agent (`files.rs`).
 const SENDING_FILES: &str = "Sending files to the agent…";
 
@@ -2100,7 +2143,8 @@ fn until_clicked(said: &str) -> String {
 /// `quiet`, as when its agent restarts, an ended session's failure is no
 /// error, nor is input that failed because of it. That typed input was not
 /// sent, or only in part, is still said, and so is a rejection of input, the
-/// two together. A rejection hides any other error of input.
+/// two together. Why a paste or a note was refused is said beside a rejection
+/// too, which hides any other error of input.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -2110,14 +2154,16 @@ fn painted(
     failure: impl Fn() -> Option<String>,
 ) -> Option<String> {
     let unsent = unsent_in(input_error);
+    let ended_quietly = || quiet && (finished() || closed() || failure().is_some());
     if let Some(rejection) = rejection {
-        return Some(match unsent {
-            Some(unsent) if !rejection.starts_with(unsent) => format!("{unsent} {rejection}"),
+        let refused = || input_error.filter(|error| is_paste_refusal(error) && !ended_quietly());
+        return Some(match unsent.or_else(refused) {
+            Some(said) if !rejection.starts_with(said) => format!("{said} {rejection}"),
             _ => rejection.into(),
         });
     }
     if let Some(error) = input_error
-        && (unsent.is_some() || !(quiet && (finished() || closed() || failure().is_some())))
+        && (unsent.is_some() || !ended_quietly())
     {
         return Some(error.into());
     }
@@ -3296,7 +3342,9 @@ mod tests {
         use super::*;
 
         /// What the test session answers to a note of several lines.
-        const NOTE_REFUSED: &str = "The note was not dropped.";
+        const NOTE_REFUSED: &str = crate::panes::NOTE_WOULD_RUN;
+        /// And to such a paste, as before it knows whether the program takes it.
+        const PASTE_REFUSED: &str = crate::panes::PASTE_REFUSALS[0];
 
         struct TestBackend {
             pending: Mutex<Option<Update>>,
@@ -3389,6 +3437,9 @@ mod tests {
                 // As by a program without bracketed paste.
                 if matches!(&input, Input::Place(text) if text.contains('\n')) {
                     return Err(io::Error::other(NOTE_REFUSED));
+                }
+                if matches!(&input, Input::Paste(text) if text.contains('\n')) {
+                    return Err(io::Error::other(PASTE_REFUSED));
                 }
                 guard.push((pane, input));
                 self.sent_cv.notify_all();
@@ -3973,6 +4024,193 @@ mod tests {
                 "sent before the new screen: after a key the full queue refused and a refused \
                  note, after one the session refused and a note, after a note alone, after a \
                  scroll behind it, after a key that was taken"
+            );
+        }
+
+        /// Why a note was refused is said also while something older is, which
+        /// stays until the terminal is clicked.
+        #[gpui::test]
+        fn a_refused_note_is_said_beside_what_was_said_before(cx: &mut TestAppContext) {
+            let mut after = Vec::new();
+            for older in [NOT_TAKEN, NOT_PASTED] {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                if older == NOT_TAKEN {
+                    // The session takes nothing while this is held.
+                    let stalled = session.sent.lock().unwrap();
+                    vcx.simulate_keystrokes(&["a"; INPUT_SLOTS + 1].join(" "));
+                    drop(stalled);
+                    wait_answered(&view, vcx);
+                } else {
+                    view.update(vcx, |view, _| view.say_undelivered(None, Some(older)));
+                }
+                let before = view.read_with(vcx, |view, _| view.message());
+                assert_eq!(before, Some(until_clicked(older)), "before the note");
+
+                assert!(view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                wait_answered(&view, vcx);
+                after.push(view.read_with(vcx, |view, _| view.message()).unwrap());
+            }
+            assert_eq!(
+                after,
+                [NOT_TAKEN, NOT_PASTED]
+                    .map(|older| format!("{NOTE_REFUSED} {}", until_clicked(older))),
+                "after the note: behind a key the full queue refused, then behind files"
+            );
+        }
+
+        /// Of several notes only the last one's reason is said, also while the
+        /// session has not answered it, or answers the one before late.
+        #[gpui::test]
+        fn a_refused_note_is_not_said_to_have_failed_as_the_one_before(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"$ ");
+            let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+            view.update(vcx, |view, _| {
+                view.route_files(|_| files::Route::Unavailable);
+            });
+            let (line, lines, images) = (("one", false), ("one\ntwo", false), ("one", true));
+            for (notes, before, after) in [
+                (&[lines][..], "", NOTE_REFUSED),
+                (&[images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[lines][..], "", NOTE_REFUSED),
+                (&[lines, images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[line, lines, images][..], NOTE_HAS_IMAGES, NOTE_HAS_IMAGES),
+                (&[lines, lines][..], "", NOTE_REFUSED),
+                (&[line][..], "", ""),
+            ] {
+                // The session answers nothing while this is held.
+                let unanswered = session.sent.lock().unwrap();
+                for (text, has_images) in notes {
+                    view.update_in(vcx, |view, window, cx| {
+                        view.place_at_pointer((*text).into(), *has_images, window, cx)
+                    });
+                }
+                let said = |vcx: &mut gpui::VisualTestContext| {
+                    view.read_with(vcx, |view, _| view.message())
+                        .unwrap_or_default()
+                };
+                let unanswered_said = said(vcx);
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                assert_eq!(
+                    (unanswered_said.as_str(), said(vcx).as_str()),
+                    (before, after),
+                    "before and after the answer to {notes:?}"
+                );
+            }
+        }
+
+        /// Nor of files behind it that are not sent, also if the note is answered
+        /// only then.
+        #[gpui::test]
+        fn a_file_that_failed_brings_no_earlier_notes_reason_back(cx: &mut TestAppContext) {
+            let file = ExternalPaths([PathBuf::from("/tmp/a.txt")].into_iter().collect());
+            let said = [false, true].map(|late| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                // The session answers nothing while this is held.
+                let unanswered = session.sent.lock().unwrap();
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                });
+                let unanswered = if late {
+                    Some(unanswered)
+                } else {
+                    drop(unanswered);
+                    wait_answered(&view, vcx);
+                    None
+                };
+                view.update(vcx, |view, cx| view.receive_paths(PaneId(1), &file, cx));
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                view.read_with(vcx, |view, _| view.message()).unwrap()
+            });
+            let not_sent = "File not sent. Check the agent’s profile and machine, then try again.";
+            assert_eq!(said, [not_sent; 2], "answered before, then late");
+        }
+
+        /// Nor of a paste behind it, or of a note that found no room.
+        #[gpui::test]
+        fn a_paste_or_a_note_not_taken_is_said_for_its_own_reason(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut said = Vec::new();
+            for (text, has_images, late) in [
+                ("one", true, false),
+                ("one\ntwo", false, false),
+                ("one\ntwo", false, true),
+            ] {
+                let session = TestBackend::with_text(pane, b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                // The session answers nothing while this is held.
+                let unanswered = late.then(|| session.sent.lock().unwrap());
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer(text.into(), has_images, window, cx)
+                });
+                if !late {
+                    wait_answered(&view, vcx);
+                }
+                view.update_in(vcx, |view, window, cx| {
+                    if has_images {
+                        view.send_input(pane, Input::Paste("one\ntwo".into()), cx)
+                    } else {
+                        view.fill_queue();
+                        view.place_at_pointer("one".into(), false, window, cx)
+                    }
+                });
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                said.push(view.read_with(vcx, |view, _| view.message()).unwrap());
+            }
+            let no_room = until_clicked(NOT_TAKEN);
+            assert_eq!(
+                said,
+                [PASTE_REFUSED.to_owned(), no_room.clone(), no_room],
+                "after a paste behind a note with images, then after a note the full queue \
+                 refused behind one of two lines, answered before, then late"
+            );
+        }
+
+        /// Nor of a paste whose pane has ended.
+        #[gpui::test]
+        fn a_paste_into_an_ended_pane_is_said_for_its_own_reason(cx: &mut TestAppContext) {
+            let said = [false, true].map(|late| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                // The session answers nothing while this is held.
+                let unanswered = late.then(|| session.sent.lock().unwrap());
+                assert!(view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                if !late {
+                    wait_answered(&view, vcx);
+                }
+                vcx.refresh().unwrap();
+                view.update(vcx, |view, _| view.grid.borrow_mut().screens.clear());
+                vcx.write_to_clipboard(ClipboardItem::new_string("text".into()));
+                vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                    "cmd-v"
+                } else {
+                    "ctrl-shift-v"
+                });
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                view.read_with(vcx, |view, _| view.message())
+            });
+            let not_sent = Some(until_clicked(remote::NOT_SENT));
+            assert_eq!(
+                said,
+                [not_sent.clone(), not_sent],
+                "the note before it answered before, then late"
             );
         }
 
@@ -5005,18 +5243,20 @@ mod tests {
                 ),
                 None
             );
-            assert_eq!(
-                painted(
-                    Some("terminal queue is busy"),
-                    Some("broken pipe"),
-                    true,
-                    || true,
-                    || true,
-                    || Some("connection lost".into()),
-                )
-                .as_deref(),
-                Some("terminal queue is busy")
-            );
+            for error in ["broken pipe", crate::panes::NOTE_WOULD_RUN] {
+                assert_eq!(
+                    painted(
+                        Some("terminal queue is busy"),
+                        Some(error),
+                        true,
+                        || true,
+                        || true,
+                        || Some("connection lost".into()),
+                    )
+                    .as_deref(),
+                    Some("terminal queue is busy")
+                );
+            }
         }
 
         #[test]

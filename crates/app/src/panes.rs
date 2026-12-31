@@ -62,6 +62,10 @@ const OUTPUT_DRAIN_BUDGET: usize = 512 * 1024;
 const INPUT_CHUNK: usize = 1024;
 
 const PASTE_MODE_UNKNOWN: &str = "Multiline paste is unavailable until the terminal reports its paste mode; use a newer tmux server or wait for the shell to enable bracketed paste.";
+pub(crate) const NOTE_WOULD_RUN: &str = "The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.";
+
+/// All that [`paste_refused`] says.
+pub(crate) const PASTE_REFUSALS: [&str; 2] = [PASTE_MODE_UNKNOWN, NOTE_WOULD_RUN];
 
 /// Why a multiline paste or dropped note is refused: the pane does not yet know
 /// whether bracketed paste is active, or a dropped note targets a program that
@@ -76,9 +80,7 @@ pub(crate) fn paste_refused(
     }
     match terminal.modes().ok()?.bracketed_paste {
         Some(true) => None,
-        Some(false) if placed => Some(
-            "The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.",
-        ),
+        Some(false) if placed => Some(NOTE_WOULD_RUN),
         Some(false) => None,
         None => Some(PASTE_MODE_UNKNOWN),
     }
