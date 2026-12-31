@@ -853,7 +853,12 @@ impl TerminalView {
 
     /// What it says of typed input that was not sent, or only in part.
     fn unsent(&self) -> Option<&'static str> {
-        let said = [self.typed_lost, unsent_in(self.said_error())];
+        // A full queue is this view's own: elsewhere only the loss is true.
+        let typed = self.typed_lost.map(|said| match said {
+            NOT_TAKEN => remote::NOT_SENT,
+            said => said,
+        });
+        let said = [typed, unsent_in(self.said_error())];
         UNSENT.into_iter().find(|one| said.contains(&Some(*one)))
     }
 
@@ -3710,6 +3715,36 @@ mod tests {
                 &sent[..],
                 [(_, Input::Key(KeyPress { key, .. }))] if key == "c"
             ));
+        }
+
+        /// A key that found the queue full is missing for the program also once
+        /// all the others have arrived, and in the pane's next view.
+        #[gpui::test]
+        fn a_key_the_full_queue_refused_is_said_by_the_next_view(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let session = TestBackend::with_text(pane, b"$ ");
+            let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+            assert!(lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+            // The session takes nothing while this is held.
+            let stalled = session.sent.lock().unwrap();
+            vcx.simulate_keystrokes(&["a"; INPUT_SLOTS + 1].join(" "));
+            drop(stalled);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !lost.read_with(vcx, |lost, _| lost.input_answered()) {
+                assert!(Instant::now() < deadline, "the input was not answered");
+                std::thread::sleep(Duration::from_millis(1));
+                vcx.run_until_parked();
+            }
+            assert_eq!(session.sent.lock().unwrap().len(), INPUT_SLOTS);
+            let said = lost.read_with(vcx, |lost, _| lost.message());
+            assert_eq!(said, Some(until_clicked(NOT_TAKEN)));
+
+            let (next, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), vcx);
+            next.update(vcx, |next, cx| next.replace(lost.read(cx)));
+            // Its own queue is not the one that was full.
+            let said = next.read_with(vcx, |next, _| next.message());
+            assert_eq!(said, Some(until_clicked(remote::NOT_SENT)));
         }
 
         /// Files still on their way go nowhere once their view is gone, and
