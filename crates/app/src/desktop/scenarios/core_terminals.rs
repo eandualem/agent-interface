@@ -2426,8 +2426,7 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
         // One dropped while files are on their way is still explained once they
         // have arrived or failed.
         if sandboxed {
-            let uploads = [("local.txt", ""), ("busy.txt", "Machine unreachable.")];
-            let said = uploads.map(|(name, failed)| {
+            let said = ["local.txt", "busy.txt"].map(|name| {
                 let file = dir.path().join(name);
                 std::fs::write(&file, b"abc").unwrap();
                 vcx.update(|w, cx| assert!(drop_file(w, cx, position, &file)));
@@ -2444,17 +2443,11 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
                     .unwrap();
                 wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
                 let said = view.read_with(&vcx, |view, _| view.message());
-                let said = said.unwrap_or_default();
-                (
-                    said.contains("Note not pasted"),
-                    said.contains(failed),
-                    said,
-                )
+                said.unwrap_or_default()
             });
-            assert!(
-                said.iter().all(|(note, file, _)| *note && *file),
-                "after a file that arrived, then after one that failed: {said:?}"
-            );
+            let note = "Note not pasted. Paste or drop images directly into the agent’s terminal.";
+            let failed = "busy.txt: Machine unreachable. Click the terminal to dismiss.";
+            assert_eq!(said, [note.to_owned(), format!("{note} {failed}")]);
         }
         close_browser(window, &mut vcx);
     }

@@ -4088,7 +4088,6 @@ mod tests {
                 (&b"$ "[..], "shift-pageup"),
                 (&b"\x1b[?1003h$ "[..], "move"),
                 (&b"$ "[..], "paths"),
-                (&b"$ "[..], "c"),
             ] {
                 let session = TestBackend::with_text(pane, screen);
                 let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
@@ -4130,8 +4129,43 @@ mod tests {
                     ("shift-pageup", NOTE_REFUSED.to_owned()),
                     ("move", NOTE_REFUSED.to_owned()),
                     ("paths", NOTE_REFUSED.to_owned()),
-                    ("c", String::new()),
                 ]
+            );
+        }
+
+        /// A key ends it as it is typed, however long the session takes with it.
+        #[gpui::test]
+        fn a_key_ends_why_a_note_was_refused_at_once(cx: &mut TestAppContext) {
+            let after = [false, true].map(|has_images| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                // The first key after the pointer draws the window anyway.
+                vcx.simulate_keystrokes("shift-pageup");
+                wait_answered(&view, vcx);
+                assert!(vcx.debug_bounds("terminal-message-words").is_some());
+
+                // The session answers nothing while this is held.
+                let unanswered = session.sent.lock().unwrap();
+                vcx.simulate_keystrokes("c");
+                let painted = vcx.debug_bounds("terminal-message-words").is_some();
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                (painted, view.read_with(vcx, |view, _| view.message()))
+            });
+            assert_eq!(
+                after,
+                [(false, None), (false, None)],
+                "painted before the key's answer, and said after it: a note of two lines, \
+                 then one with images"
             );
         }
 
