@@ -75,6 +75,8 @@ fn a_join_given_up_on_its_way_ends_without_a_cancellation(cx: &mut gpui::TestApp
         join_by_code_and(
             &pane,
             |view, cx| {
+                // Its version was read: the join is on its way.
+                view.sent.set(true).unwrap();
                 if back {
                     view.back(cx);
                 } else {

@@ -887,6 +887,9 @@ impl Conversation {
                         .children(label.map(ui::anchor));
                     let chips = made.map(|(revision, changed)| {
                         ui::message_changes(changed.iter().enumerate().map(|(index, place)| {
+                            if !self.shows_places {
+                                return ui::changed_label(place.label.clone()).into_any_element();
+                            }
                             let anchor = stored::Anchor {
                                 revision_id: Some(revision.to_owned()),
                                 sheet: Some(place.sheet.clone()),
@@ -898,11 +901,10 @@ impl Conversation {
                                 place.label.clone(),
                                 &place.label,
                             )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.emit(super::ConversationEvent::Show(anchor.clone()))
-                                },
-                            ))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(super::ConversationEvent::Show(anchor.clone()))
+                            }))
+                            .into_any_element()
                         }))
                     });
                     let chips = chips.or_else(|| {

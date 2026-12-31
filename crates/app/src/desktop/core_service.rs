@@ -185,6 +185,10 @@ fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, St
         }
         now => return Ok(now),
     }
+    // An update can have been taken back since its version was read.
+    if let Some(line) = too_old(client.program(), &client.path_env()) {
+        return Err(line);
+    }
     send(client, kept).map_err(|failure| match failure {
         Failure::Unanswered(Error::TimedOut) => {
             "Agent Interface Core took too long to answer the start request.".into()

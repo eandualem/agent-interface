@@ -1155,8 +1155,9 @@ On a default launch (no `--data-dir` and empty `AGENT_INTERFACE_DATA_DIR`),
 an older release. That check precedes diagnostic logging because the XDG state
 and data roots can coincide; when the marker is present (or cannot be checked),
 the Terms window stops with an attention message and Quit so launch never opens
-an empty library beside it. The message names 0.5.9, the last release that finishes
-such a move; the record has to stay for that. `desktop::earlier_folders` also continues reading
+an empty library beside it. Where the marker is present the message names 0.5.9, the
+last release that finishes such a move; the record has to stay for that. Where it
+cannot be checked, the message asks to make it readable. `desktop::earlier_folders` also continues reading
 any existing `earlier-folder-acceptance.json` receipt beside `settings.toml`
 for saved Terms acceptance and an in-place library path (checked by default
 library lookup after CLI and environment overrides).
@@ -6809,8 +6810,10 @@ follows the join nor asks again by itself. Try again reads the login shell's PAT
 anew (`probe::login_path`), keeps that PATH on the same Core executable
 (`Client::with_path`), and re-checks its version with the refreshed PATH before
 sending the same request. Meanwhile and before, Cancel, Back or closing the page
-sends nothing. Once the join may have reached Core (`Pane::sent`), the version is
-not checked again: it is followed and cancelled whatever Core is there by then.
+sends nothing. `Pane::sent` settles once whether the join goes out, by its worker
+when the version was read or by the person who gives it up before that. Once it may
+have reached Core, the version is not checked again: the join is followed and
+cancelled whatever Core is there by then.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 

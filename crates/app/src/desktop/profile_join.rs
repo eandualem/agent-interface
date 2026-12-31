@@ -35,7 +35,7 @@ use gpui::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -136,8 +136,9 @@ pub(super) struct Pane {
     retry: Option<gpui::Task<()>>,
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
-    /// Whether the join under way may have reached Core.
-    sent: Arc<AtomicBool>,
+    /// Whether the join under way goes to Core, settled once by whoever is first: its
+    /// worker, with the version read, or the person who gives it up before that.
+    sent: Arc<OnceLock<bool>>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
     _released: gpui::Subscription,
     /// The field a join code is typed in, made when the page asks for one.
@@ -271,12 +272,10 @@ impl Pane {
     /// thread of its own, once.
     fn give_up_in_background(&mut self) {
         self.following.store(false, Ordering::Release);
-        self.live.store(false, Ordering::SeqCst);
-        // Quitting comes here and so does the page's end: the first takes the join,
-        // also one that Core knows nothing of yet.
+        self.live.store(false, Ordering::Release);
         if self.join_live()
+            && *self.sent.get_or_init(|| false)
             && let Some(join) = self.join.take()
-            && self.sent.load(Ordering::SeqCst)
         {
             let held = giving_up::Held::hold();
             std::thread::spawn(move || abandon(&join, held));
@@ -575,7 +574,7 @@ impl Pane {
         // Core's version is checked only before the join is first sent: one that
         // may have reached Core is followed and cancelled whatever runs there now.
         let sent = self.sent.clone();
-        let check_version = action == Action::Join && !sent.load(Ordering::SeqCst);
+        let check_version = sent.get().is_none();
         let client = self.client.clone();
         cx.background_executor()
             .spawn(async move {
@@ -583,12 +582,10 @@ impl Pane {
                     && let Some(line) = core_service::too_old(client.program(), &client.path_env())
                 {
                     Update::TooOld(line.into())
+                } else if !*sent.get_or_init(|| true) {
+                    // Given up meanwhile: the page has left this join.
+                    return;
                 } else {
-                    sent.store(true, Ordering::SeqCst);
-                    // A page that closed before that gives nothing up.
-                    if check_version && !live.load(Ordering::SeqCst) {
-                        return;
-                    }
                     let ran = join.run(action, &|| live.load(Ordering::Acquire), &mut |_| {});
                     Update::Ran(
                         action,
@@ -704,6 +701,16 @@ impl Pane {
             return;
         }
         if !self.join_live() {
+            return;
+        }
+        if !*self.sent.get_or_init(|| false) {
+            // Core knows of no join, and none is sent any more.
+            self.join = None;
+            let leaving = std::mem::take(&mut self.leaving);
+            self.start_over(cx);
+            if leaving {
+                self.leave(cx);
+            }
             return;
         }
         self.cancelling = true;
