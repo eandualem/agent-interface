@@ -287,6 +287,9 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
+    /// Whether the last note was not pasted for its images, until the terminal is
+    /// clicked or typed into, or another paste or note is given.
+    note_has_images: bool,
     /// Whether what was typed last was refused: here, by its full queue or for
     /// want of a pane to type into, by the session, or in the lost view of the
     /// same session.
@@ -689,6 +692,7 @@ impl TerminalView {
             before_last_paste: 0,
             typed_lost: None,
             input_rejection: None,
+            note_has_images: false,
             refused_typing: false,
             file_route: None,
             transferring: false,
@@ -742,12 +746,13 @@ impl TerminalView {
 
     /// What stays until the terminal is clicked, typed input that was lost first.
     fn rejection(&self) -> Option<String> {
-        let rejection = self.input_rejection.as_deref();
-        match (self.typed_lost, rejection) {
-            (None, rejection) => rejection.map(Into::into),
-            (Some(typed), None) => Some(until_clicked(typed)),
-            (Some(typed), Some(rejection)) => Some(until_clicked(&format!("{typed} {rejection}"))),
+        let note = self.note_has_images.then_some(NOTE_HAS_IMAGES);
+        let said = [self.typed_lost, note, self.input_rejection.as_deref()];
+        let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if self.typed_lost.is_some() {
+            return Some(until_clicked(&said));
         }
+        (!said.is_empty()).then_some(said)
     }
 
     /// The same notice at the foot of the terminal or above a stopped agent's card.
@@ -1109,9 +1114,15 @@ impl TerminalView {
             self.refused_typing = true;
         }
         let same = self.input_error == error;
-        // A scroll or a click does not bring lost typing back, and a session
-        // that drops one only repeats what it said before.
-        let news = typed || !same && unsent_in(self.input_error.as_deref()).is_none();
+        let news = if self.said_error().is_some_and(is_paste_refusal) {
+            // What the person gives next ends it at once. A good answer is to a
+            // scroll, to files dropped before, or to a key before it was said.
+            typed && error.is_some()
+        } else {
+            // A scroll or a click does not bring lost typing back, and a session
+            // that drops one only repeats what it said before.
+            typed || !same && unsent_in(self.input_error.as_deref()).is_none()
+        };
         if news && (std::mem::take(&mut self.answer_dismissed) || !same) {
             self.input_error = error;
             cx.notify();
@@ -1320,6 +1331,8 @@ impl TerminalView {
             if typed && !self.panes().read_only() {
                 if paste {
                     self.end_earlier_paste(cx);
+                } else {
+                    self.end_paste_refusal(cx);
                 }
                 self.refuse_typed(cx);
                 self.refused_typing = true;
@@ -1407,6 +1420,8 @@ impl TerminalView {
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
         if matches!(operation, Input::Paste(_) | Input::Place(_)) {
             self.end_earlier_paste(cx);
+        } else if matches!(operation, Input::Key(_)) {
+            self.end_paste_refusal(cx);
         }
         self.queue_input(input, operation, cx)
     }
@@ -1501,7 +1516,7 @@ impl TerminalView {
     ) -> bool {
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
             self.end_earlier_paste(cx);
-            self.input_rejection = Some(NOTE_HAS_IMAGES.into());
+            self.note_has_images = true;
             return false;
         }
         let Some(input) = self.drop_target(window.mouse_position()) else {
@@ -1518,10 +1533,19 @@ impl TerminalView {
     /// Why an earlier paste or note was refused is not said of the one given
     /// now, also if the session has yet to answer it.
     fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
-        self.dismiss_paste_refusal();
+        self.end_paste_refusal(cx);
         self.before_last_paste = self.input_queue.unanswered.borrow().len();
-        self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
         cx.notify();
+    }
+
+    /// The person goes on: why a paste or a note was refused is no longer said.
+    /// Every key comes here, so nothing is drawn again unless it was.
+    fn end_paste_refusal(&mut self, cx: &mut Context<Self>) {
+        if self.note_has_images || self.said_error().is_some_and(is_paste_refusal) {
+            self.dismiss_paste_refusal();
+            self.note_has_images = false;
+            cx.notify();
+        }
     }
 
     /// As a click does, but only if a paste or a note was refused.
@@ -1984,6 +2008,7 @@ impl Render for TerminalView {
                     }
                     view.typed_lost = None;
                     view.input_rejection = None;
+                    view.note_has_images = false;
                     view.answer_dismissed = true;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
@@ -4060,6 +4085,127 @@ mod tests {
                 [NOT_TAKEN, NOT_PASTED]
                     .map(|older| format!("{NOTE_REFUSED} {}", until_clicked(older))),
                 "after the note: behind a key the full queue refused, then behind files"
+            );
+        }
+
+        /// Until the person clicks, types or gives something else: not by what they
+        /// scroll or point at, nor by the paths of files dropped before the note.
+        #[gpui::test]
+        fn a_refused_note_is_said_until_the_person_goes_on(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut said = Vec::new();
+            for (screen, act) in [
+                (&b"$ "[..], "wheel"),
+                (&b"$ "[..], "shift-pageup"),
+                (&b"\x1b[?1003h$ "[..], "move"),
+                (&b"$ "[..], "paths"),
+            ] {
+                let session = TestBackend::with_text(pane, screen);
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                assert!(view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                wait_answered(&view, vcx);
+                vcx.refresh().unwrap();
+                let before = view.read_with(vcx, |view, _| view.message());
+                assert_eq!(before.as_deref(), Some(NOTE_REFUSED), "before {act}");
+
+                let (bounds, cell) = view
+                    .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                    .unwrap();
+                let position = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+                match act {
+                    "wheel" => vcx.simulate_event(gpui::ScrollWheelEvent {
+                        position,
+                        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                        modifiers: Modifiers::none(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                    }),
+                    "move" => vcx.simulate_mouse_move(position, None, Modifiers::none()),
+                    // As an upload does that ends now.
+                    "paths" => assert!(view.update(vcx, |view, cx| {
+                        view.queue_input(pane, Input::Paste("'/copy/a.txt'".into()), cx)
+                    })),
+                    keys => vcx.simulate_keystrokes(keys),
+                }
+                wait_answered(&view, vcx);
+                assert!(!session.sent.lock().unwrap().is_empty(), "{act} went out");
+                let after = view.read_with(vcx, |view, _| view.message());
+                said.push((act, after.unwrap_or_default()));
+            }
+            assert_eq!(
+                said,
+                [
+                    ("wheel", NOTE_REFUSED.to_owned()),
+                    ("shift-pageup", NOTE_REFUSED.to_owned()),
+                    ("move", NOTE_REFUSED.to_owned()),
+                    ("paths", NOTE_REFUSED.to_owned()),
+                ]
+            );
+        }
+
+        /// A key ends it as it is typed, however long the session takes with it.
+        #[gpui::test]
+        fn a_key_ends_why_a_note_was_refused_at_once(cx: &mut TestAppContext) {
+            let after = [false, true].map(|has_images| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                // The first key after the pointer draws the window anyway.
+                vcx.simulate_keystrokes("shift-pageup");
+                wait_answered(&view, vcx);
+                assert!(vcx.debug_bounds("terminal-message-words").is_some());
+
+                // The session answers nothing while this is held.
+                let unanswered = session.sent.lock().unwrap();
+                vcx.simulate_keystrokes("c");
+                let painted = vcx.debug_bounds("terminal-message-words").is_some();
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                (painted, view.read_with(vcx, |view, _| view.message()))
+            });
+            assert_eq!(
+                after,
+                [(false, None), (false, None)],
+                "painted before the key's answer, and said after it: a note of two lines, \
+                 then one with images"
+            );
+        }
+
+        /// Also one whose pane has ended: that it was not sent is said alone.
+        #[gpui::test]
+        fn a_key_into_an_ended_pane_ends_why_a_note_was_refused(cx: &mut TestAppContext) {
+            let after = [false, true].map(|has_images| {
+                let session = TestBackend::with_text(PaneId(1), b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| {
+                    view.route_files(|_| files::Route::Unavailable);
+                });
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                let said = view.read_with(vcx, |view, _| view.message());
+                assert!(said.is_some(), "before the key");
+                view.update(vcx, |view, _| view.grid.borrow_mut().screens.clear());
+                vcx.simulate_keystrokes("c");
+                view.read_with(vcx, |view, _| view.message())
+            });
+            let not_sent = Some(until_clicked(remote::NOT_SENT));
+            assert_eq!(
+                after,
+                [not_sent.clone(), not_sent],
+                "after a note of two lines, then after one with images"
             );
         }
 
