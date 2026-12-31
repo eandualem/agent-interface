@@ -3256,8 +3256,8 @@ mod tests {
             pending: Mutex<Option<Update>>,
             sent: Mutex<Vec<(PaneId, Input)>>,
             sent_cv: Condvar,
-            /// What the next input waits for before it is refused.
-            refuses: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+            /// The kind of error the next input waits for before it is refused.
+            refuses: Mutex<Option<std::sync::mpsc::Receiver<io::ErrorKind>>>,
             visible: Mutex<Vec<bool>>,
             sizes: Mutex<Vec<(u16, u16)>>,
             ignore_size_calls: AtomicUsize,
@@ -3296,10 +3296,11 @@ mod tests {
                 })
             }
 
-            /// Refuse the next input at once.
+            /// Refuse the next input at once, but not what is queued behind it:
+            /// after the answer, a test could not tell when that is over.
             fn refuse_next(&self) {
                 let (release, released) = std::sync::mpsc::channel();
-                release.send(()).unwrap();
+                release.send(io::ErrorKind::Other).unwrap();
                 *self.refuses.lock().unwrap() = Some(released);
             }
 
@@ -3335,11 +3336,8 @@ mod tests {
                 _reservation: Option<Arc<InputReservation>>,
             ) -> io::Result<()> {
                 if let Some(released) = self.refuses.lock().unwrap().take() {
-                    let _ = released.recv();
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        remote::NOT_SENT,
-                    ));
+                    let kind = released.recv().unwrap_or(io::ErrorKind::NotConnected);
+                    return Err(io::Error::new(kind, remote::NOT_SENT));
                 }
                 let mut guard = self.sent.lock().unwrap();
                 guard.push((pane, input));
@@ -3574,7 +3572,7 @@ mod tests {
                 if hidden {
                     view.update(vcx, |view, cx| view.hide(cx));
                 }
-                release.send(()).unwrap();
+                release.send(io::ErrorKind::NotConnected).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !view.read_with(vcx, |view, _| view.input_answered()) {
                     assert!(Instant::now() < deadline, "the input was not answered");
@@ -3780,9 +3778,7 @@ mod tests {
             assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
             vcx.refresh().unwrap();
 
-            let (release, released) = std::sync::mpsc::channel();
-            *session.refuses.lock().unwrap() = Some(released);
-            release.send(()).unwrap();
+            session.refuse_next();
             let said = ["a", "c"].map(|key| {
                 vcx.simulate_keystrokes(key);
                 let deadline = Instant::now() + Duration::from_secs(5);
