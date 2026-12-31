@@ -2541,39 +2541,33 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_that_waits_for_a_screen_its_client_never_sends_was_not_sent() {
+    fn a_paste_its_worker_ends_without_answering_was_not_sent() {
         let server = TmuxServer::start().unwrap();
-        // It prints nothing of its own, not even a prompt.
-        let quiet = "exec sleep 60";
-        server
-            .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, quiet])
-            .unwrap();
         let layout = layout(&server);
-        let (panes, _woken) = start_panes(&server, &layout);
+        let (mut panes, _woken) = start_panes(&server, &layout);
+        // No worker serves this state, so the paste waits until it is dropped
+        // here, as by a worker that ends with its client.
+        panes.shutdown();
+        panes.shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            wake: Mutex::new(None),
+        });
         let pane = layout.panes[0].id;
-        let client = panes.client.lock().unwrap().id().to_string();
-        let stopped = std::process::Command::new("kill")
-            .args(["-STOP", &client])
-            .status()
-            .unwrap();
-        assert!(stopped.success());
-        // Output that begins inside a character asks tmux for the screen.
-        {
-            let mut state = panes.shared.lock();
-            state.queued += 1;
-            state.queue.push_back(Event::Output(pane, vec![0x80]));
-        }
-        panes.shared.changed.notify_all();
+        let paste = Input::Paste("typed".into());
         let said = thread::scope(|scope| {
-            let (done, received) = mpsc::channel();
-            let panes = &panes;
-            scope.spawn(move || {
-                let _ =
-                    done.send(panes.send_reserved_input(pane, Input::Paste("typed".into()), None));
-            });
-            assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
-            panes.client.lock().unwrap().kill().unwrap();
-            received.recv().unwrap()
+            let sending = scope.spawn(|| panes.send_reserved_input(pane, paste, None));
+            let (mut state, _) = panes
+                .shared
+                .changed
+                .wait_timeout_while(panes.shared.lock(), Duration::from_secs(5), |state| {
+                    state.urgent_inputs.is_empty()
+                })
+                .unwrap();
+            assert!(!state.urgent_inputs.is_empty(), "the paste was not queued");
+            state.urgent_inputs.clear();
+            drop(state);
+            sending.join().unwrap()
         });
         assert_eq!(
             said.map_err(|error| error.to_string()),
