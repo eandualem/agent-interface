@@ -225,6 +225,14 @@ fn a_lost_shell_waits_for_the_answer_to_its_last_input(cx: &mut TestAppContext) 
     });
     assert_eq!(pane.view(cx), first, "opened again before the answer");
 
+    answered_in_part(&pane, &lost, cx);
+}
+
+/// The view that takes the place of `lost` says what became of its last input,
+/// which is answered only now.
+#[track_caller]
+fn answered_in_part(pane: &Pane, lost: &Entity<TerminalView>, cx: &mut TestAppContext) {
+    let first = Some(lost.entity_id());
     let said = crate::view::remote::SENT_IN_PART;
     lost.update(cx, |view, cx| view.take_answer(Some(said.into()), cx));
     pane.wait(
@@ -242,62 +250,42 @@ fn a_lost_shell_waits_for_the_answer_to_its_last_input(cx: &mut TestAppContext) 
     );
 }
 
-/// tmux takes a long paste more slowly than another window is chosen. All of it
-/// arrives, or the pane says that it did not.
+/// tmux can take longer over a long paste than another window takes to connect.
+/// That one waits for it too, or the paste is cut and nobody says so.
 #[gpui::test]
-fn a_long_paste_outlasts_the_choice_of_another_window(cx: &mut TestAppContext) {
-    const LENGTH: u64 = 2 * 1024 * 1024;
+fn another_window_waits_for_the_answer_to_the_last_input(cx: &mut TestAppContext) {
     let server = TmuxServer::start().unwrap();
-    let dir = tempfile::tempdir_in(short_temp_dir()).unwrap();
-    let pasted = dir.path().join("pasted");
-    let program = format!(
-        "stty raw -echo; printf ready; exec cat > '{}'",
-        pasted.display()
-    );
-    server
-        .run(&["new-session", "-d", "-s", "worker", &program])
-        .unwrap();
+    session_on(&server, "worker");
     server
         .run(&["new-window", "-d", "-t", "=worker:", "cat"])
         .unwrap();
     let pane = open("worker", &server.socket().unwrap(), cx);
-    pane.wait("program that reads", NO_TICK, cx, |terminal, cx| {
-        let view = terminal.view.as_ref();
-        view.is_some_and(|view| view.read(cx).screen_text().contains("ready"))
-    });
-    let other = pane.terminal.update(cx, |terminal, cx| {
+    pane.wait("first attach", NO_TICK, cx, attached);
+    let (lost, other) = pane.terminal.update(cx, |terminal, cx| {
         let windows = terminal.windows_for_header();
         let (other, _) = windows.into_iter().find(|(_, shown)| !shown).unwrap();
-        let view = terminal.view.clone().unwrap();
-        let text = "x".repeat(LENGTH as usize);
-        assert!(view.update(cx, |view, cx| view.paste(text, cx)));
+        let lost = terminal.view.clone().unwrap();
+        lost.read(cx).await_an_answer();
         terminal.select_window(other.clone(), cx);
-        other
+        (lost, other)
     });
-
-    let (mut arrived, mut since) = (0, Instant::now());
-    loop {
+    pane.wait("client of the other window", NO_TICK, cx, |_, _| {
+        server.run(&["list-clients"]).unwrap().lines().count() == 2
+    });
+    // It has all it needs to be shown in a moment.
+    let ready = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < ready {
         cx.run_until_parked();
-        let said = pane.terminal.read_with(cx, |terminal, cx| {
-            terminal.view.as_ref().unwrap().read(cx).message()
-        });
-        let now = std::fs::metadata(&pasted).map_or(0, |file| file.len());
-        let in_part = crate::view::remote::SENT_IN_PART;
-        if now == LENGTH || said.as_ref().is_some_and(|said| said.starts_with(in_part)) {
-            break;
-        }
-        if now > arrived {
-            (arrived, since) = (now, Instant::now());
-        }
-        assert!(
-            since.elapsed() < Duration::from_secs(5),
-            "{arrived} of {LENGTH} bytes arrived, and the pane says {said:?}"
-        );
+        let shown = pane.view(cx);
+        assert_eq!(shown, Some(lost.entity_id()), "shown before the answer");
         std::thread::sleep(Duration::from_millis(5));
     }
-    pane.wait("window chosen", NO_TICK, cx, move |terminal, cx| {
-        attached(terminal, cx) && terminal.selected_window.as_ref() == Some(&other)
-    });
+
+    answered_in_part(&pane, &lost, cx);
+    let shown = pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.selected_window.clone());
+    assert_eq!(shown, Some(other));
 }
 
 /// The first attempt gets no answer in time, and a later one does.

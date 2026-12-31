@@ -1008,12 +1008,6 @@ impl TerminalView {
         self.input_queue.budget.lock().count += INPUT_SLOTS;
     }
 
-    /// As if `text` were pasted into it.
-    #[cfg(test)]
-    pub(crate) fn paste(&mut self, text: String, cx: &mut Context<Self>) -> bool {
-        self.send_input(self.initial_input, Input::Paste(text), cx)
-    }
-
     /// Whether every input it took has been sent or refused.
     #[cfg(test)]
     pub(crate) fn input_answered(&self) -> bool {
