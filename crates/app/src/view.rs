@@ -288,7 +288,7 @@ pub struct TerminalView {
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
     /// Whether the last note was not pasted for its images, until the terminal is
-    /// clicked or another paste or note is given.
+    /// clicked or typed into, or another paste or note is given.
     note_has_images: bool,
     /// Whether what was typed last was refused: here, by its full queue or for
     /// want of a pane to type into, by the session, or in the lost view of the
@@ -1419,7 +1419,7 @@ impl TerminalView {
         if matches!(operation, Input::Paste(_) | Input::Place(_)) {
             self.end_earlier_paste(cx);
         } else if matches!(operation, Input::Key(_)) {
-            self.dismiss_paste_refusal();
+            self.end_paste_refusal(cx);
         }
         self.queue_input(input, operation, cx)
     }
@@ -1531,10 +1531,19 @@ impl TerminalView {
     /// Why an earlier paste or note was refused is not said of the one given
     /// now, also if the session has yet to answer it.
     fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
-        self.dismiss_paste_refusal();
+        self.end_paste_refusal(cx);
         self.before_last_paste = self.input_queue.unanswered.borrow().len();
-        self.note_has_images = false;
         cx.notify();
+    }
+
+    /// The person goes on: why a paste or a note was refused is no longer said.
+    /// Every key comes here, so nothing is drawn again unless it was.
+    fn end_paste_refusal(&mut self, cx: &mut Context<Self>) {
+        if self.note_has_images || self.said_error().is_some_and(is_paste_refusal) {
+            self.dismiss_paste_refusal();
+            self.note_has_images = false;
+            cx.notify();
+        }
     }
 
     /// As a click does, but only if a paste or a note was refused.
