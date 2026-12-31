@@ -154,6 +154,7 @@ struct State {
     unsent: Option<&'static str>,
     /// A pipe failure is reported without abandoning already queued output.
     transport_failure: Option<String>,
+    /// Panes tmux no longer found in the window, until a layout has them again.
     gone: Vec<PaneId>,
     /// Last size queued for this client, retained when its view is hidden.
     declared_size: Option<(u16, u16)>,
@@ -1832,6 +1833,13 @@ fn work(
                 &mut changed,
             );
             state = shared.lock();
+            if layout_event {
+                // A pane can come back from another window under its own ID.
+                let shown = &window.layout.panes;
+                state
+                    .gone
+                    .retain(|gone| shown.iter().all(|pane| pane.id != *gone));
+            }
             let missing_retired = matches!(result, Ok(Some(_)));
             match result {
                 Ok(Some(pane)) => {
