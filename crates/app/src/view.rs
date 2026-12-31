@@ -3814,6 +3814,35 @@ mod tests {
             );
         }
 
+        /// Nor does the key after it change what is said, of files or of why.
+        #[gpui::test]
+        fn a_key_behind_the_one_the_full_queue_refused_leaves_what_is_said(
+            cx: &mut TestAppContext,
+        ) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+            let session = TestBackend::with_text(pane, b"$ ");
+            session.take_update();
+            let (view, vcx) = mount_terminal(Arc::clone(&session), vcx);
+            view.update(vcx, |view, cx| view.keep_last_screen(lost.read(cx)));
+            assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+            // The session takes nothing while this is held.
+            let stalled = session.sent.lock().unwrap();
+            vcx.simulate_keystrokes(&["a"; INPUT_SLOTS + 1].join(" "));
+            // As a transfer says whose paths found the queue full too.
+            view.update(vcx, |view, _| {
+                view.input_rejection = Some(until_clicked("No paths were pasted."));
+            });
+            let said = until_clicked(&format!("{NOT_TAKEN} No paths were pasted."));
+            let before = view.read_with(vcx, |view, _| view.message());
+            assert_eq!(before.as_ref(), Some(&said), "before the next key");
+            vcx.simulate_keystrokes("b");
+            let after = view.read_with(vcx, |view, _| view.message());
+            drop(stalled);
+            assert_eq!(after, Some(said), "after the next key");
+        }
+
         /// Another program in the pane, whose view keeps no last screen, never
         /// had the beginning of that line.
         #[gpui::test]
