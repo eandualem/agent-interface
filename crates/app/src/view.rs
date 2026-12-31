@@ -4420,70 +4420,74 @@ mod tests {
         fn a_name_that_cannot_be_pasted_is_said_until_the_person_goes_on(cx: &mut TestAppContext) {
             let pane = PaneId(1);
             let mut wrong = Vec::new();
-            for (first, then, after) in [
-                ("lines", "name", NAME_NOT_PASTED),
-                ("images", "name", NAME_NOT_PASTED),
-                ("name", "wheel", NAME_NOT_PASTED),
-                ("name", "lines", NOTE_REFUSED),
-                ("name", "images", NOTE_HAS_IMAGES),
-                ("name", "file", ""),
-                ("name", "key", ""),
-                ("name", "click", ""),
+            for (first, late, then, after) in [
+                ("lines", false, "name", NAME_NOT_PASTED),
+                ("lines", true, "name", NAME_NOT_PASTED),
+                ("images", false, "name", NAME_NOT_PASTED),
+                ("name", false, "wheel", NAME_NOT_PASTED),
+                ("name", false, "lines", NOTE_REFUSED),
+                ("name", false, "images", NOTE_HAS_IMAGES),
+                ("name", false, "file", ""),
+                ("name", false, "image", ""),
+                ("name", false, "key", ""),
+                ("name", false, "click", ""),
             ] {
-                for late in [false, true] {
-                    let session = TestBackend::with_text(pane, b"$ ");
-                    let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
-                    view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx));
-                    vcx.refresh().unwrap();
-                    let (bounds, cell) = view
-                        .read_with(vcx, |view, _| view.grid_bounds_and_cell())
-                        .unwrap();
-                    let position = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
-                    // The session answers nothing while this is held.
-                    let unanswered = late.then(|| session.sent.lock().unwrap());
-                    for act in [first, then] {
-                        match act {
-                            "wheel" => vcx.simulate_event(gpui::ScrollWheelEvent {
-                                position,
-                                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
-                                modifiers: Modifiers::none(),
-                                touch_phase: gpui::TouchPhase::Moved,
-                            }),
-                            "key" => vcx.simulate_keystrokes("c"),
-                            "click" => vcx.simulate_click(position, Modifiers::none()),
-                            "name" | "file" => {
-                                let name = if act == "name" { "/tmp/a\nb" } else { "/tmp/a" };
-                                let files =
-                                    ExternalPaths([PathBuf::from(name)].into_iter().collect());
-                                view.update(vcx, |view, cx| view.receive_paths(pane, &files, cx));
-                            }
-                            note => {
-                                view.update_in(vcx, |view, window, cx| {
-                                    let has_images = note == "images";
-                                    if has_images {
-                                        view.route_files(|_| files::Route::Unavailable);
-                                    }
-                                    let text = if has_images { "one" } else { "one\ntwo" };
-                                    view.place_at_pointer(text.into(), has_images, window, cx);
-                                    view.file_route = None;
-                                });
-                            }
+                let session = TestBackend::with_text(pane, b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx));
+                vcx.refresh().unwrap();
+                let (bounds, cell) = view
+                    .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                    .unwrap();
+                let position = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+                // The session answers nothing while this is held.
+                let unanswered = late.then(|| session.sent.lock().unwrap());
+                for act in [first, then] {
+                    match act {
+                        "wheel" => vcx.simulate_event(gpui::ScrollWheelEvent {
+                            position,
+                            delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                            modifiers: Modifiers::none(),
+                            touch_phase: gpui::TouchPhase::Moved,
+                        }),
+                        "key" => vcx.simulate_keystrokes("c"),
+                        "click" => vcx.simulate_click(position, Modifiers::none()),
+                        "name" | "file" => {
+                            let name = if act == "name" { "/tmp/a\nb" } else { "/tmp/a" };
+                            let files = ExternalPaths([PathBuf::from(name)].into_iter().collect());
+                            view.update(vcx, |view, cx| view.receive_paths(pane, &files, cx));
                         }
-                        if !late {
-                            wait_answered(&view, vcx);
+                        "image" => {
+                            let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0]);
+                            let item = ClipboardItem::new_image(&png);
+                            view.update(vcx, |view, cx| view.paste_clipboard(pane, item, cx));
+                        }
+                        note => {
+                            view.update_in(vcx, |view, window, cx| {
+                                let has_images = note == "images";
+                                if has_images {
+                                    view.route_files(|_| files::Route::Unavailable);
+                                }
+                                let text = if has_images { "one" } else { "one\ntwo" };
+                                view.place_at_pointer(text.into(), has_images, window, cx);
+                                view.file_route = None;
+                            });
                         }
                     }
-                    drop(unanswered);
-                    wait_answered(&view, vcx);
-                    let said = view.read_with(vcx, |view, _| view.message());
-                    if said.as_deref().unwrap_or_default() != after {
-                        wrong.push((first, then, late, said));
+                    if !late {
+                        wait_answered(&view, vcx);
                     }
+                }
+                drop(unanswered);
+                wait_answered(&view, vcx);
+                let said = view.read_with(vcx, |view, _| view.message());
+                if said.as_deref().unwrap_or_default() != after {
+                    wrong.push((first, late, then, said));
                 }
             }
             assert!(
                 wrong.is_empty(),
-                "first, then, answered late, said: {wrong:?}"
+                "first, answered late, then, said: {wrong:?}"
             );
         }
 

@@ -178,6 +178,8 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        // Also of an image, which a local terminal is not given.
+        self.end_earlier_paste(cx);
         if let Some(paths) = clipboard::copied_paths(&item) {
             self.receive_paths(pane, paths, cx);
             return;
