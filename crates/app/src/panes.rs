@@ -249,6 +249,15 @@ impl State {
         });
     }
 
+    /// Whether the client takes no more input.
+    fn lost(&self) -> bool {
+        self.closed
+            || self.cancelled
+            || self.finished
+            || self.failure.is_some()
+            || self.transport_failure.is_some()
+    }
+
     /// The answer to input that did not reach tmux whole. `said` of typed input
     /// stays for all that comes after it. A scroll or a click loses nothing,
     /// and leaves what was said before it.
@@ -995,22 +1004,24 @@ impl Panes {
         };
         {
             let mut state = self.shared.lock();
-            if state.closed
-                || state.cancelled
-                || state.finished
-                || state.failure.is_some()
-                || state.transport_failure.is_some()
-            {
+            if state.lost() {
                 return state.undelivered(typed, crate::view::remote::NOT_SENT);
             }
             state.push_urgent_input(request);
         }
         self.shared.changed.notify_all();
-        // Nothing is written yet where the worker ends with its client, or does
-        // not answer in time.
-        let Ok(encoded) = encoded.recv_timeout(crate::seed::TIMEOUT) else {
-            let mut state = self.shared.lock();
-            return state.undelivered(typed, crate::view::remote::NOT_SENT);
+        let encoded = match encoded.recv_timeout(crate::seed::TIMEOUT) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                // Nothing is written yet. A connection that is only slow can
+                // still take what comes next, so its error is not kept.
+                let mut state = self.shared.lock();
+                if state.lost() || error == mpsc::RecvTimeoutError::Disconnected {
+                    return state.undelivered(typed, crate::view::remote::NOT_SENT);
+                }
+                let error = format!("Waiting for input encoding: {error}");
+                return Err(io::Error::other(error));
+            }
         };
         let encoded = encoded.map_err(io::Error::other)?;
         let mut begun = false;
