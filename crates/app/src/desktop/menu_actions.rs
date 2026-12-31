@@ -332,6 +332,9 @@ impl Browser {
         let Some(menu) = self.take_agent_menu(ticket) else {
             return;
         };
+        // The panel had the keys for the menu. They go back as it is drawn,
+        // unless the choice takes the person to the agent.
+        self.menu_dismissed |= !matches!(action, AgentAction::OpenTerminal);
         if !self.selected_origin_is_current(Some(&menu.origin)) {
             self.save_notice = Some("The workspace changed. Open the agent menu again.".into());
             cx.notify();
