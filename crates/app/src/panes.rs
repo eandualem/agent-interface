@@ -1890,6 +1890,9 @@ fn work(
             drop(state);
             wake();
             return;
+        } else if state.has_ready_urgent_input() {
+            // It came while the lock was free, so its notice is over.
+            continue;
         } else if let Some((_, deadline, _, _)) = &recovering {
             if state.closed {
                 state
