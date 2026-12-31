@@ -4014,6 +4014,35 @@ mod tests {
             );
         }
 
+        /// Of two notes that were refused, only the later one's reason is said.
+        #[gpui::test]
+        fn a_refused_note_is_not_said_to_have_failed_as_the_one_before(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"$ ");
+            let (view, vcx) = mount_terminal(session, cx);
+            view.update(vcx, |view, _| {
+                view.route_files(|_| files::Route::Unavailable);
+            });
+            let mut drop_note = |text: &str, has_images| {
+                view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer(text.into(), has_images, window, cx)
+                });
+                wait_answered(&view, vcx);
+                let said = view.read_with(vcx, |view, _| view.message()).unwrap();
+                (
+                    said.contains(NOTE_REFUSED),
+                    said.contains("Note not pasted."),
+                )
+            };
+            let said = [("one\ntwo", false), ("one", true), ("one\ntwo", false)]
+                .map(|(text, has_images)| drop_note(text, has_images));
+            assert_eq!(
+                said,
+                [(true, false), (false, true), (true, false)],
+                "whether its lines and whether its images are given as the reason: \
+                 for a note of two lines, for one with images, for one of two lines"
+            );
+        }
+
         /// A key typed before the note's answer comes was typed last, and arrived.
         #[gpui::test]
         fn a_key_right_behind_a_refused_note_holds_nothing_back(cx: &mut TestAppContext) {
@@ -5043,18 +5072,20 @@ mod tests {
                 ),
                 None
             );
-            assert_eq!(
-                painted(
-                    Some("terminal queue is busy"),
-                    Some("broken pipe"),
-                    true,
-                    || true,
-                    || true,
-                    || Some("connection lost".into()),
-                )
-                .as_deref(),
-                Some("terminal queue is busy")
-            );
+            for error in ["broken pipe", crate::panes::NOTE_WOULD_RUN] {
+                assert_eq!(
+                    painted(
+                        Some("terminal queue is busy"),
+                        Some(error),
+                        true,
+                        || true,
+                        || true,
+                        || Some("connection lost".into()),
+                    )
+                    .as_deref(),
+                    Some("terminal queue is busy")
+                );
+            }
         }
 
         #[test]
