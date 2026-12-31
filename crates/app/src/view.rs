@@ -3285,6 +3285,9 @@ mod tests {
 
         use super::*;
 
+        /// What the test session answers to a note of several lines.
+        const NOTE_REFUSED: &str = "The note was not dropped.";
+
         struct TestBackend {
             pending: Mutex<Option<Update>>,
             sent: Mutex<Vec<(PaneId, Input)>>,
@@ -3371,6 +3374,10 @@ mod tests {
                 if let Some(released) = self.refuses.lock().unwrap().take() {
                     let kind = released.recv().unwrap_or(io::ErrorKind::NotConnected);
                     return Err(io::Error::new(kind, remote::NOT_SENT));
+                }
+                // As by a program without bracketed paste.
+                if matches!(&input, Input::Place(text) if text.contains('\n')) {
+                    return Err(io::Error::other(NOTE_REFUSED));
                 }
                 let mut guard = self.sent.lock().unwrap();
                 guard.push((pane, input));
@@ -3894,6 +3901,68 @@ mod tests {
                 after,
                 [0, 2],
                 "sent before the new screen: after the refused key, after a key that was taken"
+            );
+        }
+
+        /// Nor if the program does not take a note: that sent nothing either, so
+        /// a key refused before it is still missing, as is the note itself.
+        #[gpui::test]
+        fn a_refused_note_holds_back_the_rest_of_its_line(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut after = Vec::new();
+            for (key_refused_by, then) in [
+                ("queue", ""),
+                ("session", ""),
+                ("", ""),
+                ("", "scroll"),
+                ("", "c"),
+            ] {
+                let session = TestBackend::with_text(pane, b"$ ");
+                let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+                assert!(lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                match key_refused_by {
+                    "queue" => {
+                        // The session takes nothing while this is held.
+                        let stalled = session.sent.lock().unwrap();
+                        vcx.simulate_keystrokes(&["a"; INPUT_SLOTS + 1].join(" "));
+                        drop(stalled);
+                        wait_answered(&lost, vcx);
+                    }
+                    "session" => {
+                        refuse_a_key(&lost, &session, vcx);
+                    }
+                    _ => {}
+                }
+                let sent = session.sent.lock().unwrap().len();
+
+                assert!(lost.update_in(vcx, |lost, window, cx| {
+                    lost.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                wait_answered(&lost, vcx);
+                let answer = lost.read_with(vcx, |lost, _| lost.input_error.clone());
+                assert_eq!(answer.as_deref(), Some(NOTE_REFUSED));
+                assert_eq!(session.sent.lock().unwrap().len(), sent);
+
+                if !then.is_empty() {
+                    if then == "scroll" {
+                        lost.update(vcx, |lost, cx| {
+                            lost.send_input(pane, Input::Scroll(Scroll::Lines(-1)), cx)
+                        });
+                    } else {
+                        vcx.simulate_keystrokes(then);
+                    }
+                    wait_answered(&lost, vcx);
+                    assert_eq!(session.sent.lock().unwrap().len(), sent + 1);
+                }
+                after.push(sent_before_the_new_screen(&lost, vcx));
+            }
+            assert_eq!(
+                after,
+                [0, 0, 0, 0, 2],
+                "sent before the new screen: after a key the full queue refused and a refused \
+                 note, after one the session refused and a note, after a note alone, after a \
+                 scroll behind it, after a key that was taken"
             );
         }
 
