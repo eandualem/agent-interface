@@ -516,6 +516,14 @@ pub(super) fn whose_accounts(accounts: Accounts) -> Option<&'static str> {
     }
 }
 
+pub(super) fn core_too_old(version: impl std::fmt::Display) -> String {
+    let minimum = agent_interface_roster::profiles::MINIMUM_CORE;
+    format!(
+        "This computer\u{2019}s Agent Interface Core is version {version}. This app needs \
+         {minimum} or newer. Run `agent-interface upgrade`, then try again."
+    )
+}
+
 pub(super) fn message(error: &Error) -> SharedString {
     use agent_interface_roster::profiles::{Error as ProfileError, MINIMUM_CORE};
     let text = match error {
@@ -525,10 +533,6 @@ pub(super) fn message(error: &Error) -> SharedString {
                  {MINIMUM_CORE} or newer. Run `agent-interface upgrade`, then try again."
             )
             .into();
-        }
-        Error::Profile(ProfileError::Earlier) => {
-            "This computer has an older, unsupported installation of Agent Interface Core. \
-             Remove it and run the installer again to install a supported version."
         }
         Error::Profile(ProfileError::VersionUnknown) => {
             "This profile\u{2019}s Agent Interface Core didn\u{2019}t report a version this app can \

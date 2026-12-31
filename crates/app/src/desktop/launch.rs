@@ -22,20 +22,20 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     views::artifact_web::initialize_linux()?;
     let source = crate::sessions::source_socket(None).map_err(|e| e.to_string());
-    let earlier = earlier_folders::Offer::at_launch(directory.as_deref());
-    let has_folder_step = !matches!(earlier, Ok(None));
+    let pending_move = earlier_folders::pending_move(directory.as_deref());
+    let has_folder_step = pending_move.is_some();
     let preferences = settings::load();
     preferences.apply();
     if let Some(settings) = settings::path() {
         agent_interface_code::git::keep_own_config_in(settings.with_file_name("git"));
     }
-    // On Linux the log and data roots can coincide. Reserve neither destination
-    // while the person is deciding what to do with the earlier folders.
-    let logging = Rc::new(RefCell::new(if has_folder_step {
+    // On Linux the log and data roots can coincide. Avoid initializing either
+    // destination while an unfinished folder move needs attention.
+    let logging = RefCell::new(if has_folder_step {
         None
     } else {
         crate::diagnostics::start(preferences.logging)
-    }));
+    });
     #[cfg(target_os = "macos")]
     {
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -68,7 +68,6 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             #[cfg(target_os = "linux")]
             views::artifact_web::pump_linux(cx);
             configure_menu(cx);
-            let quit_logging = Rc::clone(&logging);
             cx.on_app_quit(move |cx| {
                 // The synchronous observer runs before GPUI's short async quit
                 // deadline. These workers finish without a foreground update.
@@ -81,7 +80,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 let _ = drafts::flush_all();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
-                drop(quit_logging.borrow_mut().take());
+                drop(logging.borrow_mut().take());
                 std::future::ready(())
             })
             .detach();
@@ -193,13 +192,8 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 && onboarding::first_run(&preferences)
                 && !preferences.intro_seen
                 && preferences.setup_profile.is_none();
-            let deferred_logging = has_folder_step;
             let launch = move |cx: &mut App| {
                 let preferences = settings::Settings::current();
-                if deferred_logging {
-                    *logging.borrow_mut() = crate::diagnostics::start(preferences.logging);
-                    configure_menu(cx);
-                }
                 own_tmux::bring(cx);
                 let first = directory.is_none() && onboarding::first_run(&preferences);
                 let core_upgrade =
@@ -230,7 +224,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // a fresh install, an upgrade and a changed version all ask once.
             if !has_folder_step && terms::accepted(&preferences) {
                 launch(cx);
-            } else if let Err(error) = terms::show(earlier, play_intro, launch, cx) {
+            } else if let Err(error) = terms::show(pending_move, play_intro, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             } else {

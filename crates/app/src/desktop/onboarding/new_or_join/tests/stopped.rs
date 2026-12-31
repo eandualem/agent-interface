@@ -133,7 +133,7 @@ fn a_bound_workspace_offers_to_start_stopped_core(cx: &mut TestAppContext) {
 #[cfg(debug_assertions)]
 fn begin_upgrade(machine: &Machine) {
     let update = json!({"upgrade": {
-        "id": "upgrade", "phase": "swapping", "from_version": "0.5.6", "to_version": "0.5.7"
+        "id": "upgrade", "phase": "swapping", "from_version": "0.5.9", "to_version": "0.5.10"
     }});
     machine.write("upgrade", &update.to_string());
 }

@@ -154,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix="ai-notices-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n[status_row]\noff = []\n')
     REPLIES = {
-        "/health": dict(status="ok", version="0.5.6"),
+        "/health": dict(status="ok", version="0.5.9"),
         "/api/profile": served,
         "/api/agents": dict(items=[agent(name) for name in WORK]),
         "/api/status/services": dict(machines=MACHINES),

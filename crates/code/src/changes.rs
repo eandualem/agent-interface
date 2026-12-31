@@ -92,15 +92,6 @@ pub struct WorktreeChanges {
     pub last_work: i64,
 }
 
-impl WorktreeChanges {
-    /// Whether this worktree counts as "Being changed" at `now_unix`: it
-    /// differs from its base and was worked on within the last 14 days.
-    pub fn is_being_changed(&self, now_unix: i64) -> bool {
-        !self.files.is_empty()
-            && self.last_work >= now_unix.saturating_sub(BEING_CHANGED_WINDOW_SECS)
-    }
-}
-
 /// Why reading a worktree's changes failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangesError {
@@ -358,7 +349,7 @@ pub fn read_with_timeout(
     if !ls_out.success() {
         return Err(ChangesError::GitFailed);
     }
-    let untracked = parse_untracked(&ls_out.stdout);
+    let untracked = git::parse_ls_files(&ls_out.stdout);
 
     // 5. Reconcile `git rm --cached` (Deleted in diff AND present in untracked)
     //    and binary files that may only have been touched, using one batched
@@ -781,16 +772,6 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
         });
     }
     Ok(out)
-}
-
-fn parse_untracked(bytes: &[u8]) -> Vec<String> {
-    bytes
-        .split(|&b| b == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| String::from_utf8_lossy(entry).into_owned())
-        // Entries ending in `/` are nested repositories: leave them out.
-        .filter(|path| !path.ends_with('/'))
-        .collect()
 }
 
 fn count_untracked_file(top: &Path, rel: &str) -> (Option<u64>, bool, Option<i64>) {
@@ -1639,8 +1620,7 @@ mod tests {
             Err(ChangesError::MergeBaseFailed)
         );
 
-        // 4. Deletions-only mtime uses nearest existing parent folder and
-        //    is_being_changed respects the 14-day window.
+        // 4. Deletions-only mtime uses nearest existing parent folder.
         let del = root.join("del");
         init_repo(&del);
         fs::create_dir(del.join("sub")).unwrap();
@@ -1654,8 +1634,6 @@ mod tests {
         assert_eq!(ch_d.files.len(), 1);
         assert_eq!(ch_d.files[0].status, ChangeStatus::Deleted);
         assert!(ch_d.last_work > 0);
-        assert!(ch_d.is_being_changed(ch_d.last_work + 100));
-        assert!(!ch_d.is_being_changed(ch_d.last_work + BEING_CHANGED_WINDOW_SECS + 1));
     }
 
     #[test]

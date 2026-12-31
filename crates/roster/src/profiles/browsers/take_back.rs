@@ -18,7 +18,7 @@ const TAKE_BACK: Duration = Duration::from_secs(130);
 
 impl Connection {
     /// Whether the connected Core listed `browser_release_expected_holder_v1`.
-    /// Set and kept as [`Self::document_streams_listed`] is.
+    /// Set and kept as [`Self::reviews_listed`] is.
     fn browser_release_holders_listed(&self) -> bool {
         self.answers.said().browser_release_holders_listed
     }

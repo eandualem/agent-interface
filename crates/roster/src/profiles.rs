@@ -104,10 +104,6 @@ pub enum Error {
     Outdated(ReportedVersion),
     /// The service reported no version this app can read.
     VersionUnknown,
-    /// The earlier Agent Interface Core, which speaks protocol 1, listed the
-    /// profiles. Its `agent-interface upgrade` doesn't reach protocol 2: it is
-    /// replaced instead.
-    Earlier,
 }
 
 impl Error {
@@ -190,10 +186,10 @@ impl Error {
 }
 
 /// The lowest Agent Interface Core version this app works with, compared with the
-/// `version` the service reports from `GET /health`: 0.5.6. Agent Interface Core
+/// `version` the service reports from `GET /health`: 0.5.9. Agent Interface Core
 /// and Agent Interface release with matching versions, and each app works
 /// with the Agent Interface Core of its own release or newer.
-pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 6);
+pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 9);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -556,34 +552,28 @@ impl Connection {
         self.machine_name.as_deref()
     }
 
-    /// Whether the connected Core listed `document_streams_v1` in
-    /// `GET /api/profile`'s `capabilities`. Set in [`Profile::connect`] from
+    /// Whether the connected Core listed `review_runs_v1` in
+    /// `GET /api/profile`'s `capabilities`, so that it keeps [`reviews`];
+    /// without it they are never asked for. Set in [`Profile::connect`] from
     /// the reply whose `instance_id` matched, and shared by the clones alone,
     /// never with another connection. One run of Core never changes it: only
     /// the verified reply of another run does, for all of its answers at once,
     /// whichever check brings it. [`Self::health`] asks for that reply after a
     /// restart.
-    pub fn document_streams_listed(&self) -> bool {
-        self.answers.said().document_streams_listed
-    }
-
-    /// Whether the connected Core listed `review_runs_v1`, so that it keeps
-    /// [`reviews`]; without it they are never asked for. Set and kept as
-    /// [`Self::document_streams_listed`] is.
     pub fn reviews_listed(&self) -> bool {
         self.answers.said().reviews_listed
     }
 
     /// Whether the connected Core listed `conversations_changed_v1`, so that
     /// its stream says when a conversation changed. Set and kept as
-    /// [`Self::document_streams_listed`] is. A joined machine's Core lists
+    /// [`Self::reviews_listed`] is. A joined machine's Core lists
     /// nothing and may announce changes all the same.
     pub fn conversations_changed_listed(&self) -> bool {
         self.answers.said().conversations_changed_listed
     }
 
     /// Whether the connected Core listed `runtime_extras_v1`, read and kept
-    /// as [`Self::document_streams_listed`] is. Without it a record carries no
+    /// as [`Self::reviews_listed`] is. Without it a record carries no
     /// [`access::AgentAccess::extras`] and none can be changed.
     pub fn runtime_extras_listed(&self) -> bool {
         self.answers.said().runtime_extras_listed
@@ -591,7 +581,7 @@ impl Connection {
 
     /// Whether the connected Core listed `setup_agent_mode_v1`, so that setup
     /// takes [`setup::Mode::Unsandboxed`]; without it that is never sent. Set
-    /// and kept as [`Self::document_streams_listed`] is.
+    /// and kept as [`Self::reviews_listed`] is.
     pub fn setup_agent_mode_listed(&self) -> bool {
         self.answers.said().setup_agent_mode_listed
     }
@@ -599,19 +589,19 @@ impl Connection {
     /// Whether the profile's Core keeps conversations about code, as the connected one
     /// says by `code_conversations_v1`. None where it cannot say it, on a joined
     /// machine: only asking the home tells there. Set and kept as
-    /// [`Self::document_streams_listed`] is.
+    /// [`Self::reviews_listed`] is.
     pub fn keeps_code_conversations(&self) -> Option<bool> {
         self.answers.said().code_conversations
     }
 
     /// Whether the connected Core lists per-agent development access. Set and
-    /// kept as [`Self::document_streams_listed`] is.
+    /// kept as [`Self::reviews_listed`] is.
     pub fn development_access_listed(&self) -> bool {
         self.answers.said().development_access_listed
     }
 
     /// Whether the connected Core lists [`access::SwarmAccess`]. Set and kept
-    /// as [`Self::document_streams_listed`] is.
+    /// as [`Self::reviews_listed`] is.
     pub fn swarm_access_listed(&self) -> bool {
         self.answers.said().swarm_access_listed
     }
@@ -619,17 +609,9 @@ impl Connection {
     /// Whether the connected Core lists that [`access::SwarmAccess`] counts for
     /// the swarms that run already too, with how it stands in each
     /// ([`access::swarm_states`]). Set and kept as
-    /// [`Self::document_streams_listed`] is.
+    /// [`Self::reviews_listed`] is.
     pub fn swarm_access_running_listed(&self) -> bool {
         self.answers.said().swarm_access_running_listed
-    }
-
-    /// Whether the connected Core listed `home_moves_v1`, so that it can tell of
-    /// a move of the profile's home ([`Self::home_move`]). A joined machine's
-    /// Core lists it for itself: its home may still know no moves. Set and kept
-    /// as [`Self::document_streams_listed`] is.
-    pub fn home_moves_listed(&self) -> bool {
-        self.answers.said().home_moves_listed
     }
 
     pub(crate) fn runtime_skills_listed(&self) -> bool {
@@ -766,7 +748,7 @@ impl Connection {
 
     /// Whether the connected Core lists that a start and a restart can name the
     /// registration they are meant for. Set and kept as
-    /// [`Self::document_streams_listed`] is.
+    /// [`Self::reviews_listed`] is.
     pub fn start_registration_listed(&self) -> bool {
         self.answers.said().start_registration_listed
     }

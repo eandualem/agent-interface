@@ -5,7 +5,10 @@ use super::{
     keys::{fill_by_keys, press, tabs},
     *,
 };
-use crate::desktop::{own_tmux::NO_TMUX, profile_join};
+use crate::desktop::profile_join;
+
+/// What Core says where it finds no tmux.
+const NO_TMUX: &str = "tmux is not on PATH. Install tmux 3.4 or later and try again.";
 
 /// Stands for tmux: no computer that runs this has a program of the name.
 const TOOL: &str = "first-run-test-tmux";

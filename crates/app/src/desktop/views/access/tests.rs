@@ -3370,11 +3370,10 @@ impl AccessHarness {
     /// Open Access on its GitHub tab, with `setup` as the App's setup reply.
     fn open_github(cx: &mut gpui::TestAppContext, label: &str, setup: FakeReply) -> Self {
         let mut h = Self::open(cx, label, r#"{"items":[]}"#);
-        h.core.route(
-            "GET",
-            "/api/github/identity",
-            FakeReply::raw(200, GITHUB_IDENTITY_FIXTURE),
-        );
+        let mut identity: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+        identity["sign_in_available"] = json!(true);
+        h.core
+            .route("GET", "/api/github/identity", FakeReply::ok(identity));
         h.core.route("GET", "/api/github/bot-setup", setup);
         h.window
             .update(&mut h.visual, |pane, window, cx| {
@@ -4604,15 +4603,15 @@ fn a_member_machine_is_sent_to_the_home(cx: &mut gpui::TestAppContext) {
 fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-sign-in", FakeReply::raw(404, ""));
     // A token is stored, so signing in asks before replacing it.
+    let mut stored_identity: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    ))
+    .unwrap();
+    stored_identity["sign_in_available"] = json!(true);
     h.core.route(
         "GET",
         "/api/github/identity",
-        FakeReply::raw(
-            200,
-            include_str!(
-                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
-            ),
-        ),
+        FakeReply::ok(stored_identity),
     );
     // A stored token is replaced only once the person says so.
     h.core.enqueue(
@@ -5826,9 +5825,7 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
 }
 
 #[gpui::test]
-fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_setting(
-    cx: &mut gpui::TestAppContext,
-) {
+fn github_oauth_hides_only_on_missing_client_setting_when_available(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-oauth-gating", FakeReply::raw(404, ""));
     h.github(|github, _| assert!(github.sign_in_off.is_none()));
     #[cfg(debug_assertions)]
@@ -5862,13 +5859,31 @@ fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_sett
     }
 
     // Confirmed unavailable + github.oauth_client_id hides OAuth while keeping Paste a token.
+    // On Core 0.5.9, missing github.oauth_client_id also makes the follow-up identity read
+    // report sign_in_available = false; drain the previous read before switching the route.
+    h.wait_github(|github| !github.reading());
+    let mut unavailable_identity: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+    unavailable_identity["sign_in_available"] = json!(false);
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::ok(unavailable_identity),
+    );
     h.core.enqueue(
         "POST",
         "/api/github/sign-in",
         FakeReply::raw(503, github_fixture!("github-signin-client-missing.json")),
     );
     h.github(|github, cx| github.sign_in(false, cx));
-    h.wait_github(|github| github.sign_in_off.is_some());
+    h.wait_github(|github| {
+        !github.reading()
+            && github
+                .read
+                .as_ref()
+                .and_then(|read| read.identity.as_ref())
+                .is_some_and(|identity| identity.sign_in_available == Some(false))
+    });
+    h.github(|github, _| assert!(github.sign_in_off.is_some()));
     #[cfg(debug_assertions)]
     {
         assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
@@ -6340,7 +6355,7 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
         restart::CardKind::ContextInvalid
     );
 
-    // Absent restart_context (older Core) -> Hidden.
+    // Absent restart_context -> Hidden.
     let mut legacy_json: Value = serde_json::from_str(RUNNING).unwrap();
     legacy_json
         .as_object_mut()
@@ -6443,8 +6458,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
             .is_some_and(|n| n.contains("without asking") && n.contains("will turn off"))
     );
 
-    // Cleared restart_context after a stale/lost/terminal outcome still honors known live
-    // skip-prompts evidence (never treats live=true, saved=false as legacy "asks before running").
+    // Cleared restart_context (even when live skip-prompts fields remain) fails closed as unknown.
     let mut cleared_ctx = reverse_val.clone();
     cleared_ctx
         .as_object_mut()
@@ -6452,8 +6466,23 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         .remove("restart_context");
     let cleared_agent = agent_from(&cleared_ctx);
     assert_eq!(
+        words(agents::runs_summary(&cleared_agent, false)),
+        "Unsandboxed · asks on next start, live state unknown"
+    );
+    assert_eq!(
         words(agents::runs_summary(&cleared_agent, true)),
-        "Unsandboxed · runs commands without asking now, asks on next start"
+        "Unsandboxed · asks on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::confinement_mode_copy(&cleared_agent, false),
+        (
+            "Next start",
+            "From its next start, runs without OS confinement.".into()
+        )
+    );
+    assert_eq!(
+        agents::skip_prompts_state_note(&cleared_agent.access, false),
+        Some("Whether the running launch has this setting is not known.")
     );
 
     // Unknown launch fixture: explicitly unknown, confinement uses Next start phrasing.
@@ -6477,6 +6506,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let stopped = agent_from(&stopped_val);
     let summary = words(agents::runs_summary(&stopped, false));
     assert_eq!(summary, "Sandboxed · next start");
+    assert_eq!(agents::mode_state_note(&stopped.access, false), None);
     let (label, desc) = agents::confinement_mode_copy(&stopped, false);
     assert_eq!(label, "Next start");
     assert!(desc.starts_with("From its next start"));
@@ -6511,6 +6541,10 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let summary = words(agents::runs_summary(&mode_switch, false));
     assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
     assert_eq!(
+        agents::mode_state_note(&mode_switch.access, false).as_deref(),
+        Some("Running sandboxed, unsandboxed from next start.")
+    );
+    assert_eq!(
         agents::confinement_mode_copy(&mode_switch, false).0,
         "Next start"
     );
@@ -6518,23 +6552,58 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         restart::classify(&mode_switch, None, false, false),
         restart::CardKind::Choices
     );
-
-    // Legacy record from an older Core (omitting restart_context and new live skip fields)
-    // preserves legacy wording, while refreshing=true stays unknown.
-    let mut legacy_val = running_val;
-    let legacy_obj = legacy_val.as_object_mut().unwrap();
-    legacy_obj.remove("restart_context");
-    legacy_obj.remove("live_unsandboxed_skip_prompts");
-    legacy_obj.remove("skip_prompts_pending_until_restart");
-    let legacy = agent_from(&legacy_val);
-    let summary = words(agents::runs_summary(&legacy, false));
-    assert_eq!(summary, "Unsandboxed · runs commands without asking");
+    // While refreshing, even a pending mode switch fails closed to unknown.
     assert_eq!(
-        agents::confinement_mode_copy(&legacy, false),
-        ("Mode", "Runs without OS confinement.".into())
+        words(agents::runs_summary(&mode_switch, true)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
     );
-    let summary = words(agents::runs_summary(&legacy, true));
-    assert!(summary.contains("live state unknown"));
+    assert_eq!(
+        agents::mode_state_note(&mode_switch.access, true).as_deref(),
+        Some("Whether the running launch has this mode is not known.")
+    );
+    // Removing restart_context from a pending mode switch also fails closed to unknown.
+    let mut mode_switch_no_ctx_val = mode_switch_val.clone();
+    mode_switch_no_ctx_val
+        .as_object_mut()
+        .unwrap()
+        .remove("restart_context");
+    let mode_switch_no_ctx = agent_from(&mode_switch_no_ctx_val);
+    assert_eq!(
+        words(agents::runs_summary(&mode_switch_no_ctx, false)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::mode_state_note(&mode_switch_no_ctx.access, false).as_deref(),
+        Some("Whether the running launch has this mode is not known.")
+    );
+
+    // Record omitting restart_context and live skip fields fails closed as unknown
+    // whether refreshing is false or true.
+    let mut missing_ctx_val = running_val;
+    let missing_ctx_obj = missing_ctx_val.as_object_mut().unwrap();
+    missing_ctx_obj.remove("restart_context");
+    missing_ctx_obj.remove("live_unsandboxed_skip_prompts");
+    missing_ctx_obj.remove("skip_prompts_pending_until_restart");
+    let missing_ctx = agent_from(&missing_ctx_val);
+    assert_eq!(
+        words(agents::runs_summary(&missing_ctx, false)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::confinement_mode_copy(&missing_ctx, false),
+        (
+            "Next start",
+            "From its next start, runs without OS confinement.".into()
+        )
+    );
+    assert_eq!(
+        agents::skip_prompts_state_note(&missing_ctx.access, false),
+        Some("Whether the running launch has this setting is not known.")
+    );
+    assert_eq!(
+        words(agents::runs_summary(&missing_ctx, true)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
 }
 
 const RESTART_REG_ID: &str = "019c0000000070008000000000000101";
@@ -7490,9 +7559,10 @@ fn github_sign_in_availability_and_token_guidance_follow_core_fixtures() {
 
     assert!(github::offers_sign_in(Some(&available), None));
     assert!(!github::offers_sign_in(Some(&unavailable), None));
-    // Missing sign_in_available means unknown, not false: keep legacy fallback.
-    assert!(github::offers_sign_in(Some(&legacy), None));
+    // Missing sign_in_available means unknown: fail closed and do not offer sign-in.
+    assert!(!github::offers_sign_in(Some(&legacy), None));
     assert!(!github::offers_sign_in(Some(&legacy), Some("disabled")));
+    assert!(!github::offers_sign_in(None, None));
 
     // Legacy identity without token guidance does not invent hard-coded lists.
     assert!(github::token_guidance_rows(&legacy).is_empty());
@@ -7549,7 +7619,41 @@ fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow
     let available = include_str!(
         "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-available.json"
     );
+    let missing = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    );
     let mut h = AccessHarness::open_github(cx, "github-signin-guard", FakeReply::raw(404, ""));
+    // Missing sign_in_available (None) also hides and guards device-flow sign-in and clears replacing_token.
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, missing));
+    h.github(|github, cx| {
+        github.replacing_token = Some("existing".into());
+        github.read(cx);
+    });
+    h.wait_github(|github| {
+        github.replacing_token.is_none()
+            && github
+                .read
+                .as_ref()
+                .and_then(|r| r.identity.as_ref())
+                .is_some_and(|i| i.sign_in_available.is_none())
+    });
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| {
+        let identity = github.read.as_ref().and_then(|r| r.identity.as_ref());
+        assert!(!github::offers_sign_in(
+            identity,
+            github.sign_in_off.as_deref()
+        ));
+        github.sign_in(false, cx);
+        assert!(!github.sending);
+    });
+    assert!(
+        !h.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/api/github/sign-in")
+    );
+
     h.core.route(
         "GET",
         "/api/github/identity",
@@ -7611,6 +7715,27 @@ fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow
                 .as_ref()
                 .and_then(|r| r.identity.as_ref())
                 .is_some_and(|i| i.sign_in_available == Some(true))
+    });
+
+    // Absent identity (404 on /api/github/identity while /api/github/bot-setup succeeds)
+    // clears replacing_token so the confirmation does not linger with a no-op button.
+    h.core.route(
+        "GET",
+        "/api/github/bot-setup",
+        FakeReply::raw(200, github_fixture!("github-bot-setup-failed.json")),
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(404, ""));
+    h.github(|github, cx| {
+        github.replacing_token = Some("existing".into());
+        github.read(cx);
+    });
+    h.wait_github(|github| {
+        github.replacing_token.is_none()
+            && github
+                .read
+                .as_ref()
+                .is_some_and(|r| r.identity.is_none() && r.setup.is_some())
     });
     h.finish();
 }

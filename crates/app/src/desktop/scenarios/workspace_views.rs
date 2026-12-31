@@ -92,11 +92,7 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
             json!({ "items": [doc_list_item], "has_more": false, "next_before_id": null }),
         ),
     );
-    core.route(
-        "GET",
-        "/api/documents/41",
-        FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
-    );
+    core.route_document(41, &doc_detail);
 
     // Sheets fixture routes (workbook + both tabs, matching requested `order=view`).
     let sheets_fixture: Value =
@@ -747,7 +743,7 @@ fn connections_keep_share_as_document_opens_document_beside(cx: &mut TestAppCont
             }]
         })),
     );
-    core.route("GET", &doc_path, FakeReply::ok(&doc_body));
+    core.route_document(kept_rev_id, &doc_body);
     core.route_prefix(
         "GET",
         "/api/documents?",
@@ -1598,19 +1594,16 @@ fn a_tab_closed_in_another_window_ends_its_video_in_a_covered_one(cx: &mut TestA
 fn escape_ends_a_documents_video_and_then_closes_the_document(cx: &mut TestAppContext) {
     let core = FakeCore::start("document-video");
     route_default_core(&core);
-    let mut listed: Value =
+    let doc: Value =
         serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
+    let mut listed = doc.clone();
     listed.as_object_mut().unwrap().remove("html");
     core.route(
         "GET",
         "/api/documents?limit=100",
         FakeReply::ok(json!({ "items": [listed], "has_more": false, "next_before_id": null })),
     );
-    core.route(
-        "GET",
-        "/api/documents/41",
-        FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
-    );
+    core.route_document(41, &doc);
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let documents = View {
         feed: Some(Section::Documents),
@@ -1745,7 +1738,7 @@ fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
         "/api/documents?limit=100",
         FakeReply::ok(json!({ "items": [&document], "has_more": false, "next_before_id": null })),
     );
-    core.route("GET", "/api/documents/41", FakeReply::ok(&document));
+    core.route_document(41, &document);
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let documents = View {
         feed: Some(Section::Documents),

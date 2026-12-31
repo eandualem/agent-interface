@@ -325,11 +325,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
             }]
         })),
     );
-    core.route(
-        "GET",
-        "/api/documents/41",
-        FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
-    );
+    core.route_document(41, &doc_summary);
 
     let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
@@ -398,7 +394,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
         pane.open_decision_link_for_test(&doc_link, window, cx);
     });
     wait_for_request(&core, &mut vcx, doc_cursor, "GET", &rev_path);
-    wait_for_request(&core, &mut vcx, doc_cursor, "GET", "/api/documents/41");
+    wait_for_request(&core, &mut vcx, doc_cursor, "GET", "/api/documents/41/html");
 
     // The linked Document opens in the empty pane, and the quick view closes.
     wait_for_save(window, &mut vcx);

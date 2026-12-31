@@ -16,8 +16,25 @@ fn fixture(name: &str) -> Value {
 fn the_overview_lists_registered_agents_with_their_place_and_access() {
     let (dir, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(dir.path(), &socket);
-    let server = serve(listener, vec![(200, identity), (200, fixture("agents"))]);
-    let overview = profile.connect().unwrap().access_overview().unwrap();
+    let missing = || (404, json!({}));
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, fixture("agents")),
+            missing(),
+            missing(),
+            missing(),
+        ],
+    );
+    let overview = profile
+        .connect()
+        .unwrap()
+        .roster_with_views()
+        .unwrap()
+        .1
+        .access
+        .unwrap();
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("get /api/agents "));
     let names: Vec<_> = overview.agents.iter().map(|a| a.name.as_str()).collect();

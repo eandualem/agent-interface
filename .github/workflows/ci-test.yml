@@ -62,7 +62,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
 
-      # tmux, the libraries GPUI's Wayland and X11 backends and the webview
+      # tmux, the libraries GPUI's X11 backend and the webview
       # build against, and a virtual display for the terminal font check.
       - name: Install tmux and GPUI's libraries (Linux)
         if: runner.os == 'Linux'
@@ -246,7 +246,7 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
 
-      # The libraries GPUI's Wayland and X11 backends and the webview build against.
+      # The libraries GPUI's X11 backend and the webview build against.
       - name: Install GPUI's libraries (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-packages

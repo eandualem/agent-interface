@@ -349,11 +349,13 @@ fn escape_goes_back_once_and_never_gives_a_join_up(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_opens_a_joined_profile_only_when_pressed_anew(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    machine.joins(true, &[machine.team(Some(false))]);
-    machine.write("taken", "");
+    machine.write("sandbox.json", &sandbox::lacks().to_string());
     let (_view, bound, cx) = alone(&machine, None, cx);
-    fill_by_keys(&machine.dir.path().join("taken/team"), cx);
-    // From the folder's own field, and held past the end of the join.
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert!(shows("join-retry", cx));
+    machine.joins(true, &[machine.team(Some(false))]);
+    // Held past the end of the join.
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert!(shows("join-go-on", cx));

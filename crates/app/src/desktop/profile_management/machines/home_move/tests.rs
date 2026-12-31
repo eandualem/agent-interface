@@ -82,8 +82,8 @@ pub(super) fn apart<T: Send + 'static>(
 }
 
 /// A profile on this computer, its home, and on `desktop`.
-pub(super) fn two_machines(label: &str, capabilities: &[&str]) -> FakeCore {
-    let server = FakeCore::start_listing(label, capabilities);
+pub(super) fn two_machines(label: &str) -> FakeCore {
+    let server = FakeCore::start(label);
     server.route(
         "GET",
         "/api/profile/machines",
@@ -133,21 +133,32 @@ pub(super) fn request_id(request: &RecordedRequest) -> &str {
 }
 
 #[gpui::test]
-fn an_older_core_is_asked_nothing_and_shows_nothing(cx: &mut TestAppContext) {
-    let server = two_machines("move-older", &[]);
+fn a_home_refusing_moves_with_not_found_leaves_moves_unknown_and_offers_no_move_button(
+    cx: &mut TestAppContext,
+) {
+    let server = two_machines("move-older");
+    server.route(
+        "GET",
+        MOVE,
+        FakeReply::refused(404, "not_found", "the API has no such route"),
+    );
     let (section, cx) = page(&server, cx);
-    section.read_with(cx, |section, _| {
-        assert_eq!(section.machine_entries().len(), 2)
+    section.read_with(cx, |section, cx| {
+        assert_eq!(section.machine_entries().len(), 2);
+        assert_eq!(section.home_move.latest, None);
+        assert_eq!(
+            section.copies_before_disconnect(DESKTOP, cx),
+            vec!["desktop may keep copies from a move of the home that can\u{2019}t be seen now."]
+        );
     });
     assert!(cx.debug_bounds("machine-move-home-1").is_none());
-    assert!(sent(&server, "GET", MOVE).is_empty());
 }
 
 /// The person agreed to what the first check found. What they agreed to is no
 /// more, so they read a new check before anything starts.
 #[gpui::test]
 fn a_stale_check_leads_to_a_new_one_and_no_second_start(cx: &mut TestAppContext) {
-    let server = two_machines("move-stale", &["home_moves_v1"]);
+    let server = two_machines("move-stale");
     let refused = FakeReply::json(409, fixture!("error-home-check-stale"));
     server.route("POST", MOVE, refused);
     let (section, cx) = page(&server, cx);
@@ -187,7 +198,7 @@ fn a_stale_check_leads_to_a_new_one_and_no_second_start(cx: &mut TestAppContext)
 fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
     cx: &mut TestAppContext,
 ) {
-    let server = two_machines("move-lost", &["home_moves_v1"]);
+    let server = two_machines("move-lost");
     // An earlier move to the same machine, which says nothing of this one.
     let mut earlier = fixture!("home-move-failed");
     earlier["move"]["move_id"] = json!("019a7e1f4c207b118a203c40d5e6f700");
@@ -246,7 +257,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
 /// its earlier try left it.
 #[gpui::test]
 fn a_start_that_could_not_be_sent_is_told_and_settles_no_earlier_one(cx: &mut TestAppContext) {
-    let server = two_machines("move-unsent", &["home_moves_v1"]);
+    let server = two_machines("move-unsent");
     let (section, cx) = page(&server, cx);
     let said = Some("The request couldn\u{2019}t be sent. Try again.");
     press("machine-move-home-1", cx);

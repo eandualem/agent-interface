@@ -43,7 +43,7 @@ pub struct Handover {
 
 impl Connection {
     /// Whether the connected Core listed `browser_handover_v1`. Set and kept
-    /// as [`Self::document_streams_listed`] is.
+    /// as [`Self::reviews_listed`] is.
     pub fn browser_handovers_listed(&self) -> bool {
         self.answers.said().browser_handovers_listed
     }

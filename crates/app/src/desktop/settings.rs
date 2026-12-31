@@ -1392,7 +1392,7 @@ mod tests {
     fn tests_never_save_over_the_persons_settings() {
         let settings = path().unwrap();
         assert!(settings.starts_with(std::env::temp_dir()));
-        // The themes folder sits beside the settings file, as seen.json does.
+        // The themes folder sits beside the settings file, as seen.log does.
         assert!(
             super::super::themes::dir()
                 .unwrap()

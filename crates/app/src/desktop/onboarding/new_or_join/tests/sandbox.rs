@@ -43,7 +43,7 @@ pub(super) fn asked(machine: &Machine) -> usize {
 
 /// Join by keys. Core answers the first time with nothing that can be read, so
 /// what it says of the sandbox is in before the join is through.
-fn joins(machine: &Machine, cx: &mut VisualTestContext) {
+pub(super) fn joins(machine: &Machine, cx: &mut VisualTestContext) {
     fill_by_keys(&machine.dir.path().join("work"), cx);
     assert_eq!(asked(machine), 0, "nothing is asked before Join");
     press("enter", cx);
@@ -52,6 +52,29 @@ fn joins(machine: &Machine, cx: &mut VisualTestContext) {
     press("tab", cx);
     press("enter", cx);
     assert_eq!(machine.actions(), ["join_profile"; 2]);
+}
+
+/// Join by keys where the join finishes before Cancel runs, so first run waits
+/// even when the computer lacks nothing for the sandbox.
+fn joins_while_cancelling(machine: &Machine, cx: &mut VisualTestContext) {
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert!(shows("join-retry", cx));
+    let mut profile = machine.team(Some(false));
+    profile.as_object_mut().unwrap().remove("state");
+    let data = json!({
+        "core_dir": machine.dir.path(), "service_state": "running", "health": "healthy",
+        "profile": profile,
+    });
+    machine.answers(
+        "cancel_join_profile",
+        0,
+        ("completed", "joined", "none"),
+        &data,
+    );
+    machine.lists_after("cancel_join_profile", &[machine.team(Some(false))]);
+    tabs(2, cx);
+    press("enter", cx);
 }
 
 #[gpui::test]
@@ -127,15 +150,12 @@ pub(super) fn press_unanswered(key: &str, cx: &mut VisualTestContext) {
 fn first_run_waits_while_the_service_restarts_and_goes_on_after(cx: &mut TestAppContext) {
     let mut seen = Vec::new();
     for by_keys in [false, true] {
-        // First run waits, as the folder can't be made.
+        // First run waits, as the join finished before Cancel ran.
         let machine = Machine::fresh();
-        machine.write("taken", "");
         machine.write("sandbox.json", &ready().to_string());
         cannot_confine(&machine);
-        machine.joins(true, &[machine.team(Some(false))]);
         let (_view, bound, cx) = alone(&machine, None, cx);
-        fill_by_keys(&machine.dir.path().join("taken/team"), cx);
-        press("enter", cx);
+        joins_while_cancelling(&machine, cx);
         assert!(shows("join-go-on", cx) && shows("sandbox-restart", cx));
         if by_keys {
             // Past Open to Restart the service, whose press gives the page the keys.
@@ -163,16 +183,21 @@ fn first_run_waits_while_the_service_restarts_and_goes_on_after(cx: &mut TestApp
 fn a_service_that_cannot_sandbox_stops_nothing_but_is_shown_where_first_run_waits(
     cx: &mut TestAppContext,
 ) {
-    // Core doesn't know the question. The folder can't be made the second time,
-    // which first run waits for.
-    for (folder, waits) in [("work", false), ("taken/team", true)] {
+    // Core doesn't know the question. The second time, the join finishes before
+    // Cancel runs, which first run waits for.
+    for waits in [false, true] {
         let machine = Machine::fresh();
-        machine.write("taken", "");
-        machine.joins(true, &[machine.team(Some(false))]);
         cannot_confine(&machine);
+        if !waits {
+            machine.joins(true, &[machine.team(Some(false))]);
+        }
         let (_view, bound, cx) = alone(&machine, None, cx);
-        fill_by_keys(&machine.dir.path().join(folder), cx);
-        press("enter", cx);
+        if waits {
+            joins_while_cancelling(&machine, cx);
+        } else {
+            fill_by_keys(&machine.dir.path().join("work"), cx);
+            press("enter", cx);
+        }
         assert_eq!(bound.borrow().is_empty(), waits);
         for selector in ["join-go-on", "sandbox-fix", "sandbox-mend"] {
             assert_eq!(shows(selector, cx), waits, "{selector}");

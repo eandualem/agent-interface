@@ -374,13 +374,13 @@ pub(super) struct Open {
 /// What a Reports pane reads: its open record, or else its section's feed.
 /// Another section, such as Plans, reads the record section it would go back
 /// to.
-fn reports_request(reports: &reports::State, streamed: bool) -> Request {
+fn reports_request(reports: &reports::State) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
         // One too large for this app to open is not read; the reader says so,
         // and the pane reads its section as with nothing open.
-        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable(streamed)) => {
+        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
             Request::Document(item.id)
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
@@ -1956,12 +1956,7 @@ impl ViewPane {
             ViewKind::Activity => Request::Activity(self.activity.span()),
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
-            ViewKind::Reports => reports_request(
-                &self.reports,
-                self.connection
-                    .as_ref()
-                    .is_some_and(Connection::document_streams_listed),
-            ),
+            ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             ViewKind::Usage => unreachable!("usage reads through its accounts pane"),
@@ -4183,9 +4178,9 @@ mod tests {
         });
         let mut documents = documents::State::default();
         documents.loaded = Some(metadata);
-        assert_eq!(reports_request(&reports, false), Request::Document(7));
-        // One too large for the legacy route is not read on an older Core,
-        // opens on the streamed route, and stays unread when it is a share.
+        assert_eq!(reports_request(&reports), Request::Document(7));
+        // A large document opens on the streamed route, and stays unread when
+        // it is a share.
         if let Some(ReportItem {
             content: ReportContent::Document(large),
             ..
@@ -4193,11 +4188,7 @@ mod tests {
         {
             large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         }
-        assert_eq!(
-            reports_request(&reports, false),
-            Request::Decisions(reports.waiting.request())
-        );
-        assert_eq!(reports_request(&reports, true), Request::Document(7));
+        assert_eq!(reports_request(&reports), Request::Document(7));
         if let Some(ReportItem {
             content: ReportContent::Document(large),
             ..
@@ -4206,7 +4197,7 @@ mod tests {
             large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
         }
         assert_eq!(
-            reports_request(&reports, true),
+            reports_request(&reports),
             Request::Decisions(reports.waiting.request())
         );
         // Over the Documents list, it reads every document, whatever agent
@@ -4214,13 +4205,13 @@ mod tests {
         reports.query = views::ReportQuery::Documents(None, None);
         reports.agent = Some("worker".into());
         assert_eq!(
-            reports_request(&reports, false),
+            reports_request(&reports),
             Request::Reports(views::ReportQuery::Documents(None, None), None)
         );
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
-        assert_ne!(reports_request(&reports, false), Request::Document(7));
+        assert_ne!(reports_request(&reports), Request::Document(7));
     }
 
     #[gpui::test]

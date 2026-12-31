@@ -1541,13 +1541,6 @@ impl Failure {
 const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Connection {
-    /// Read every registered agent's place and access. Runs on an I/O worker.
-    pub fn access_overview(&self) -> Result<Overview, Error> {
-        let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
-        successful(&response)?;
-        overview(&response.body)
-    }
-
     /// Read the agent `name`'s whole access record. Runs on an I/O worker.
     pub fn agent_access(&self, name: &str) -> Result<AgentAccess, Error> {
         let response = self.response(&agent_path(name, "access")?, None, RESPONSE_LIMIT)?;

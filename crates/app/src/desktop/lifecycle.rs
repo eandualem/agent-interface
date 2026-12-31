@@ -1648,15 +1648,19 @@ mod tests {
         );
 
         // Unsaved local edit colliding with a peer update reports conflict and sets reset_focus.
-        standalone
-            .layout
-            .as_mut()
-            .unwrap()
-            .model_mut()
-            .rename_workspace("Local");
+        let local_model = standalone.layout.as_mut().unwrap().model_mut();
+        let local_edit = local_model.edit_workspace_name().unwrap();
+        assert_eq!(
+            local_edit.apply(local_model, "Local"),
+            agent_interface_model::RenameOutcome::Applied
+        );
         let mut peer_base = store.load().unwrap();
         let mut peer_model = peer_base.model().clone();
-        peer_model.rename_workspace("Peer");
+        let peer_edit = peer_model.edit_workspace_name().unwrap();
+        assert_eq!(
+            peer_edit.apply(&mut peer_model, "Peer"),
+            agent_interface_model::RenameOutcome::Applied
+        );
         assert!(!store.save(&mut peer_base, &peer_model).unwrap().conflict);
         standalone.reset_focus = false;
         standalone.apply(Update {
@@ -3105,7 +3109,11 @@ mod tests {
             let mut peer_store = Store::open_existing_writable(harness.dir.path()).unwrap();
             let mut peer_base = peer_store.load().unwrap();
             let mut peer_model = peer_base.model().clone();
-            peer_model.rename_workspace("Peer Name");
+            let peer_edit = peer_model.edit_workspace_name().unwrap();
+            assert_eq!(
+                peer_edit.apply(&mut peer_model, "Peer Name"),
+                agent_interface_model::RenameOutcome::Applied
+            );
             assert!(
                 !peer_store
                     .save(&mut peer_base, &peer_model)

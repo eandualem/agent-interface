@@ -1888,10 +1888,39 @@ mod tests {
         };
         let said = |agent: &Agent| fold_summary(Fold::Folders, agent, &Model::default(), false);
         let summary = |agent: &Agent| said(agent).unwrap().value;
-        let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        let mut sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        // Without live_mode or restart_context, confinement is not confirmed.
+        assert_eq!(summary(&sandboxed), "No folder grants");
+        // live_mode alone without restart_context fails closed: confinement is not confirmed.
+        sandboxed.access.live_mode = Some(Mode::Sandboxed);
+        assert_eq!(summary(&sandboxed), "No folder grants");
+        // With an identifiable running restart_context, mode_pending_until_restart=false,
+        // and live_mode=Sandboxed, confinement to its own folder is confirmed.
+        let running: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+        ))
+        .unwrap();
+        sandboxed.access.restart_context = running.restart_context;
+        sandboxed.access.mode_pending_until_restart = Some(false);
         assert_eq!(summary(&sandboxed), "Only its own folder");
+        // While refreshing, confinement is not confirmed either.
+        assert_eq!(
+            fold_summary(Fold::Folders, &sandboxed, &Model::default(), true)
+                .unwrap()
+                .value,
+            "No folder grants"
+        );
+        // A stopped sandboxed agent reports live_mode: None from Core 0.5.9
+        // and still confirms confinement to its own folder.
+        let mut stopped = agent("boxed", None, None, Mode::Sandboxed);
+        let mut stopped_ctx = sandboxed.access.restart_context.clone().unwrap();
+        stopped_ctx.launch_state = agent_interface_roster::profiles::access::LaunchState::Stopped;
+        stopped_ctx.launch_id = None;
+        stopped.access.restart_context = Some(stopped_ctx);
+        stopped.access.live_mode = None;
+        assert_eq!(summary(&stopped), "Only its own folder");
         // Waiting to become sandboxed, with what runs now not named.
-        let mut waiting = sandboxed.clone();
+        let mut waiting = agent("boxed", None, None, Mode::Sandboxed);
         waiting.access.mode_pending_until_restart = Some(true);
         assert_eq!(summary(&waiting), "No folder grants");
         let mut loose = agent("loose", None, None, Mode::Unsandboxed);

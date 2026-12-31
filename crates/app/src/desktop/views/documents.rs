@@ -44,12 +44,6 @@ fn revision(metadata: &DocumentMetadata) -> Revision {
     (metadata.id, metadata.content_sha256.clone())
 }
 
-fn streamed(pane: &ViewPane) -> bool {
-    pane.connection
-        .as_ref()
-        .is_some_and(agent_interface_roster::profiles::Connection::document_streams_listed)
-}
-
 #[derive(Default)]
 pub(super) struct State {
     /// Metadata of the currently loaded revision; the raw HTML body is owned
@@ -1115,13 +1109,12 @@ fn reconcile_history(
     shown: &DocumentMetadata,
     read: Result<Option<DocumentHead>, content::Error>,
     validating_reveal: bool,
-    streamed: bool,
 ) -> HistoryOutcome {
     use agent_interface_roster::profiles::Error as ProfileError;
     match read {
         Ok(Some(head)) => {
             let newer = (head.id > shown.id).then_some(head.id);
-            if validating_reveal && shown.openable(streamed) && head.id != shown.id {
+            if validating_reveal && shown.openable() && head.id != shown.id {
                 HistoryOutcome::NeedsExactValidation { newest: newer }
             } else {
                 let exact = head.id == shown.id;
@@ -1309,7 +1302,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     pane.documents.know_head(&watched, version);
                 }
                 let validating_reveal = pane.documents.pending_reveal_validation;
-                let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
+                let outcome = reconcile_history(&shown, read, validating_reveal);
                 let (changed, needs_refetch) = apply_history_outcome(
                     &mut pane.documents,
                     &mut pane.reports.open,
@@ -1446,7 +1439,7 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
-    if !document.metadata.openable(streamed(pane)) {
+    if !document.metadata.openable() {
         keep_too_large(&mut pane.documents, &mut pane.reports, document);
         pane.refetch(false, cx);
         return;
@@ -1543,7 +1536,6 @@ pub(super) fn select(
     documents: &mut State,
     reports: &mut super::reports::State,
     mut open: ReportItem,
-    streamed: bool,
 ) {
     let document_id = |open: &ReportItem| match &open.content {
         ReportContent::Document(metadata) => Some(metadata.document_id.clone()),
@@ -1555,7 +1547,7 @@ pub(super) fn select(
     }
     documents.clear();
     if let ReportContent::Document(metadata) = &open.content {
-        if !metadata.openable(streamed) {
+        if !metadata.openable() {
             documents.too_large.insert(metadata.id, metadata.clone());
         } else if let Some(known) = documents.too_large.get(&metadata.id) {
             // Its author and date too, not those of the revision stepped from.
@@ -1568,9 +1560,8 @@ pub(super) fn select(
 /// Watch the open Document for a newer revision when no read of its HTML
 /// will: one known too large to open.
 pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    let is_streamed = streamed(pane);
     if let Some(document_id) = selected(pane)
-        .filter(|metadata| !metadata.openable(is_streamed))
+        .filter(|metadata| !metadata.openable())
         .map(|metadata| metadata.document_id.clone())
     {
         watch(pane, &document_id, true, cx);
@@ -1834,9 +1825,8 @@ pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Con
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
     }
-    let is_streamed = streamed(pane);
     pane.leave_videos(cx);
-    select(&mut pane.documents, &mut pane.reports, item, is_streamed);
+    select(&mut pane.documents, &mut pane.reports, item);
     pane.refetch(false, cx);
     watch_unread(pane, cx);
 }
@@ -2045,8 +2035,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             )
             .into_any_element()
     };
-    let is_streamed = streamed(pane);
-    let body = if !metadata.openable(is_streamed) {
+    let body = if !metadata.openable() {
         fallback(too_large(metadata.content_bytes).into(), c.attention_text)
     } else if let Some(error) = &pane.documents.error {
         fallback(error.clone().into(), c.attention_text)
@@ -2349,7 +2338,7 @@ mod tests {
         let shown = document(7, "<p>ok</p>").metadata;
         // 1. Healthy reveal of the current revision confirms without detail refetch.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true, false),
+            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true),
             HistoryOutcome::Confirmed {
                 newest: None,
                 exact: true,
@@ -2364,7 +2353,6 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingMismatch)),
                     validating_reveal,
-                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -2375,7 +2363,6 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingRequired)),
                     validating_reveal,
-                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -2385,21 +2372,11 @@ mod tests {
         // 3. Forbidden / transient unreadable response surfaces on reveal, but
         // routine 3-second periodic polls ignore single transient failures.
         assert_eq!(
-            reconcile_history(
-                &shown,
-                Err(content::Error::Content(UNAVAILABLE)),
-                true,
-                false
-            ),
+            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true),
             HistoryOutcome::Failed(UNAVAILABLE)
         );
         assert_eq!(
-            reconcile_history(
-                &shown,
-                Err(content::Error::Content(UNAVAILABLE)),
-                false,
-                false
-            ),
+            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), false),
             HistoryOutcome::Ignored
         );
         assert_eq!(
@@ -2407,48 +2384,39 @@ mod tests {
                 &shown,
                 Err(content::Error::Connection(ProfileError::Unavailable)),
                 false,
-                false,
             ),
             HistoryOutcome::Ignored
         );
         // 4. Missing/deleted document (404 / empty history) surfaces DOCUMENT_NOT_FOUND.
         assert_eq!(
-            reconcile_history(&shown, Ok(None), true, false),
+            reconcile_history(&shown, Ok(None), true),
             HistoryOutcome::Failed(DOCUMENT_NOT_FOUND)
         );
         // 5. Older revision on reveal triggers exact-revision validation while recording newer sibling.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true, false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         // Periodic 3s poll while already visible only updates the newer-revision notice.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
                 author: None,
             }
         );
-        // A too-large revision never triggers an HTML refetch on the legacy route,
-        // does trigger exact validation on the streamed route, and stays unread when shared.
+        // A large local Document still triggers exact validation on the streamed route,
+        // while an oversized peer share stays unread.
         let mut too_large = document(7, "").metadata;
         too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, false),
-            HistoryOutcome::Confirmed {
-                newest: Some(9),
-                exact: false,
-                author: None,
-            }
-        );
-        assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         too_large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
@@ -2480,7 +2448,6 @@ mod tests {
             &shown,
             Err(content::Error::Connection(ProfileError::BindingMismatch)),
             false,
-            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
@@ -2497,7 +2464,7 @@ mod tests {
         );
         assert_eq!(state.exact_error, Some(DOCUMENT_NOT_FOUND));
 
-        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false);
+        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
             &mut open_record,
@@ -2527,7 +2494,6 @@ mod tests {
             &shown,
             Err(content::Error::Content(UNAVAILABLE)),
             reveal_state.pending_reveal_validation,
-            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut reveal_state,
@@ -2545,7 +2511,6 @@ mod tests {
             &shown,
             Ok(Some(head(9, "worker", None))),
             reveal_state.pending_reveal_validation,
-            false,
         );
         assert_eq!(
             next_ok,
@@ -2574,7 +2539,7 @@ mod tests {
         let mut head_open = None;
         let mut head_error = Some(UNAVAILABLE);
         let mut head_read_at = None;
-        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false, false);
+        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut head_state,
             &mut head_open,
@@ -2891,12 +2856,10 @@ mod tests {
                 harness.update(|pane, _, cx| {
                     pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
                     pane.occlude_web(true);
-                    let is_streamed = streamed(pane);
                     select(
                         &mut pane.documents,
                         &mut pane.reports,
                         item(document.metadata.clone()),
-                        is_streamed,
                     );
                     serve(pane, document, cx);
                 });
@@ -3000,11 +2963,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3038,7 +2997,7 @@ mod tests {
                 pane.occlude_web(true);
                 open(pane, meta.clone(), cx);
             });
-            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
+            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}/html"));
             harness.wait_until(|pane, _| {
                 pane.documents
                     .loaded
@@ -3085,8 +3044,8 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
-                    core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                    core.route_document(42, &rev42);
+                    core.route_document(41, &rev41);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3129,7 +3088,7 @@ mod tests {
                 revision_of(current, prev_id)
             });
             harness.update(|pane, _, cx| open(pane, older, cx));
-            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.drive_until_request(since, "GET", "/api/documents/41/html");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
                     && pane.documents.page().is_some()
@@ -3330,7 +3289,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                    core.route_document(41, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3396,11 +3355,7 @@ mod tests {
                         &filtered_route,
                         FakeReply::ok(list_response(vec![filtered_doc])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3617,11 +3572,7 @@ mod tests {
                             }]
                         })),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                 },
                 |pane, window, cx| {
                     pane.occlude_web(true);
@@ -3653,7 +3604,7 @@ mod tests {
                 }
                 pane.reports.open.is_some()
             });
-            harness.drive_until_request(0, "GET", "/api/documents/41");
+            harness.drive_until_request(0, "GET", "/api/documents/41/html");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
                     && pane.documents.page().is_some()
@@ -3706,11 +3657,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_item])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3974,11 +3921,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_item])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),

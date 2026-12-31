@@ -57,7 +57,7 @@ fn first_run_without_core_runs_command_in_shell(cx: &mut TestAppContext) {
     cx.update(|cx| {
         register_app_actions(cx);
         terms::show(
-            Ok(None),
+            None,
             true,
             move |cx| {
                 let shell_environment = Some(test_shell_environment());

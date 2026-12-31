@@ -661,7 +661,7 @@ pub fn read_with_extra(
     if !output.success() {
         return Err(ReadError::Unchanged);
     }
-    let mut paths = parse_ls_files(&output.stdout);
+    let mut paths = git::parse_ls_files(&output.stdout);
     paths.extend(extra_paths.iter().cloned());
     Ok(FileTree::from_paths(paths))
 }
@@ -676,15 +676,6 @@ fn ls_files_command_args() -> [&'static str; 7] {
         "--others",
         "--exclude-standard",
     ]
-}
-
-fn parse_ls_files(bytes: &[u8]) -> Vec<String> {
-    bytes
-        .split(|&b| b == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| String::from_utf8_lossy(entry).into_owned())
-        .filter(|path| !path.ends_with('/'))
-        .collect()
 }
 
 fn is_valid_tree_path(path: &str) -> bool {

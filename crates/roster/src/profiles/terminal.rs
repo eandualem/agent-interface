@@ -288,11 +288,10 @@ impl Connection {
     /// after a read that the home has just answered, whoever wants it. That
     /// makes it unlikely to meet a home that is stopping, not impossible.
     ///
-    /// The name may be another agent's by now. So a service that lists
-    /// `terminal_registration_v1` right before this open is told the
+    /// The name may be another agent's by now. So the service is told the
     /// `registration` that the caller expects, if it knows one, and refuses any
-    /// other with `registration_changed` before it opens anything. No other
-    /// service checks it, and the name of a run's view is never given again.
+    /// other with `registration_changed` before it opens anything. The name of
+    /// a run's view is never given again, so it carries none.
     ///
     /// A typing grant gives the session `size`, in columns and rows. Without
     /// one that a terminal can have, it is 80 x 24.
@@ -311,7 +310,7 @@ impl Connection {
         };
         let service = verify()?;
         let at_home = service.home;
-        let checked = service.terminal_registration_listed && !super::runs::is_view(agent);
+        let checked = !super::runs::is_view(agent);
         // Saved panes can outlive a run's retained output. Recheck the
         // exact view before every upgrade, including after a lost stream.
         if let Some(id) = super::runs::view_id(agent) {

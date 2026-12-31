@@ -1683,9 +1683,8 @@ pub(super) fn used(session: &Session, now: &DateTime<FixedOffset>) -> String {
     }
 }
 
-/// A browser's mark: the first letter of its name on a tile, filled when
-/// chosen.
-pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, filled: bool) -> Div {
+/// A browser's mark: the first letter of its name on a filled tile.
+pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32) -> Div {
     let (t, c) = (tokens(), colors());
     let letter = name
         .trim()
@@ -1700,13 +1699,8 @@ pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, fill
             .flex()
             .items_center()
             .justify_center()
-            .when(filled, |el| el.bg(c.line_strong).text_color(c.text))
-            .when(!filled, |el| {
-                el.bg(c.selected)
-                    .border(px(t.size.hairline))
-                    .border_color(c.line_strong)
-                    .text_color(c.text_2)
-            }),
+            .bg(c.line_strong)
+            .text_color(c.text),
         if size < t.size.browser_mark {
             &t.text.meta
         } else {

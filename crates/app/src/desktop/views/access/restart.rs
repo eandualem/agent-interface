@@ -157,7 +157,7 @@ pub(super) struct State {
 /// Which restart/revocation card renders above the folds for the selected agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CardKind {
-    /// Absent `restart_context` (older Core) and no status/revocation, or no
+    /// Absent `restart_context` and no status/revocation, or no
     /// pending changes / unknown launch state.
     Hidden,
     /// A pending revocation that cannot be attributed solely to commands.
@@ -619,7 +619,7 @@ impl Pane {
 
     /// Render the restart / revocation band above the folds in the selected
     /// agent's detail view. Returns `None` when nothing needs attention (or
-    /// when `restart_context` is absent on an older Core).
+    /// when `restart_context` is absent).
     pub(super) fn restart_card(&self, agent: &Agent, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let status = self.restart.status_for(agent);

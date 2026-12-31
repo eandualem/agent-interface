@@ -53,7 +53,7 @@ impl Machine {
                 r#"#!/bin/sh
 cd '{root}' || exit 9
 case "$1 $2" in
-  '--version ') echo 'agent-interface 0.5.6' ;;
+  '--version ') echo 'agent-interface 0.5.9' ;;
   'upgrade --machine') [ "$3 $4" = '--status --json' ] && cat upgrade ;;
   'profiles list') cat list 2>/dev/null || exit 3 ;;
   'runtimes --json') cat runtimes.json 2>/dev/null || exit 1 ;;
@@ -407,15 +407,11 @@ fn a_workspace_that_cannot_be_saved_keeps_first_run_until_it_is(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_folder_that_could_not_be_made_is_read_before_the_profile_opens(cx: &mut TestAppContext) {
+fn what_first_run_waits_to_say_is_read_before_the_profile_opens(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    machine.joins(true, &[machine.team(Some(false))]);
-    machine.write("taken", "");
+    machine.write("sandbox.json", &sandbox::lacks().to_string());
     let (_view, bound, cx) = alone(&machine, None, cx);
-    click("first-join", cx);
-    fill(&machine.dir.path().join("taken/team"), cx);
-    cx.simulate_keystrokes("enter");
-    settle(cx);
+    sandbox::joins(&machine, cx);
     assert!(shows("join-go-on", cx));
     // Nothing leaves it but its button; a restart carries on with the profile.
     cx.simulate_keystrokes("escape");
@@ -1306,15 +1302,18 @@ fn after_a_removal_a_new_profile_goes_on_with_the_one_left(cx: &mut TestAppConte
 
 /// The service runs then, so the line says what to do, not that it couldn't start.
 #[gpui::test]
-fn a_core_first_run_started_that_is_too_old_is_said_in_the_line(cx: &mut TestAppContext) {
+fn a_core_first_run_started_with_unsupported_protocol_is_said_in_the_line(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.starts(&[]);
-    // What such a Core lists.
-    let older = json!({ "schema_version": 1, "items": [] });
-    machine.write("start_service.list", &older.to_string());
+    let mut unsupported = machine.team(Some(true));
+    unsupported["protocol_version"] = json!(99);
+    machine.write(
+        "start_service.list",
+        &json!({ "profiles": [unsupported] }).to_string(),
+    );
     let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
     assert_eq!(machine.actions(), ["start_service"]);
-    let error = agent_interface_roster::profiles::Error::Earlier;
+    let error = agent_interface_roster::profiles::Error::Unsupported;
     let error = crate::profiles::Error::Profile(error);
     let what_to_do = crate::desktop::profile_picker::message(&error).to_string();
     assert_eq!(line(&view, cx), Some(what_to_do));

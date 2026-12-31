@@ -175,7 +175,7 @@ fn a_page_opened_while_the_home_moves_is_whole_afterwards(cx: &mut gpui::TestApp
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let server = FakeCore::start_listing("whole", &["home_moves_v1"]);
+    let server = FakeCore::start("whole");
     let route = |path: &str, body| server.route("GET", path, FakeReply::ok(body));
     route("/api/secrets", serde_json::json!({"secrets": []}));
     route("/api/profile/home/move", serde_json::json!({"move": null}));
@@ -406,26 +406,36 @@ fn history_opens_unreadable_operation_record_and_forgetting_removes_only_that_re
 }
 
 #[gpui::test]
-fn history_shows_legacy_v042_request_as_historical_and_forgets_it_without_replay(
+fn history_shows_other_installation_request_as_historical_and_forgets_it_without_replay(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let journal_dir = root.join("profile-operations");
-    let legacy_key = crate::profiles::controller::tests::save_legacy_v1(
-        &journal_dir,
+    let base_client = fake_show_cli(&root, &serde_json::json!({}));
+    let earlier_client = base_client.with_core_dir(&root.join("core-earlier"));
+    let current_client = base_client.with_core_dir(&root.join("core-current"));
+    let prepared = agent_interface_roster::profiles::operations::Prepared::create(
         "019a8f3f1a2b7c3d8e4f5a6b7c8d9e99",
-        "LegacyProfile",
-        Phase::Submitted,
-    );
+        "EarlierProfile",
+    )
+    .unwrap();
+    let historical_key = Controller::new(
+        journal::Journal::open(&journal_dir).unwrap(),
+        &earlier_client,
+    )
+    .enqueue(prepared)
+    .unwrap()
+    .key;
 
-    let (pane, cx) = cx.add_window_view(|_, cx| Management::new(None, Some(root), None, cx));
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| Management::new(Some(current_client), Some(root), None, cx));
     cx.refresh().unwrap();
     cx.run_until_parked();
 
     pane.update_in(cx, |view, _, cx| {
         let ticket = view.ticket.0.clone();
-        view.open_record(&legacy_key, &ticket, cx);
+        view.open_record(&historical_key, &ticket, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();

@@ -728,7 +728,6 @@ impl Pane {
                             "copy-my-id",
                             "Copy my ID",
                             local.to_owned(),
-                            false,
                             cx,
                         )),
                 )

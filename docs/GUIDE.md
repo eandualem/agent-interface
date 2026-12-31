@@ -4,8 +4,9 @@ Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
 source). Terminal sessions require tmux 3.4 or newer. On a Mac without one, the
 app puts its own in place, at `~/.local/lib/agent-interface-tools/tmux`. If it can't,
-first run says why and offers **Try again**. If first run says that Agent Interface
-Core is too old for this tmux, run the installer again to update it. Agents and
+first run says why and offers **Try again**. If first run finds an Agent Interface
+Core older than 0.5.9, it names the version and `agent-interface upgrade` updates
+it. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Interface Core; a workspace without a profile holds terminals.
 
@@ -1116,8 +1117,8 @@ never asked, and a `claude`, `codex`, `opencode` or `agy` function of your own i
 Ordinary shells use the library's persistent tmux shell server; attachments use
 their saved source socket, or the source resolved from the launch environment.
 Moving the whole library folder on the same filesystem keeps its running ordinary
-shells when the app has previously registered the library. A copy can use its
-own server. For a move between volumes or one made before registration,
+shells for a registered library. A copy can use its
+own server. For a move between volumes,
 close the app and identify the intended destination and the former absolute
 folder path. With the standard Linux installation, run
 `"$HOME/.local/lib/agent-interface/bin/agent-interface-desktop" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
@@ -1411,9 +1412,10 @@ code approves the join, so there is nothing to compare or approve.
 
 Each machine keeps a profile's work in a folder of its own, and the profile's
 agents work inside it. The page suggests one in `agent-interface` in your home
-folder, named after the profile; type another or pick one with **Choose…**. It
-is made if it isn't there. If it can't be, this machine has joined all the
-same, and the page names the folder for you to make.
+folder, named after the profile; type another or pick one with **Choose…**. Core
+creates the folder if it isn't there. If the folder can't be used or made, this
+machine does not join: choose another folder and try again with **Join with this
+folder**; your join code is kept.
 
 Once this machine has joined, **Open** with the profile's name shows the profile's
 workspace, and makes one if there is none yet: choose there which of its agents, or
@@ -2530,8 +2532,7 @@ to the active window, it checks the clipboard once for a `ghp_` or
 to replace it. **Save** sends the token to Core, replaces any stored token, and
 never shows it again. **Remove** asks first, and agents acting as you are
 refused on GitHub until another token is stored. When Agent Interface Core
-reports device sign-in is available (or on an older Core that does not report
-availability), **Sign in with GitHub** shows a code to enter on GitHub's page
+reports device sign-in is available, **Sign in with GitHub** shows a code to enter on GitHub's page
 (**Copy code**, **Open GitHub**) and which agents act as you once you do. When
 Core reports sign-in is unavailable, the sign-in button is hidden. The tab
 follows an active sign-in until you are signed in, then shows your account and
@@ -3134,7 +3135,7 @@ important colour overrides. Keep text selectable. For example:
 ## Choose and recover a library
 
 Omit `--data-dir` to use the library named by `AGENT_INTERFACE_DATA_DIR`,
-then the earlier library if you chose **Open library in place** at first start.
+then any earlier library kept via **Open library in place**.
 The default folder is `$XDG_DATA_HOME/agent-interface`, or
 `~/.local/share/agent-interface` when `XDG_DATA_HOME` is unset.
 On first launch, an absent library is created with one empty workspace. Add a

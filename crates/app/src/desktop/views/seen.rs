@@ -1,6 +1,5 @@
 //! Which authored records this person has opened, kept beside the settings in
-//! `agent-interface/seen.log` (preserving any legacy `agent-interface/seen.json`
-//! marks), so lists can tell new records from read ones.
+//! `agent-interface/seen.log`, so lists can tell new records from read ones.
 //!
 //! A document is seen per revision, so a newly published revision is new
 //! again. Keys belong to the profile the record came from.
@@ -14,30 +13,18 @@ use std::{
 
 use agent_interface_roster::profiles::Identity;
 use agent_interface_roster::views::{ReportContent, ReportItem};
-use serde::Deserialize;
 
-const LEGACY_FILE: &str = "seen.json";
 const DELTA_FILE: &str = "seen.log";
-
-#[derive(Deserialize)]
-struct LegacySeen {
-    keys: Vec<String>,
-}
 
 #[derive(Default)]
 struct Seen {
-    /// Opened record keys loaded from legacy `seen.json` and `seen.log`.
+    /// Opened record keys loaded from `seen.log`.
     keys: HashSet<String>,
 }
 
 impl Seen {
-    fn load_from(legacy: &Path, delta: &Path) -> Self {
+    fn load_from(delta: &Path) -> Self {
         let mut seen = Self::default();
-        if let Ok(bytes) = std::fs::read(legacy)
-            && let Ok(parsed) = serde_json::from_slice::<LegacySeen>(&bytes)
-        {
-            seen.keys.extend(parsed.keys);
-        }
         if let Err(error) = seen.load_deltas(delta)
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -95,10 +82,7 @@ fn load() -> Seen {
     let Some(settings) = crate::desktop::settings::path() else {
         return Seen::default();
     };
-    Seen::load_from(
-        &settings.with_file_name(LEGACY_FILE),
-        &settings.with_file_name(DELTA_FILE),
-    )
+    Seen::load_from(&settings.with_file_name(DELTA_FILE))
 }
 
 fn open_regular(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
@@ -505,11 +489,11 @@ mod tests {
     }
 
     #[test]
-    fn persists_more_than_4096_keys_across_reload_without_rewriting_legacy() {
+    fn persists_more_than_4096_keys_across_reload_and_leaves_seen_json_untouched() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::TempDir::new().unwrap();
-        let legacy = dir.path().join(LEGACY_FILE);
+        let old = dir.path().join("seen.json");
         let delta = dir.path().join(DELTA_FILE);
 
         let origin = origin_key(&Identity {
@@ -517,15 +501,13 @@ mod tests {
             installation_id: "install-1".into(),
             lifecycle_id: "life-1".into(),
         });
-        let legacy_a = format!("{origin}|response|0@2026-01-01T00:00:00Z");
-        let legacy_b = format!("{origin}|response|1@2026-01-01T00:00:00Z");
-        let legacy_json =
-            serde_json::json!({ "keys": [&legacy_a, &legacy_b, &legacy_a] }).to_string();
-        std::fs::write(&legacy, &legacy_json).unwrap();
+        let old_key = format!("{origin}|response|0@2026-01-01T00:00:00Z");
+        let old_json = serde_json::json!({ "keys": [&old_key] }).to_string();
+        std::fs::write(&old, &old_json).unwrap();
 
-        let mut seen = Seen::load_from(&legacy, &delta);
-        assert_eq!(seen.keys.len(), 2);
-        assert!(seen.mark(std::slice::from_ref(&legacy_a)).is_empty());
+        let mut seen = Seen::load_from(&delta);
+        assert!(seen.keys.is_empty());
+        assert!(!seen.contains(&old_key));
         assert!(!delta.exists());
 
         let batch: Vec<String> = (0..4100)
@@ -545,16 +527,15 @@ mod tests {
             after_extra.len() - prefix.len(),
             serde_json::to_string(&extra).unwrap().len() + 2
         );
-        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), legacy_json);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), old_json);
         assert_eq!(
             std::fs::metadata(&delta).unwrap().permissions().mode() & 0o777,
             0o600
         );
 
-        let reloaded = Seen::load_from(&legacy, &delta);
-        assert_eq!(reloaded.keys.len(), 4103);
-        assert!(reloaded.contains(&legacy_a));
-        assert!(reloaded.contains(&legacy_b));
+        let reloaded = Seen::load_from(&delta);
+        assert_eq!(reloaded.keys.len(), 4101);
+        assert!(!reloaded.contains(&old_key));
         assert!(reloaded.contains(&batch[0]));
         assert!(reloaded.contains(&extra));
         assert!(!reloaded.contains(&format!("{origin}|document|4101")));
@@ -563,7 +544,6 @@ mod tests {
     #[test]
     fn failed_append_retries_on_same_key_mark_and_stays_quiet_when_clean() {
         let dir = tempfile::TempDir::new().unwrap();
-        let legacy = dir.path().join(LEGACY_FILE);
         let delta = dir.path().join(DELTA_FILE);
         let key = "bound:[\"p\",\"i\",\"l\"]|document|42".to_owned();
 
@@ -590,14 +570,13 @@ mod tests {
         assert!(clean.is_empty());
         assert!(!queue.begin_flush(clean));
 
-        let reloaded = Seen::load_from(&legacy, &delta);
+        let reloaded = Seen::load_from(&delta);
         assert!(reloaded.contains(&key));
     }
 
     #[test]
     fn quit_drain_flushes_queued_marks_and_bounds_wait() {
         let dir = tempfile::TempDir::new().unwrap();
-        let legacy = dir.path().join(LEGACY_FILE);
         let delta = dir.path().join(DELTA_FILE);
         let key = "bound:[\"p\",\"i\",\"l\"]|document|99".to_owned();
         let queue = std::sync::Arc::new(PendingQueue::new());
@@ -617,7 +596,7 @@ mod tests {
         });
         queue.wait_until_idle(std::time::Duration::from_secs(2));
         // Must already be persisted and idle before joining the worker thread.
-        assert!(Seen::load_from(&legacy, &delta).contains(&key));
+        assert!(Seen::load_from(&delta).contains(&key));
         assert!(!queue.begin_flush(Vec::new()));
         worker.join().unwrap();
 
@@ -632,7 +611,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::TempDir::new().unwrap();
-        let legacy = dir.path().join(LEGACY_FILE);
         let delta = dir.path().join(DELTA_FILE);
 
         let mut torn = Vec::new();
@@ -640,7 +618,7 @@ mod tests {
         std::fs::write(&delta, &torn).unwrap();
         std::fs::set_permissions(&delta, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let mut seen = Seen::load_from(&legacy, &delta);
+        let mut seen = Seen::load_from(&delta);
         assert_eq!(seen.keys.len(), 2);
         assert!(seen.contains("key-before-1"));
         assert!(seen.contains("key-before-2"));
@@ -655,7 +633,7 @@ mod tests {
             0o600
         );
 
-        let reloaded = Seen::load_from(&legacy, &delta);
+        let reloaded = Seen::load_from(&delta);
         assert_eq!(reloaded.keys.len(), 4);
         assert!(reloaded.contains("key-before-1"));
         assert!(reloaded.contains("key-before-2"));

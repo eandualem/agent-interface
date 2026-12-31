@@ -158,9 +158,7 @@ impl BoundContentSource {
                                 && at.elapsed() < READ_WHOLE
                         })
                         .map(|(.., data)| data);
-                    let prepared_staging = if matches!(request, Request::Document(_))
-                        && connection.document_streams_listed()
-                    {
+                    let prepared_staging = if matches!(request, Request::Document(_)) {
                         staging_dir
                             .as_deref()
                             .filter(|dir| ensure_private_dir(dir).is_ok())

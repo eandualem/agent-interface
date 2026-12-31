@@ -503,7 +503,7 @@ fn a_new_pane_left_to_a_person_before_it_opens_is_opened_by_one(cx: &mut TestApp
 /// who chose, while that open was under way, whichever has the name now.
 #[gpui::test]
 fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("chosen-meanwhile", &["terminal_registration_v1"]);
+    let core = FakeCore::start("chosen-meanwhile");
     core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
     core.register("worker", Some("another"));
     let profile = core.profile_id().to_owned();
@@ -524,6 +524,65 @@ fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContex
         .map(|open| open.json().get("expected_registration_id").cloned())
         .collect();
     assert_eq!(expected, [None, Some("own".into()), None]);
+}
+
+/// An unchecked open begun before the pane knew its registration is dropped if
+/// the pane learns its registration while that open is in flight and the roster
+/// moves the name to another agent before the stream arrives.
+#[gpui::test]
+fn an_unchecked_open_is_refused_if_another_agent_takes_the_name_in_flight(cx: &mut TestAppContext) {
+    let core = FakeCore::start("unchecked-another");
+    let profile = core.profile_id().to_owned();
+    let identity = core.connection().identity().clone();
+    let pane = show(core, "worker", Some(profile), cx);
+    pane.wait("first open fails", NO_TICK, cx, |terminal, _| {
+        !terminal.connecting && terminal.view.is_none()
+    });
+    let since = pane.core.request_cursor();
+    pane.core
+        .enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
+
+    let snapshot = |reg: &str| {
+        let agents = serde_json::json!({ "items": [{
+            "name": "worker",
+            "registration_id": reg,
+            "state": "busy",
+            "online": true,
+            "machine": { "id": "other-machine", "name": "other" },
+        }] });
+        let mut snapshot = Snapshot::default();
+        snapshot.update(agents.to_string().as_bytes());
+        snapshot
+    };
+    let agents = crate::desktop::agent_status::LiveAgents::for_identity(identity, snapshot("own"));
+
+    pane.terminal.update(cx, |terminal, cx| {
+        assert!(terminal.registration.is_none());
+        terminal.start(cx);
+        assert!(terminal.connecting);
+        terminal.set_restart(Some(("worker".into(), agents.clone())), cx);
+        terminal.reopen_remote(cx);
+        assert_eq!(terminal.registration.as_deref(), Some("own"));
+        agents.update(snapshot("another"));
+        terminal.set_restart(Some(("worker".into(), agents)), cx);
+        assert!(terminal.connecting && terminal.may_be_another());
+    });
+
+    pane.wait("unchecked stream refused", NO_TICK, cx, |terminal, _| {
+        !terminal.connecting
+    });
+    pane.terminal.read_with(cx, |terminal, cx| {
+        assert!(!attached(terminal, cx));
+        assert!(terminal.view.is_none());
+        assert!(terminal.awaits_name);
+    });
+    let asked = pane.core.requests();
+    let opens: Vec<_> = asked[since..]
+        .iter()
+        .filter(|r| r.path == "/api/terminals/open")
+        .map(|open| open.json().get("expected_registration_id").cloned())
+        .collect();
+    assert_eq!(opens, [None]);
 }
 
 /// Core and the pane look at the same tmux: one reason is enough.

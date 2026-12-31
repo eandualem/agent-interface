@@ -900,7 +900,11 @@ pub(super) fn seed_library(dir: &Path, workspaces: &[(&str, Option<&str>, bool)]
     let cwd = dir.to_string_lossy().into_owned();
     for (idx, (name, profile_id, empty)) in workspaces.iter().enumerate() {
         if idx == 0 {
-            model.rename_workspace(name);
+            let edit = model.edit_workspace_name().expect("initial workspace");
+            assert_eq!(
+                edit.apply(&mut model, name),
+                agent_interface_model::RenameOutcome::Applied
+            );
             model.add_tab(Some("First".into()), cwd.clone(), *empty);
         } else {
             model.add_workspace((*name).to_owned());

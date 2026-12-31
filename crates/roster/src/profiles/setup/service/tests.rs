@@ -2,8 +2,6 @@ use super::*;
 use serde_json::Value;
 
 const ID: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f74";
-/// What Agent Interface Core 0.5.5 answers `start_service` under [`ID`].
-const OLDER_CORE: &str = include_str!("../fixtures/setup-event-start-service-older-core.json");
 
 fn result(action: &str, (status, code, retry): (&str, &str, &str)) -> Value {
     json!({
@@ -21,7 +19,7 @@ fn read(action: Action, line: &Value) -> Result<Outcome, Error> {
 }
 
 #[test]
-fn start_service_names_nothing_but_itself_and_discovery_the_service() {
+fn start_service_names_nothing_but_itself() {
     let sent = |action| -> Value {
         serde_json::from_slice(Request::new(action, ID).unwrap().bytes()).unwrap()
     };
@@ -29,10 +27,6 @@ fn start_service_names_nothing_but_itself_and_discovery_the_service() {
         sent(Action::Start),
         json!({"schema_version": 4, "request_id": ID, "action": "start_service"})
     );
-    let mut discover: Value =
-        serde_json::from_str(include_str!("../fixtures/setup-discover-profiles.json")).unwrap();
-    discover["request_id"] = ID.into();
-    assert_eq!(sent(Action::Discover), discover);
     for id in ["", "bad id with spaces", &ID.to_uppercase()] {
         assert!(Request::new(Action::Start, id).is_err(), "{id}");
     }
@@ -40,143 +34,81 @@ fn start_service_names_nothing_but_itself_and_discovery_the_service() {
 
 #[test]
 fn each_answer_is_read_with_the_status_and_retry_it_has() {
-    let (start, discover) = (Action::Start, Action::Discover);
-    for (action, answer, outcome) in [
+    for (answer, outcome) in [
+        (("completed", "service_running", "none"), Outcome::Answers),
         (
-            start,
-            ("completed", "service_running", "none"),
-            Outcome::Answers,
-        ),
-        (
-            start,
             ("action_required", "runtime_missing", "same_request"),
             Outcome::Stopped,
         ),
         (
-            start,
             ("action_required", "service_unavailable", "same_request"),
             Outcome::Stopped,
         ),
         (
-            start,
             ("action_required", "outcome_unknown", "same_request"),
             Outcome::Stopped,
         ),
         (
-            start,
             ("failed", "installation_conflict", "none"),
             Outcome::Stopped,
         ),
         (
-            start,
             ("failed", "installation_conflict", "same_request"),
             Outcome::Stopped,
         ),
         (
-            start,
             ("failed", "installation_conflict", "new_request"),
             Outcome::Stopped,
         ),
+        (("failed", "operator_required", "none"), Outcome::Stopped),
+        (("failed", "setup_failed", "same_request"), Outcome::Stopped),
         (
-            start,
-            ("failed", "operator_required", "none"),
-            Outcome::Stopped,
-        ),
-        (
-            start,
-            ("failed", "setup_failed", "same_request"),
-            Outcome::Stopped,
-        ),
-        (
-            start,
             ("failed", "invalid_request", "new_request"),
             Outcome::Stopped,
         ),
-        (
-            discover,
-            ("completed", "discovered", "same_request"),
-            Outcome::Answers,
-        ),
-        (
-            discover,
-            ("failed", "discovery_unavailable", "new_request"),
-            Outcome::Answers,
-        ),
-        // Without a login service to start, 0.5.5 asks for a new request and
-        // says how to start one.
-        (
-            discover,
-            ("action_required", "service_unavailable", "new_request"),
-            Outcome::Stopped,
-        ),
         // One this app doesn't know is setup's to explain.
-        (start, ("paused", "new_code", "later"), Outcome::Stopped),
+        (("paused", "new_code", "later"), Outcome::Stopped),
     ] {
-        let line = result(action.name(), answer);
-        assert_eq!(read(action, &line).unwrap(), outcome, "{answer:?}");
+        let line = result(Action::Start.name(), answer);
+        assert_eq!(read(Action::Start, &line).unwrap(), outcome, "{answer:?}");
     }
-    // The profiles it lists on the network are not read.
-    let mut listed: Value =
-        serde_json::from_str(include_str!("../fixtures/setup-event-discovered.json")).unwrap();
-    listed["request_id"] = ID.into();
-    assert_eq!(read(discover, &listed).unwrap(), Outcome::Answers);
-    for (action, answer) in [
-        (start, ("failed", "service_running", "none")),
-        (start, ("completed", "service_running", "same_request")),
-        (start, ("action_required", "service_unavailable", "none")),
-        (start, ("failed", "installation_conflict", "later")),
-        (discover, ("failed", "discovered", "same_request")),
-        (discover, ("completed", "discovered", "new_request")),
+    for answer in [
+        ("failed", "service_running", "none"),
+        ("completed", "service_running", "same_request"),
+        ("action_required", "service_unavailable", "none"),
+        ("failed", "installation_conflict", "later"),
     ] {
-        let line = result(action.name(), answer);
-        assert!(read(action, &line).is_err(), "{answer:?}");
+        let line = result(Action::Start.name(), answer);
+        assert_eq!(
+            read(Action::Start, &line),
+            Err(Error::Invalid),
+            "{answer:?}"
+        );
     }
 }
 
 #[test]
-fn only_an_older_cores_refusal_is_read_under_another_action() {
-    let older: Value = serde_json::from_str(OLDER_CORE).unwrap();
-    assert_eq!(read(Action::Start, &older).unwrap(), Outcome::OlderCore);
-    // What it says is for people and may change.
-    let mut reworded = older.clone();
-    reworded["message"] = "".into();
-    assert_eq!(read(Action::Start, &reworded).unwrap(), Outcome::OlderCore);
-
+fn mismatched_action_or_foreign_request_is_invalid() {
     let refused = ("failed", "invalid_request", "new_request");
-    for (sent, answered, answer) in [
-        (Action::Discover, "validate", refused),
-        (Action::Start, "discover_profiles", refused),
+    for (answered, answer) in [
+        ("validate", refused),
+        ("discover_profiles", refused),
         (
-            Action::Start,
             "validate",
             ("action_required", "invalid_request", "new_request"),
         ),
-        (
-            Action::Start,
-            "validate",
-            ("failed", "invalid_request", "same_request"),
-        ),
-        (
-            Action::Start,
-            "validate",
-            ("completed", "service_running", "none"),
-        ),
-        (
-            Action::Start,
-            "validate",
-            ("failed", "setup_failed", "same_request"),
-        ),
-        (Action::Start, "validate", ("failed", "new_code", "none")),
+        ("validate", ("completed", "service_running", "none")),
     ] {
-        assert!(
-            read(sent, &result(answered, answer)).is_err(),
+        assert_eq!(
+            read(Action::Start, &result(answered, answer)),
+            Err(Error::Invalid),
             "{answered} {answer:?}"
         );
     }
-    // Another request's refusal is no answer to this one.
-    let mut foreign = older;
+    // Another request's result is no answer to this one.
+    let mut foreign = result("start_service", refused);
     foreign["request_id"] = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f99".into();
-    assert!(read(Action::Start, &foreign).is_err());
+    assert_eq!(read(Action::Start, &foreign), Err(Error::Invalid));
 }
 
 #[test]

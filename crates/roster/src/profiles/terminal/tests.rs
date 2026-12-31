@@ -40,7 +40,6 @@ fn request(socket: &mut UnixStream, expected: &str) {
 
 /// What a service answers, each list with its status.
 struct Answers {
-    capabilities: &'static [&'static str],
     /// What its profile says of `home`, if anything.
     home: Option<serde_json::Value>,
     agents: (u16, serde_json::Value),
@@ -52,7 +51,6 @@ struct Answers {
 impl Default for Answers {
     fn default() -> Self {
         Self {
-            capabilities: &[],
             home: None,
             agents: (200, serde_json::json!({"items": []})),
             machines: (200, serde_json::json!({"machines": []})),
@@ -83,7 +81,6 @@ fn opened_as(
         "protocol_version": 2, "profile_id": "0a1b2c3d4e5f",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38"},
-        "capabilities": answers.capabilities,
     });
     if let Some(home) = answers.home {
         profile["home"] = home;
@@ -132,26 +129,19 @@ fn opened_as(
     (service.join().unwrap(), error)
 }
 
-/// Only a service that checks a registration is told one, and only one that the
-/// caller knows: it takes no null, and none for a run's view.
+/// An open names a registration when the caller knows one: it takes no null,
+/// and none for a run's view.
 #[test]
-fn an_open_names_a_registration_only_to_a_service_that_checks_it() {
+fn an_open_names_a_registration_when_known() {
     use serde_json::{Value, json};
-    const CHECKS: &[&str] = &["terminal_registration_v1"];
-    const OTHER: &[&str] = &["terminal_registration_v2"];
     const RUN: &str = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
     let own = "0123456789abcdef0123456789abcdef";
-    for (agent, known, capabilities, sent) in [
-        ("worker", Some(own), CHECKS, true),
-        ("worker", None, CHECKS, false),
-        ("worker", Some(own), OTHER, false),
-        (RUN, Some(own), CHECKS, false),
+    for (agent, known, sent) in [
+        ("worker", Some(own), true),
+        ("worker", None, false),
+        (RUN, Some(own), false),
     ] {
-        let answers = Answers {
-            capabilities,
-            ..Answers::default()
-        };
-        let (asked, error) = opened_as(agent, known, answers);
+        let (asked, error) = opened_as(agent, known, Answers::default());
         assert!(error.is_none(), "{agent}: {error:?}");
         let opens = asked
             .iter()
@@ -161,7 +151,7 @@ fn an_open_names_a_registration_only_to_a_service_that_checks_it() {
         if sent {
             wanted["expected_registration_id"] = json!(own);
         }
-        assert_eq!(said, wanted, "{agent}, {known:?}, {capabilities:?}");
+        assert_eq!(said, wanted, "{agent}, {known:?}");
     }
 }
 
@@ -169,7 +159,6 @@ fn an_open_names_a_registration_only_to_a_service_that_checks_it() {
 #[test]
 fn a_changed_registration_is_a_refusal_that_keeps_its_code() {
     let answers = Answers {
-        capabilities: &["terminal_registration_v1"],
         refusal: Some("registration_changed"),
         ..Answers::default()
     };
@@ -309,7 +298,6 @@ fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
             agents: (200, agents),
             machines,
             refusal: Some("machine_removed"),
-            ..Answers::default()
         };
         asked_to_open(agent, answers).1
     };

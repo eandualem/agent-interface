@@ -255,9 +255,8 @@ nothing. A swarm's tab that is there already is given only what the press named,
 a pane beside the swarm keeps its agent.
 A row without a registration, a run's view and a pane of the saved layout that no row
 led to name none, and local panes attach over tmux by the name.
-The roster may be older than the open. So a remote open also carries the
-registration that its pane knows (`expected_registration_id`), if the service listed
-`terminal_registration_v1` in the read of the profile right before it. Core then
+The roster may be older than the open. So a remote open always carries the
+registration that its pane knows (`expected_registration_id`). Core then
 opens nothing for another agent, nor when nobody has the name, and answers 409
 `registration_changed`. The pane says that its agent is no longer registered under
 the name, and names another agent only while a roster lists one. It opens by itself
@@ -266,16 +265,17 @@ back, whatever state that gives the agent: Core checks the open and says the res
 roster read before the refusal still lists that agent, so the pane remembers the
 registration refused (`LiveTerminal::refused`) until a roster lists someone else or
 nobody, or a read begun after the refusal lists the agent. Until then no card offers
-to start a stopped agent, as the roster that lists it is the older one and an older
-service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
+to start a stopped agent, as the roster that lists it is the older one and a joined
+machine's service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
 itself, whatever Core refused. If it loses a session that a person opened so before
 a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
 person opens the next one. `blocks_an_open` is the one answer that the retry, the
 roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
 is shown whatever the roster lists, as that is older: an agent just registered may
-not be in it yet. An older service is not told the registration.
-There only the check after the open stands between the pane and the other agent, and
-what it drops is left to a person in the same way.
+not be in it yet. When the pane opened without a known registration (for example
+restored from a saved layout), the session opens by name; the post-open check drops
+a mismatch only once the pane knows a registration, and what it drops is left to a
+person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -478,10 +478,9 @@ client needs two pipes even while hidden. Other starting limits are preserved.
 
 A window always acts as the person, even when opened from an agent's shell.
 Desktop detects an agent session by the `AGENT`, `SOCKET`, `STATE_DIR`,
-`REGISTRATION_ID` or `LAUNCH_ID` marker under either `AGENT_INTERFACE_CORE_`
-or the pre-0.5.0 `BACKBONE_` prefix. It then runs the same program and
-arguments again, dropping all variables under both prefixes except
-`AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
+`REGISTRATION_ID` or `LAUNCH_ID` marker under the `AGENT_INTERFACE_CORE_`
+prefix. It then runs the same program and arguments again, dropping all
+variables under `AGENT_INTERFACE_CORE_` except `AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
 `SSH_AUTH_SOCK`, `SSH_ASKPASS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AGENT_BROWSER_*`.
@@ -846,29 +845,25 @@ setup's words, with Try again and Continue with terminals.
 While Core is being updated or restarted, setup can answer
 `action_required` with `upgrade_in_progress` and `same_request`.
 First run shows Core's message directly for `initialize` and on the main
-line for `start_service` or `discover_profiles`. Try again resends the
+line for `start_service`. Try again resends the
 request. For `join_profile` the page shows a quiet note and keeps asking
 on its own with the original code and folder.
 
-An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
-does not look where the app puts its tmux, so its setup stops with
-`runtime_missing`. If its message is about tmux and terminals use the app's, first
-run asks that Core for its `--version`, and says that it is too old instead of
-repeating that there is no tmux. This holds for `initialize` and for the
-`start_service` below, where the sentence stands in the screen's line, not under
-Details, and for a join (`desktop/profile_join.rs`, below). Terminals go on in both cases.
+Before sending `initialize`, `start_service`, or a fresh `join_profile`, a
+worker runs `agent-interface --version` (`desktop/core_service.rs::too_old`).
+If Core reports a version older than `MINIMUM_CORE`, the app stops before
+sending setup and tells the person to run `agent-interface upgrade`
+(`desktop/profile_picker.rs::core_too_old`) — directly on the main line for
+`start_service` (`Service::Unserved`) and on the join page, leaving any kept
+request ID intact. On an unreadable, non-zero, or timed-out `--version` answer,
+setup is sent all the same. Terminals go on in both cases.
 
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
 is unavailable, first run sends setup's `start_service`, which starts this
 installation's login service, makes no profile, and says only that the service
-answers (the roster crate's `profiles::setup::service`). An Agent Interface
-Core from before that request refuses it as `validate` with `invalid_request`;
-only then does first run send `discover_profiles` with `service: user`, under a
-new ID. That starts the service too and listens for LAN announcements for about
-two seconds, which first run doesn't use: `discovered` and
-`discovery_unavailable` both mean the service answers. Any other answer is
-shown in setup's own words. Try again sends the same action under the same ID
+answers (the roster crate's `profiles::setup::service`). Any other answer is
+shown in setup's own words. Try again sends `start_service` under the same ID
 while setup says `same_request` may follow, or when its answer was lost, and
 else begins with a new `start_service`. First run uses only the local list to
 find the saved ID. Once that list shows the ID is gone, first run reads the
@@ -1154,21 +1149,16 @@ both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
 Help menu (the pinned GPUI does not draw application menus on Linux).
 
-On a default launch with both destination folders absent, the same screen offers
-a choice if the earlier library contains `layouts.db`. Discovery precedes
-diagnostic logging because the XDG state and data roots can coincide.
-Accept applies the folder choice before opening the library. Move registers
-the existing shell binding at the old path and renames whole directories with
-no replacement. A pending record beside the configuration folder identifies
-the source directories by device and inode so an interrupted second rename
-can finish after restart. The user can cancel the matching pending record or,
-once the library has moved, finish with fresh settings in a vacant destination.
-Open in place saves the original library path in the
-acceptance receipt. Default library lookup uses it after checking CLI and
-environment overrides. Not now creates a fresh configuration folder.
-For these three choices the version and time of acceptance go into a separate
-create-only receipt beside the settings, preserving any moved settings file.
-Subsequent settings saves include the accepted terms as usual.
+On a default launch (no `--data-dir` and empty `AGENT_INTERFACE_DATA_DIR`),
+`desktop::earlier_folders` checks beside the configuration folder for a
+`.agent-interface-pending-folder-move` record left by an interrupted move from
+an older release. That check precedes diagnostic logging because the XDG state
+and data roots can coincide; when the marker is present (or cannot be checked),
+the Terms window stops with an attention message and Quit so launch never opens
+an empty library beside it. `desktop::earlier_folders` also continues reading
+any existing `earlier-folder-acceptance.json` receipt beside `settings.toml`
+for saved Terms acceptance and an in-place library path (checked by default
+library lookup after CLI and environment overrides).
 
 ### Limitations
 
@@ -1370,7 +1360,7 @@ lowest Agent Interface Core the app works with, by semantic-version precedence. 
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.6: Agent Interface Core and Agent
+treated as compatible. The minimum is 0.5.9: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
 Interface Core of its own release or newer.
 
@@ -1398,13 +1388,19 @@ once they came, so a restart between the two, or a failed read, has them asked f
 again. Any verified reply of another run, a terminal's check too, replaces them as a
 whole, so a capability that is gone goes; a reply to an earlier question than the last
 one answered is left out. The machine's name stays as first read. A missing or malformed
-list enables none. Core 0.5.2 advertises
-`review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
-`development_access_v1` on the profile's home machine. A joined machine
-advertises none because it forwards requests to a potentially older home.
-Neither advertises `document_streams_v1` or `conversation_body_refs_v1`.
-The app therefore reads Documents as single JSON responses even though Core
-implements the streaming routes. [Browser discovery](#agent-browsers) uses
+list enables none. On the profile's home machine, Core 0.5.9 advertises the
+20 v1 capabilities (`development_access_v1`, `swarm_access_v1`,
+`swarm_access_running_v1`, `swarm_preflight_v1`, `document_streams_v1`,
+`runtime_extras_v1`, `runtime_skills_v1`, `review_runs_v1`,
+`setup_agent_mode_v1`, `code_conversations_v1`, `videos_v1`,
+`conversations_changed_v1`, `conversation_request_ids_v1`,
+`terminal_registration_v1`, `workspace_roots_batch_v1`,
+`preview_browsers_v1`, `browser_release_expected_holder_v1`,
+`browser_grants_registration_v1`, `agent_start_restart_registration_v1`, and
+`home_moves_v1`). A joined Core 0.5.9 machine advertises only
+`terminal_registration_v1` and `home_moves_v1` while forwarding document stream
+routes (`/manifest`, `/html`, `/media/{id}`) to its home. Neither advertises
+`conversation_body_refs_v1`. [Browser discovery](#agent-browsers) uses
 session files and Core's browser records independently of profile capabilities.
 
 `roster::profiles::access`
@@ -1485,7 +1481,7 @@ The agent's own schema-2 record and mutation replies carry
 `available` and `note` describe the next start on the agent's machine.
 Core selects the folders in `read_only` for reading and running tools.
 The pane lists any additional write access separately under `writable`.
-Core 0.5.2 leaves it empty. Tools needing credentials from
+Tools needing credentials from
 the owner's home or writes to their installation may fail. This setting
 neither uses nor changes approvals to run commands outside the sandbox.
 
@@ -2079,12 +2075,10 @@ once. A pending reply can introduce an author absent from the displayed
 rows. New registrations alone trigger no refresh. Badge reads and the
 open Document's revision check keep their own schedules.
 
-The connection knows whether the Core that runs now lists `document_streams_v1`
-in `/api/profile`. Without it, and for any peer-shared revision (`origin`
-present), Document reads use the single-JSON route with its wire limit and
-digest validation; with it, non-share Documents
-stream over `transport::local` with a 95-second no-byte stall guard (no total
-deadline). `roster::media` provides a transport-independent 64-bit ranged
+Local Document reads always use the streamed route over `transport::local` with
+a 95-second no-byte stall guard (no total deadline). Only peer-shared revisions
+(`origin` present) fall back to the single-JSON route with its wire limit and
+digest validation. `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
 transport, for a Document's linked media and, through `Media::open_video`, for
 the file of one version of a video, which the player reads. Transport
@@ -2276,7 +2270,7 @@ Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
 membership use indexed lookup. The connection keeps `runtime_skills_v1`
-from `GET /api/profile` as it does `document_streams_v1`.
+from `GET /api/profile` as it does other profile capabilities.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from
@@ -2949,15 +2943,14 @@ surfaces missing-document (404) and binding-refusal banners even on periodic
 polls.
 
 Read marks (`desktop::views::seen`) keep opened records beside settings with no
-entry cap, combining any legacy `seen.json` entries with owner-only (`0600`)
-append-only newline-delimited JSON deltas in `seen.log`. Newly opened keys are
-deduplicated in memory and appended in batches on a background writer (prefixed
-with a newline so any torn prior final line stays isolated and ignored on load,
-and requeued for the next mark if an append fails) without rewriting legacy
-`seen.json` or the full set per read. On quit, `desktop::views::seen::finish_saves`
-kicks any idle queued marks once and waits up to two seconds (the same
-unmeasured bound `settings::finish_saves` uses) for the background writer to
-finish.
+entry cap in owner-only (`0600`) append-only newline-delimited JSON deltas in
+`seen.log`. Newly opened keys are deduplicated in memory and appended in
+batches on a background writer (prefixed with a newline so any torn prior final
+line stays isolated and ignored on load, and requeued for the next mark if an
+append fails) without rewriting the full set per read. On quit,
+`desktop::views::seen::finish_saves` kicks any idle queued marks once and waits
+up to two seconds (the same unmeasured bound `settings::finish_saves` uses) for
+the background writer to finish.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.log`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a
@@ -3032,26 +3025,25 @@ search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native record lists retain their usual rendering cache.
 
-On the single-JSON route (used whenever the connected Core does not list
-`document_streams_v1`, and always for peer-shared revisions), exact-document
+On the single-JSON route (used only for peer-shared revisions, where `origin`
+is present), exact-document
 reads allow a response of `6 × 32 MiB + 8192` bytes, covering JSON escaping of
 the bounded 32 MiB UTF-8 HTML, and the native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
 HTML to the same isolated system-webview surface. Reading a document on that
 route and publishing one wait up to 95 seconds, since on a joined machine Agent
 Interface Core may take up to 90 seconds to carry a large one from the home;
-the list waits the usual 15. A listed document larger than the app's limit
+the list waits the usual 15. A listed peer share larger than `DOCUMENT_HTML_LIMIT`
 stays in the list, so a limit Agent Interface Core raises later never hides the
 rest of a page; it is not read, and the reader says to update the app. A
-revision learned to be too large only by reading it, such as a pinned
-document's newer revision, keeps its metadata, checked as strictly as an
+peer-shared revision learned to be too large only by reading it, such as a
+pinned document's newer revision, keeps its metadata, checked as strictly as an
 openable one's, and drops only its HTML: the reader shows its size and revision
 links, its pin keeps the size, and opening it again reads no HTML. A missing
 list is an error, distinct from an empty catalog.
 
-The streamed route is used only when the connected Core lists
-`document_streams_v1` and the revision has no `origin`; it removes the 32 MiB
-HTML limit and 56 MiB limit with embedded assets. Before opening a streamed
+Local Documents (`origin` absent) always use the streamed route, with no 32 MiB
+HTML limit or 56 MiB embedded-asset limit. Before opening a streamed
 download, the manifest pages (up to 200 entries and a 32 MiB per-page memory
 guard) must agree on the fixed revision fields, names must be unique within
 media and within assets, and the asset count and total must match. HTML and
@@ -3543,11 +3535,6 @@ build-time advisory exception are described below.
   forwards. MIT OR Apache-2.0 OR Zlib, pinned exactly; GPUI already builds
   this version, so it adds no package.
   The dependency graph remains unchanged.
-- **Plasma Wayland protocols:** GPUI's Linux backend uses the MIT-licensed
-  `wayland-protocols-plasma` wrapper. Its vendored protocol definitions also
-  carry LGPL-2.1-or-later, MIT-CMU and BSD terms, preserved in the
-  [Linux protocol notices](packaging/wayland-notices.txt). Cargo licence
-  metadata alone does not describe those generated-binding inputs.
 - **Bundled colour themes:** colour values from MIT-licensed theme projects
   (Dracula, One Dark Pro, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized,
   GitHub Primer, One Light), stored as the app's own theme JSON. Their
@@ -3940,10 +3927,7 @@ evidence is missing or differs. Moving the copy to a different path allows
 the usual explicit move checks. A copy that presents all the same evidence,
 such as a block-for-block clone, is indistinguishable from the original volume
 during explicit recovery.
-A library without a registered binding can still use its original path-based
-socket key. Registration adopts that key only if it is unclaimed and the
-server has a saved pane's exact session. The guide covers recovery across
-volumes and after moving a library before registration.
+The guide covers recovery across volumes and after a manual move.
 The Linux launcher uses the packaged Agent Interface icon.
 Under WSL, the installer installs missing Ubuntu runtime packages through apt
 and registers its desktop entry in `/usr/share/applications`, which
@@ -6731,14 +6715,8 @@ from the profile's name in the code (`named_in`, base64url of a JSON object with
 chooses one, even the suggested one. A chosen folder whose path can't be sent
 exactly (not UTF-8, a space at its end, a control character) is refused with a
 note, as setup cuts the space around a root off. Core makes that folder before
-it asks the profile's home. One from before 0.5.6 joins without it, so after
-`joined`, never after `already_joined`, the app makes it where nothing is there,
-with what is missing above it and for this user alone (0700,
-`profile_join/joined.rs`). For that the app asks for no version: only where Core
-stops for want of a tmux does the page run `agent-interface --version` (below). If it can't be made, the page says that the join went
-through and which folder is missing, and first run waits there for the person to
-go on. Beside each join it sends, the page asks `sandbox check --json`
-(`Client::sandbox_check`), which can take 15 seconds the first time, and the join
+it asks the profile's home. Beside each join it sends, the page asks `sandbox check --json`
+(`Client::sandbox_check`, `profile_join/joined.rs`), which can take 15 seconds the first time, and the join
 waits for none of it. First run stops at the joined page only where the answer is
 in by then and something is missing; ready, no answer or a later one stop
 nothing. The page shows the answer with `desktop/sandbox_help.rs`, as a new
@@ -6761,8 +6739,7 @@ that passes by itself stands in the way, the entry has `unused_but_for` instead,
 list of `terminal` and `busy`: the page says which, a terminal before busy, and
 reads the list again only when asked (Look again). An entry with
 neither reads as used, after one more look, and so does one where they are odd or a
-code is unknown; a list that can't be read offers nothing, so an
-older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
+code is unknown; a list that can't be read offers nothing. A 409 shows Core's sentences, a 404 means it is
 gone, and any other answer is settled by the list, in a read that may take as long
 as the removal: a profile being removed is listed as failed until its folder is set
 aside, so that is followed for up to two minutes, gone is removed, and served is
@@ -6824,13 +6801,14 @@ with Core's own sentence, which says how to start its service. For this
 page's memory alongside the folder. Only **Join** sends a new request, with a
 fresh ID. If Cancel or Back was pressed before the answer came, there is
 nothing to cancel and the code is not restored.
-A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
-before it begins a join too. The page then says that it is too old and neither
+A Core older than `MINIMUM_CORE` (`core_service::too_old`, above) stops before
+sending a fresh join too. The page then says that it is too old and neither
 follows the join nor asks again by itself. Try again reads the login shell's PATH
-anew (`probe::login_path`), as a tmux may have come since in a folder that only
-the shell's startup files name, and sends the same request with it; the page keeps
-that PATH. Meanwhile and before, Cancel, Back or closing the page sends nothing. A join that came to wait for
-approval was begun, so there the answer is one that is asked again.
+anew (`probe::login_path`), keeps that PATH on the same Core executable
+(`Client::with_path`), and re-checks its version with the refreshed PATH before
+sending the same request. Meanwhile and before, Cancel, Back or closing the page
+sends nothing. Cancel, Back, and following a join in `Stage::Waiting` are never
+blocked by the version pre-flight check.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
@@ -6848,8 +6826,7 @@ its own a few times, and quitting waits for the first attempt (below). After a
 broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
-nothing on the local network; first run alone sends `discover_profiles`, to
-have a Core from before `start_service` start its service.
+nothing on the local network.
 
 ### What quitting gives up
 
@@ -7100,8 +7077,7 @@ generation pinning:
   away. What a view failed to read just before is hidden where it is drawn while
   `LiveAgents::away` holds, and stays unread, never shown as empty.
 - **Moving the home** (`profiles::home_move`):
-  `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
-  machine lists for itself. `GET /api/profile/home/move` keeps three answers
+  `GET /api/profile/home/move` keeps three answers
   apart: a home that knows no moves (`404` with code `not_found`, as an older
   home answers through a joined machine), none begun (`{"move":null}`), and the
   latest move; anything else is a failure. `POST /api/profile/home/check`
@@ -7314,8 +7290,8 @@ sign-in, on the home's own service and the owner's `secret.manage` alone: read, 
 and cancel the one setup attempt (`GET`, `POST /api/github/bot-setup`, `DELETE
 /api/github/bot-setup/{id}`), confirm its installation under the preview revision shown
 (`PUT /api/github/bot-setup/{id}/installation`, refused 409 `preview_changed` with the
-fresh attempt), check one agent's reach (`POST /api/github/bot-setup/verify`), and start
-and read a sign-in (`POST /api/github/sign-in`, `GET /api/github/sign-in/{id}`).
+fresh attempt), and start and read a sign-in (`POST /api/github/sign-in`, `GET
+/api/github/sign-in/{id}`).
 Refusals keep Core's `reason` and what to do next (`home_machine`, `current`,
 `existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
 doesn't take. Pages it may open are offered only as Core's own on loopback with a port
@@ -7348,10 +7324,10 @@ set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),
 `supported_token_kinds` (`classic`, `fine_grained`, or unknown kind names kept
 verbatim), `required_scopes`, and `fine_grained_permissions` (`repository` and
-`account` maps). When `sign_in_available` is `Some(false)`, the GitHub tab
-hides and blocks device-flow sign-in. An absent flag leaves sign-in available
-unless Core already reported `github.oauth_client_id` unavailable. An explicit
-`true` clears that refusal. Token permission guidance is rendered strictly from Core's fields
+`account` maps). Device-flow sign-in is offered only when `sign_in_available` is
+`Some(true)` (missing or `false` hides and guards it). A runtime refusal naming
+`github.oauth_client_id` disables it for the visit, and an explicit `true`
+clears that refusal. Token permission guidance is rendered strictly from Core's fields
 separated by token kind (never hard-coded or mixed across classic and
 fine-grained tokens, showing unknown kinds by name alone, and labelling
 fine-grained permissions as guidance for GitHub intake only without implying
@@ -7578,10 +7554,10 @@ of the original operator context are required before a restored request may
 execute.
 
 Setup request checkpoints retain both generated schema-4 bodies byte for byte,
-including cancellation's original ID, profile ID, project and brief. Valid
-schema-3 checkpoints reopen as closed records that can be inspected or
-forgotten. Neither body can be replayed. An invalid record blocks new
-first-agent requests until it is forgotten.
+including cancellation's original ID, profile ID, project and brief. Earlier-schema
+records are skipped by setup scans (and stay unreadable and unreplayable until
+forgotten), while a damaged or newer-schema record blocks new first-agent
+requests until it is forgotten.
 Restoration validates all choices and rejects changed or noncanonical bodies
 without discovery or allocation. The private format records request intent only:
 interrupted output streams and successful readiness/cancellation are not inferred

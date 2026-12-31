@@ -1863,6 +1863,105 @@ mod tests {
     use crate::desktop::views::code::test_support::*;
 
     #[test]
+    fn apply_repository_and_worktree_read_aggregate_known_state() {
+        let common = PathBuf::from("/work/demo/.git");
+        let feat_top = PathBuf::from("/work/demo-feat");
+        let mut state = RepoState::from_known(KnownRepository {
+            common: common.clone(),
+            name: "demo".into(),
+            default_branch: None,
+            last_work: 0,
+            subject: String::new(),
+            worktrees: Vec::new(),
+        });
+
+        let repo = Arc::new(Repository {
+            common,
+            name: "demo".into(),
+            default_branch: Some("main".into()),
+            default_local_oid: Some("1".repeat(40)),
+            default_remote_oid: None,
+            branches: Vec::new(),
+            worktrees: vec![
+                Worktree {
+                    top: PathBuf::from("/work/demo"),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    sha256: false,
+                    committer_time: 1_700_000_000,
+                    subject: "older commit".into(),
+                    is_main: true,
+                    is_default: true,
+                    missing: false,
+                },
+                Worktree {
+                    top: feat_top.clone(),
+                    name: "feat/ui".into(),
+                    branch: Some("feat/ui".into()),
+                    head: Some("2".repeat(40)),
+                    sha256: false,
+                    committer_time: 1_700_000_500,
+                    subject: "newer commit".into(),
+                    is_main: false,
+                    is_default: false,
+                    missing: false,
+                },
+                Worktree {
+                    top: PathBuf::from("/work/demo-gone"),
+                    name: "gone".into(),
+                    branch: Some("gone".into()),
+                    head: Some("3".repeat(40)),
+                    sha256: false,
+                    committer_time: 1_700_009_000,
+                    subject: "missing worktree commit".into(),
+                    is_main: false,
+                    is_default: false,
+                    missing: true,
+                },
+            ],
+        });
+
+        state.apply_repository(repo, RepoStamp::default());
+        assert_eq!(state.known.subject, "newer commit");
+        assert_eq!(state.known.last_work, 1_700_000_500);
+        assert_eq!(state.known.worktrees.len(), 2);
+        assert!(!state.known.worktrees[0].counts_known);
+        assert!(!state.known.worktrees[1].counts_known);
+
+        let read = Arc::new(WorktreeRead::from_changes(WorktreeChanges {
+            base: Some("1".repeat(40)),
+            no_common_ancestor: false,
+            files: vec![changes::ChangedFile {
+                path: "src/lib.rs".into(),
+                from: None,
+                status: changes::ChangeStatus::Modified,
+                added: Some(12),
+                removed: Some(3),
+                binary: false,
+            }],
+            total_added: 12,
+            total_removed: 3,
+            last_work: 1_700_001_000,
+        }));
+        state.apply_worktree_read(feat_top, read, Instant::now());
+
+        assert_eq!(state.known.last_work, 1_700_001_000);
+        assert!(!state.known.worktrees[0].counts_known);
+        assert!(state.known.worktrees[1].counts_known);
+        assert_eq!(state.known.worktrees[1].last_work, 1_700_001_000);
+        assert_eq!(state.known.worktrees[1].changed_files, 1);
+        assert_eq!(state.known.worktrees[1].total_added, 12);
+        assert_eq!(state.known.worktrees[1].total_removed, 3);
+        assert!(state.known.is_being_changed(1_700_001_100));
+        assert!(
+            !state
+                .known
+                .is_being_changed(1_700_001_000 + changes::BEING_CHANGED_WINDOW_SECS + 1)
+        );
+    }
+
+    #[test]
     fn an_unread_repository_is_not_called_after_the_worktree_it_was_found_by() {
         let name = |top: &str, common: &str| {
             repo_name_fallback(&Place {

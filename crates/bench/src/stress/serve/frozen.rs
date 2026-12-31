@@ -9,7 +9,7 @@ pub(super) fn read(served: &Served, path: &str) -> Option<Value> {
     let (id, name, _, _) = &machines_for(served)[0];
     let machine = json!({"id": id, "name": name, "home": true, "state": "online"});
     Some(match path {
-        "/health" => json!({"status": "ok", "version": "0.5.7"}),
+        "/health" => json!({"status": "ok", "version": "0.5.9"}),
         "/api/profile" => {
             let mut reply = profile.served();
             reply["capabilities"] =

@@ -3,11 +3,6 @@
 # by hand at a terminal, each one asks whether to start an Agent Interface agent
 # instead.
 
-function __agent_interface_has_desktop_marker --argument-names marker
-    test -f "$marker" -a ! -L "$marker"; or return 1
-    test (string collect < "$marker" 2>/dev/null) = io.github.eandualem.agent-interface
-end
-
 function __agent_interface_is_desktop --argument-names p
     set -l depth 0
     while test -L "$p"
@@ -26,33 +21,6 @@ function __agent_interface_is_desktop --argument-names p
     set -l base (string replace -r '.*/' '' -- "$p")
     if test "$base" = agent-interface-desktop
         return 0
-    end
-    if test "$base" = agent-interface
-        set -l dir (string replace -r '/[^/]*$' '' -- "$p")
-        if test "$dir" = "$p"
-            set dir .
-        else if test -z "$dir"
-            set dir /
-        end
-        set -l phys
-        if type -q path
-            set phys (path resolve -- "$dir" 2>/dev/null)
-            or return 0
-        else
-            set -l prev "$PWD"
-            if builtin cd -- "$dir" >/dev/null 2>&1
-                set phys (builtin pwd -P 2>/dev/null)
-                builtin cd -- "$prev" >/dev/null 2>&1
-            else
-                return 0
-            end
-        end
-        set -l parent (string replace -r '.*/' '' -- "$phys")
-        if test "$parent" = bin
-            __agent_interface_has_desktop_marker "$phys/../INSTALLER"; and return 0
-        else if string match -q '*/Contents/MacOS' -- "$phys"
-            __agent_interface_has_desktop_marker "$phys/../Resources/INSTALLER"; and return 0
-        end
     end
     return 1
 end

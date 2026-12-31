@@ -2,18 +2,14 @@
 //! on the profile home's own service. `GET`, `POST /api/github/bot-setup`
 //! and `DELETE /api/github/bot-setup/{id}` read, start and cancel the one
 //! App setup attempt; `PUT /api/github/bot-setup/{id}/installation` confirms
-//! the installation under the preview the person saw; `POST
-//! /api/github/bot-setup/verify` checks what one agent can do in some
-//! repositories. `POST /api/github/sign-in` and `GET
-//! /api/github/sign-in/{id}` sign the owner in with GitHub's device flow.
-//! `github.bot_setup.changed` on the push stream asks to read the attempt
-//! again.
+//! the installation under the preview the person saw. `POST
+//! /api/github/sign-in` and `GET /api/github/sign-in/{id}` sign the owner in
+//! with GitHub's device flow. `github.bot_setup.changed` on the push stream
+//! asks to read the attempt again.
 //!
 //! All of it needs the owner's `secret.manage`, on the home machine only.
 //! Core itself takes an existing App's key and every browser return:
 //! no key, path, token or callback passes through this app.
-
-use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
@@ -22,7 +18,6 @@ use super::{Connection, Error, github_identity::Identity, successful};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 
 const SETUP: &str = "/api/github/bot-setup";
-const VERIFY: &str = "/api/github/bot-setup/verify";
 const SIGN_IN: &str = "/api/github/sign-in";
 /// Repositories one start or check may name.
 const REPOSITORIES: usize = 32;
@@ -317,73 +312,6 @@ pub struct Start {
     pub workflows_write: bool,
 }
 
-/// One agent's reach in the repositories it was checked in.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Verified {
-    /// The agent checked.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub agent: String,
-    /// The registration it was checked under.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub registration_id: String,
-    /// Its mode on GitHub.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub mode: Option<super::github_identity::Mode>,
-    /// The account it acts as.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub login: Option<String>,
-    /// When it was checked, in RFC 3339.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub checked_at: Option<String>,
-    /// Each repository checked.
-    #[serde(default, deserialize_with = "items")]
-    pub repositories: Vec<RepositoryReach>,
-}
-
-/// What GitHub and the gate say of one action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Evidence {
-    /// Allowed.
-    Granted,
-    /// Refused.
-    Denied,
-    /// Couldn't be told, or a value this version doesn't know.
-    #[serde(other)]
-    Unknown,
-}
-
-/// What one agent can do in one repository.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct RepositoryReach {
-    /// As `owner/name`.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
-    pub repo: String,
-    /// The grant here: `none`, `read`, `read_issues` or `write`.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub local_access: Option<String>,
-    /// Whether the App reaches it.
-    #[serde(default = "unknown", deserialize_with = "covered")]
-    pub covered: Covered,
-    /// The account whose installation reaches it.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub installation_account: Option<String>,
-    /// `authenticated_read`, `unavailable`, `failed` or `no_local_grant`.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub verification: Option<String>,
-    /// Each action, such as `push`; one whose evidence doesn't read is left
-    /// out.
-    #[serde(default, deserialize_with = "entries")]
-    pub actions: BTreeMap<String, Evidence>,
-    /// Why a denied action is denied: `local_grant`, `app_permission`,
-    /// `installation` or `provider`.
-    #[serde(default, deserialize_with = "entries")]
-    pub denied_by: BTreeMap<String, String>,
-    /// Why it couldn't be told.
-    #[serde(default, deserialize_with = "crate::lenient_object")]
-    pub problem: Option<Problem>,
-}
-
 /// Where the owner's GitHub sign-in has got to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -637,18 +565,6 @@ impl Connection {
         Ok(decode_setup(&response.body, Some(id))?)
     }
 
-    /// Check what the agent `name` can do in one to 32 repositories. Runs
-    /// on an I/O worker.
-    pub fn verify_github(&self, name: &str, repositories: &[String]) -> Result<Verified, Failure> {
-        if !crate::valid_agent(name) || repositories.is_empty() || repositories.len() > REPOSITORIES
-        {
-            return Err(Error::Invalid.into());
-        }
-        let body = json!({ "agent": name, "repositories": repositories });
-        let response = self.setup_change("POST", VERIFY, Some(body))?;
-        Ok(decode(&response.body)?)
-    }
-
     /// Start signing the owner in to GitHub, replacing a stored credential
     /// only with `replace`, and checking up to 32 repositories once signed
     /// in. Runs on an I/O worker.
@@ -889,21 +805,6 @@ fn unknown_source() -> Source {
 
 fn source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Source, D::Error> {
     Ok(crate::lenient(d)?.unwrap_or(Source::Unknown))
-}
-
-/// For `deserialize_with`: an object whose values that don't decode are
-/// left out, and a value that isn't an object reads as empty.
-fn entries<'de, D, T>(d: D) -> Result<BTreeMap<String, T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let raw: Option<BTreeMap<String, Box<RawValue>>> = crate::lenient(d)?;
-    Ok(raw
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(key, value)| Some((key, serde_json::from_str(value.get()).ok()?)))
-        .collect())
 }
 
 #[cfg(test)]
