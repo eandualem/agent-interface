@@ -284,8 +284,9 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
-    /// Whether what was typed last was refused here, by its full queue or for
-    /// want of a pane to type into, or in the lost view of the same session.
+    /// Whether what was typed last was refused: here, by its full queue or for
+    /// want of a pane to type into, by the session, or in the lost view of the
+    /// same session.
     refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
@@ -1092,6 +1093,15 @@ impl TerminalView {
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         let typed = self.input_queue.answered();
+        // Whatever the reason, the program misses it: a note it would run at
+        // once too. What was typed behind it has an answer of its own.
+        if typed
+            && error.is_some()
+            && !self.input_queue.unanswered.borrow().contains(&true)
+            && !self.panes().read_only()
+        {
+            self.refused_typing = true;
+        }
         let same = self.input_error == error;
         // A scroll or a click does not bring lost typing back, and a session
         // that drops one only repeats what it said before.
