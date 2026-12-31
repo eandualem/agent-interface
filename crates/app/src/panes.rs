@@ -2406,8 +2406,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_paste_cut_by_the_end_of_its_client_may_have_arrived_in_part() {
+    /// What is said of a paste, and of the input after it, whose client ends
+    /// before or after the first part was written, with the second to come.
+    fn said_of_a_cut_paste(first_part_written: bool) -> [Result<(), String>; 3] {
         let server = TmuxServer::start().unwrap();
         let layout = layout(&server);
         let (mut panes, _woken) = start_panes(&server, &layout);
@@ -2420,31 +2421,45 @@ mod tests {
                 sent: Some(sent), ..
             }) = held.recv_timeout(Duration::from_secs(5))
             else {
-                panic!("the first part of the paste was not written");
+                panic!("the first part of the paste was not handed over");
             };
-            // The client dies after it took the first part, before the second.
             panes.client.lock().unwrap().kill().unwrap();
             let mut state = panes.shared.lock();
             while !state.closed {
                 state = panes.shared.wait(state);
             }
             drop(state);
-            sent.send(Ok(())).unwrap();
+            if first_part_written {
+                sent.send(Ok(())).unwrap();
+            } else {
+                // As a writer that stops leaves what it has not written.
+                drop(sent);
+            }
             sending.join().unwrap()
         });
-        // Neither the next key nor a wheel says that it was not sent.
-        let later = [
-            Input::Paste("later".into()),
-            Input::Wheel(Default::default(), -1),
-        ]
-        .map(|input| panes.send_reserved_input(pane, input, None));
+        let later = panes.send_reserved_input(pane, Input::Paste("later".into()), None);
+        let wheel = panes.send_reserved_input(pane, Input::Wheel(Default::default(), -1), None);
         panes.control = original;
-        for said in [cut].into_iter().chain(later) {
-            assert_eq!(
-                said.map_err(|error| error.to_string()),
-                Err(crate::view::remote::SENT_IN_PART.into())
-            );
-        }
+        [cut, later, wheel].map(|said| said.map_err(|error| error.to_string()))
+    }
+
+    #[test]
+    fn a_paste_cut_by_the_end_of_its_client_may_have_arrived_in_part() {
+        // Neither the next key nor a wheel says that it was not sent.
+        let said = crate::view::remote::SENT_IN_PART;
+        assert_eq!(
+            said_of_a_cut_paste(true),
+            [(); 3].map(|()| Err(said.into()))
+        );
+    }
+
+    #[test]
+    fn a_paste_whose_client_ended_before_its_first_part_was_not_sent() {
+        let said = crate::view::remote::NOT_SENT;
+        assert_eq!(
+            said_of_a_cut_paste(false),
+            [(); 3].map(|()| Err(said.into()))
+        );
     }
 
     #[test]
