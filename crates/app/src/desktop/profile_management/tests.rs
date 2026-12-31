@@ -270,6 +270,9 @@ fn escape_closes_an_open_secret_field_before_leaving_the_page(cx: &mut gpui::Tes
     assert!(!secrets.read_with(cx, |section, _| section.editing()));
     assert_eq!(backs.get(), 0);
 
+    crate::desktop::held::repeat_escape(cx);
+    assert_eq!(backs.get(), 0, "held on from the field, it leaves nothing");
+
     cx.simulate_keystrokes("escape");
     assert_eq!(backs.get(), 1);
 }

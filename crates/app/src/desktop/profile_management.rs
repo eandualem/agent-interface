@@ -1950,6 +1950,9 @@ impl Render for Management {
                     return;
                 }
                 cx.stop_propagation();
+                if crate::desktop::held::is_held(event) {
+                    return;
+                }
                 // Escape closes an open folder or secret field, focused or
                 // not, before it leaves the page; the page then takes focus
                 // back, so the next Escape leaves.

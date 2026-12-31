@@ -36,6 +36,8 @@ impl Render for Browser {
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
+                    // One that is down now may have been pressed in another window.
+                    browser.escape_in_terminal = false;
                     if !window.is_window_active() {
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
@@ -1293,6 +1295,14 @@ impl Render for Browser {
                 browser.peer_click = None;
             }))
             .capture_key_up(super::held::let_go)
+            // Heard last, so a terminal with the keys has had this press.
+            .on_key_down(
+                cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && !super::held::is_held(event) {
+                        browser.escape_in_terminal = browser.terminal_has_keys(window, cx);
+                    }
+                }),
+            )
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
@@ -1304,6 +1314,17 @@ impl Render for Browser {
                             return;
                         }
                         browser.service_press = None;
+                    }
+                    if event.keystroke.key == "escape" {
+                        if !super::held::is_held(event) {
+                            browser.escape_in_terminal = false;
+                        } else if !browser.escape_in_terminal
+                            && browser.terminal_has_keys(window, cx)
+                        {
+                            // Held on from what it closed over the terminal.
+                            cx.stop_propagation();
+                            return;
+                        }
                     }
                     if browser
                         .peer_edit
@@ -1470,10 +1491,7 @@ impl Render for Browser {
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
-                            || browser
-                                .terminals
-                                .values()
-                                .any(|terminal| terminal.read(cx).has_focus(window, cx))
+                            || browser.terminal_has_keys(window, cx)
                             || browser.browser_views.values().any(|view| {
                                 let view = view.read(cx);
                                 view.has_focus(window) && !view.composing()
@@ -1982,6 +2000,12 @@ impl Browser {
         }
         let (view, _) = self.views.get(&self.keyboard_pane()?.id)?;
         view.read(cx).page_pressed().then_some(view)
+    }
+
+    fn terminal_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.terminals
+            .values()
+            .any(|terminal| terminal.read(cx).has_focus(window, cx))
     }
 
     /// Put the keyboard where it belongs once something moved it: in an
