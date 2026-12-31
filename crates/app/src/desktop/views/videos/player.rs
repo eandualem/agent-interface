@@ -356,7 +356,12 @@ impl Videos {
         let state = if let Some(lacks) = &self.lacks {
             State::Refused(lacks.clone())
         } else if record.media_type != "video/mp4" {
-            State::Refused("Only MP4 videos can be played here".into())
+            // Without the agent that made it there may be nobody to ask.
+            let why = match record.agent_name {
+                Some(_) => "Only MP4 videos can be played here. Ask for one with H.264 in Chat",
+                None => "Only MP4 videos can be played here",
+            };
+            State::Refused(why.into())
         } else {
             State::Plays(self.play(&record, starts, window, cx))
         };

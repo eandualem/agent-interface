@@ -405,15 +405,24 @@ fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppCon
     cx.executor().allow_parking();
     let files = Arc::new(Files::default());
     let videos = window(cx, &files, true);
-    videos
-        .update(cx, |videos, window, cx| {
-            videos.open(record("a kite", "video/webm"), true, window, cx)
-        })
-        .unwrap();
-    assert_eq!(
-        shown(cx, videos),
-        Shown::Words("Only MP4 videos can be played here".into())
-    );
+    for (agent_name, why) in [
+        (None, "Only MP4 videos can be played here"),
+        (
+            Some("north".to_owned()),
+            "Only MP4 videos can be played here. Ask for one with H.264 in Chat",
+        ),
+    ] {
+        let kite = Record {
+            agent_name,
+            ..(*record("a kite", "video/webm")).clone()
+        };
+        videos
+            .update(cx, |videos, window, cx| {
+                videos.open(Arc::new(kite), true, window, cx)
+            })
+            .unwrap();
+        assert_eq!(shown(cx, videos), Shown::Words(why.into()));
+    }
     let without = window(cx, &files, false);
     open(cx, without, "boats");
     assert_eq!(shown(cx, without), Shown::Words("It lacks a player".into()));
