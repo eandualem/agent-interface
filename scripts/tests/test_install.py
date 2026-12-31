@@ -1066,24 +1066,6 @@ if '--write-out' in args:
         self.assertEqual(self.core_downloads(), [])
         self.assertEqual(self.core_version(), "unmanaged")
 
-    def test_linux_drops_only_owned_legacy_gui_link(self):
-        old_link = self.home / ".local/bin/agent-interface"
-        old_link.parent.mkdir(parents=True)
-        old_link.symlink_to(self.destination / "bin/agent-interface")
-        self.install(self.package())
-        self.assertFalse(old_link.exists() or old_link.is_symlink())
-        # A user-created symlink to the private desktop binary is unmanaged and preserved.
-        old_link.symlink_to(self.desktop_bin)
-        self.install(self.package("0.0.1"))
-        self.assertTrue(old_link.is_symlink())
-        self.assertEqual(os.readlink(old_link), str(self.desktop_bin))
-        old_link.unlink()
-        old_link.write_text("#!/bin/sh\necho 'agent-interface 0.5.0'\n")
-        old_link.chmod(0o755)
-        self.install(self.package("0.0.2"))
-        self.assertEqual(old_link.read_text(), "#!/bin/sh\necho 'agent-interface 0.5.0'\n")
-
-
     def test_core_rerun_updates(self):
         self.core_releases()
         self.publish_core("0.2.0")
@@ -1138,38 +1120,6 @@ if '--write-out' in args:
         self.assertNotIn("Rerun the installer", result.stderr)
         self.assertFalse(self.core_cli.exists())
         self.assertEqual(self.core_downloads(), [])
-
-    def test_archive_installs_previous_v042_desktop_layout(self):
-        archive = self.root / "legacy-v042.tar.gz"
-        root = "agent-interface"
-        executable = root + "/bin/agent-interface"
-        files = {
-            root + "/INSTALLER": APP_ID + "\n",
-            root + "/TARGET": "x86_64-unknown-linux-gnu\n",
-            root + "/agent-interface.png": "fixture icon",
-            executable: "#!/bin/sh\n[ \"$1\" != core-install ] || exit 99\necho 'agent-interface 0.4.2'\n",
-        }
-        with tarfile.open(archive, "w:gz") as tar:
-            for name, text in files.items():
-                info = tarfile.TarInfo(name)
-                data = text.encode()
-                info.size = len(data)
-                info.mode = 0o755 if name == executable else 0o644
-                tar.addfile(info, io.BytesIO(data))
-        archive.with_suffix(".gz.sha256").write_text(
-            hashlib.sha256(archive.read_bytes()).hexdigest() + "  legacy-v042.tar.gz\n"
-        )
-        result = self.install(archive)
-        legacy_bin = self.destination / "bin/agent-interface"
-        self.assertTrue(legacy_bin.is_file())
-        launcher_text = self.launcher.read_text()
-        self.assertIn('/bin/agent-interface"\n', launcher_text)
-        self.assertNotIn("agent-interface-desktop", launcher_text)
-        self.assertNotIn("Installing Agent Interface Core", result.stdout)
-        self.assertIn(
-            "Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.",
-            result.stdout,
-        )
 
 
 if __name__ == "__main__":

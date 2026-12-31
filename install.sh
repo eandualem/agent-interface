@@ -169,7 +169,6 @@ if [ "$platform" = apple-darwin ]; then
     destination="$parent/Agent Interface.app"
     payload='Agent Interface.app'
     executable=Contents/MacOS/agent-interface-desktop
-    legacy_executable=Contents/MacOS/agent-interface
     marker=Contents/Resources/INSTALLER
 else
     getconf GNU_LIBC_VERSION >/dev/null 2>&1 || fail 'This build requires glibc Linux (not musl).'
@@ -177,7 +176,6 @@ else
     destination=$parent/agent-interface
     payload=agent-interface
     executable=bin/agent-interface-desktop
-    legacy_executable=bin/agent-interface
     marker=INSTALLER
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     case $data in /*) ;; *) fail 'XDG_DATA_HOME must be an absolute path.';; esac
@@ -409,14 +407,6 @@ prepared=$staging/$payload
 if [ "$platform" = apple-darwin ]; then
     codesign --verify --strict "$prepared" || fail 'App signature verification failed.'
 fi
-# Recognize pre-0.5.0 archives (which shipped `agent-interface` instead of
-# `agent-interface-desktop`) so installing a previous release stays working
-# without invoking 0.5.0 Core installer commands against it.
-legacy_desktop=false
-if [ ! -e "$prepared/$executable" ] && [ -f "$prepared/$legacy_executable" ]; then
-    executable=$legacy_executable
-    legacy_desktop=true
-fi
 if [ -n "$wsl_launcher" ]; then
     printf '%s\n' 'Preparing WSL runtime packages and Windows Start menu entry. sudo may ask for your Linux password.'
     sudo -v || fail 'Could not authorize WSL runtime and launcher installation.'
@@ -573,18 +563,6 @@ note_agent_sandbox() {
     fi
 }
 
-# Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.
-drop_owned_gui_link() {
-    [ "$platform" = unknown-linux-gnu ] || return 0
-    old_link=$HOME/.local/bin/agent-interface
-    if [ -L "$old_link" ]; then
-        link_target=$(readlink "$old_link" 2>/dev/null || true)
-        if [ "$link_target" = "$destination/bin/agent-interface" ]; then
-            rm -f "$old_link"
-        fi
-    fi
-}
-
 # The app stays installed whatever happens to the signed Core release.
 install_core() {
     app=$destination/$executable
@@ -656,13 +634,8 @@ install_core() {
     fi
 }
 app_kept=true
-if [ "$legacy_desktop" = false ]; then
-    drop_owned_gui_link
-    install_core || :
-    note_agent_sandbox
-else
-    printf '\n%s\n' 'Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.'
-fi
+install_core || :
+note_agent_sandbox
 
 }
 main "$@"
