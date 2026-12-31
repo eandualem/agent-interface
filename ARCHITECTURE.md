@@ -3511,7 +3511,8 @@ build-time advisory exception are described below.
   [vendored with local macOS patches](native/gpui-macos/README.md):
   window focus queries reach the content-view accessibility adapter, and the
   adapter starts with the window's current key status. A web page that is the
-  window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
+  window's first responder keeps plain Cmd+C and Cmd+A. Escape or an arrow held
+  down is told as held, not as a press for each repeat. Dragged images
   (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
   3.27.0. Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
