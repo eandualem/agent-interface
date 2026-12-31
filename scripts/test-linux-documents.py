@@ -451,7 +451,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 time.sleep(1.5)
                 command('xdotool', 'keyup', 'Escape')
                 wait_for(lambda: not find('FORTHEAPP'), 'chat closed')
-                assert not back_in_the_list(), 'an Escape held on closed the Document under its chat'
+                assert find('FURTHERDOWN'), 'an Escape held on closed the Document under its chat'
                 command('xdotool', 'key', 'shift+space')
                 wait_for(lambda: find('DOCUMENTREADY'), 'Shift+Space back up the page once the chat was closed')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
