@@ -902,10 +902,11 @@ impl Panes {
         // A whole input call stays ordered with respect to other input,
         // even when recovery commands run between its chunks.
         let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        self.send_input_locked(pane, bytes)
+        self.send_input_locked(pane, bytes, &mut false)
     }
 
-    fn send_input_locked(&self, pane: PaneId, bytes: &[u8]) -> io::Result<()> {
+    /// `begun` is set once the client was sent any of it.
+    fn send_input_locked(&self, pane: PaneId, bytes: &[u8], begun: &mut bool) -> io::Result<()> {
         for chunk in bytes.chunks(INPUT_CHUNK) {
             {
                 let state = self.shared.lock();
@@ -948,6 +949,7 @@ impl Panes {
                 }
                 return Err(error);
             }
+            *begun = true;
         }
         Ok(())
     }
@@ -1000,24 +1002,43 @@ impl Panes {
             .recv_timeout(crate::seed::TIMEOUT)
             .map_err(|error| io::Error::other(format!("Waiting for input encoding: {error}")))?
             .map_err(io::Error::other)?;
-        let sent = match (encoded, paste_text) {
-            (EncodedInput::Bytes(bytes), None) => self.send_input(pane, &bytes),
-            (EncodedInput::Paste { bracketed }, Some(text)) => {
-                let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-                stream_paste(&text, bracketed, |chunk| {
-                    self.send_input_locked(pane, chunk)
-                })
+        let mut begun = false;
+        let sent = {
+            let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+            match (encoded, paste_text) {
+                (EncodedInput::Bytes(bytes), None) => {
+                    self.send_input_locked(pane, &bytes, &mut begun)
+                }
+                (EncodedInput::Paste { bracketed }, Some(text)) => {
+                    stream_paste(&text, bracketed, |chunk| {
+                        self.send_input_locked(pane, chunk, &mut begun)
+                    })
+                }
+                _ => unreachable!("worker reply matches queued input operation"),
             }
-            _ => unreachable!("worker reply matches queued input operation"),
         };
-        match sent {
-            // tmux may have read some of it before the client was ended.
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => self
-                .shared
-                .lock()
-                .undelivered(typed, crate::view::remote::SENT_IN_PART),
-            sent => sent,
+        let Err(error) = sent else {
+            return Ok(());
+        };
+        let mut state = self.shared.lock();
+        let connected = !state.closed
+            && !state.cancelled
+            && state.failure.is_none()
+            && state.transport_failure.is_none();
+        if connected {
+            return Err(error);
         }
+        // tmux may have read what was written before the client ended, also of
+        // a write that timed out.
+        let in_part = begun || error.kind() == io::ErrorKind::TimedOut;
+        state.undelivered(
+            typed,
+            if in_part {
+                crate::view::remote::SENT_IN_PART
+            } else {
+                crate::view::remote::NOT_SENT
+            },
+        )
     }
 
     /// Reads `rows` of `pane`'s history, numbered as [`Screen::top`] numbers
