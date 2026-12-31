@@ -284,8 +284,8 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
-    /// Whether what was typed last was refused here, by its full queue or
-    /// after its session ended, or in the lost view of the same session.
+    /// Whether what was typed last was refused here, by its full queue or for
+    /// want of a pane to type into, or in the lost view of the same session.
     refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
@@ -1295,12 +1295,12 @@ impl TerminalView {
                 && self.grid.borrow().screens.contains_key(input)
                 && !self.panes().is_finished()
         }) else {
-            // Its session has ended, or the next one has no screen yet. One
-            // that takes no typing has nothing to say of it.
+            // Its session or its pane has ended, or the next one has no screen
+            // yet. One that takes no typing has nothing to say of it.
             let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
             if typed && !self.panes().read_only() {
                 self.refuse_typed(cx);
-                self.refused_typing |= self.ended();
+                self.refused_typing = true;
             }
             return;
         };
@@ -3851,6 +3851,49 @@ mod tests {
                 (after, sent),
                 (Some(said), INPUT_SLOTS),
                 "after the next key"
+            );
+        }
+
+        /// Nor if that key came before the first screen of a view that shows
+        /// none, as after its agent restarted into another program.
+        #[gpui::test]
+        fn a_key_before_the_first_screen_holds_back_the_rest_of_its_line(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut after = Vec::new();
+            for then in ["", "c"] {
+                let (exited, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+                let session = TestBackend::with_text(pane, b"$ ");
+                let own = session.take_update();
+                let (lost, wake, vcx) = mount_woken_terminal(Arc::clone(&session), vcx);
+                lost.update_in(vcx, |lost, window, cx| {
+                    lost.replace(exited.read(cx));
+                    window.focus(&lost.focus, cx);
+                });
+                vcx.refresh().unwrap();
+                assert!(!lost.read_with(vcx, |lost, _| lost.has_screen()));
+                vcx.simulate_keystrokes("a");
+                let said = lost.read_with(vcx, |lost, _| lost.message());
+                assert_eq!(said, Some(until_clicked(remote::NOT_SENT)));
+
+                *session.pending.lock().unwrap() = own;
+                wake.unbounded_send(()).unwrap();
+                vcx.run_until_parked();
+                assert!(lost.read_with(vcx, |lost, _| lost.has_own_screen()));
+                if !then.is_empty() {
+                    assert!(
+                        lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx))
+                    );
+                    vcx.refresh().unwrap();
+                    vcx.simulate_keystrokes(then);
+                    wait_answered(&lost, vcx);
+                }
+                assert_eq!(session.sent.lock().unwrap().len(), then.len());
+                after.push(sent_before_the_new_screen(&lost, vcx));
+            }
+            assert_eq!(
+                after,
+                [0, 2],
+                "sent before the new screen: after the refused key, after a key that was taken"
             );
         }
 
