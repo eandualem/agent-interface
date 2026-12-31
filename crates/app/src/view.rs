@@ -1331,6 +1331,8 @@ impl TerminalView {
             if typed && !self.panes().read_only() {
                 if paste {
                     self.end_earlier_paste(cx);
+                } else {
+                    self.end_paste_refusal(cx);
                 }
                 self.refuse_typed(cx);
                 self.refused_typing = true;
