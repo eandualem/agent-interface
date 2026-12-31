@@ -3385,11 +3385,11 @@ mod tests {
                     let kind = released.recv().unwrap_or(io::ErrorKind::NotConnected);
                     return Err(io::Error::new(kind, remote::NOT_SENT));
                 }
+                let mut guard = self.sent.lock().unwrap();
                 // As by a program without bracketed paste.
                 if matches!(&input, Input::Place(text) if text.contains('\n')) {
                     return Err(io::Error::other(NOTE_REFUSED));
                 }
-                let mut guard = self.sent.lock().unwrap();
                 guard.push((pane, input));
                 self.sent_cv.notify_all();
                 Ok(())
@@ -3974,6 +3974,28 @@ mod tests {
                  note, after one the session refused and a note, after a note alone, after a \
                  scroll behind it, after a key that was taken"
             );
+        }
+
+        /// A key typed before the note's answer comes was typed last, and arrived.
+        #[gpui::test]
+        fn a_key_right_behind_a_refused_note_holds_nothing_back(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"$ ");
+            let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+            assert!(lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+            // The session answers nothing while this is held.
+            let stalled = session.sent.lock().unwrap();
+            assert!(lost.update_in(vcx, |lost, window, cx| {
+                lost.place_at_pointer("one\ntwo".into(), false, window, cx)
+            }));
+            vcx.simulate_keystrokes("c");
+            let waiting = lost.read_with(vcx, |lost, _| lost.input_queue.unanswered.borrow().len());
+            assert_eq!(waiting, 2, "the note and the key");
+            drop(stalled);
+            wait_answered(&lost, vcx);
+            assert_eq!(session.sent.lock().unwrap().len(), 1, "the key alone");
+            let sent = sent_before_the_new_screen(&lost, vcx);
+            assert_eq!(sent, 2, "sent before the new screen");
         }
 
         /// Another program in the pane, whose view keeps no last screen, never
