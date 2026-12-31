@@ -1,7 +1,10 @@
 //! Terminal file input. The live terminal identifies the destination. The
 //! background worker never chooses another pane or follows a new connection.
 
-use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard, until_clicked};
+use super::{
+    Input, NAME_NOT_PASTED, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard,
+    until_clicked,
+};
 use agent_interface_roster::profiles::{
     AddError, Connection, Error,
     files::{Bytes, LIMIT, NotDropped},
@@ -202,8 +205,13 @@ impl TerminalView {
             return false;
         }
         match self.destination(cx) {
-            Route::Local => clipboard::paths(paths)
-                .is_some_and(|text| self.send_input(pane, Input::Paste(text), cx)),
+            Route::Local => match clipboard::paths(paths) {
+                Some(text) => self.send_input(pane, Input::Paste(text), cx),
+                None => {
+                    self.refuse_paste(NAME_NOT_PASTED, cx);
+                    false
+                }
+            },
             route => self.transfer(
                 pane,
                 route,

@@ -287,9 +287,9 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
-    /// Whether the last note was not pasted for its images, until the terminal is
-    /// clicked or typed into, or another paste or note is given.
-    note_has_images: bool,
+    /// Why the last note or files were not given to the session at all, until the
+    /// terminal is clicked or typed into, or another paste or note is given.
+    not_given: Option<&'static str>,
     /// Whether what was typed last was refused: here, by its full queue or for
     /// want of a pane to type into, by the session, or in the lost view of the
     /// same session.
@@ -692,7 +692,7 @@ impl TerminalView {
             before_last_paste: 0,
             typed_lost: None,
             input_rejection: None,
-            note_has_images: false,
+            not_given: None,
             refused_typing: false,
             file_route: None,
             transferring: false,
@@ -746,8 +746,11 @@ impl TerminalView {
 
     /// What stays until the terminal is clicked, typed input that was lost first.
     fn rejection(&self) -> Option<String> {
-        let note = self.note_has_images.then_some(NOTE_HAS_IMAGES);
-        let said = [self.typed_lost, note, self.input_rejection.as_deref()];
+        let said = [
+            self.typed_lost,
+            self.not_given,
+            self.input_rejection.as_deref(),
+        ];
         let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
         if self.typed_lost.is_some() {
             return Some(until_clicked(&said));
@@ -1515,8 +1518,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> bool {
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
-            self.end_earlier_paste(cx);
-            self.note_has_images = true;
+            self.refuse_paste(NOTE_HAS_IMAGES, cx);
             return false;
         }
         let Some(input) = self.drop_target(window.mouse_position()) else {
@@ -1530,6 +1532,12 @@ impl TerminalView {
         pasted
     }
 
+    /// Say `why` what the person gives now does not go to the session.
+    fn refuse_paste(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        self.end_earlier_paste(cx);
+        self.not_given = Some(why);
+    }
+
     /// Why an earlier paste or note was refused is not said of the one given
     /// now, also if the session has yet to answer it.
     fn end_earlier_paste(&mut self, cx: &mut Context<Self>) {
@@ -1541,9 +1549,9 @@ impl TerminalView {
     /// The person goes on: why a paste or a note was refused is no longer said.
     /// Every key comes here, so nothing is drawn again unless it was.
     fn end_paste_refusal(&mut self, cx: &mut Context<Self>) {
-        if self.note_has_images || self.said_error().is_some_and(is_paste_refusal) {
+        if self.not_given.is_some() || self.said_error().is_some_and(is_paste_refusal) {
             self.dismiss_paste_refusal();
-            self.note_has_images = false;
+            self.not_given = None;
             cx.notify();
         }
     }
@@ -2008,7 +2016,7 @@ impl Render for TerminalView {
                     }
                     view.typed_lost = None;
                     view.input_rejection = None;
-                    view.note_has_images = false;
+                    view.not_given = None;
                     view.answer_dismissed = true;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
@@ -2143,6 +2151,10 @@ const NOT_TAKEN: &str = "Input was not sent: terminal queue is busy or disconnec
 /// What is said of a note whose images the session can't be given.
 const NOTE_HAS_IMAGES: &str =
     "Note not pasted. Paste or drop images directly into the agent’s terminal.";
+
+/// What is said of files whose paths a paste can't carry as they are.
+const NAME_NOT_PASTED: &str = "No paths were pasted. A file or folder name has a line break or \
+     another character that can’t be pasted. Rename it, then try again.";
 
 /// Whether `error` is why a paste or a note was refused.
 fn is_paste_refusal(error: &str) -> bool {
@@ -4282,51 +4294,6 @@ mod tests {
             assert_eq!(said, [not_sent; 2], "answered before, then late");
         }
 
-        /// A file whose path a paste can't carry as it is: nothing is pasted, not
-        /// even of the files beside it, and the pane says why.
-        #[gpui::test]
-        fn a_file_whose_name_cannot_be_pasted_says_so(cx: &mut TestAppContext) {
-            use std::os::unix::ffi::OsStrExt;
-            let mut said = Vec::new();
-            for name in [&b"/tmp/a\nb.txt"[..], b"/tmp/Icon\r", b"/tmp/\xff.txt"] {
-                for pasted in [false, true] {
-                    let session = TestBackend::with_text(PaneId(1), b"$ ");
-                    let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
-                    assert!(
-                        view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx))
-                    );
-                    vcx.refresh().unwrap();
-                    let name = PathBuf::from(std::ffi::OsStr::from_bytes(name));
-                    let files =
-                        ExternalPaths([PathBuf::from("/tmp/a.txt"), name].into_iter().collect());
-                    if pasted {
-                        vcx.write_to_clipboard(ClipboardItem {
-                            entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
-                        });
-                        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
-                            "cmd-v"
-                        } else {
-                            "ctrl-shift-v"
-                        });
-                    } else {
-                        view.update_in(vcx, |view, window, cx| view.drop_files(&files, window, cx));
-                    }
-                    wait_answered(&view, vcx);
-                    assert!(session.sent.lock().unwrap().is_empty(), "nothing is pasted");
-                    said.push(
-                        view.read_with(vcx, |view, _| view.message())
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-            assert_eq!(
-                said,
-                ["No paths were pasted. A file or folder name has a line break or another \
-                  character that can’t be pasted. Rename it, then try again."; 6],
-                "dropped, then pasted: a line break, a carriage return, no valid text"
-            );
-        }
-
         /// Nor of a paste behind it, or of a note that found no room.
         #[gpui::test]
         fn a_paste_or_a_note_not_taken_is_said_for_its_own_reason(cx: &mut TestAppContext) {
@@ -4402,6 +4369,121 @@ mod tests {
                 said,
                 [not_sent.clone(), not_sent],
                 "the note before it answered before, then late"
+            );
+        }
+
+        /// A file whose path a paste can't carry as it is: nothing is pasted, not
+        /// even of the files beside it, and the pane says why.
+        #[gpui::test]
+        fn a_file_whose_name_cannot_be_pasted_says_so(cx: &mut TestAppContext) {
+            use std::os::unix::ffi::OsStrExt;
+            let mut said = Vec::new();
+            for name in [&b"/tmp/a\nb.txt"[..], b"/tmp/Icon\r", b"/tmp/\xff.txt"] {
+                for pasted in [false, true] {
+                    let session = TestBackend::with_text(PaneId(1), b"$ ");
+                    let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                    assert!(
+                        view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx))
+                    );
+                    vcx.refresh().unwrap();
+                    let name = PathBuf::from(std::ffi::OsStr::from_bytes(name));
+                    let files =
+                        ExternalPaths([PathBuf::from("/tmp/a.txt"), name].into_iter().collect());
+                    if pasted {
+                        vcx.write_to_clipboard(ClipboardItem {
+                            entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
+                        });
+                        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                            "cmd-v"
+                        } else {
+                            "ctrl-shift-v"
+                        });
+                    } else {
+                        view.update_in(vcx, |view, window, cx| view.drop_files(&files, window, cx));
+                    }
+                    wait_answered(&view, vcx);
+                    assert!(session.sent.lock().unwrap().is_empty(), "nothing is pasted");
+                    said.push(
+                        view.read_with(vcx, |view, _| view.message())
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            assert_eq!(
+                said, [NAME_NOT_PASTED; 6],
+                "dropped, then pasted: a line break, a carriage return, no valid text"
+            );
+        }
+
+        /// It is said of the files given last alone, until the person goes on.
+        #[gpui::test]
+        fn a_name_that_cannot_be_pasted_is_said_until_the_person_goes_on(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut wrong = Vec::new();
+            for (first, then, after) in [
+                ("lines", "name", NAME_NOT_PASTED),
+                ("images", "name", NAME_NOT_PASTED),
+                ("name", "wheel", NAME_NOT_PASTED),
+                ("name", "lines", NOTE_REFUSED),
+                ("name", "images", NOTE_HAS_IMAGES),
+                ("name", "file", ""),
+                ("name", "key", ""),
+                ("name", "click", ""),
+            ] {
+                for late in [false, true] {
+                    let session = TestBackend::with_text(pane, b"$ ");
+                    let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                    view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx));
+                    vcx.refresh().unwrap();
+                    let (bounds, cell) = view
+                        .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                        .unwrap();
+                    let position = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+                    // The session answers nothing while this is held.
+                    let unanswered = late.then(|| session.sent.lock().unwrap());
+                    for act in [first, then] {
+                        match act {
+                            "wheel" => vcx.simulate_event(gpui::ScrollWheelEvent {
+                                position,
+                                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                                modifiers: Modifiers::none(),
+                                touch_phase: gpui::TouchPhase::Moved,
+                            }),
+                            "key" => vcx.simulate_keystrokes("c"),
+                            "click" => vcx.simulate_click(position, Modifiers::none()),
+                            "name" | "file" => {
+                                let name = if act == "name" { "/tmp/a\nb" } else { "/tmp/a" };
+                                let files =
+                                    ExternalPaths([PathBuf::from(name)].into_iter().collect());
+                                view.update(vcx, |view, cx| view.receive_paths(pane, &files, cx));
+                            }
+                            note => {
+                                view.update_in(vcx, |view, window, cx| {
+                                    let has_images = note == "images";
+                                    if has_images {
+                                        view.route_files(|_| files::Route::Unavailable);
+                                    }
+                                    let text = if has_images { "one" } else { "one\ntwo" };
+                                    view.place_at_pointer(text.into(), has_images, window, cx);
+                                    view.file_route = None;
+                                });
+                            }
+                        }
+                        if !late {
+                            wait_answered(&view, vcx);
+                        }
+                    }
+                    drop(unanswered);
+                    wait_answered(&view, vcx);
+                    let said = view.read_with(vcx, |view, _| view.message());
+                    if said.as_deref().unwrap_or_default() != after {
+                        wrong.push((first, then, late, said));
+                    }
+                }
+            }
+            assert!(
+                wrong.is_empty(),
+                "first, then, answered late, said: {wrong:?}"
             );
         }
 
