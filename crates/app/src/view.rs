@@ -2100,7 +2100,8 @@ fn until_clicked(said: &str) -> String {
 /// `quiet`, as when its agent restarts, an ended session's failure is no
 /// error, nor is input that failed because of it. That typed input was not
 /// sent, or only in part, is still said, and so is a rejection of input, the
-/// two together. A rejection hides any other error of input.
+/// two together. Why a paste or a note was refused is said beside a rejection
+/// too, which hides any other error of input.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -2111,8 +2112,9 @@ fn painted(
 ) -> Option<String> {
     let unsent = unsent_in(input_error);
     if let Some(rejection) = rejection {
-        return Some(match unsent {
-            Some(unsent) if !rejection.starts_with(unsent) => format!("{unsent} {rejection}"),
+        let refused = || input_error.filter(|error| crate::panes::PASTE_REFUSALS.contains(error));
+        return Some(match unsent.or_else(refused) {
+            Some(said) if !rejection.starts_with(said) => format!("{said} {rejection}"),
             _ => rejection.into(),
         });
     }
@@ -3296,7 +3298,7 @@ mod tests {
         use super::*;
 
         /// What the test session answers to a note of several lines.
-        const NOTE_REFUSED: &str = "The note was not dropped.";
+        const NOTE_REFUSED: &str = crate::panes::NOTE_WOULD_RUN;
 
         struct TestBackend {
             pending: Mutex<Option<Update>>,
