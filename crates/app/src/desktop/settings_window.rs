@@ -2365,6 +2365,8 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         assert!(!closed(vcx), "Escape dismisses Import before Settings");
         assert!(!view.read_with(vcx, |settings, _| settings.import_open));
+        crate::desktop::held::repeat_escape(vcx);
+        assert!(!closed(vcx), "held on from Import, it closes nothing more");
         vcx.simulate_keystrokes("escape");
         assert!(closed(vcx), "Esc closes Settings");
         assert!(
