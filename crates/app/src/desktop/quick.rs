@@ -680,8 +680,6 @@ impl Counts {
                         }
                         continue;
                     }
-                    // The count is of accounts, not of strategies.
-                    Some(AccountEvent::Strategy(_) | AccountEvent::CliStrategy(_)) => continue,
                     Some(AccountEvent::Changed(change)) => Some(change),
                     None => None,
                 };

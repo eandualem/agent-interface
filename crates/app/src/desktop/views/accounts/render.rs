@@ -1,17 +1,13 @@
 //! Drawing the Accounts and Agents tabs.
 use super::super::selection;
-use super::{
-    Change, Modelling, Pane, PaneAccount, PaneChoice, PaneUse, Plan, Popup, StrategyTarget, Tab,
-    words,
-};
+use super::{Change, Pane, PaneAccount, PaneChoice, PaneUse, Popup, Tab, words};
 use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::runtime_accounts::{
-    Account, AgentStrategy, Binding, CliStrategy, Coverage, Pool, QuotaState, Selection, Snapshot,
-    Strategy, StrategyOrigin, Trigger, ValidTarget,
+    Account, Binding, Coverage, Pool, QuotaState, Selection, Snapshot,
 };
 use gpui::{
     AnyElement, Context, Div, IntoElement, Rgba, SharedString, Stateful, Window, div, prelude::*,
@@ -28,7 +24,6 @@ impl Render for Pane {
         for held in self.held.values_mut() {
             held.drawn = held.snapshot.as_ref().map_or(0, |s| s.config_revision);
         }
-        self.strategies.drawn = self.strategies.revision;
         if self.visible.get() {
             self.unseen = false;
         }
@@ -169,20 +164,6 @@ impl Pane {
                 ))
             }))
             .children((!self.alerts.list.is_empty()).then(|| self.alerts_strip(cx)))
-            .children(
-                (self.tab == Tab::Agents && self.strategies.unread && !away).then(|| {
-                    let retry = div()
-                        .id("accounts-retry-strategies")
-                        .debug_selector(|| "accounts-retry-strategies".into())
-                        .child("Retry")
-                        .on_click(cx.listener(|pane, _, _, cx| pane.read_strategies(cx)));
-                    ui::column_strip(ui::notice(
-                        "triangle-alert",
-                        words::STRATEGIES_UNREAD,
-                        Some(retry),
-                    ))
-                }),
-            )
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
             .children(strip.map(|text| {
@@ -536,12 +517,12 @@ fn track(width: f32) -> Div {
 }
 
 /// A value that opens a menu: its words, then a chevron.
-fn select(id: String, label: impl Into<SharedString>, quiet: bool) -> Stateful<Div> {
+fn select(id: String, label: impl Into<SharedString>) -> Stateful<Div> {
     let text = div().min_w_0().truncate().child(label.into());
-    select_button(id, text, quiet).h(px(tokens().size.icon_button))
+    select_button(id, text).h(px(tokens().size.icon_button))
 }
 
-fn select_button(id: String, text: Div, quiet: bool) -> Stateful<Div> {
+fn select_button(id: String, text: Div) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let selector = id.clone();
     ui::text(
@@ -556,7 +537,7 @@ fn select_button(id: String, text: Div, quiet: bool) -> Stateful<Div> {
             .pl(px(t.space.s8))
             .pr(px(t.space.s6))
             .rounded(px(t.radius.icon_button))
-            .text_color(if quiet { c.muted } else { c.text }),
+            .text_color(c.text),
         &t.text.status,
     )
     .child(text)
@@ -607,7 +588,6 @@ impl Pane {
     fn toggle_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
         let dismissed = ui::just_dismissed(&mut self.popup_dismissed, popup.clone());
         self.menu = None;
-        self.planning = None;
         self.popup = if self.popup.as_ref() == Some(&popup) || dismissed {
             None
         } else {
@@ -1772,10 +1752,9 @@ impl Pane {
         )
     }
 
-    /// The machine shown: each CLI's agents on a card, under what the CLI
-    /// does when an account runs out and the account its agents start on.
+    /// The selected machine's agents, grouped under each CLI's default account.
     fn agents_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         let machine = self.chosen.clone();
         let held = self.shown();
         let offline = self.offline(&machine);
@@ -1791,33 +1770,7 @@ impl Pane {
             .px(px(side))
             .pt(px(t.space.s12))
             .pb(px(t.space.s20))
-            .scrolls_y()
-            .when(!self.strategies.migration_notices.is_empty(), |el| {
-                el.child(
-                    div()
-                        .id("accounts-strategy-migration-notices")
-                        .debug_selector(|| "accounts-strategy-migration-notices".into())
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .gap(px(t.space.s4))
-                        .children(self.strategies.migration_notices.iter().enumerate().map(
-                            |(index, line)| {
-                                let selector =
-                                    format!("accounts-strategy-migration-notice-{index}");
-                                ui::text(
-                                    div()
-                                        .id(SharedString::from(selector.clone()))
-                                        .debug_selector(move || selector)
-                                        .min_w_0()
-                                        .text_color(c.muted),
-                                    &t.text.meta,
-                                )
-                                .child(selection::text(self, line, cx))
-                            },
-                        )),
-                )
-            });
+            .scrolls_y();
         let name = self.machine_name(&machine);
         // What was read before it went offline is said to be so.
         let why = match (&held.snapshot, offline) {
@@ -1827,18 +1780,6 @@ impl Pane {
             (Some(_), false) => None,
         };
         page = page.children(why.map(|why| note(self, cx, &why)));
-        let strategies: Vec<&CliStrategy> = self
-            .strategies
-            .cli_list
-            .iter()
-            .filter(|entry| entry.machine_id == machine)
-            .collect();
-        let strategy = |runtime: &str| {
-            strategies
-                .iter()
-                .copied()
-                .find(|entry| entry.source_runtime == runtime)
-        };
         let mut sections = Vec::new();
         if let Some(snapshot) = &held.snapshot {
             for pool in words::ordered(snapshot) {
@@ -1847,35 +1788,9 @@ impl Pane {
                     .iter()
                     .filter(|binding| binding.runtime == pool.runtime)
                     .collect();
-                let entry = strategy(&pool.runtime);
-                if agents.is_empty() && entry.is_none() {
-                    continue;
+                if !agents.is_empty() || !pool.items.is_empty() {
+                    sections.push(self.cli_section(&machine, pool, snapshot, &agents, cx));
                 }
-                sections.push(self.cli_section(
-                    &machine,
-                    &pool.runtime,
-                    entry,
-                    Some((pool, snapshot, agents)),
-                    cx,
-                ));
-            }
-        }
-        // A CLI Core keeps a strategy for and no accounts.
-        for entry in &strategies {
-            let pooled = held.snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.runtime == entry.source_runtime)
-            });
-            if !pooled {
-                sections.push(self.cli_section(
-                    &machine,
-                    &entry.source_runtime,
-                    Some(entry),
-                    None,
-                    cx,
-                ));
             }
         }
         if sections.is_empty() {
@@ -1922,28 +1837,19 @@ impl Pane {
         page.children(sections).into_any_element()
     }
 
-    /// A CLI on the Agents tab: what it does when an account runs out and
-    /// the account its agents start on, over a card of its agents, those
-    /// that used nothing this week folded away.
+    /// A CLI's default account and its agents, with unused rows folded away.
     fn cli_section(
         &self,
         machine: &str,
-        runtime: &str,
-        entry: Option<&CliStrategy>,
-        pool: Option<(&Pool, &Snapshot, Vec<&Binding>)>,
+        pool: &Pool,
+        snapshot: &Snapshot,
+        agents: &[&Binding],
         cx: &mut Context<Self>,
     ) -> Div {
         let (t, c) = (tokens(), colors());
+        let runtime = &pool.runtime;
         let label = words::runtime_label(runtime);
-        let key = StrategyTarget::Cli {
-            machine_id: machine.to_owned(),
-            source_runtime: runtime.to_owned(),
-        };
-        let modelling = self
-            .modelling
-            .as_ref()
-            .filter(|modelling| modelling.target == key);
-        let mut title = div()
+        let title = div()
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -1956,160 +1862,89 @@ impl Pane {
                 ui::text(div().flex_shrink_0().text_color(c.text), &t.text.row)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(selection::text(self, label, cx)),
-            );
-        if let Some(entry) = entry.filter(|_| modelling.is_none()) {
-            let plannable = self.cli_plannable(machine, runtime);
-            let open = plannable && self.planning.as_ref() == Some(&key);
-            let saving = self.strategies.saving.as_ref() == Some(&key);
-            let mut tip = words::cli_strategy_line(entry);
-            if self.offline(machine) {
-                tip = format!(
-                    "{tip} {}",
-                    words::cli_offline_readonly(&self.machine_name(machine))
-                );
-            }
-            let trigger = self.strategy_trigger(
-                format!("cli-strategy-{machine}-{runtime}"),
-                &key,
-                plannable,
-                entry.target_unavailable.is_some(),
-                if saving {
-                    "Saving\u{2026}".to_owned()
-                } else {
-                    words::strategy_short(&entry.strategy, entry.target.as_ref())
-                },
-                tip,
-                cx,
-            );
-            title = title.child(
+            )
+            .child(div().flex_1())
+            .child(
                 div()
                     .flex()
-                    .items_center()
-                    .min_w_0()
-                    .gap(px(t.space.s2))
-                    .child(
-                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
-                            .child("when it runs out"),
-                    )
-                    .child(div().relative().min_w_0().child(trigger).when(open, |el| {
-                        let switchable = self.cli_switchable(machine, runtime);
-                        el.child(self.strategy_menu(
-                            StrategyMenu {
-                                target: key.clone(),
-                                heading: format!(
-                                    "{} \u{b7} WHEN AN ACCOUNT RUNS OUT",
-                                    label.to_uppercase()
-                                ),
-                                source_runtime: &entry.source_runtime,
-                                strategy: &entry.strategy,
-                                trigger: entry.trigger,
-                                grace_seconds: entry.grace_seconds,
-                                valid_targets: &entry.valid_targets,
-                                allow_switch: switchable,
-                                allow_timing: switchable
-                                    && super::valid_cli_target(entry, &entry.strategy),
-                                clear_label: Some("Clear setting"),
-                                grace_heading: "TIME TO SAVE WORK FIRST",
-                            },
-                            cx,
-                        ))
-                    })),
-            );
-        }
-        title = title.child(div().flex_1());
-        if let Some((pool, snapshot, _)) = &pool {
-            title = title
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .when(!self.narrow, |el| el.w(px(t.size.usage_account)))
-                        .child(self.default_select(machine, pool, snapshot, cx)),
-                )
-                .when(!self.narrow, |el| {
-                    el.child(div().flex_shrink_0().w(px(t.size.usage_used)))
-                });
-        }
+                    .flex_shrink_0()
+                    .when(!self.narrow, |el| el.w(px(t.size.usage_account)))
+                    .child(self.default_select(machine, pool, snapshot, cx)),
+            )
+            .when(!self.narrow, |el| {
+                el.child(div().flex_shrink_0().w(px(t.size.usage_used)))
+            });
         let mut card = ui::group_card();
         let mut rows = 0;
-        if let Some((pool, snapshot, agents)) = &pool {
-            // Those that used nothing this week and have nothing of their
-            // own set fold away, where that leaves a shorter list.
-            let quiet = |binding: &&&Binding| {
-                words::unused_this_week(binding, pool)
-                    && binding.pinned_account_id.is_none()
-                    && !binding.pending_until_restart
-                    && !binding.mode_pending_until_restart
-                    && !self
-                        .restarts
-                        .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()))
-                    && !self
-                        .strategy(&binding.registration_id)
-                        .is_some_and(words::own_rule_shown)
-                    && self.modelling.as_ref().is_none_or(|modelling| {
-                        modelling.target != StrategyTarget::Agent(binding.registration_id.clone())
-                    })
-            };
-            let folded = agents.iter().filter(quiet).count();
-            let used = agents.len() - folded;
-            let folds = folded >= 2 && (used > 0 || folded > 3);
-            let place = (machine.to_owned(), runtime.to_owned());
-            let unfolded = self.unfolded.contains(&place);
-            for binding in agents {
-                if folds && !unfolded && quiet(&binding) {
-                    continue;
-                }
-                card = card.child(self.agent_row(machine, binding, pool, snapshot, rows == 0, cx));
-                rows += 1;
+        // Those that used nothing this week and have nothing of their
+        // own set fold away, where that leaves a shorter list.
+        let quiet = |binding: &Binding| {
+            words::unused_this_week(binding, pool)
+                && binding.pinned_account_id.is_none()
+                && !binding.pending_until_restart
+                && !binding.mode_pending_until_restart
+                && !self
+                    .restarts
+                    .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()))
+        };
+        let folded = agents.iter().filter(|binding| quiet(binding)).count();
+        let used = agents.len() - folded;
+        let folds = folded >= 2 && (used > 0 || folded > 3);
+        let place = (machine.to_owned(), runtime.clone());
+        let unfolded = self.unfolded.contains(&place);
+        for &binding in agents {
+            if folds && !unfolded && quiet(binding) {
+                continue;
             }
-            if folds {
-                let selector = format!("agents-fold-{machine}-{runtime}");
-                let words = match (unfolded, used) {
-                    (true, _) => format!("{folded} unused this week"),
-                    (false, 0) => format!("{folded} agents, unused this week"),
-                    (false, _) => format!("{folded} more, unused this week"),
-                };
-                card = card.child(
-                    ui::text(
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .role(gpui::accesskit::Role::Button)
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(t.space.s6))
-                            .min_h(px(t.size.slot_row))
-                            .px(px(t.space.s14))
-                            .when(rows > 0, |el| {
-                                el.border_t(px(t.size.hairline)).border_color(c.line)
-                            })
-                            .cursor_pointer()
-                            .text_color(c.muted)
-                            .hover(|el| el.bg(colors().hover)),
-                        &t.text.body,
-                    )
-                    .child(ui::icon(
-                        if unfolded {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        t.size.icon - 1.0,
-                        c.muted,
-                    ))
-                    .child(words)
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        if !pane.unfolded.remove(&place) {
-                            pane.unfolded.insert(place.clone());
-                        }
-                        cx.notify();
-                    })),
-                );
-                rows += 1;
-            }
+            card = card.child(self.agent_row(machine, binding, pool, snapshot, rows == 0, cx));
+            rows += 1;
         }
-        if rows == 0 {
+        if folds {
+            let selector = format!("agents-fold-{machine}-{runtime}");
+            let words = match (unfolded, used) {
+                (true, _) => format!("{folded} unused this week"),
+                (false, 0) => format!("{folded} agents, unused this week"),
+                (false, _) => format!("{folded} more, unused this week"),
+            };
+            card = card.child(
+                ui::text(
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .role(gpui::accesskit::Role::Button)
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(t.space.s6))
+                        .min_h(px(t.size.slot_row))
+                        .px(px(t.space.s14))
+                        .when(rows > 0, |el| {
+                            el.border_t(px(t.size.hairline)).border_color(c.line)
+                        })
+                        .cursor_pointer()
+                        .text_color(c.muted)
+                        .hover(|el| el.bg(colors().hover)),
+                    &t.text.body,
+                )
+                .child(ui::icon(
+                    if unfolded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon - 1.0,
+                    c.muted,
+                ))
+                .child(words)
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    if !pane.unfolded.remove(&place) {
+                        pane.unfolded.insert(place.clone());
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        if agents.is_empty() {
             card = card.child(
                 ui::text(
                     div()
@@ -2130,12 +1965,6 @@ impl Pane {
             .flex_col()
             .gap(px(t.space.s2))
             .child(title)
-            .children(modelling.map(|modelling| {
-                div()
-                    .px(px(t.space.s2))
-                    .pb(px(t.space.s6))
-                    .child(self.strategy_model_field(modelling, cx))
-            }))
             .child(card)
     }
 
@@ -2157,18 +1986,16 @@ impl Pane {
         };
         let can = self.writable(machine) && !pool.items.is_empty();
         let open = can && self.popup.as_ref() == Some(&popup);
-        let trigger = select(
-            format!("cli-default-{machine}-{}", pool.runtime),
-            words,
-            false,
-        )
-        .when(!can, |el| el.opacity(c.off_dim))
-        .when(can, |el| {
-            let popup = popup.clone();
-            el.cursor_pointer()
-                .hover(|el| el.bg(colors().selected))
-                .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_popup(popup.clone(), cx)))
-        });
+        let trigger = select(format!("cli-default-{machine}-{}", pool.runtime), words)
+            .when(!can, |el| el.opacity(c.off_dim))
+            .when(can, |el| {
+                let popup = popup.clone();
+                el.cursor_pointer()
+                    .hover(|el| el.bg(colors().selected))
+                    .on_click(
+                        cx.listener(move |pane, _, _, cx| pane.toggle_popup(popup.clone(), cx)),
+                    )
+            });
         div().relative().min_w_0().child(trigger).when(open, |el| {
             let on = machine.to_owned();
             let mut menu = self.popup_menu(popup, cx).child(ui::menu_heading(format!(
@@ -2234,18 +2061,7 @@ impl Pane {
                     next_account_id,
                 },
             });
-        let own = self.strategy(&binding.registration_id);
-        let plan_key = StrategyTarget::Agent(binding.registration_id.clone());
-        let plannable = own.is_some() && self.plannable(&binding.registration_id);
-        // Its own line only where it differs from its CLI's, or needs the
-        // person; otherwise its account's menu leads to it.
-        let own_shown = own.filter(|own| words::own_rule_shown(own));
-        let modelling = self
-            .modelling
-            .as_ref()
-            .filter(|modelling| modelling.target == plan_key);
-        let planning = plannable && self.planning.as_ref() == Some(&plan_key);
-        let actionable = pinnable || restart.is_some() || plannable;
+        let actionable = pinnable || restart.is_some();
         let open = actionable && self.menu.as_ref() == Some(&key);
         let selector = format!(
             "agent-account-{}-{}-{}",
@@ -2261,7 +2077,7 @@ impl Pane {
                 .min_w_0()
                 .child(div().truncate().child(cell.primary.clone()))
                 .child(account);
-            select_button(selector, text, false)
+            select_button(selector, text)
         } else if cell.pinned || moving {
             let label = binding
                 .pinned_account_id
@@ -2271,7 +2087,7 @@ impl Pane {
                     || cell.primary.clone(),
                     |id| words::label(snapshot, id).to_owned(),
                 );
-            select(selector, label, false)
+            select(selector, label)
         } else {
             // It follows the default: nothing to read, only a way in.
             let debug = selector.clone();
@@ -2300,7 +2116,6 @@ impl Pane {
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     let dismissed = ui::just_dismissed(&mut pane.dismissed, key.clone());
                     pane.popup = None;
-                    pane.planning = None;
                     pane.menu = if pane.menu.as_ref() == Some(&key) || dismissed {
                         None
                     } else {
@@ -2317,20 +2132,9 @@ impl Pane {
             .items_center()
             .gap(px(t.space.s8))
             .when(!self.narrow, |el| el.w(px(t.size.usage_account)))
-            .child(
-                div()
-                    .relative()
-                    .min_w_0()
-                    .child(button)
-                    .when(open, |el| {
-                        el.child(self.pin_menu(machine, binding, pool, snapshot, restart, cx))
-                    })
-                    // Opened from the account's menu, its own line not shown.
-                    .when_some(
-                        own.filter(|_| planning && own_shown.is_none() && modelling.is_none()),
-                        |el, own| el.child(self.agent_strategy_menu(own, binding, cx)),
-                    ),
-            )
+            .child(div().relative().min_w_0().child(button).when(open, |el| {
+                el.child(self.pin_menu(machine, binding, pool, snapshot, restart, cx))
+            }))
             .when(moving, |el| {
                 el.child(ui::tag(
                     if restarting {
@@ -2405,9 +2209,6 @@ impl Pane {
                 ui::text(div().min_w_0().truncate().text_color(c.text), &t.text.row)
                     .child(selection::text(self, &binding.agent, cx)),
             )
-            .when_some(own_shown.filter(|_| modelling.is_none()), |el, own| {
-                el.child(self.strategy_cell(own, binding, cx))
-            })
             .child(div().flex_1())
             .child(account)
             .child(used);
@@ -2424,12 +2225,7 @@ impl Pane {
             .when(!first, |el| {
                 el.border_t(px(t.size.hairline)).border_color(c.line)
             })
-            .child(line)
-            .children(modelling.map(|modelling| {
-                div()
-                    .pb(px(t.space.s10))
-                    .child(self.strategy_model_field(modelling, cx))
-            }));
+            .child(line);
         tipped(row, tip)
     }
     /// The menu for fixing an agent's account or clearing its pin.
@@ -2519,8 +2315,6 @@ impl Pane {
             }))
         });
         let separate_add = add.is_some() && !items.is_empty();
-        // What else the row leads to: its restart onto the account it moves
-        // to, and what it does when its account runs out.
         let restart = restart.map(|restart| {
             let on = machine.to_owned();
             let selector = format!("agent-restart-{}", binding.registration_id);
@@ -2536,20 +2330,7 @@ impl Pane {
                 pane.send(on.clone(), restart.clone(), cx)
             }))
         });
-        let plan = (self.strategy(&binding.registration_id).is_some()
-            && self.plannable(&binding.registration_id))
-        .then(|| {
-            let target = StrategyTarget::Agent(binding.registration_id.clone());
-            ui::menu_item("pin-strategy", None, "When it runs out\u{2026}", None)
-                .debug_selector(|| "pin-strategy".into())
-                .on_click(cx.listener(move |pane: &mut Pane, _, _, cx| {
-                    pane.menu = None;
-                    pane.planning = Some(target.clone());
-                    cx.notify();
-                }))
-        });
-        let separate_more =
-            (restart.is_some() || plan.is_some()) && (add.is_some() || !items.is_empty());
+        let separate_restart = restart.is_some() && (add.is_some() || !items.is_empty());
         let close = key.clone();
         // Kept inside the window: the last agent's row sits near its foot.
         gpui::deferred(
@@ -2581,9 +2362,8 @@ impl Pane {
                                 .children(items)
                                 .when(separate_add, |el| el.child(ui::menu_rule()))
                                 .children(add)
-                                .when(separate_more, |el| el.child(ui::menu_rule()))
+                                .when(separate_restart, |el| el.child(ui::menu_rule()))
                                 .children(restart)
-                                .children(plan)
                                 .when(pinnable, |el| {
                                     el.child(
                                         ui::text(
@@ -2630,351 +2410,6 @@ fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
                 .children(checked.then(|| ui::tick(t.size.icon))),
         )
         .child(div().flex_1().min_w_0().child(label))
-}
-
-struct StrategyMenu<'a> {
-    target: StrategyTarget,
-    heading: String,
-    source_runtime: &'a str,
-    strategy: &'a Strategy,
-    trigger: Trigger,
-    grace_seconds: u32,
-    valid_targets: &'a [ValidTarget],
-    allow_switch: bool,
-    allow_timing: bool,
-    clear_label: Option<&'static str>,
-    grace_heading: &'static str,
-}
-
-impl Pane {
-    /// What a CLI or an agent does when its account runs out, in a few
-    /// words that open the menu changing it where it can be changed; `tip`
-    /// says the whole of it.
-    #[allow(clippy::too_many_arguments)]
-    fn strategy_trigger(
-        &self,
-        selector: String,
-        key: &StrategyTarget,
-        plannable: bool,
-        attention: bool,
-        text: String,
-        tip: String,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let c = colors();
-        let open = plannable && self.planning.as_ref() == Some(key);
-        let trigger = select(selector, text, true)
-            .when(attention, |el| el.text_color(c.attention_text))
-            .when(open, |el| el.bg(c.selected))
-            .when(!plannable, |el| el.opacity(c.off_dim))
-            .when(plannable, |el| {
-                let key = key.clone();
-                el.cursor_pointer()
-                    .hover(|el| el.bg(colors().selected))
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        let dismissed =
-                            ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
-                        pane.menu = None;
-                        pane.popup = None;
-                        pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
-                            None
-                        } else {
-                            Some(key.clone())
-                        };
-                        cx.notify();
-                    }))
-            });
-        tipped(trigger, tip)
-    }
-
-    fn strategy_model_field(&self, modelling: &Modelling, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let field = modelling.field.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s4))
-            .child(
-                ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
-                    .child(words::model_prompt(&modelling.runtime, &modelling.label)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(ui::field_frame(true).child(field.clone())),
-                    )
-                    .child(
-                        ui::button("strategy-model-save", "Save", Button::Primary).on_click(
-                            cx.listener(move |pane, _, _, cx| {
-                                let model = field.read(cx).value().trim().to_owned();
-                                pane.finish_model(model, cx)
-                            }),
-                        ),
-                    ),
-            )
-    }
-
-    /// What the agent does when its account runs out, beside its name where
-    /// that is its own: words that open the menu changing it.
-    fn strategy_cell(
-        &self,
-        entry: &AgentStrategy,
-        binding: &Binding,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let key = StrategyTarget::Agent(entry.registration_id.clone());
-        let plannable = self.plannable(&entry.registration_id);
-        let open = plannable && self.planning.as_ref() == Some(&key);
-        let saving = self.strategies.saving.as_ref() == Some(&key);
-        let (text, attention) = words::strategy_row(entry);
-        let line = self.strategy_trigger(
-            format!("agent-strategy-{}", entry.registration_id),
-            &key,
-            plannable,
-            attention,
-            if saving {
-                "Saving\u{2026}".to_owned()
-            } else {
-                text
-            },
-            words::strategy_line(entry),
-            cx,
-        );
-        div().relative().min_w_0().child(line).when(open, |el| {
-            el.child(self.agent_strategy_menu(entry, binding, cx))
-        })
-    }
-
-    /// The menu changing what an agent does when its account runs out.
-    fn agent_strategy_menu(
-        &self,
-        entry: &AgentStrategy,
-        binding: &Binding,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let clear_label = (self.strategies.cli_supported
-            && entry.origin == Some(StrategyOrigin::Agent))
-        .then_some("Use the CLI\u{2019}s setting");
-        self.strategy_menu(
-            StrategyMenu {
-                target: StrategyTarget::Agent(entry.registration_id.clone()),
-                heading: format!(
-                    "{} \u{b7} WHEN ITS ACCOUNT RUNS OUT",
-                    entry.agent.to_uppercase()
-                ),
-                source_runtime: &binding.runtime,
-                strategy: &entry.strategy,
-                trigger: entry.trigger,
-                grace_seconds: entry.grace_seconds,
-                valid_targets: &entry.valid_targets,
-                allow_switch: true,
-                allow_timing: !matches!(
-                    entry.strategy,
-                    Strategy::NotifyOnly | Strategy::StopAndWait
-                ),
-                clear_label,
-                grace_heading: "TIME TO SAVE ITS WORK FIRST",
-            },
-            cx,
-        )
-        .into_any_element()
-    }
-
-    /// The shared menu changing an agent's or CLI's strategy: what it does,
-    /// an optional clear/override-reset action, then (for one that acts) when
-    /// and how long it gets to save work first. Each choice is saved as it is
-    /// made.
-    fn strategy_menu(&self, spec: StrategyMenu<'_>, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens();
-        let key = spec.target;
-        let item = |id: String, checked: bool, label: String, edit: Plan| {
-            let key = key.clone();
-            menu_choice(id, checked, label).on_click(cx.listener(
-                move |pane, _, _, cx| match &key {
-                    StrategyTarget::Agent(reg) => pane.plan(reg, edit.clone(), cx),
-                    StrategyTarget::Cli {
-                        machine_id,
-                        source_runtime,
-                    } => pane.plan_cli(machine_id, source_runtime, edit.clone(), cx),
-                },
-            ))
-        };
-        let kind = |id: String, label: String, strategy: Strategy| {
-            item(id, *spec.strategy == strategy, label, Plan::Kind(strategy))
-        };
-        let mut items = vec![kind(
-            "strategy-notify".into(),
-            "Only tell me".into(),
-            Strategy::NotifyOnly,
-        )];
-        if spec.allow_switch {
-            for target in spec.valid_targets {
-                if target.runtime == spec.source_runtime {
-                    items.push(kind(
-                        format!("strategy-account-{}", target.account_id),
-                        format!("Move to {}", target.label),
-                        Strategy::SwitchAccount {
-                            target_account_id: target.account_id.clone(),
-                        },
-                    ));
-                    continue;
-                }
-                for model in &target.models {
-                    items.push(kind(
-                        format!("strategy-cli-{}-{model}", target.account_id),
-                        format!(
-                            "Move to {} \u{b7} {} ({model})",
-                            words::runtime_label(&target.runtime),
-                            target.label
-                        ),
-                        Strategy::SwitchCli {
-                            runtime: target.runtime.clone(),
-                            model: model.clone(),
-                            target_account_id: target.account_id.clone(),
-                        },
-                    ));
-                }
-                // Any other model the CLI's launch accepts, typed: the models
-                // listed are suggestions, and some CLIs list none.
-                let typed = match spec.strategy {
-                    Strategy::SwitchCli {
-                        runtime,
-                        model,
-                        target_account_id,
-                    } if *runtime == target.runtime
-                        && *target_account_id == target.account_id
-                        && !target.models.contains(model) =>
-                    {
-                        Some(model.clone())
-                    }
-                    _ => None,
-                };
-                items.push(
-                    menu_choice(
-                        format!("strategy-model-{}", target.account_id),
-                        typed.is_some(),
-                        words::other_model(&target.runtime, &target.label, typed.as_deref()),
-                    )
-                    .on_click(cx.listener({
-                        let (key, target) = (key.clone(), target.clone());
-                        move |pane, _, window, cx| {
-                            let model = typed.as_deref().unwrap_or_default();
-                            match &key {
-                                StrategyTarget::Agent(reg) => {
-                                    pane.name_model(reg, &target, model, window, cx)
-                                }
-                                StrategyTarget::Cli {
-                                    machine_id,
-                                    source_runtime,
-                                } => pane.name_cli_model(
-                                    machine_id,
-                                    source_runtime,
-                                    &target,
-                                    model,
-                                    window,
-                                    cx,
-                                ),
-                            }
-                        }
-                    })),
-                );
-            }
-        }
-        let mut menu = ui::menu()
-            .id("accounts-strategy-menu")
-            .w(px(t.size.accounts_cell))
-            .occlude()
-            .max_h(px(t.size.access_menu))
-            .scrolls_y()
-            .on_mouse_down_out(cx.listener({
-                let key = key.clone();
-                move |pane, _, _, cx| {
-                    pane.planning = None;
-                    pane.planning_dismissed = Some((key.clone(), std::time::Instant::now()));
-                    cx.notify();
-                }
-            }))
-            .child(ui::menu_heading(spec.heading))
-            .children(items);
-        if let Some(clear_label) = spec.clear_label {
-            menu = menu.child(ui::menu_rule()).child(item(
-                "strategy-clear".into(),
-                false,
-                clear_label.into(),
-                Plan::Clear,
-            ));
-        }
-        if spec.allow_timing {
-            let trigger = spec.trigger;
-            // The percentages offered, and the one set if it is another.
-            let mut percentages = vec![80, 90, 95];
-            if let Some(set) = trigger.used_pct
-                && !percentages.contains(&set)
-            {
-                percentages.push(set);
-                percentages.sort_unstable();
-            }
-            let mut graces = vec![0, 60, 300, 900];
-            if !graces.contains(&spec.grace_seconds) {
-                graces.push(spec.grace_seconds);
-                graces.sort_unstable();
-            }
-            menu = menu
-                .child(ui::menu_rule())
-                .child(ui::menu_heading("WHEN"))
-                .children(percentages.into_iter().map(|pct| {
-                    let on = trigger.used_pct == Some(pct);
-                    item(
-                        format!("strategy-used-{pct}"),
-                        on,
-                        format!("At {pct}% used"),
-                        Plan::UsedPct((!on).then_some(pct)),
-                    )
-                }))
-                .child(item(
-                    "strategy-exhausted".into(),
-                    trigger.exhausted,
-                    "When nothing is left".into(),
-                    Plan::Exhausted(!trigger.exhausted),
-                ))
-                .child(item(
-                    "strategy-expired-login".into(),
-                    trigger.expired_login,
-                    "When its login has ended".into(),
-                    Plan::ExpiredLogin(!trigger.expired_login),
-                ))
-                .child(ui::menu_rule())
-                .child(ui::menu_heading(spec.grace_heading))
-                .children(graces.into_iter().map(|seconds| {
-                    item(
-                        format!("strategy-grace-{seconds}"),
-                        spec.grace_seconds == seconds,
-                        words::grace(seconds),
-                        Plan::Grace(seconds),
-                    )
-                }));
-        }
-        // Kept inside the window, as the account menu is.
-        gpui::deferred(
-            div()
-                .absolute()
-                .top(relative(1.))
-                .mt(px(t.space.s4))
-                .left_0()
-                .child(
-                    gpui::anchored()
-                        .snap_to_window_with_margin(px(t.space.s8))
-                        .child(menu),
-                ),
-        )
-        .with_priority(1)
-    }
 }
 
 /// What Core says limits a CLI's accounts on the machine shown, and what
