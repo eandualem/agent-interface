@@ -284,9 +284,8 @@ pub struct TerminalView {
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
-    /// Whether what was typed last was refused here, by its full queue, before
-    /// its first screen or after its session ended, or in the lost view of the
-    /// same session.
+    /// Whether what was typed last was refused here, by its full queue or for
+    /// want of a pane to type into, or in the lost view of the same session.
     refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
@@ -1296,8 +1295,8 @@ impl TerminalView {
                 && self.grid.borrow().screens.contains_key(input)
                 && !self.panes().is_finished()
         }) else {
-            // Its session has ended, or the next one has no screen yet. One
-            // that takes no typing has nothing to say of it.
+            // Its session or its pane has ended, or the next one has no screen
+            // yet. One that takes no typing has nothing to say of it.
             let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
             if typed && !self.panes().read_only() {
                 self.refuse_typed(cx);
