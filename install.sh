@@ -404,6 +404,8 @@ prepared=$staging/$payload
 [ -f "$prepared/$marker" ] && [ "$(cat "$prepared/$marker")" = io.github.eandualem.agent-interface ] ||
     fail 'Invalid installation marker.'
 [ "$(cat "$prepared/$(dirname "$marker")/TARGET")" = "$target" ] || fail 'The archive is for a different platform.'
+[ -f "$prepared/$executable" ] && [ -x "$prepared/$executable" ] ||
+    fail 'The archive does not contain the app this installer knows. Releases before 0.5.0 are no longer supported.'
 if [ "$platform" = apple-darwin ]; then
     codesign --verify --strict "$prepared" || fail 'App signature verification failed.'
 fi

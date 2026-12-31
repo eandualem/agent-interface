@@ -80,10 +80,10 @@ class InstallTests(unittest.TestCase):
         lines = "".join(f"\t{name} ({abi}) => /usr/lib/{name}\n" for name in names)
         self.command("ldconfig", f"cat <<'EOF'\n{len(names)} libs found in cache `/etc/ld.so.cache'\n{lines}EOF")
 
-    def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None):
+    def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None,
+                name="agent-interface-desktop"):
         archive = self.root / "app.tar.gz"
         mac = target.endswith("apple-darwin")
-        name = "agent-interface-desktop"
         root = "Agent Interface.app/Contents" if mac else "agent-interface"
         resources = root + "/Resources" if mac else root
         executable = root + ("/MacOS" if mac else "/bin") + "/" + name
@@ -717,6 +717,15 @@ esac''')
         self.install(self.package(extra={"agent-interface/../../escape": "no"}), success=False)
         self.assertFalse((self.root / "escape").exists())
         self.assertFalse(self.destination.exists())
+
+    def test_an_archive_without_the_app_is_refused_before_anything_changes(self):
+        self.install(self.package("1.0.0"))
+        self.wsl()
+        # Releases before 0.5.0 named their program so.
+        result = self.install(self.package("0.4.2", name="agent-interface"), success=False)
+        self.assertIn("does not contain the app this installer knows", result.stderr)
+        self.assertFalse((self.root / "system-actions").exists())
+        self.assertIn("1.0.0", self.desktop_bin.read_text())
 
     def test_refuse_unmanaged_installation(self):
         self.destination.mkdir(parents=True)
