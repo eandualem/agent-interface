@@ -905,13 +905,15 @@ impl Panes {
         self.send_input_locked(pane, bytes, &mut false)
     }
 
-    /// `begun` is set once the client was sent any of it.
+    /// `begun` is set once the client was sent any of it. An error is
+    /// `NotConnected`, or `TimedOut`, if the connection is lost.
     fn send_input_locked(&self, pane: PaneId, bytes: &[u8], begun: &mut bool) -> io::Result<()> {
+        let lost = |why: String| io::Error::new(io::ErrorKind::NotConnected, why);
         for chunk in bytes.chunks(INPUT_CHUNK) {
             {
                 let state = self.shared.lock();
                 if state.closed || state.cancelled {
-                    return Err(io::Error::other("the control client has exited"));
+                    return Err(lost("the control client has exited".into()));
                 }
                 if state.gone.contains(&pane) {
                     return Err(io::Error::other(format!("pane %{} has exited", pane.0)));
@@ -921,7 +923,7 @@ impl Panes {
                     .as_deref()
                     .or(state.failure.as_deref())
                 {
-                    return Err(io::Error::other(failure));
+                    return Err(lost(failure.into()));
                 }
             }
             let line = match self.source {
@@ -946,8 +948,9 @@ impl Panes {
                     let _ = client.wait();
                     drop(client);
                     self.shutdown();
+                    return Err(error);
                 }
-                return Err(error);
+                return Err(lost(error.to_string()));
             }
             *begun = true;
         }
@@ -992,16 +995,29 @@ impl Panes {
         };
         {
             let mut state = self.shared.lock();
-            if state.closed || state.cancelled || state.finished || state.failure.is_some() {
+            if state.closed
+                || state.cancelled
+                || state.finished
+                || state.failure.is_some()
+                || state.transport_failure.is_some()
+            {
                 return state.undelivered(typed, crate::view::remote::NOT_SENT);
             }
             state.push_urgent_input(request);
         }
         self.shared.changed.notify_all();
-        let encoded = encoded
-            .recv_timeout(crate::seed::TIMEOUT)
-            .map_err(|error| io::Error::other(format!("Waiting for input encoding: {error}")))?
-            .map_err(io::Error::other)?;
+        let encoded = match encoded.recv_timeout(crate::seed::TIMEOUT) {
+            Ok(encoded) => encoded.map_err(io::Error::other)?,
+            // The worker ended with the connection and answers no more.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let mut state = self.shared.lock();
+                return state.undelivered(typed, crate::view::remote::NOT_SENT);
+            }
+            Err(error) => {
+                let error = format!("Waiting for input encoding: {error}");
+                return Err(io::Error::other(error));
+            }
+        };
         let mut begun = false;
         let sent = {
             let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
@@ -1017,28 +1033,21 @@ impl Panes {
                 _ => unreachable!("worker reply matches queued input operation"),
             }
         };
-        let Err(error) = sent else {
-            return Ok(());
-        };
-        let mut state = self.shared.lock();
-        let connected = !state.closed
-            && !state.cancelled
-            && state.failure.is_none()
-            && state.transport_failure.is_none();
-        if connected {
-            return Err(error);
-        }
-        // tmux may have read what was written before the client ended, also of
-        // a write that timed out.
-        let in_part = begun || error.kind() == io::ErrorKind::TimedOut;
-        state.undelivered(
-            typed,
-            if in_part {
+        let said = match sent {
+            // tmux may have read what was written before the client ended.
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                 crate::view::remote::SENT_IN_PART
-            } else {
-                crate::view::remote::NOT_SENT
-            },
-        )
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotConnected => {
+                if begun {
+                    crate::view::remote::SENT_IN_PART
+                } else {
+                    crate::view::remote::NOT_SENT
+                }
+            }
+            sent => return sent,
+        };
+        self.shared.lock().undelivered(typed, said)
     }
 
     /// Reads `rows` of `pane`'s history, numbered as [`Screen::top`] numbers
