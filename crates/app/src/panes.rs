@@ -3054,6 +3054,20 @@ mod tests {
         assert_eq!(panes.failure(), None);
     }
 
+    /// Nothing else wakes the worker in a quiet terminal.
+    #[test]
+    fn input_that_follows_a_scroll_at_once_is_not_left_waiting() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (panes, _woken) = start_panes(&server, &layout);
+        let pane = layout.panes[0].id;
+        for nth in 0..200 {
+            // At the bottom already, so it moves nothing and sends nothing.
+            let said = panes.send_reserved_input(pane, Input::Scroll(Scroll::Bottom), None);
+            assert!(said.is_ok(), "input {nth}: {said:?}");
+        }
+    }
+
     #[test]
     fn worker_encodes_application_keys_paste_and_mouse_in_stream_order() {
         use agent_interface_term::input::{Button, KeyPress, MouseAction, Pointer};
