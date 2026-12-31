@@ -2346,6 +2346,11 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
                 json!({"path":"/copy/destination.txt","bytes":3,"media_type":"text/plain"}),
             ),
         );
+        service.route(
+            "POST",
+            "/api/agents/worker/files?name=busy.txt",
+            FakeReply::refused(409, "conflict", "Machine unreachable."),
+        );
         let (dir, window, mut vcx) = open_bound_browser(&service, true, cx);
         wait_until(&mut vcx, window, |b, _| {
             b.active_agents()
@@ -2417,6 +2422,39 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
             .unwrap();
         if !sandboxed {
             wait_for_terminal_text(window, &mut vcx, &pane, "sample.png");
+        }
+        // One dropped while files are on their way is still explained once they
+        // have arrived or failed.
+        if sandboxed {
+            let uploads = [("local.txt", ""), ("busy.txt", "Machine unreachable.")];
+            let said = uploads.map(|(name, failed)| {
+                let file = dir.path().join(name);
+                std::fs::write(&file, b"abc").unwrap();
+                vcx.update(|w, cx| assert!(drop_file(w, cx, position, &file)));
+                let view = window
+                    .update(&mut vcx, |b, w, cx| {
+                        let drag =
+                            crate::desktop::notes::NoteDrag::with_image_for_test(&cx.entity());
+                        let terminal = &b.terminals[&pane];
+                        let view = terminal.read(cx).terminal_view().unwrap();
+                        assert!(view.read(cx).transferring(), "the note came too late");
+                        crate::desktop::terminal::LiveTerminal::drop_note(terminal, &drag, w, cx);
+                        view
+                    })
+                    .unwrap();
+                wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
+                let said = view.read_with(&vcx, |view, _| view.message());
+                let said = said.unwrap_or_default();
+                (
+                    said.contains("Note not pasted"),
+                    said.contains(failed),
+                    said,
+                )
+            });
+            assert!(
+                said.iter().all(|(note, file, _)| *note && *file),
+                "after a file that arrived, then after one that failed: {said:?}"
+            );
         }
         close_browser(window, &mut vcx);
     }

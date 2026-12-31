@@ -4063,6 +4063,64 @@ mod tests {
             );
         }
 
+        /// Until the person clicks, types or gives something else: not by what they
+        /// scroll or point at, nor by the paths of files dropped before the note.
+        #[gpui::test]
+        fn a_refused_note_is_said_until_the_person_goes_on(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut said = Vec::new();
+            for (screen, act) in [
+                (&b"$ "[..], "wheel"),
+                (&b"$ "[..], "shift-pageup"),
+                (&b"\x1b[?1003h$ "[..], "move"),
+                (&b"$ "[..], "paths"),
+                (&b"$ "[..], "c"),
+            ] {
+                let session = TestBackend::with_text(pane, screen);
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                assert!(view.update_in(vcx, |view, window, cx| {
+                    view.place_at_pointer("one\ntwo".into(), false, window, cx)
+                }));
+                wait_answered(&view, vcx);
+                vcx.refresh().unwrap();
+                let before = view.read_with(vcx, |view, _| view.message());
+                assert_eq!(before.as_deref(), Some(NOTE_REFUSED), "before {act}");
+
+                let (bounds, cell) = view
+                    .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                    .unwrap();
+                let position = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+                match act {
+                    "wheel" => vcx.simulate_event(gpui::ScrollWheelEvent {
+                        position,
+                        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                        modifiers: Modifiers::none(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                    }),
+                    "move" => vcx.simulate_mouse_move(position, None, Modifiers::none()),
+                    // As an upload does that ends now.
+                    "paths" => assert!(view.update(vcx, |view, cx| {
+                        view.queue_input(pane, Input::Paste("'/copy/a.txt'".into()), cx)
+                    })),
+                    keys => vcx.simulate_keystrokes(keys),
+                }
+                wait_answered(&view, vcx);
+                assert!(!session.sent.lock().unwrap().is_empty(), "{act} went out");
+                let after = view.read_with(vcx, |view, _| view.message());
+                said.push((act, after.unwrap_or_default()));
+            }
+            assert_eq!(
+                said,
+                [
+                    ("wheel", NOTE_REFUSED.to_owned()),
+                    ("shift-pageup", NOTE_REFUSED.to_owned()),
+                    ("move", NOTE_REFUSED.to_owned()),
+                    ("paths", NOTE_REFUSED.to_owned()),
+                    ("c", String::new()),
+                ]
+            );
+        }
+
         /// Of several notes only the last one's reason is said, also while the
         /// session has not answered it, or answers the one before late.
         #[gpui::test]
