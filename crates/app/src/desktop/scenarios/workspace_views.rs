@@ -31,6 +31,7 @@ use super::{
     terminal_screen_text, wait_for_request, wait_for_request_prefix, wait_for_save,
     wait_for_terminal_text, wait_until,
 };
+use crate::desktop::held;
 use crate::desktop::peer_inbox::Selection as PeerSelection;
 use crate::desktop::tests::{FakeCore, FakeReply};
 use crate::desktop::views::{Section, ViewEvent};
@@ -1331,6 +1332,12 @@ fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestApp
         (false, Some(Quick::Usage)),
         "Escape closes Settings first"
     );
+    held::repeat_escape(&mut vcx);
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert_eq!(open, Some(Quick::Usage), "held on, it closes nothing more");
 
     vcx.simulate_keystrokes("escape");
     vcx.run_until_parked();
@@ -1676,6 +1683,8 @@ fn escape_ends_a_documents_video_and_then_closes_the_document(cx: &mut TestAppCo
     for left in [(false, Some(41), true), (false, None, true)] {
         vcx.simulate_keystrokes("escape");
         assert_eq!(now(&mut vcx), left);
+        held::repeat_escape(&mut vcx);
+        assert_eq!(now(&mut vcx), left, "held on, it closes nothing more");
     }
     close_browser(window, &mut vcx);
 }

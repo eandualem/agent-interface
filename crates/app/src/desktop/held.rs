@@ -35,17 +35,34 @@ pub(super) fn repeat_enter(cx: &mut gpui::VisualTestContext) {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn repeat_enter_x11(cx: &mut gpui::VisualTestContext) {
+    repeat_x11("enter", cx);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn repeat_x11(key: &'static str, cx: &mut gpui::VisualTestContext) {
     // The test window has no X server. Give it the watch's answer for one
     // repeat while GPUI reports an ordinary press.
-    let mut enter = x11::Mark::default();
-    enter.press();
-    x11::TEST_ENTER.set(enter.press());
+    let mut mark = x11::Mark::default();
+    mark.press();
+    x11::TEST_KEY.set(mark.press().then_some(key));
     cx.simulate_event(KeyDownEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
         is_held: false,
         prefer_character_input: false,
     });
-    x11::TEST_ENTER.set(false);
+    x11::TEST_KEY.set(None);
+}
+
+/// Escape held on: a repeat as GPUI tells it, and on Linux one as X11 does.
+#[cfg(test)]
+pub(super) fn repeat_escape(cx: &mut gpui::VisualTestContext) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    #[cfg(target_os = "linux")]
+    repeat_x11("escape", cx);
 }
 
 /// Elsewhere GPUI says it.
@@ -276,12 +293,13 @@ mod x11 {
 
     #[cfg(test)]
     thread_local! {
-        pub(super) static TEST_ENTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static TEST_KEY: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
     }
 
     pub(super) fn repeats(name: &str) -> bool {
         #[cfg(test)]
-        if name == "enter" && TEST_ENTER.get() {
+        if TEST_KEY.get() == Some(name) {
             return true;
         }
         with(|watch| watch.key(name).is_some_and(|key| key.repeats)).unwrap_or(false)

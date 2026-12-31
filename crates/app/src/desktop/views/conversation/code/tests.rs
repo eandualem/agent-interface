@@ -231,12 +231,8 @@ impl Chat {
         self.visual.simulate_click(at, gpui::Modifiers::none());
     }
 
-    fn escape(&mut self, is_held: bool) {
-        self.visual.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("escape").unwrap(),
-            is_held,
-            prefer_character_input: false,
-        });
+    fn escape(&mut self) {
+        self.visual.simulate_keystrokes("escape");
         self.visual.run_until_parked();
     }
 
@@ -529,12 +525,13 @@ fn escape_puts_the_agents_away_and_then_the_chat_but_held_only_them(cx: &mut Tes
             }
             _ => {}
         }
-        for is_held in [false, true, true] {
-            chat.escape(is_held);
-            assert_eq!(chat.shown(), (false, true), "{keys}, held: {is_held}");
-        }
+        chat.escape();
+        assert_eq!(chat.shown(), (false, true), "{keys}");
+        crate::desktop::held::repeat_escape(&mut chat.visual);
+        chat.visual.run_until_parked();
+        assert_eq!(chat.shown(), (false, true), "{keys}, held on");
         assert_eq!(chat.has_keys(), keys != "the name");
-        chat.escape(false);
+        chat.escape();
         assert_eq!(chat.shown(), (false, false), "{keys}");
         chat.act(|chat, window, cx| chat.open_panel(window, cx));
     }
@@ -551,7 +548,7 @@ fn escape_on_an_agent_chosen_closes_a_chat_about_a_document(cx: &mut TestAppCont
     chat.press(WRITER);
     assert_eq!(chat.marked(), ["writer"]);
     assert!(!chat.has_keys());
-    chat.escape(false);
+    chat.escape();
     assert_eq!(chat.shown(), (false, false));
     chat.close();
 }
@@ -583,7 +580,7 @@ fn the_agents_to_choose_from_do_not_stay(cx: &mut TestAppContext) {
     assert_eq!(chat.shown(), (false, true));
     assert!(chat.drawn("conversation-ask-builder").is_none());
     assert!(chat.drawn(NAME).is_none());
-    chat.escape(false);
+    chat.escape();
     assert_eq!(chat.shown(), (false, false));
     chat.close();
 }
@@ -602,7 +599,7 @@ fn the_name_is_no_button_where_nobody_is_responsible(cx: &mut TestAppContext) {
         chat.press(WRITER);
         assert!(chat.has_keys());
     }
-    chat.escape(false);
+    chat.escape();
     assert_eq!(chat.shown(), (false, false));
     chat.close();
 }

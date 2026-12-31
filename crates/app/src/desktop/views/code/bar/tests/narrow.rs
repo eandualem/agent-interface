@@ -1,6 +1,7 @@
 //! The files column in a pane under 900 px, over the code.
 
 use super::*;
+use crate::desktop::held;
 
 /// A place on the code that the column leaves free in a pane of 600 px.
 const BESIDE: gpui::Point<Pixels> = gpui::Point {
@@ -222,10 +223,11 @@ fn escape_closes_the_menu_and_then_the_column_but_held_only_one(cx: &mut TestApp
     click("code-files-button", &code, &mut visual);
     click("code-more", &code, &mut visual);
     assert_eq!(both(&mut visual), [true, true]);
-    for is_held in [false, true, true] {
-        escape(is_held, &code, &mut visual);
-        assert_eq!(both(&mut visual), [false, true]);
-    }
+    escape(false, &code, &mut visual);
+    assert_eq!(both(&mut visual), [false, true]);
+    held::repeat_escape(&mut visual);
+    settle(&code, &mut visual);
+    assert_eq!(both(&mut visual), [false, true]);
     escape(false, &code, &mut visual);
     assert_eq!(both(&mut visual), [false, false]);
     test_core::close_window(&mut visual, window);
