@@ -223,6 +223,7 @@ impl TerminalView {
         if self.panes().read_only() || self.ended() {
             return false;
         }
+        self.end_earlier_paste(cx);
         let Route::Upload {
             ref connection,
             ref agent,
