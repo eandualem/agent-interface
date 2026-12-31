@@ -2627,7 +2627,7 @@ fn several_machines_list_in_the_header_menu_and_one_that_cant_be_read_says_so(
 #[gpui::test]
 fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui::TestAppContext) {
     use super::super::test_core::BoundViewHarness;
-    use crate::desktop::tests::FakeReply;
+    use crate::desktop::tests::{FakeCore, FakeReply};
     use agent_interface_model::{View, ViewKind};
     let local = "machine-usage-gone";
     let devbox = "devbox-gone";
@@ -2638,6 +2638,9 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
     let on = |machine: &str| {
         let mut snapshot = fixture.clone();
         snapshot["machine"] = machine.into();
+        snapshot["runtimes"][0]["auto_switch"] =
+            serde_json::json!({"used_pct":90,"next_account_id":"b"});
+        snapshot["runtimes"][0]["last_default_switch"] = serde_json::Value::Null;
         snapshot
     };
     let machines = |state: &str| {
@@ -2647,8 +2650,8 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         ]})
     };
     let (local_read, devbox_read, online) = (on(local), on(devbox), machines("online"));
-    let mut harness = BoundViewHarness::open(
-        "usage-gone",
+    let mut harness = BoundViewHarness::open_on(
+        FakeCore::start_listing("usage-gone", &["default_account_switch_v1"]),
         View::of(ViewKind::Usage),
         |core| {
             core.route("GET", "/api/profile/machines", FakeReply::ok(online));
@@ -2663,6 +2666,7 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
                 FakeReply::ok(devbox_read),
             );
         },
+        |pane, _, cx| pane.make_quick(cx),
         cx,
     );
     harness.wait_until(|pane, cx| {
@@ -2702,6 +2706,13 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         assert!(!pane.writable(devbox));
         assert!(!pane.remote_available(devbox));
         assert!(!pane.pinnable(devbox, "r1", "codex"));
+    });
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert!(super::switching::offline_body(pane.snapshot()).contains("90% used"));
+            pane.set_switch(devbox, "codex", None, cx);
+            assert!(pane.sending.is_none());
+        })
     });
     harness.finish();
 }

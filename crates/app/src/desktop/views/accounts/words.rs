@@ -19,7 +19,7 @@ const ORDER: [&str; 4] = ["antigravity", "claude", "codex", "opencode"];
 pub(super) const LOW_LEFT: f64 = 10.0;
 
 /// The ID of the quota group that is the account's own, over every model.
-const OWN_GROUP: &str = "default";
+pub(super) const OWN_GROUP: &str = "default";
 
 /// The snapshot's CLIs in the tabs' order; ones this version doesn't know
 /// follow in Core's order.

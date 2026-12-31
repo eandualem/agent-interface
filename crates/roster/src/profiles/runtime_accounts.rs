@@ -10,7 +10,8 @@
 //! Every change but a sign-in names the `config_revision` it was drawn up
 //! against, and Core refuses it once that has moved on. The stream says only
 //! that a machine's accounts changed (`account.changed`); the snapshot is read
-//! again for what changed. Every route is the owner's alone.
+//! again for what changed. A top-level orchestrator can also read accounts
+//! and choose the default. Only the owner can set automatic switching.
 //!
 //! Alerts tell the owner which accounts need attention.
 use super::{Connection, Error, access::agent_path, parse, successful};
@@ -20,8 +21,10 @@ use serde_json::Value;
 
 mod alerts;
 mod plans;
+mod switching;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
 pub use plans::Plan;
+pub use switching::{AutoSwitch, DefaultSwitching, LastDefaultSwitch, SwitchBy};
 
 /// The push-stream subscription for runtime accounts and alerts.
 pub const ACCOUNTS_STREAM_PATH: &str = "/api/stream?kinds=account.changed,account.alert,resync";
@@ -76,6 +79,9 @@ pub struct Pool {
     /// The account its agents follow unless pinned or inheriting another account.
     #[serde(default)]
     pub default_account_id: Option<String>,
+    /// Both fields must be present, even when their values are null.
+    #[serde(flatten)]
+    pub switching: Option<DefaultSwitching>,
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
@@ -211,6 +217,8 @@ pub enum SlotChange {
     Renamed,
     /// It is gone.
     Removed,
+    /// Core chose a different default for this CLI.
+    DefaultSwitched,
     /// A change this version does not know.
     #[serde(other)]
     Unknown,
@@ -939,8 +947,8 @@ pub struct Changed {
     /// What signing in did, for a `slot` change from a sign-in.
     #[serde(default)]
     pub outcome: Option<Outcome>,
-    /// The account a sign-in was started for, when `outcome` is
-    /// [`Outcome::DifferentIdentity`].
+    /// The former default, or the account a sign-in was started for when
+    /// `outcome` is [`Outcome::DifferentIdentity`].
     #[serde(default)]
     pub previous_account_id: Option<String>,
     /// The sign-in, for a sign-in's change.

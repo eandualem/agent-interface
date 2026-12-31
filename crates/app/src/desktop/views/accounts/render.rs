@@ -1,4 +1,6 @@
 //! Drawing the Accounts and Agents tabs.
+mod switching;
+
 use super::super::selection;
 use super::{Change, Pane, PaneAccount, PaneChoice, PaneUse, Popup, Tab, words};
 use crate::desktop::components::Scrolling as _;
@@ -21,6 +23,7 @@ impl Render for Pane {
             // A new map per render. An older frame cannot populate this one.
             self.geometry = Some(Default::default());
         }
+        self.close_missing_switch_menu();
         for held in self.held.values_mut() {
             held.drawn = held.snapshot.as_ref().map_or(0, |s| s.config_revision);
         }
@@ -996,6 +999,7 @@ impl Pane {
                     )
                     .children(plus),
             )
+            .children(self.switch_line(pool, snapshot, cx))
             .child(card)
             // What limits the CLI's accounts here, under its card.
             .children(
@@ -1402,6 +1406,7 @@ impl Pane {
                     }))
                 }),
             );
+            menu = menu.children(self.switch_warning(pool, account, cx));
         }
         let rename = account.clone();
         menu = menu.child(item("account-rename", "Rename").when(writable, |el| {
@@ -1743,12 +1748,13 @@ impl Pane {
             &chrono::Local::now(),
             self.accounts_on(&self.chosen),
         );
+        let body = super::switching::offline_body(self.snapshot());
         trouble(
             self,
             cx,
             "server",
             format!("{name} is offline"),
-            Some((words::OFFLINE_BODY, seen)),
+            Some((&body, seen)),
         )
     }
 
@@ -2023,6 +2029,9 @@ impl Pane {
                         }
                     })),
                 );
+                if !checked {
+                    menu = menu.children(self.switch_warning(pool, account, cx));
+                }
             }
             el.child(dropdown(menu))
         })

@@ -793,7 +793,33 @@ is offline, you can still see the last list but can't make changes.
 Each CLI has one **Default** per profile and machine. The first account you
 add becomes the default. To change it, choose an account beside the CLI's
 name on **Agents**, or open that account's **⋯** menu on **Accounts** and
-choose **Make default**. The same menu offers **Remove**.
+choose **Make default**. The same menu offers **Remove**. A top-level
+orchestrator can also choose another default. Only you can set up
+automatic switching.
+
+On **Accounts**, turn on **Switch the default automatically** under a CLI's
+name. It starts at **95% used**. Choose the percentage to change it.
+The switch appears when the profile's home supports it, Core can read the
+CLI's usage and the selected machine has at least two accounts for it.
+
+When a fresh reading reaches that percentage in any account-wide window,
+Core makes the least used eligible account the default. For a provider
+without account-wide windows, Core checks the fullest window across all
+groups. **Next** shows which signed-in account has room now. Core skips
+accounts without a reading and counts a window that has reset as unused.
+If no other account has room, Core keeps the default, shows the usual
+alerts and checks again on the next reading.
+
+The rule stays on after a change. If you choose a default that has
+already reached the threshold, either tab warns you that Core may switch
+again at the next reading. **Accounts** shows when the default last changed
+and who changed it or which percentage triggered it. When automatic
+switching is off, it hides the last change if you made it yourself.
+
+Running agents finish on their current account. Agents that follow the default
+take the new one at their next start. Fixed accounts stay fixed. While
+a machine is offline, you can see its last known setting but cannot
+change it.
 
 To reuse a login, open **Agents** or choose **Assign accounts** in the
 profile’s settings. Choose the agent's machine in the header and find the
