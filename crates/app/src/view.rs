@@ -3435,6 +3435,19 @@ mod tests {
             backend: Arc<TestBackend>,
             cx: &mut TestAppContext,
         ) -> (gpui::Entity<TerminalView>, &mut gpui::VisualTestContext) {
+            let (view, _, vcx) = mount_woken_terminal(backend, cx);
+            (view, vcx)
+        }
+
+        /// With what its session wakes it by.
+        fn mount_woken_terminal(
+            backend: Arc<TestBackend>,
+            cx: &mut TestAppContext,
+        ) -> (
+            gpui::Entity<TerminalView>,
+            futures::channel::mpsc::UnboundedSender<()>,
+            &mut gpui::VisualTestContext,
+        ) {
             // TerminalView spawns an input_queue OS thread that reports errors
             // back to a GPUI mpsc receiver.
             crate::desktop::tests::allow_external_wakes(cx);
@@ -3446,13 +3459,13 @@ mod tests {
                 cols: 40,
                 rows: 10,
             }];
-            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let (wake, wake_rx) = futures::channel::mpsc::unbounded();
             let (view, vcx) = cx.add_window_view(move |_, cx| {
                 TerminalView::embedded(backend, layout, pane, test_appearance(), wake_rx, cx)
             });
             vcx.refresh().unwrap();
             vcx.run_until_parked();
-            (view, vcx)
+            (view, wake, vcx)
         }
 
         #[gpui::test]
@@ -3747,6 +3760,56 @@ mod tests {
             assert_eq!(said, Some(until_clicked(remote::NOT_SENT)));
         }
 
+        /// Nor does the program get the rest of the line, if that key was the
+        /// last one typed: all before it arrived, so no answer tells of it.
+        #[gpui::test]
+        fn a_key_the_full_queue_refused_holds_back_the_rest_of_its_line(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut after = Vec::new();
+            for (waits, then) in [(false, ""), (false, "click"), (true, ""), (false, "c")] {
+                let (first, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+                let session = TestBackend::with_text(pane, b"$ ");
+                let own = waits.then(|| session.take_update().unwrap());
+                let (lost, wake, vcx) = mount_woken_terminal(Arc::clone(&session), vcx);
+                if waits {
+                    lost.update(vcx, |lost, cx| lost.keep_last_screen(first.read(cx)));
+                }
+                assert!(lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                // The session takes nothing while this is held.
+                let stalled = session.sent.lock().unwrap();
+                vcx.simulate_keystrokes(&["a"; INPUT_SLOTS + 1].join(" "));
+                if let Some(own) = own {
+                    *session.pending.lock().unwrap() = Some(own);
+                    wake.unbounded_send(()).unwrap();
+                    vcx.run_until_parked();
+                }
+                drop(stalled);
+                wait_answered(&lost, vcx);
+                assert_eq!(session.sent.lock().unwrap().len(), INPUT_SLOTS);
+                assert!(lost.read_with(vcx, |lost, _| lost.has_own_screen()));
+                let said = lost.read_with(vcx, |lost, _| lost.message());
+                assert_eq!(said, Some(until_clicked(NOT_TAKEN)));
+
+                match then {
+                    "" => {}
+                    "click" => assert_eq!(click_inside(&lost, vcx), None),
+                    key => {
+                        vcx.simulate_keystrokes(key);
+                        wait_answered(&lost, vcx);
+                        assert_eq!(session.sent.lock().unwrap().len(), INPUT_SLOTS + 1);
+                    }
+                }
+                after.push(sent_before_the_new_screen(&lost, vcx));
+            }
+            assert_eq!(
+                after,
+                [0, 0, 0, 2],
+                "sent before the new screen: after the refused key, after a click behind it, \
+                 with a first screen behind it, after a key that was taken"
+            );
+        }
+
         /// Files still on their way go nowhere once their view is gone, and
         /// it may have said so a moment before. Typed input comes first.
         #[gpui::test]
@@ -3896,6 +3959,26 @@ mod tests {
             view.read_with(vcx, |view, _| view.message())
         }
 
+        /// Type two keys into the view that takes the place of the `lost` one,
+        /// before its own screen is there. Returns how many went out.
+        fn sent_before_the_new_screen(
+            lost: &gpui::Entity<TerminalView>,
+            vcx: &mut gpui::VisualTestContext,
+        ) -> usize {
+            let session = TestBackend::with_text(PaneId(1), b"$ ");
+            session.take_update();
+            let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
+            next.update(vcx, |next, cx| {
+                next.keep_last_screen(lost.read(cx));
+                next.replace(lost.read(cx));
+            });
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+            vcx.simulate_keystrokes("b enter");
+            wait_answered(&next, vcx);
+            session.sent.lock().unwrap().len()
+        }
+
         /// The click dismisses it alone and beside files, and the view opened
         /// after a reconnect does not say it again.
         #[gpui::test]
@@ -3965,18 +4048,7 @@ mod tests {
                     assert_eq!(sent.len(), taken, "the press and its release");
                 }
 
-                let session = TestBackend::with_text(pane, b"$ ");
-                session.take_update();
-                let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
-                next.update(vcx, |next, cx| {
-                    next.keep_last_screen(lost.read(cx));
-                    next.replace(lost.read(cx));
-                });
-                assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
-                vcx.refresh().unwrap();
-                vcx.simulate_keystrokes("b enter");
-                wait_answered(&next, vcx);
-                after.push((clicked, session.sent.lock().unwrap().len()));
+                after.push((clicked, sent_before_the_new_screen(&lost, vcx)));
             }
             assert_eq!(
                 after,
