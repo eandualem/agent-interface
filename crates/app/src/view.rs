@@ -1388,7 +1388,9 @@ impl TerminalView {
         // screen is seen.
         let typed = is_typed(&operation);
         if typed && self.refused_typing && !self.has_own_screen() {
-            self.refuse_typed(cx);
+            // What is said already says as much, or more.
+            self.typed_lost.get_or_insert(remote::NOT_SENT);
+            cx.notify();
             return false;
         }
         // Scrolling keeps the selection: it follows its rows.
