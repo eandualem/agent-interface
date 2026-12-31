@@ -1478,10 +1478,11 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // What was said of a note before it is not true of this one.
+        self.input_error.take_if(|error| is_paste_refusal(error));
+        self.input_rejection.take_if(|said| said == NOTE_HAS_IMAGES);
         if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
-            self.input_rejection = Some(
-                "Note not pasted. Paste or drop images directly into the agent’s terminal.".into(),
-            );
+            self.input_rejection = Some(NOTE_HAS_IMAGES.into());
             cx.notify();
             return false;
         }
@@ -2081,6 +2082,15 @@ fn unsent_in(message: Option<&str>) -> Option<&'static str> {
 /// What is said of input the view's own queue did not take.
 const NOT_TAKEN: &str = "Input was not sent: terminal queue is busy or disconnected.";
 
+/// What is said of a note whose images the session can't be given.
+const NOTE_HAS_IMAGES: &str =
+    "Note not pasted. Paste or drop images directly into the agent’s terminal.";
+
+/// Whether `error` is why a paste or a note was refused.
+fn is_paste_refusal(error: &str) -> bool {
+    crate::panes::PASTE_REFUSALS.contains(&error)
+}
+
 /// What is said while files are on their way to the agent (`files.rs`).
 const SENDING_FILES: &str = "Sending files to the agent…";
 
@@ -2111,15 +2121,16 @@ fn painted(
     failure: impl Fn() -> Option<String>,
 ) -> Option<String> {
     let unsent = unsent_in(input_error);
+    let ended_quietly = || quiet && (finished() || closed() || failure().is_some());
     if let Some(rejection) = rejection {
-        let refused = || input_error.filter(|error| crate::panes::PASTE_REFUSALS.contains(error));
+        let refused = || input_error.filter(|error| is_paste_refusal(error) && !ended_quietly());
         return Some(match unsent.or_else(refused) {
             Some(said) if !rejection.starts_with(said) => format!("{said} {rejection}"),
             _ => rejection.into(),
         });
     }
     if let Some(error) = input_error
-        && (unsent.is_some() || !(quiet && (finished() || closed() || failure().is_some())))
+        && (unsent.is_some() || !ended_quietly())
     {
         return Some(error.into());
     }
