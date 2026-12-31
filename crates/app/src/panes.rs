@@ -2546,6 +2546,35 @@ mod tests {
         }
     }
 
+    /// tmux can move a pane into a window of its own, and its program runs on
+    /// there with the part it got.
+    #[test]
+    fn a_paste_cut_by_the_move_of_its_pane_may_have_arrived_in_part() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (mut panes, _woken) = start_panes(&server, &layout);
+        let held = hold_commands(&mut panes);
+        let pane = layout.panes[0].id;
+        let paste = Input::Paste("x".repeat(2 * INPUT_CHUNK));
+        let cut = thread::scope(|scope| {
+            let sending = scope.spawn(|| panes.send_reserved_input(pane, paste, None));
+            let sent = held.next_input();
+            // As once tmux has answered that the window lacks this pane.
+            panes.shared.lock().gone.push(pane);
+            sent.send(Ok(())).unwrap();
+            sending.join().unwrap()
+        });
+        // The connection lives on, so what comes next speaks for itself.
+        let later = panes.send_reserved_input(pane, Input::Paste("later".into()), None);
+        assert_eq!(
+            [cut, later].map(|said| said.unwrap_err().to_string()),
+            [
+                crate::view::remote::SENT_IN_PART.to_owned(),
+                format!("pane %{} has exited", pane.0)
+            ]
+        );
+    }
+
     #[test]
     fn a_paste_its_worker_ends_without_answering_was_not_sent() {
         let server = TmuxServer::start().unwrap();
