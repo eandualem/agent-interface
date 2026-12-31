@@ -285,7 +285,7 @@ pub struct TerminalView {
     typed_lost: Option<&'static str>,
     input_rejection: Option<String>,
     /// Whether what was typed last was refused here, by its full queue or
-    /// after its session ended, or in the view it took the place of.
+    /// after its session ended, or in the lost view of the same session.
     refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
@@ -774,7 +774,6 @@ impl TerminalView {
     /// still on their way, until the terminal is clicked.
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
-        self.refused_typing = lost.leaves_a_gap();
         let files = lost.transferring.then_some(NOT_PASTED);
         self.say_undelivered(lost.unsent(), files.or_else(|| lost.unpasted()));
     }
@@ -795,9 +794,11 @@ impl TerminalView {
 
     /// Show the screen of the `lost` view, at its size, until this session has
     /// sent its own, as a remote one does some time after it opens. What is
-    /// typed meanwhile waits in the backend for that screen. Only a lone pane
-    /// of the same ID: another's screen would take the keys of this one's.
+    /// typed meanwhile waits in the backend for that screen, or is refused if
+    /// what was typed last did not arrive. Only a lone pane of the same ID:
+    /// another's screen would take the keys of this one's.
     pub(crate) fn keep_last_screen(&mut self, lost: &Self) {
+        self.refused_typing = lost.leaves_a_gap();
         let lost = lost.grid.borrow();
         if let [pane] = lost.layout.as_slice()
             && pane.id == self.initial_input
