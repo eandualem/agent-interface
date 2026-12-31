@@ -524,6 +524,8 @@ def answer(path, q, served):
     if path == "/api/profile":
         return 200, dict(served, display_name="Work", core_version="0.5.9", home=True, machine=dict(id=LOCAL, name=MNAME),
                          capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
+    if path == "/api/profile/home":
+        return 404, dict(detail=dict(code="not_found", message="the API has no such route"))
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())
     if path == "/api/agents/states":
