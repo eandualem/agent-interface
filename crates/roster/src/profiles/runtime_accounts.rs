@@ -90,8 +90,7 @@ pub struct Pool {
 }
 
 impl Pool {
-    /// Older peers can advertise local sign-in without supporting an operator
-    /// on another machine; remote sign-in follows Core's explicit capability.
+    /// Remote sign-in also requires the machine's explicit support.
     pub fn can_sign_in(&self, local: bool) -> bool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
     }
@@ -299,14 +298,13 @@ pub struct Quota {
     /// When Core asks the provider again, in RFC 3339, when it is waiting.
     pub next_check_after: Option<String>,
     /// Every window the provider reports, by the groups it reports them
-    /// in. None from a Core that sends the week and the session alone;
-    /// empty when the provider was read and reported no window.
+    /// in. A missing list is unknown. An empty list with an observation
+    /// time means the provider reported no windows.
     pub groups: Option<Vec<Group>>,
 }
 
 /// Core's answer to being asked to read a machine's accounts again.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Refreshing {
     /// The snapshot revision that shows the accounts being checked.
     pub revision: u64,
@@ -456,7 +454,7 @@ pub struct Binding {
     /// The account it will start on next.
     #[serde(default)]
     pub next_account_id: Option<String>,
-    /// Absent on older services and for sources this version doesn't know.
+    /// Unknown when missing or unrecognized.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub next_account_source: Option<NextAccountSource>,
     /// Who started the swarm, when Core reports inheritance.
@@ -586,7 +584,7 @@ pub enum SignInSession {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self")]
 pub struct SignIn {
-    /// Required on remote replies. Older local services can omit it.
+    /// A reply without its machine cannot be matched to a sign-in.
     #[serde(default)]
     pub machine: Option<String>,
     /// Its ID.
@@ -1018,13 +1016,11 @@ impl Connection {
     /// Ask Core to read every account of `machine` from its provider now,
     /// and what CLIs the machine has. Core answers at once, with the
     /// revision that shows what it is checking, and reuses a recent
-    /// reading; the readings arrive as changes. A Core without the route
-    /// refuses. Runs on an I/O worker.
+    /// reading. The readings arrive as changes. Runs on an I/O worker.
     pub fn refresh_accounts(&self, machine: &str) -> Result<Refreshing, Failure> {
         let path = accounts_path(machine, "/refresh")?;
         let response = self.account_send("POST", &path, Some(serde_json::json!({})), None)?;
-        // An answer without a revision asks for no later read.
-        Ok(serde_json::from_slice(&response.body).unwrap_or_default())
+        decode_object(&response.body)
     }
 
     /// Pin the agent registered as `registration_id` to the account
@@ -1185,8 +1181,7 @@ impl Connection {
 
     /// Restart `agent` fresh on its next account, as `selection` shows it,
     /// and return the restart's ID. Only for a CLI whose agents run on
-    /// Core's accounts in the agent's mode: a Core without managed accounts
-    /// refuses the selection. Runs on an I/O worker.
+    /// Core's accounts in the agent's mode. Runs on an I/O worker.
     pub fn restart_on_account(&self, agent: &str, selection: &Selection) -> Result<i64, Failure> {
         #[derive(Deserialize)]
         struct Asked {
@@ -1219,12 +1214,6 @@ impl Connection {
             items: Vec<Item>,
             next_cursor: Option<String>,
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Reply {
-            Page(Page),
-            Items(Vec<Item>),
-        }
         if !crate::valid_agent(agent) {
             return Err(Error::Invalid.into());
         }
@@ -1246,14 +1235,7 @@ impl Connection {
                 response => response?,
             };
             refusal(&response)?;
-            let page = match decode::<Reply>(&response.body)? {
-                Reply::Page(page) => page,
-                // An older service can return an array even with a cursor; treat it as the last page.
-                Reply::Items(items) => Page {
-                    items,
-                    next_cursor: None,
-                },
-            };
+            let page: Page = decode_object(&response.body)?;
             if page.items.is_empty() && page.next_cursor.is_some() {
                 return Err(Error::Invalid.into());
             }
@@ -1373,6 +1355,13 @@ fn segment(id: &str) -> Result<String, Error> {
 
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|_| Failure::Connection(Error::Invalid))
+}
+
+fn decode_object<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    std::str::from_utf8(body)
+        .ok()
+        .and_then(crate::object)
+        .ok_or(Failure::Connection(Error::Invalid))
 }
 
 /// Core's refusal with its reason, or the status when it gave none.

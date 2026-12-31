@@ -15,7 +15,11 @@ fn failure_queued(cx: &mut TestAppContext) -> (BrowserHarness, VisualTestContext
     // Move only the clock. The executor's advance_clock would also drain
     // the window's tasks, consuming the answer before the next request.
     let failed = listed(7, "failed", Some("No room."));
-    server.route("GET", RESTARTS, FakeReply::ok(json!([failed])));
+    server.route(
+        "GET",
+        RESTARTS,
+        FakeReply::ok(json!({ "items": [failed], "next_cursor": null })),
+    );
     vcx.dispatcher
         .scheduler()
         .clock()
@@ -72,7 +76,7 @@ fn restart_reply_queued_before_the_next_request_only_speaks_for_its_agent(cx: &m
     for next in ["writer", "coder"] {
         let (harness, mut vcx, waiting) = restart_while_failure_queued(next, taken(8), false, cx);
         let server = harness.server.as_ref().unwrap();
-        let history = json!([listed(8, "completed", None)]);
+        let history = json!({ "items": [listed(8, "completed", None)], "next_cursor": null });
         server.route(
             "GET",
             &format!("/api/agents/{next}/restarts?limit=10&cursor=start"),
@@ -149,7 +153,7 @@ fn reconnect_keeps_the_original_restart_in_flight(cx: &mut TestAppContext) {
         .iter()
         .filter(|r| r.method == "POST" && r.path == path)
         .count();
-    let history = json!([listed(8, "failed", Some("No room."))]);
+    let history = json!({ "items": [listed(8, "failed", Some("No room."))], "next_cursor": null });
     server.route("GET", RESTARTS, FakeReply::ok(history));
     let finished = asked_again(&harness, &mut vcx);
     harness.close(&mut vcx);

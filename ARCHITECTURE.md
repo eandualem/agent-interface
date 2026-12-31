@@ -6322,7 +6322,8 @@ On each binding, `next_account_source` can be `pin`, `swarm_initiator` or
 from `next_account_id`. The row marks a pending account change only when
 the next account differs from the running one.
 For a reported pin the menu offers to clear it without predicting the
-result. Missing and unknown sources keep the earlier pin and default labels.
+result. Without a recognized source or an explicit pin, the row shows
+**Source unknown** and the account Core names for the next start.
 
 The Agents tab says the two execution modes share the same list only
 when the machine shown has a snapshot in which every runtime with
@@ -6383,6 +6384,7 @@ with no second Restart now, until the agent's restart history
 (`GET /api/agents/{name}/restarts`) says it completed or failed. The reader
 starts at `cursor=start`, follows older pages until it finds or passes the
 ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
+With a cursor, only a page object can establish a restart's outcome.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again
@@ -6392,7 +6394,8 @@ name); `renew` is an object, with the `reason` it can't be done (such as
 machine can't isolate the sign-in), and any other shape fails the read.
 **Refresh** calls `POST /api/runtime-accounts/refresh` to ask Core to check
 the machine's accounts with their providers (reusing recent readings) and
-rereads the snapshot. If the Usage header showed a refresh in progress,
+rereads the snapshot. The refresh reply must name the revision to wait for.
+If the Usage header showed a refresh in progress,
 the final read for that machine clears the indicator even when the snapshot
 is unchanged. A background read with no visible change skips the redraw.
 Each account carries the `origin` it was first signed
@@ -6420,7 +6423,10 @@ needs attention, and what a pane's badge says, reads one window
 (`words::tightest`): its `default` quota group, or without one the
 first group that isn't low; another group that is low is said apart there
 (`words::scoped`), and an alert's `group_id` is named from the machine's
-snapshot. Core counts usage by registration and mode; `words::shares` sums
+snapshot. A missing `groups` list leaves usage unavailable. An empty list
+means no windows were reported if `observed_at` is set. The first group's
+summary fields cannot establish an allowance on their own.
+Core counts usage by registration and mode; `words::shares` sums
 the modes, so an agent is listed once. Above those notes Usage says what a
 CLI still needs before Core keeps an account for all its agents on the
 machine, from the read-only `GET /api/profile/auth-migration`
@@ -6471,7 +6477,7 @@ On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
 capability (never decided by CLI name); a peer without it signs in or renews
 only on its own machine, and an `out_of_band_unsupported` refusal directs
-the owner to sign in on that named machine. Older or malformed replies leave remote
+the owner to sign in on that named machine. Missing or malformed capabilities leave remote
 sign-in disabled. Each operation uses the bound profile connection and
 selected machine ID. Remote prompts follow Core's `next_action` and
 `code_format` (`code_with_state` or `code_or_callback_url`) without
@@ -6539,8 +6545,8 @@ is `waiting` again, with `next_action` `choose_plan`, no page and a list of
 `plans`. Core asks only in a sign-in whose start says `choose_plan`, which the
 app sends only where Core says it can: `plan_choice` among the CLI's
 capabilities on the machine for a new sign-in and a renewal, and in the
-agent's account for its own. An older Core refuses the field, so without it
-each start is sent as before. `sign_in/plan.rs` draws the question, takes its
+agent's account for its own. Otherwise the app omits `choose_plan`.
+`sign_in/plan.rs` draws the question, takes its
 keys (`Dialog::key`, from both places that show the dialog) and sends the
 number chosen to `POST /api/runtime-accounts/sign-ins/{id}/plan`, once. After
 a lost answer or a 409 nothing is sent until a read says where the sign-in

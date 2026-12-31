@@ -485,6 +485,7 @@ def accounts(machine, empty):
             pool["last_default_switch"] = dict(at=ago(48), from_account_id="cx1", to_account_id="cx2",
                                                used_pct=None, by="owner", agent=None)
     rows = [dict(registration_id=ID[a], agent=a, runtime=next(r[1] for r in ROSTER if r[0] == a), mode="sandboxed", live_mode="sandboxed", mode_pending_until_restart=False,
+                 next_account_source="default",
                  binding="managed", pinned_account_id="cc3" if a == CORE else None, effective_account_id=x, next_account_id=x, pending_until_restart=False) for a, x, _ in USE]
     for row in rows:
         if row["agent"] == CORE:
@@ -946,6 +947,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if "Agents" in at:
                     ui.click_on(at["Agents"])
                     shot(v, "agents")
+                    ui.resize(900, 800)
+                    shot(v, "agents-narrow-900")
+                    ui.resize(W, H)
                     # The menu of the agent with an account of its own, the pointer on another one.
                     bottom = ui.size[1] - 40
                     row = ui.wait(CORE, min_x=280, max_x=W * 2 // 3, max_y=bottom)

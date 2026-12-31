@@ -77,6 +77,10 @@ fn the_manual_choice_warning_counts_the_fullest_active_account_window() {
     assert!(at_limit(&quota, 98, now));
     quota.fresh = false;
     assert!(!at_limit(&quota, 98, now));
+    quota.fresh = true;
+    quota.groups = None;
+    quota.week_used_pct = Some(100.0);
+    assert!(!at_limit(&quota, 98, now));
 }
 
 #[cfg(debug_assertions)]

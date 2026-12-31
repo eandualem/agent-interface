@@ -133,18 +133,21 @@ pub(super) fn at_limit(quota: &Quota, pct: u8, now: DateTime<Utc>) -> bool {
     if !quota.fresh {
         return false;
     }
-    let reached = |used: Option<f64>, reset: Option<&str>| {
-        used.is_some_and(|value| value >= f64::from(pct))
-            && reset.and_then(words::parse).is_none_or(|at| at > now)
-    };
     let Some(groups) = &quota.groups else {
-        return reached(quota.session_used_pct, quota.session_resets_at.as_deref())
-            || reached(quota.week_used_pct, quota.week_resets_at.as_deref());
+        return false;
     };
     let account_wide = groups.iter().any(|group| group.id == words::OWN_GROUP);
     groups
         .iter()
         .filter(|group| !account_wide || group.id == words::OWN_GROUP)
         .flat_map(|group| &group.windows)
-        .any(|window| !window.disabled && reached(window.used_pct, window.resets_at.as_deref()))
+        .any(|window| {
+            !window.disabled
+                && window.used_pct.is_some_and(|value| value >= f64::from(pct))
+                && window
+                    .resets_at
+                    .as_deref()
+                    .and_then(words::parse)
+                    .is_none_or(|at| at > now)
+        })
 }

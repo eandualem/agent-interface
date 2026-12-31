@@ -1040,9 +1040,8 @@ impl Pane {
     }
 
     /// Have Core read `machine`'s accounts from their providers, whether
-    /// or not an agent runs on them, then read the machine. Core reuses a
-    /// recent reading and sends the new ones as changes, so asking is
-    /// cheap; one that keeps no route for it is only read.
+    /// or not an agent runs on them, then read the machine. Core reuses
+    /// recent readings and sends new ones as changes.
     fn ask(&mut self, machine: String, cx: &mut Context<Self>) {
         let held = self.held.entry(machine.clone()).or_default();
         if held.asking {
@@ -1855,9 +1854,8 @@ impl Pane {
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Restart { selection } => {
-                    // Older Core peers do not check whether the agent is still running
-                    // at guarded admission; recheck the live snapshot before posting
-                    // `start: true` so intentionally stopped work is never restarted.
+                    // Resolve the registration's current name after a rename
+                    // and recheck the running selection before asking Core.
                     let Ok(latest) = connection.runtime_accounts(&machine, None) else {
                         return Err(Failure::Refused(Box::new(Refusal {
                             message: words::RESTART_UNCHECKED.into(),
