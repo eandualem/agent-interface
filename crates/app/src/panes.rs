@@ -3057,6 +3057,7 @@ mod tests {
     /// Nothing else wakes the worker in a quiet terminal.
     #[test]
     fn input_that_follows_a_scroll_at_once_is_not_left_waiting() {
+        use agent_interface_term::input::Scroll;
         let server = TmuxServer::start().unwrap();
         let layout = layout(&server);
         let (panes, _woken) = start_panes(&server, &layout);
