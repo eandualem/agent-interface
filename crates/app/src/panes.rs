@@ -2372,15 +2372,39 @@ mod tests {
             .unwrap();
     }
 
-    /// Let commands wait for a writer that never takes them. Put back what this
-    /// returns before `panes` goes, so that its real writer ends too.
-    fn hold_commands(panes: &mut Panes) -> (Arc<Control>, mpsc::Receiver<WriteRequest>) {
+    /// Commands that wait for a writer that never takes them. The real writer
+    /// ends with this, so that `panes`, dropped after it, does not wait for it.
+    struct HeldCommands {
+        writer: Arc<Control>,
+        held: mpsc::Receiver<WriteRequest>,
+    }
+
+    impl Drop for HeldCommands {
+        fn drop(&mut self) {
+            let _ = self.writer.commands.send(WriteRequest::Close);
+        }
+    }
+
+    impl HeldCommands {
+        /// Takes the next input, to answer it as the writer would.
+        fn next_input(&self) -> mpsc::Sender<io::Result<()>> {
+            match self.held.recv_timeout(Duration::from_secs(5)) {
+                Ok(WriteRequest::Command {
+                    sent: Some(sent), ..
+                }) => sent,
+                _ => panic!("no input was handed to the writer"),
+            }
+        }
+    }
+
+    fn hold_commands(panes: &mut Panes) -> HeldCommands {
         let (commands, held) = mpsc::channel();
         let control = Arc::new(Control {
             commands,
             pending: Mutex::new(VecDeque::new()),
         });
-        (std::mem::replace(&mut panes.control, control), held)
+        let writer = std::mem::replace(&mut panes.control, control);
+        HeldCommands { writer, held }
     }
 
     #[test]
@@ -2390,15 +2414,13 @@ mod tests {
         let (mut panes, _woken) = start_panes(&server, &layout);
         // Hold the command before acknowledgement, independent of the OS
         // pipe capacity or the server resuming a stopped control client.
-        let (original, _pending) = hold_commands(&mut panes);
+        let _held = hold_commands(&mut panes);
         let pane = layout.panes[0].id;
         let error = panes.send_input(pane, b"timed-out input").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(panes.client.lock().unwrap().try_wait().unwrap().is_some());
         assert!(panes.failure().unwrap().contains("timed out writing"));
         assert!(panes.send_input(pane, b"later").is_err());
-        // Let Drop signal the real writer as well as the held test queue.
-        panes.control = original;
         server
             .run(&["has-session", "-t", TmuxServer::SESSION])
             .unwrap();
@@ -2409,7 +2431,7 @@ mod tests {
         let server = TmuxServer::start().unwrap();
         let layout = layout(&server);
         let (mut panes, _woken) = start_panes(&server, &layout);
-        let (original, _held) = hold_commands(&mut panes);
+        let _held = hold_commands(&mut panes);
         let pane = layout.panes[0].id;
         // Neither the next key nor a wheel says that it was not sent.
         let said = [
@@ -2418,7 +2440,6 @@ mod tests {
             Input::Wheel(Default::default(), -1),
         ]
         .map(|input| panes.send_reserved_input(pane, input, None));
-        panes.control = original;
         for said in said {
             assert_eq!(
                 said.unwrap_err().to_string(),
@@ -2427,29 +2448,31 @@ mod tests {
         }
     }
 
+    fn wait_until_closed(panes: &Panes) {
+        let (state, _) = panes
+            .shared
+            .changed
+            .wait_timeout_while(panes.shared.lock(), Duration::from_secs(5), |state| {
+                !state.closed
+            })
+            .unwrap();
+        assert!(state.closed, "the end of the client was not seen");
+    }
+
     /// What is said of a paste, and of the input after it, whose client ends
     /// before or after the first part was written, with the second to come.
     fn said_of_a_cut_paste(first_part_written: bool) -> [Result<(), String>; 3] {
         let server = TmuxServer::start().unwrap();
         let layout = layout(&server);
         let (mut panes, _woken) = start_panes(&server, &layout);
-        let (original, held) = hold_commands(&mut panes);
+        let held = hold_commands(&mut panes);
         let pane = layout.panes[0].id;
         let paste = Input::Paste("x".repeat(2 * INPUT_CHUNK));
         let cut = thread::scope(|scope| {
             let sending = scope.spawn(|| panes.send_reserved_input(pane, paste, None));
-            let Ok(WriteRequest::Command {
-                sent: Some(sent), ..
-            }) = held.recv_timeout(Duration::from_secs(5))
-            else {
-                panic!("the first part of the paste was not handed over");
-            };
+            let sent = held.next_input();
             panes.client.lock().unwrap().kill().unwrap();
-            let mut state = panes.shared.lock();
-            while !state.closed {
-                state = panes.shared.wait(state);
-            }
-            drop(state);
+            wait_until_closed(&panes);
             if first_part_written {
                 sent.send(Ok(())).unwrap();
             } else {
@@ -2460,7 +2483,6 @@ mod tests {
         });
         let later = panes.send_reserved_input(pane, Input::Paste("later".into()), None);
         let wheel = panes.send_reserved_input(pane, Input::Wheel(Default::default(), -1), None);
-        panes.control = original;
         [cut, later, wheel].map(|said| said.map_err(|error| error.to_string()))
     }
 
@@ -2480,6 +2502,73 @@ mod tests {
         assert_eq!(
             said_of_a_cut_paste(false),
             [(); 3].map(|()| Err(said.into()))
+        );
+    }
+
+    #[test]
+    fn a_wheel_before_the_end_is_seen_keeps_what_was_said_of_a_cut_paste() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (mut panes, _woken) = start_panes(&server, &layout);
+        let held = hold_commands(&mut panes);
+        let pane = layout.panes[0].id;
+        let paste = Input::Paste("x".repeat(2 * INPUT_CHUNK));
+        // The writer finds the pipe broken before the reader sees its end.
+        let cut = thread::scope(|scope| {
+            let sending = scope.spawn(|| panes.send_reserved_input(pane, paste, None));
+            held.next_input().send(Ok(())).unwrap();
+            let broken = io::ErrorKind::BrokenPipe.into();
+            held.next_input().send(Err(broken)).unwrap();
+            sending.join().unwrap()
+        });
+        let wheel = panes.send_reserved_input(pane, Input::Wheel(Default::default(), -1), None);
+        assert!(!panes.closed());
+        for said in [cut, wheel] {
+            assert_eq!(
+                said.map_err(|error| error.to_string()),
+                Err(crate::view::remote::SENT_IN_PART.into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_paste_that_waits_for_a_screen_its_client_never_sends_was_not_sent() {
+        let server = TmuxServer::start().unwrap();
+        // It prints nothing of its own, not even a prompt.
+        let quiet = "exec sleep 60";
+        server
+            .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, quiet])
+            .unwrap();
+        let layout = layout(&server);
+        let (panes, _woken) = start_panes(&server, &layout);
+        let pane = layout.panes[0].id;
+        let client = panes.client.lock().unwrap().id().to_string();
+        let stopped = std::process::Command::new("kill")
+            .args(["-STOP", &client])
+            .status()
+            .unwrap();
+        assert!(stopped.success());
+        // Output that begins inside a character asks tmux for the screen.
+        {
+            let mut state = panes.shared.lock();
+            state.queued += 1;
+            state.queue.push_back(Event::Output(pane, vec![0x80]));
+        }
+        panes.shared.changed.notify_all();
+        let said = thread::scope(|scope| {
+            let (done, received) = mpsc::channel();
+            let panes = &panes;
+            scope.spawn(move || {
+                let _ =
+                    done.send(panes.send_reserved_input(pane, Input::Paste("typed".into()), None));
+            });
+            assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
+            panes.client.lock().unwrap().kill().unwrap();
+            received.recv().unwrap()
+        });
+        assert_eq!(
+            said.map_err(|error| error.to_string()),
+            Err(crate::view::remote::NOT_SENT.into())
         );
     }
 
