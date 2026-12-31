@@ -9,7 +9,7 @@
 //! own and placed at its own column.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -276,7 +276,10 @@ pub struct TerminalView {
     input_queue: InputQueue,
     file_route: Option<files::Destination>,
     transferring: bool,
+    /// What went wrong with the input the session answered last.
     input_error: Option<String>,
+    /// Whether the terminal was clicked since that answer: it is no longer said.
+    answer_dismissed: bool,
     /// What is said of typed input that was not sent, or only in part, until the
     /// terminal is clicked, whatever else is said meanwhile.
     typed_lost: Option<&'static str>,
@@ -679,6 +682,7 @@ impl TerminalView {
             embedded,
             input_queue,
             input_error: None,
+            answer_dismissed: false,
             typed_lost: None,
             input_rejection: None,
             refused_typing: false,
@@ -717,13 +721,19 @@ impl TerminalView {
     pub(crate) fn message(&self) -> Option<String> {
         painted(
             self.rejection().as_deref(),
-            self.input_error.as_deref(),
+            self.said_error(),
             self.quiet_end,
             || self.panes().is_finished(),
             || self.panes().closed(),
             || self.panes().failure(),
         )
         .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
+    }
+
+    /// What the session answered last went wrong, until the terminal is clicked.
+    fn said_error(&self) -> Option<&str> {
+        let error = self.input_error.as_deref();
+        error.filter(|_| !self.answer_dismissed)
     }
 
     /// What stays until the terminal is clicked, typed input that was lost first.
@@ -820,7 +830,7 @@ impl TerminalView {
     }
 
     /// Whether what was typed last did not arrive, so that the program would
-    /// get what is typed next without it.
+    /// get what is typed next without it, also once a click has dismissed that.
     fn leaves_a_gap(&self) -> bool {
         self.refused_typing || unsent_in(self.input_error.as_deref()).is_some()
     }
@@ -843,7 +853,7 @@ impl TerminalView {
 
     /// What it says of typed input that was not sent, or only in part.
     fn unsent(&self) -> Option<&'static str> {
-        let said = [self.typed_lost, unsent_in(self.input_error.as_deref())];
+        let said = [self.typed_lost, unsent_in(self.said_error())];
         UNSENT.into_iter().find(|one| said.contains(&Some(*one)))
     }
 
@@ -981,14 +991,14 @@ impl TerminalView {
 
     #[cfg(test)]
     pub(crate) fn input_error(&self) -> Option<String> {
-        self.rejection().or_else(|| self.input_error.clone())
+        self.rejection()
+            .or_else(|| self.said_error().map(Into::into))
     }
 
-    /// As if an input were on its way, until [`Self::take_answer`].
+    /// As if a key were on its way, until [`Self::take_answer`].
     #[cfg(test)]
     pub(crate) fn await_an_answer(&self) {
-        let unanswered = &self.input_queue.unanswered;
-        unanswered.set(unanswered.get() + 1);
+        self.input_queue.unanswered.borrow_mut().push_back(true);
     }
 
     /// As if its queue had no room for another input.
@@ -1064,8 +1074,12 @@ impl TerminalView {
 
     /// The session's answer to the oldest input on its way: what went wrong.
     pub(crate) fn take_answer(&mut self, error: Option<String>, cx: &mut Context<Self>) {
-        self.input_queue.answered();
-        if self.input_error != error {
+        let typed = self.input_queue.answered();
+        let same = self.input_error == error;
+        // A scroll or a click does not bring lost typing back, and a session
+        // that drops one only repeats what it said before.
+        let news = typed || !same && unsent_in(self.input_error.as_deref()).is_none();
+        if news && (std::mem::take(&mut self.answer_dismissed) || !same) {
             self.input_error = error;
             cx.notify();
         }
@@ -1355,7 +1369,7 @@ impl TerminalView {
         // It may be the rest of a line whose beginning was refused. How far the
         // session has come cannot be known here: none goes to it before its
         // screen is seen.
-        let typed = matches!(operation, Input::Key(_) | Input::Paste(_) | Input::Place(_));
+        let typed = is_typed(&operation);
         if typed && self.refused_typing && !self.has_own_screen() {
             self.refuse_typed(cx);
             return false;
@@ -1902,6 +1916,7 @@ impl Render for TerminalView {
                     }
                     view.typed_lost = None;
                     view.input_rejection = None;
+                    view.answer_dismissed = true;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     if let Some(pane) = hit {
@@ -2079,8 +2094,14 @@ pub(crate) struct InputQueue {
     sender: Option<std::sync::mpsc::Sender<(PaneId, Input, Arc<InputReservation>)>>,
     drained: Option<std::sync::mpsc::Receiver<()>>,
     budget: Arc<InputBudget>,
-    /// How many inputs were taken whose result has not been [`Self::answered`].
-    unanswered: std::cell::Cell<usize>,
+    /// Of each input taken whose result has not been [`Self::answered`],
+    /// the oldest first, whether it was typed.
+    unanswered: RefCell<VecDeque<bool>>,
+}
+
+/// Whether the program misses `input` if it is lost, unlike a scroll or a click.
+fn is_typed(input: &Input) -> bool {
+    matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_))
 }
 
 /// The least an ended session's text is scaled to fit a narrower view.
@@ -2152,6 +2173,7 @@ impl InputQueue {
         let scroll = matches!(event.1, Input::Scroll(_) | Input::Wheel(..));
         let bytes = event.1.size();
         let is_paste = matches!(event.1, Input::Paste(_) | Input::Place(_));
+        let typed = is_typed(&event.1);
         let byte_limit = INPUT_BYTES + if release { 64 } else { 0 };
         let oversized = {
             let mut state = self.budget.lock();
@@ -2185,18 +2207,19 @@ impl InputQueue {
         sender
             .send((event.0, event.1, reservation))
             .map_err(|_| ())?;
-        self.unanswered.set(self.unanswered.get() + 1);
+        self.unanswered.borrow_mut().push_back(typed);
         Ok(())
     }
 
-    /// The result of the oldest input has been reported.
-    fn answered(&self) {
-        self.unanswered.set(self.unanswered.get() - 1);
+    /// The result of the oldest input has been reported. Whether it was typed.
+    fn answered(&self) -> bool {
+        let oldest = self.unanswered.borrow_mut().pop_front();
+        oldest.expect("an input was on its way")
     }
 
     /// Whether the result of every input it took has been [`Self::answered`].
     fn is_idle(&self) -> bool {
-        self.unanswered.get() == 0
+        self.unanswered.borrow().is_empty()
     }
 }
 
@@ -3233,8 +3256,8 @@ mod tests {
             pending: Mutex<Option<Update>>,
             sent: Mutex<Vec<(PaneId, Input)>>,
             sent_cv: Condvar,
-            /// What the next input waits for before it is refused.
-            refuses: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+            /// The kind of error the next input waits for before it is refused.
+            refuses: Mutex<Option<std::sync::mpsc::Receiver<io::ErrorKind>>>,
             visible: Mutex<Vec<bool>>,
             sizes: Mutex<Vec<(u16, u16)>>,
             ignore_size_calls: AtomicUsize,
@@ -3273,6 +3296,14 @@ mod tests {
                 })
             }
 
+            /// Refuse the next input at once, but not what is queued behind it:
+            /// after the answer, a test could not tell when that is over.
+            fn refuse_next(&self) {
+                let (release, released) = std::sync::mpsc::channel();
+                release.send(io::ErrorKind::Other).unwrap();
+                *self.refuses.lock().unwrap() = Some(released);
+            }
+
             fn wait_sent(&self, count: usize) -> Vec<(PaneId, Input)> {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut guard = self.sent.lock().unwrap();
@@ -3305,11 +3336,8 @@ mod tests {
                 _reservation: Option<Arc<InputReservation>>,
             ) -> io::Result<()> {
                 if let Some(released) = self.refuses.lock().unwrap().take() {
-                    let _ = released.recv();
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        remote::NOT_SENT,
-                    ));
+                    let kind = released.recv().unwrap_or(io::ErrorKind::NotConnected);
+                    return Err(io::Error::new(kind, remote::NOT_SENT));
                 }
                 let mut guard = self.sent.lock().unwrap();
                 guard.push((pane, input));
@@ -3544,7 +3572,7 @@ mod tests {
                 if hidden {
                     view.update(vcx, |view, cx| view.hide(cx));
                 }
-                release.send(()).unwrap();
+                release.send(io::ErrorKind::NotConnected).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !view.read_with(vcx, |view, _| view.input_answered()) {
                     assert!(Instant::now() < deadline, "the input was not answered");
@@ -3750,9 +3778,7 @@ mod tests {
             assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
             vcx.refresh().unwrap();
 
-            let (release, released) = std::sync::mpsc::channel();
-            *session.refuses.lock().unwrap() = Some(released);
-            release.send(()).unwrap();
+            session.refuse_next();
             let said = ["a", "c"].map(|key| {
                 vcx.simulate_keystrokes(key);
                 let deadline = Instant::now() + Duration::from_secs(5);
@@ -3770,6 +3796,133 @@ mod tests {
                 "after a refused key, then after one that arrived"
             );
             assert_eq!(session.sent.lock().unwrap().len(), 1);
+        }
+
+        fn wait_answered(view: &gpui::Entity<TerminalView>, vcx: &mut gpui::VisualTestContext) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !view.read_with(vcx, |view, _| view.input_answered()) {
+                assert!(Instant::now() < deadline, "the input was not answered");
+                std::thread::sleep(Duration::from_millis(1));
+                vcx.run_until_parked();
+            }
+        }
+
+        /// Type a key that the session refuses. Returns what is said then.
+        fn refuse_a_key(
+            view: &gpui::Entity<TerminalView>,
+            session: &TestBackend,
+            vcx: &mut gpui::VisualTestContext,
+        ) -> Option<String> {
+            assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+            session.refuse_next();
+            vcx.simulate_keystrokes("a");
+            wait_answered(view, vcx);
+            view.read_with(vcx, |view, _| view.message())
+        }
+
+        /// Click a cell. Returns what is said once the program has the click.
+        fn click_inside(
+            view: &gpui::Entity<TerminalView>,
+            vcx: &mut gpui::VisualTestContext,
+        ) -> Option<String> {
+            let (bounds, cell) = view
+                .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                .unwrap();
+            let inside = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+            vcx.simulate_click(inside, Modifiers::none());
+            wait_answered(view, vcx);
+            view.read_with(vcx, |view, _| view.message())
+        }
+
+        /// The click dismisses it alone and beside files, and the view opened
+        /// after a reconnect does not say it again.
+        #[gpui::test]
+        fn a_click_dismisses_a_key_the_session_refused(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let both = until_clicked(&format!("{} {NOT_PASTED}", remote::NOT_SENT));
+            let mut after = Vec::new();
+            for (files, before) in [(None, remote::NOT_SENT), (Some(NOT_PASTED), both.as_str())] {
+                let session = TestBackend::with_text(pane, b"$ ");
+                let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+                view.update(vcx, |view, _| view.say_undelivered(None, files));
+                let said = refuse_a_key(&view, &session, vcx);
+                assert_eq!(said.as_deref(), Some(before), "before the click");
+                let clicked = click_inside(&view, vcx);
+
+                let (next, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), vcx);
+                next.update(vcx, |next, cx| next.replace(view.read(cx)));
+                after.push((clicked, next.read_with(vcx, |next, _| next.message())));
+            }
+            assert_eq!(
+                after,
+                [(None, None), (None, None)],
+                "after the click, then in the next view: the key alone, then beside files"
+            );
+        }
+
+        /// A session that drops a scroll or a click repeats its last refusal.
+        #[gpui::test]
+        fn a_dismissed_refusal_is_said_again_only_of_typed_input(cx: &mut TestAppContext) {
+            const REFUSAL: &str = "Watch-only terminal";
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let answer = |typed, vcx: &mut gpui::VisualTestContext| {
+                view.update(vcx, |view, cx| {
+                    view.input_queue.unanswered.borrow_mut().push_back(typed);
+                    view.take_answer(Some(REFUSAL.into()), cx);
+                    view.message()
+                })
+            };
+            assert_eq!(answer(true, vcx).as_deref(), Some(REFUSAL));
+            assert_eq!(click_inside(&view, vcx), None);
+            assert_eq!(answer(false, vcx), None, "after a dropped scroll");
+            assert_eq!(answer(true, vcx).as_deref(), Some(REFUSAL));
+        }
+
+        /// The program still lacks a dismissed key, also when it takes the click
+        /// itself. A session that drops the click only repeats what it said.
+        #[gpui::test]
+        fn a_dismissed_key_still_holds_back_the_rest_of_its_line(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let mut after = Vec::new();
+            for (screen, press_refused, taken) in [
+                (&b"$ "[..], false, 0),
+                (&b"\x1b[?1000h$ "[..], false, 2),
+                (&b"\x1b[?1000h$ "[..], true, 0),
+            ] {
+                let session = TestBackend::with_text(pane, screen);
+                let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+                refuse_a_key(&lost, &session, vcx);
+                if press_refused {
+                    session.refuse_next();
+                }
+                let clicked = click_inside(&lost, vcx);
+                if press_refused {
+                    assert!(session.refuses.lock().unwrap().is_none(), "no press came");
+                } else {
+                    let sent = session.sent.lock().unwrap();
+                    assert_eq!(sent.len(), taken, "the press and its release");
+                }
+
+                let session = TestBackend::with_text(pane, b"$ ");
+                session.take_update();
+                let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
+                next.update(vcx, |next, cx| {
+                    next.keep_last_screen(lost.read(cx));
+                    next.replace(lost.read(cx));
+                });
+                assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes("b enter");
+                wait_answered(&next, vcx);
+                after.push((clicked, session.sent.lock().unwrap().len()));
+            }
+            assert_eq!(
+                after,
+                [(None, 0), (None, 0), (None, 0)],
+                "what is said after the click, and the keys sent without the first: \
+                 a click in the view, one the program took, one the session dropped"
+            );
         }
 
         #[gpui::test]
