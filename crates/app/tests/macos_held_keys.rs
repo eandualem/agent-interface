@@ -24,7 +24,9 @@ mod macos {
     };
     use objc2::{MainThreadMarker, rc::Retained};
     use objc2_app_kit::{NSApplication, NSEvent};
-    use objc2_core_graphics::{CGEvent, CGEventField};
+    use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags};
+
+    const TEST: &str = "a_held_key_is_told_as_held";
 
     /// The keys as the window was told them: the name, and whether it is held.
     type Told = Rc<RefCell<Vec<(String, bool)>>>;
@@ -51,12 +53,18 @@ mod macos {
     }
 
     pub fn main() {
-        let arguments: Vec<String> = std::env::args().collect();
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
         let asks = |word: &str| arguments.iter().any(|argument| argument == word);
         if asks("--list") {
             if !asks("--ignored") {
-                println!("a_held_key_is_told_as_held: test");
+                println!("{TEST}: test");
             }
+            return;
+        }
+        let mut names = arguments.iter().filter(|name| !name.starts_with('-'));
+        let is_named = |name: &String| name == TEST || !asks("--exact") && TEST.contains(name);
+        if asks("--ignored") || names.clone().next().is_some() && !names.any(is_named) {
+            println!("{TEST} was not asked for, so it did not run");
             return;
         }
         gpui_platform::application().run(|cx: &mut App| {
@@ -110,6 +118,9 @@ mod macos {
 
     fn event(code: u16, down: bool, held: bool) -> Retained<NSEvent> {
         let event = CGEvent::new_keyboard_event(None, code, down).expect("a key event");
+        // Not those that a person holds down meanwhile: with Ctrl or Cmd a key goes
+        // past the input methods.
+        CGEvent::set_flags(Some(&event), CGEventFlags::empty());
         let field = CGEventField::KeyboardEventAutorepeat;
         CGEvent::set_integer_value_field(Some(&event), field, i64::from(held));
         NSEvent::eventWithCGEvent(&event).expect("AppKit's event")
