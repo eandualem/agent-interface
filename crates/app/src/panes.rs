@@ -2818,6 +2818,50 @@ mod tests {
         wait(&content_layout());
     }
 
+    /// Another client can move a pane to a window of its own and back.
+    #[test]
+    fn a_pane_joined_back_takes_input_again() {
+        let server = TmuxServer::start().unwrap();
+        let session = server
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                TmuxServer::SESSION,
+                "#{session_id}",
+            ])
+            .unwrap();
+        let split = ["split-window", "-d", "-t", TmuxServer::SESSION, "exec cat"];
+        server.run(&split).unwrap();
+        let initial = layout(&server);
+        let [stays, moved] = [0, 1].map(|index| initial.panes[index].id);
+        let session = session.trim()[1..].parse().unwrap();
+        let (panes, woken) = start_panes_in(&server, &initial, Some(session));
+        let [beside, away] = [stays, moved].map(|pane| format!("%{}", pane.0));
+
+        server.run(&["break-pane", "-d", "-s", &away]).unwrap();
+        // As input on its way while the pane leaves: tmux refuses it.
+        panes.send_input(moved, b"lost").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !panes.shared.lock().gone.contains(&moved) {
+            assert!(Instant::now() < deadline, "tmux took the input");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let join = ["join-pane", "-d", "-s", &away, "-t", &beside];
+        server.run(&join).unwrap();
+        while !panes
+            .take_update()
+            .is_some_and(|update| update.screens.iter().any(|(id, _)| *id == moved))
+        {
+            assert!(Instant::now() < deadline, "the pane was not shown again");
+            let _ = woken.recv_timeout(Duration::from_millis(20));
+        }
+        let typed = panes.send_reserved_input(moved, Input::Paste("typed".into()), None);
+        assert_eq!(typed.map_err(|error| error.to_string()), Ok(()));
+        wait_for_row(&panes, &woken, moved, "typed");
+    }
+
     #[test]
     fn an_unsafe_capture_hook_fails_attachment_without_stopping_the_server() {
         let server = TmuxServer::start().unwrap();
