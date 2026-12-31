@@ -272,10 +272,11 @@ impl Pane {
     fn give_up_in_background(&mut self) {
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::SeqCst);
-        // Until then Core knows of no join.
+        // Quitting comes here and so does the page's end: the first takes the join,
+        // also one that Core knows nothing of yet.
         if self.join_live()
-            && self.sent.load(Ordering::SeqCst)
             && let Some(join) = self.join.take()
+            && self.sent.load(Ordering::SeqCst)
         {
             let held = giving_up::Held::hold();
             std::thread::spawn(move || abandon(&join, held));
