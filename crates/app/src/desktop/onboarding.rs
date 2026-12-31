@@ -66,14 +66,14 @@ pub fn first_run(preferences: &Settings) -> bool {
     !preferences.setup_done || preferences.setup_profile.is_some()
 }
 
-/// Whether an existing user upgraded from a pre-0.5.0 release (`setup_done` is
-/// already true, no unfinished setup profile is pending, and Agent Interface
-/// Core setup has not yet completed or been verified running).
+/// Whether first run is behind this person and no profile is known, as after the
+/// last one was removed: no unfinished setup is pending, and Agent Interface Core
+/// setup has not completed or been verified running since.
 pub fn needs_core_setup(preferences: &Settings) -> bool {
     preferences.setup_done && !preferences.setup_core && preferences.setup_profile.is_none()
 }
 
-/// What a pre-0.5.0 upgrade check should do once [`Probe::run`] finishes.
+/// What the check for a missing profile should do once [`Probe::run`] finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CoreUpgradeAction {
     /// Agent Interface Core is already serving a profile: record completion silently.
@@ -99,8 +99,8 @@ pub(super) fn core_upgrade_action(probe: &Probe, has_pending_setup: bool) -> Cor
     }
 }
 
-/// Record that Agent Interface Core is already running for an upgraded user,
-/// preserving all existing preferences and layouts.
+/// Record that Agent Interface Core is already running, preserving all
+/// existing preferences and layouts.
 pub(super) fn mark_core_ready() {
     remember(|settings| {
         settings.setup_core = true;
@@ -1958,11 +1958,11 @@ mod tests {
         preferences.intro_seen = true;
         assert!(first_run(&preferences));
         assert!(!needs_core_setup(&preferences));
-        // Pre-0.5.0 settings file: done = true without core = true triggers Core upgrade check.
+        // done = true without core = true, as after the last profile was removed, triggers the check.
         preferences = Settings::parse("[setup]\nintro_seen = true\ndone = true\n");
         assert!(!first_run(&preferences));
         assert!(needs_core_setup(&preferences));
-        // Opening stage skips the intro animation for an upgraded user.
+        // Opening stage skips the intro animation then.
         assert_eq!(
             opening_stage(&preferences, || panic!("reduce_motion must not be queried")),
             Stage::Needs
