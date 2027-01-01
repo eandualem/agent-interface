@@ -495,12 +495,15 @@ fn side(
         let label = said(words);
         ui::reach_pill(label, Some(said(&agents.to_string()).into_any_element()))
     };
-    let loaded = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(t.space.s6))
-        .child("Loaded by");
+    // Made only where it stands, as text is copied once it is made.
+    let loaded = || {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(t.space.s6))
+            .child(said("Loaded by"))
+    };
     let given = match (store, local) {
         (Some(skill), _) => {
             let direct = skill
@@ -520,7 +523,7 @@ fn side(
             // beside more than one, or a scoped word that has no count.
             let pills = tags.len() + scoped.len() + usize::from(direct > 0);
             let reach = !every && (pills > 1 || !scoped.is_empty());
-            loaded
+            loaded()
                 .children(tags.into_iter().map(|tag| {
                     if tag == "all" {
                         ui::reach_pill(said("Every agent"), None)
@@ -542,11 +545,11 @@ fn side(
                     el.child(said(&reaches(skill, library.agents.len())))
                 })
         }
-        (None, Some((_, place))) if library.repositories.contains(place) => loaded
-            .child("every agent working in")
+        (None, Some((_, place))) if library.repositories.contains(place) => loaded()
+            .child(said("every agent working in"))
             .child(ui::reach_pill(said(&place.label), None)),
-        (None, Some((_, place))) => loaded
-            .child("every agent on")
+        (None, Some((_, place))) => loaded()
+            .child(said("every agent on"))
             .child(ui::reach_pill(said(&place.label), None)),
         (None, None) => div(),
     };
@@ -656,7 +659,7 @@ fn runtime_split(
                 .items_center()
                 .gap(px(t.space.s6))
                 .child(ui::reach_pill(selection::text(pane, cli, cx), None))
-                .child(runtime_source(*origin));
+                .child(selection::text(pane, runtime_source(*origin), cx));
             let lead = lead(pane, description, None, cx)
                 .unwrap_or_else(lead_column)
                 .children(notices());
@@ -1007,7 +1010,7 @@ fn detail(
                     .flex()
                     .items_center()
                     .gap(px(t.space.s6))
-                    .child("tags")
+                    .child(said("tags"))
                     .child(delivery(&skill.tags, said)),
             )
             .child(said(&reaches(skill, library.agents.len()))),
@@ -1165,7 +1168,10 @@ mod tests {
         assert_eq!(
             [beside, column],
             [
-                format!("cli-help\n\nclaude\n\nExplain built-in CLI workflows.\n\n{notices}"),
+                format!(
+                    "cli-help\n\nclaude\n\nBuilt into the CLI\n\n\
+                     Explain built-in CLI workflows.\n\n{notices}"
+                ),
                 format!("None found.\n\n{notices}"),
             ],
             "copied in the order it stands: side by side, then in one column"
@@ -1354,11 +1360,12 @@ mod tests {
             copied,
             [
                 format!(
-                    "rust-audit\n\nweb\n\n1\n\nby name\n\n1\n\nreaches every agent\n\n\
-                     {purpose}\n\n{text}"
+                    "rust-audit\n\nLoaded by\n\nweb\n\n1\n\nby name\n\n1\n\n\
+                     reaches every agent\n\n{purpose}\n\n{text}"
                 ),
                 format!(
-                    "rust-audit\n\n{purpose}\n\nweb\n\n+1 direct\n\nreaches every agent\n\n{text}"
+                    "rust-audit\n\n{purpose}\n\ntags\n\nweb\n\n+1 direct\n\n\
+                     reaches every agent\n\n{text}"
                 ),
             ],
             "copied in the order it stands: side by side, then in one column"
@@ -1397,14 +1404,20 @@ mod tests {
             copied,
             [
                 [
-                    format!("release-notes\n\n/work/project\n\n{notes}\n\n{text}"),
+                    format!(
+                        "release-notes\n\nLoaded by\n\nevery agent working in\n\n/work/project\n\n\
+                         {notes}\n\n{text}"
+                    ),
                     format!(
                         "release-notes\n\n{notes}\n\nevery agent working in /work/project\n\n\
                          {repository}\n\n{text}"
                     ),
                 ],
                 [
-                    format!("personal-notes\n\nclaude\n\n{keep}\n\n{text}"),
+                    format!(
+                        "personal-notes\n\nLoaded by\n\nevery agent on\n\nclaude\n\n\
+                         {keep}\n\n{text}"
+                    ),
                     format!("personal-notes\n\n{keep}\n\nevery claude agent\n\n{user}\n\n{text}"),
                 ],
             ],
