@@ -331,6 +331,21 @@ fn a_hidden_window_gets_the_room_it_needs_once_shown(cx: &mut gpui::TestAppConte
     keys.settle();
     let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
     assert_eq!(size(&mut keys), least, "shown");
+
+    // Shown, but made larger again before it was looked at: it grows at once, and
+    // not a second time.
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    keys.press("enter");
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    keys.press("enter");
+    keys.cx.simulate_resize(small);
+    keys.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    keys.settle();
+    assert_eq!(size(&mut keys), small, "made small by hand");
     keys.harness.close(&mut keys.cx);
 }
 

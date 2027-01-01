@@ -3544,7 +3544,8 @@ build-time advisory exception are described below.
   size anew (`NSWindow`'s `contentMinSize` through `webview-host`, X11's
   `WM_NORMAL_HINTS` through `x11rb`), since GPUI sets it only as a window
   opens, and a window smaller than that grows to it, at most to the screen's
-  size. A maximized or hidden window grows only once it is restored and shown.
+  size, which on X11 is that of all monitors together. A maximized or hidden
+  window grows only once it is restored and shown.
   On X11 the minimum size only ever gets smaller, since xfwm4 neither maximizes
   nor restores a window to less than it: there an open window can still be made
   too small by hand. A tiling window manager may refuse both.

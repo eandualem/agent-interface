@@ -172,10 +172,12 @@ pub(super) fn relayout(cx: &mut App) {
                     ));
                 }
                 // A minimized window no longer says whether it is maximized.
-                if !window.is_maximized() && !window.is_fullscreen() && window.is_visible() {
+                let waits = window.is_maximized() || window.is_fullscreen() || !window.is_visible();
+                if let Ok(browser) = root.downcast::<super::Browser>() {
+                    browser.update(cx, |browser, _| browser.least_size_waits = waits);
+                }
+                if !waits {
                     grow_to_least_size(window, cx);
-                } else if let Ok(browser) = root.downcast::<super::Browser>() {
-                    browser.update(cx, |browser, _| browser.least_size_waits = true);
                 }
                 window.bounds_changed(cx);
                 if let Err(error) = tell_least_size(window, least_size(window, cx)) {
