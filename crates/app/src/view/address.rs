@@ -58,7 +58,21 @@ impl Address {
             .or_else(|| schemes.next())?;
         let open_ended = &line[start + scheme..end];
         let closed = opened(scheme).and_then(|opened| up_to_close(open_ended, opened));
-        let url = without_punctuation(closed.unwrap_or(open_ended));
+        let around = (scheme == 0 && start > 0)
+            .then(|| seen(screen, first, start - 1).zip(seen(screen, first, end)))
+            .flatten();
+        // Quotes, or brackets that are marks, hold an address as it is. In round
+        // ones may stand a sentence.
+        let as_it_is = match closed {
+            Some(_) => opened(scheme) != Some('(') || word[..scheme].ends_with("]("),
+            None => around.is_some_and(|((before, _), (after, _))| {
+                matches!((before, after), ('"', '"') | ('`', '`') | ('<', '>'))
+            }),
+        };
+        let mut url = closed.unwrap_or(open_ended);
+        if !as_it_is {
+            url = without_punctuation(url);
+        }
         let taken = start + scheme..start + scheme + url.len();
         if !taken.contains(&at) {
             return None;
@@ -104,26 +118,32 @@ fn up_to_close(address: &str, opened: char) -> Option<&str> {
     Some(&address[..close])
 }
 
-/// Whether what ends an address at cell `end`, counted from the row `first`,
-/// belongs to it all the same: a letter outside ASCII, a place to fill in, or a
-/// printed dash or apostrophe inside a word.
-fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
+/// What a person sees in cell `at`, counted from the row `first`.
+fn seen(screen: &Screen, first: u16, at: usize) -> Option<(char, Width)> {
     let cols = usize::from(screen.cols());
-    let seen = |at: usize| {
-        let (text, cell) = screen.cell(first + (at / cols) as u16, (at % cols) as u16)?;
-        let hidden = cell.style.attributes.contains(Attributes::INVISIBLE);
-        let letter = text.chars().next().filter(|_| !hidden);
-        Some((letter.unwrap_or(' '), cell.width))
-    };
-    let word = |at: usize| seen(at).filter(|(letter, _)| letter.is_alphanumeric());
-    match seen(end) {
+    let (text, cell) = screen.cell(first + (at / cols) as u16, (at % cols) as u16)?;
+    let hidden = cell.style.attributes.contains(Attributes::INVISIBLE);
+    let letter = text.chars().next().filter(|_| !hidden);
+    Some((letter.unwrap_or(' '), cell.width))
+}
+
+/// Whether what ends an address at cell `end`, counted from the row `first`,
+/// belongs to it all the same: a letter outside ASCII, the dots of a shortened
+/// one, a place to fill in, or a sign inside a word. Wide signs are the
+/// punctuation of texts without blanks.
+fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
+    let word = |at: usize| seen(screen, first, at).filter(|(letter, _)| letter.is_alphanumeric());
+    match seen(screen, first, end) {
         // A wide letter that did not fit the row leaves its last column blank.
         Some((' ', _)) => {
-            (end + 1).is_multiple_of(cols)
+            (end + 1).is_multiple_of(usize::from(screen.cols()))
                 && word(end + 1).is_some_and(|(_, width)| width == Width::Wide)
         }
-        Some(('\u{2010}'..='\u{2015}' | '\u{2019}', _)) => word(end + 1).is_some(),
-        Some((letter, _)) => letter == '{' || letter.is_alphanumeric(),
+        Some((letter, width)) => {
+            letter.is_alphanumeric()
+                || matches!(letter, '{' | '\u{2026}')
+                || (!letter.is_ascii() && width == Width::Narrow && word(end + 1).is_some())
+        }
         None => false,
     }
 }
@@ -265,6 +285,11 @@ mod tests {
             ("[https://a.dev/x](https://b.dev/y)", "https://a.dev/x"),
             ("(at https://a.dev/x_(y))", "https://a.dev/x_(y)"),
             ("http://[::1]:8080/", "http://[::1]:8080/"),
+            ("curl 'https://a.dev/?q=*'", "https://a.dev/?q=*"),
+            ("curl \"https://a.dev/?q=*\"", "https://a.dev/?q=*"),
+            ("[J!](https://a.dev/J!)", "https://a.dev/J!"),
+            ("(https://a.dev/x!)", "https://a.dev/x"),
+            ("\u{201c}https://a.dev/x\u{201d} and", "https://a.dev/x"),
             ("https://a.dev/x\u{2014} and", "https://a.dev/x"),
             ("https://a.dev/x_(y)).", "https://a.dev/x_(y)"),
             ("**http://localhost:3000/**", "http://localhost:3000/"),
@@ -318,6 +343,8 @@ mod tests {
             (40, "https://a.dev/2024\u{2013}2025.pdf"),
             (40, "https://a.dev/O\u{2019}Brien"),
             (40, "https://a.dev/users/{id}"),
+            (40, "https://a.dev/in/\u{20ac}100.pdf"),
+            (40, "https://a.dev/pull/1\u{2026} and"),
             (40, "https://a.dev/wiki/Ko\u{308}ln"),
             // The wide letter does not fit the last column, or begins a row.
             (19, "https://a.dev/xyz.例"),
