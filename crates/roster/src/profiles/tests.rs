@@ -575,7 +575,7 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
             "/api/presence",
             "/api/status/services",
             // Not the teams that have ended: nothing shows them, and they pile up.
-            "/api/swarms?ended_since=9999-12-31T23:59:59Z",
+            "/api/swarms?ended_since=9999-12-31t23:59:59z",
         ]
     );
     assert_eq!(roster.states["coder"], "busy");

@@ -219,6 +219,8 @@ struct RouteKey {
 
 impl RouteKey {
     fn new(method: &str, path: &str) -> Self {
+        // The roster asks for the running swarms only: one route answers both lists.
+        let path = path.split("?ended_since=").next().unwrap_or(path);
         Self {
             method: method.to_ascii_uppercase(),
             path: path.to_owned(),
@@ -996,9 +998,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     let (action, defer_record) = {
         let (lock, condvar) = &**shared;
         let mut state = lock.lock().expect("lock fake core state");
-        // The roster asks for the running swarms only; a route names the bare list.
-        let path = recorded.path.split("?ended_since=").next();
-        let key = RouteKey::new(&recorded.method, path.unwrap_or_default());
+        let key = RouteKey::new(&recorded.method, &recorded.path);
         let opens = key.method == "POST" && key.path == "/api/terminals/open";
         let changed = opens
             && serde_json::from_slice::<serde_json::Value>(&recorded.body).is_ok_and(|open| {
