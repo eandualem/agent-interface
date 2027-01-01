@@ -1165,7 +1165,10 @@ mod tests {
         assert_eq!(
             [beside, column],
             [
-                format!("cli-help\n\nclaude\n\nExplain built-in CLI workflows.\n\n{notices}"),
+                format!(
+                    "cli-help\n\nclaude\n\nBuilt into the CLI\n\n\
+                     Explain built-in CLI workflows.\n\n{notices}"
+                ),
                 format!("None found.\n\n{notices}"),
             ],
             "copied in the order it stands: side by side, then in one column"
@@ -1354,11 +1357,12 @@ mod tests {
             copied,
             [
                 format!(
-                    "rust-audit\n\nweb\n\n1\n\nby name\n\n1\n\nreaches every agent\n\n\
-                     {purpose}\n\n{text}"
+                    "rust-audit\n\nLoaded by\n\nweb\n\n1\n\nby name\n\n1\n\n\
+                     reaches every agent\n\n{purpose}\n\n{text}"
                 ),
                 format!(
-                    "rust-audit\n\n{purpose}\n\nweb\n\n+1 direct\n\nreaches every agent\n\n{text}"
+                    "rust-audit\n\n{purpose}\n\ntags\n\nweb\n\n+1 direct\n\n\
+                     reaches every agent\n\n{text}"
                 ),
             ],
             "copied in the order it stands: side by side, then in one column"
@@ -1397,14 +1401,20 @@ mod tests {
             copied,
             [
                 [
-                    format!("release-notes\n\n/work/project\n\n{notes}\n\n{text}"),
+                    format!(
+                        "release-notes\n\nLoaded by\n\nevery agent working in\n\n/work/project\n\n\
+                         {notes}\n\n{text}"
+                    ),
                     format!(
                         "release-notes\n\n{notes}\n\nevery agent working in /work/project\n\n\
                          {repository}\n\n{text}"
                     ),
                 ],
                 [
-                    format!("personal-notes\n\nclaude\n\n{keep}\n\n{text}"),
+                    format!(
+                        "personal-notes\n\nLoaded by\n\nevery agent on\n\nclaude\n\n\
+                         {keep}\n\n{text}"
+                    ),
                     format!("personal-notes\n\n{keep}\n\nevery claude agent\n\n{user}\n\n{text}"),
                 ],
             ],

@@ -329,6 +329,39 @@ fn a_changed_draft_asks_before_a_row_audience_or_pill_replaces_it(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn dragging_over_an_audience_selects_its_words_and_a_click_chooses_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(cx);
+    h.update(|pane, _, cx| pane.choose_audience(None, cx));
+    h.draw();
+    let pill = "policy-given-role reviewer";
+    let from = h.visual.debug_bounds(pill).unwrap().center();
+    let to = from + gpui::point(px(20.), px(0.));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.visual.simulate_mouse_down(from, left, none);
+    h.visual.simulate_mouse_move(to, left, none);
+    h.visual.simulate_mouse_up(to, left, none);
+    h.draw();
+    let after = |pane: &ViewPane| {
+        let selected = pane.selection.borrow().has_selection();
+        (selected, pane.audience.clone())
+    };
+    let dragged = h.read(|pane, _| after(pane));
+    click(&mut h, pill);
+    let clicked = h.read(|pane, _| after(pane));
+    h.finish();
+    assert!(
+        dragged == (true, None),
+        "a drag selects and chooses nothing"
+    );
+    assert!(
+        clicked == (false, Some(Scope::of("role:reviewer"))),
+        "a click chooses the audience"
+    );
+}
+
+#[gpui::test]
 fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     edit(&mut h);
@@ -372,8 +405,9 @@ fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpu
     h.finish();
 }
 
-/// In every mode: its name, when an earlier version was written, its text,
-/// and what closes it last; in one column that stands above the text.
+/// In every mode: its name, whom it is given to, when an earlier version was
+/// written, its text, and what closes it last; in one column that stands
+/// above the text, and only while it is read.
 #[gpui::test]
 fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
@@ -423,21 +457,27 @@ fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
         "Reviews\n\nCheck the change.",
         "Reviews\n\nCheck the change and its tests.",
     );
-    let same = |words: String| [words.clone(), words];
+    let given = "role-reviewer\n\nGiven to\n\nreviewers";
+    let both = |rest: String| {
+        [
+            format!("{given}\n\n{rest}"),
+            format!("role-reviewer\n\n{rest}"),
+        ]
+    };
     assert_eq!(
         [read, edited, asked, versions, version],
         [
             [
-                format!("role-reviewer\n\n{text}\n\nbuilt in\n\n{notice}"),
+                format!("{given}\n\n{text}\n\nbuilt in\n\n{notice}"),
                 format!("role-reviewer\n\nreviewers\n\n{notice}\n\n{text}"),
             ],
-            same(format!("role-reviewer\n\n{notice}")),
+            both(notice.into()),
             [
-                format!("role-reviewer\n\n{draft}\n\n{notice}\n\n{question}"),
+                format!("{given}\n\n{draft}\n\n{notice}\n\n{question}"),
                 format!("role-reviewer\n\nreviewers\n\n{notice}\n\n{question}\n\n{draft}"),
             ],
-            same(format!("role-reviewer\n\n{now}\n\nowner\n\n{at}\n\nowner")),
-            same(format!("role-reviewer\n\n{at}\n\n{text}")),
+            both(format!("{now}\n\nowner\n\n{at}\n\nowner")),
+            both(format!("{at}\n\n{text}")),
         ],
         "read, edited, its removal asked, its versions, an earlier one: \
          side by side, then in one column"
