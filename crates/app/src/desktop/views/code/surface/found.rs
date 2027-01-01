@@ -35,7 +35,7 @@ impl Surface {
 
     /// The person goes elsewhere, so what was found need not stay in sight.
     pub(super) fn leave_found(&mut self) {
-        self.found = false;
+        self.found = None;
     }
 
     /// The person looks for something from here on. What was asked for before, and still
@@ -79,7 +79,7 @@ impl Surface {
         }
         cx.notify();
         (self.drag, self.removed) = (None, None);
-        self.found = place.is_some();
+        self.found = place.is_some().then_some(self.across);
         let Some(place) = place else {
             let start = self.open.selection().bytes().start;
             self.open.select(self.heights(), Selection::at(start));
@@ -102,7 +102,7 @@ impl Surface {
     /// Whether there is something.
     pub(super) fn unfold_found(&mut self) -> bool {
         let found = self.open.selection().bytes();
-        let is_there = self.found && !found.is_empty();
+        let is_there = self.found.is_some() && !found.is_empty();
         if is_there && self.open.mode() == Mode::Changed {
             self.open.unfold(self.open.text().line_of(found.start));
         }

@@ -169,7 +169,8 @@ impl Surface {
         let spare = spare.min(((shown - (right - x)) / 2.0).max(0.0));
         // In a line that has just become the longest this can be further than the
         // last frame could go. The end of the line is known once this one is drawn.
-        let across = self.across.min(self.last.across);
+        let before = self.found.filter(|_| is_found).unwrap_or(self.across);
+        let across = before.min(self.last.across);
         self.across = across.max(right + spare - shown).min((x - spare).max(0.0));
     }
 }

@@ -120,8 +120,9 @@ pub(super) struct Surface {
     /// `None` for a reader.
     caret: Option<caret::Caret>,
     /// What is selected was found, and each frame has it in sight and in no fold until
-    /// the person scrolls or does something else.
-    found: bool,
+    /// the person scrolls or does something else. This is how far sideways the view was
+    /// as it was found: where a pane is narrow for a moment, it goes back to that.
+    found: Option<f64>,
     /// See [`Surface::touched`].
     touched: usize,
     drag: Option<select::Drag>,
@@ -182,7 +183,7 @@ impl Surface {
             last: Frame::default(),
             removed: None,
             caret: None,
-            found: false,
+            found: None,
             touched: 0,
             drag: None,
             next: None,

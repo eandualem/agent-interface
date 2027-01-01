@@ -64,6 +64,21 @@ fn a_place_far_to_the_right_is_in_sight_from_its_start_to_its_end(cx: &mut TestA
     }
 }
 
+/// As while a window is made smaller, before the files beside the code go away.
+#[gpui::test]
+fn a_pane_that_is_narrow_for_a_moment_leaves_the_view_where_it_was(cx: &mut TestAppContext) {
+    let text = Text::new(&format!("{}needle{}\n", "x".repeat(30), " y".repeat(200)));
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    find("needle", &surface, cx);
+    assert_eq!(drawn_at(&surface, cx), 0.0);
+    cx.simulate_resize(size(px(200.0), px(400.0)));
+    cx.run_until_parked();
+    assert!(drawn_at(&surface, cx) > 0.0);
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    assert_eq!(drawn_at(&surface, cx), 0.0);
+}
+
 #[gpui::test]
 fn a_search_starts_at_what_is_selected_else_where_the_reader_is(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
