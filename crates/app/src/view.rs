@@ -5276,6 +5276,12 @@ mod tests {
                     assert_eq!(view.grid.borrow().selection.is_some(), stays)
                 });
             }
+            let nothing = view.update(vcx, |view, cx| view.find("", find::Step::Above, px(0.), cx));
+            vcx.run_until_parked();
+            assert_eq!(futures::FutureExt::now_or_never(nothing), Some(None));
+            view.read_with(vcx, |view, _| {
+                assert!(view.grid.borrow().selection.is_some())
+            });
         }
 
         #[gpui::test]

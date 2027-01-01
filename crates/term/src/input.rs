@@ -33,8 +33,8 @@ pub enum Scroll {
     /// Move by rows; negative moves toward earlier output.
     Lines(isize),
     /// Bring rows into sight: if not all of them are, or some stand in the first
-    /// `covered` rows of the view, the first of them goes to its middle. They
-    /// are numbered as [`crate::Screen::top`] numbers them in this
+    /// `covered` rows of the view, the first of them goes to its middle, or
+    /// above it where the last would not be in sight. They are numbered as [`crate::Screen::top`] numbers them in this
     /// [`crate::Screen::history_epoch`]; in another one it does nothing.
     Show {
         /// The first row.
@@ -426,7 +426,9 @@ impl Terminal {
                         if self.history_epoch != *epoch || in_sight {
                             return Ok(Vec::new());
                         }
-                        let above = (rows / 2).max(*covered).min(rows.saturating_sub(1));
+                        let below = rows.saturating_sub(end.saturating_sub(*row));
+                        let above = (rows / 2).min(below).max(*covered);
+                        let above = above.min(rows.saturating_sub(1));
                         let first = row.saturating_sub(above);
                         ScrollViewport::Row(first.saturating_sub(self.dropped))
                     }
@@ -1118,6 +1120,7 @@ mod tests {
             ((17, 18), 12),
             ((21, 23), 16),
             ((0, 1), 0),
+            ((20, 26), 16),
             ((500, 501), 41),
         ] {
             show(&mut terminal, rows);

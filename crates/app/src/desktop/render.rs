@@ -1631,6 +1631,8 @@ impl Render for Browser {
                                 })
                                 .and_then(|pane| browser.terminals.get(&pane).cloned());
                             if let Some(terminal) = &terminal {
+                                // The keys are asked for here now.
+                                browser.terminal_to_focus = None;
                                 terminal.update(cx, |terminal, cx| terminal.open_find(window, cx));
                             }
                             terminal.is_some()

@@ -113,8 +113,15 @@ impl Search {
 
     fn end_line(&mut self) {
         for (at, found) in self.line.match_indices(self.sought.as_str()) {
-            let last = self.cells[at + found.len() - 1];
-            self.places.push(self.cells[at]..last + 1);
+            let place = self.cells[at]..self.cells[at + found.len() - 1] + 1;
+            // One cell can hold the same sign twice.
+            if self
+                .places
+                .last()
+                .is_none_or(|last| last.start < place.start)
+            {
+                self.places.push(place);
+            }
         }
         self.line.clear();
         self.cells.clear();
@@ -158,7 +165,9 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Task<Option<Found>> {
         if text.trim().is_empty() {
-            self.clear_selection(cx);
+            if step == Step::Here {
+                self.clear_selection(cx);
+            }
             return Task::ready(None);
         }
         let (Some(panes), Some(pane)) = (self.panes.clone(), self.ready_pane()) else {
@@ -273,11 +282,12 @@ impl TerminalView {
                 covered,
                 epoch: screen.history_epoch(),
             };
-            let _ = self
-                .input_queue
-                .try_send((asked.pane, Input::Scroll(scroll)));
+            let scroll = (asked.pane, Input::Scroll(scroll));
+            if self.input_queue.try_send(scroll).is_err() {
+                return None;
+            }
         }
-        let covered = shown.start < highest + covered;
+        let covered = shown.start < highest + covered || usize::from(screen.rows()) <= covered;
         grid.selection = Some(place);
         Some(Found {
             places: places.len(),
@@ -324,6 +334,7 @@ mod tests {
         assert!(places("\x1b[8msecret\x1b[0m", "secret").is_empty());
         assert!(places("A\x1b[8mX\x1b[0mB", "a b").is_empty());
         assert_eq!(places("aaaa", "aa").len(), 2);
+        assert_eq!(places("e\u{301}\u{301}", "\u{301}"), [(0, 0, 1)]);
         assert!(places("\u{df}", "s").is_empty());
         assert_eq!(places("\u{df}", "\u{1e9e}"), [(0, 0, 1)]);
     }
