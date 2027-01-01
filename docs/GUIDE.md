@@ -680,7 +680,8 @@ card**, **Start a new session** for a stopped agent, and **Restart (new
 session)**, **Restart (resume)**, which goes on with its conversation where that
 can be resumed, and **Stop** for a running one. After **Stop**, there and on an agent's card,
 choose **Stop agent** to confirm, or **Keep** to leave it running. You can stop an
-agent that is still starting; Core does that as soon as the start has ended. While an agent's
+agent that is still starting once it is listed as running; Core does that as soon as
+the start has ended. While an agent's
 machine is out of reach, or has not reported it yet, neither calls it stopped or offers
 to start it, and both say why.
 Above the rows, one line for each agent you started, stopped or restarted there
@@ -1380,10 +1381,11 @@ unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. While the window waits for
-Core to answer a start, stop or restart, these three stay unavailable in
-that agent's menu even if the window reconnects to the profile. Its terminal
-can be opened meanwhile, and an agent that is still starting can be stopped:
-Core does that as soon as the start has ended.
+Core to answer a start, stop or restart, no other of these can be chosen in
+that agent's menu, even if the window reconnects to the profile, with one
+exception: once an agent that is still starting is listed as running, it can be
+stopped, and Core does that as soon as the start has ended. Its terminal can be
+opened meanwhile.
 
 The status row shows a restart in progress and explains any failure. If you
 start, stop or restart that agent again, the status row waits for Core's reply

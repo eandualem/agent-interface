@@ -888,7 +888,7 @@ impl Card {
                     }),
                     |header, agent| {
                         let ready = !self.in_flight.any();
-                        let may_stop = !self.in_flight.holds_stop();
+                        let may_stop = !self.in_flight.holds_stop(self.agents.runs(&self.name));
                         if self.status(agent).state == AgentState::Offline {
                             header
                                 .child(
@@ -971,7 +971,8 @@ impl Card {
                                         .debug_selector(|| "bound-agent-stop".into())
                                         .when(!may_stop, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
-                                            card.confirming_stop = !card.in_flight.holds_stop();
+                                            let runs = card.agents.runs(&card.name);
+                                            card.confirming_stop = !card.in_flight.holds_stop(runs);
                                             cx.notify();
                                         }))
                                         .map(ui::keep_double_click),

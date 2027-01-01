@@ -6235,8 +6235,9 @@ each has its own thread too. Access sends its other changes on the executor.
 
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. Each pane
-allows one request per name at a time, even if the person closes the line.
-The answer updates only that name's pending line. Closing it leaves no line
+allows one request per name at a time, and a stop beside a start (see below), even if the
+person closes the line. The answer updates only that name's pending line for the same
+request. Closing it leaves no line
 to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
@@ -6272,8 +6273,10 @@ and its profile: by then the status row can speak of another. Opening another li
 clears the pending actions. Core holds the agent's lock until a start's CLI is at its
 prompt or has exited, and a stop sent meanwhile waits for that lock. So the agent menu,
 Team and the card let a stop join a start that is out, and nothing else
-(`views/in_flight.rs`). The start's answer then leaves the stop's line alone, and a menu
-opened once the agent was up stays open if the start worked. A late reply checks
+(`views/in_flight.rs`). Only once the roster lists the agent running (`LiveAgents::runs`),
+though: each request has a thread of its own, and until then the stop could reach Core
+first. The stop takes the place of the start in what is said, whichever is answered
+first. A menu opened once the agent ran stays open if the start worked. A late reply checks
 `library_generation` before releasing the key or showing a notice, since the new library
 can use the same profile.
 

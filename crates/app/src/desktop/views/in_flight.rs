@@ -12,7 +12,8 @@ pub(in crate::desktop) enum Asked {
 
 /// The requests about one agent that are out. Core answers a start only once the CLI
 /// is at its prompt or has exited, and carries out a stop sent meanwhile right after
-/// it. So a stop need not wait here for the start; anything else waits for both.
+/// it. So a stop need not wait here for the start of an agent that runs by now: Core
+/// has that start, and nothing overtakes it. Anything else waits for both.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::desktop) struct Out {
     start: bool,
@@ -25,9 +26,9 @@ impl Out {
         self.start || self.other
     }
 
-    /// Whether a stop has to wait.
-    pub fn holds_stop(self) -> bool {
-        self.other
+    /// Whether a stop has to wait, where the agent is known to run if `runs`.
+    pub fn holds_stop(self, runs: bool) -> bool {
+        self.other || (self.start && !runs)
     }
 
     #[cfg(test)]
@@ -43,9 +44,9 @@ impl Out {
     }
 
     /// Note that `asked` is sent, unless it has to wait.
-    pub fn begin(&mut self, asked: Asked) -> bool {
+    pub fn begin(&mut self, asked: Asked, runs: bool) -> bool {
         let waits = match asked {
-            Asked::Stop => self.holds_stop(),
+            Asked::Stop => self.holds_stop(runs),
             Asked::Start | Asked::Restart => self.any(),
         };
         if !waits {
@@ -93,8 +94,10 @@ impl<K: Eq + Hash> InFlight<K> {
         self.0.len()
     }
 
-    pub fn begin(&mut self, agent: K, asked: Asked) -> bool {
-        self.0.entry(agent).or_default().begin(asked)
+    /// Note that `asked` is sent, unless it has to wait. `runs` is whether the agent is
+    /// known to run.
+    pub fn begin(&mut self, agent: K, asked: Asked, runs: bool) -> bool {
+        self.0.entry(agent).or_default().begin(asked, runs)
     }
 
     pub fn end<Q: Eq + Hash + ?Sized>(&mut self, agent: &Q, asked: Asked)
@@ -111,5 +114,39 @@ impl<K: Eq + Hash> InFlight<K> {
 
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+}
+
+#[cfg(all(test, not(feature = "skip-views-tests")))]
+mod tests {
+    use super::{Asked::*, InFlight};
+
+    #[test]
+    fn only_a_stop_of_an_agent_that_runs_joins_a_start() {
+        // What is out, what is asked for then, whether the agent runs, and whether
+        // that is sent.
+        for (out, asked, runs, sent) in [
+            (Start, Stop, true, true),
+            (Start, Stop, false, false),
+            (Start, Start, true, false),
+            (Start, Restart, true, false),
+            (Stop, Stop, true, false),
+            (Stop, Start, true, false),
+            (Restart, Stop, true, false),
+        ] {
+            let mut requests = InFlight::default();
+            assert!(requests.begin("coder", out, runs));
+            assert_eq!(requests.begin("coder", asked, runs), sent);
+            assert!(requests.begin("other", asked, runs), "another agent");
+        }
+        // Whichever of the two is answered first, the other still holds the rest.
+        for (first, last) in [(Start, Stop), (Stop, Start)] {
+            let mut requests = InFlight::default();
+            assert!(requests.begin("coder", Start, true) && requests.begin("coder", Stop, true));
+            requests.end("coder", first);
+            assert!(!requests.begin("coder", Restart, true));
+            requests.end("coder", last);
+            assert!(requests.is_empty());
+        }
     }
 }

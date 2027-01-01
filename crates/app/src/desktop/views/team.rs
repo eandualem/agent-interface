@@ -441,7 +441,10 @@ fn agent_row(
         cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
             cx.stop_propagation();
             if let Some(menu) = &mut pane.team_menu
-                && !pane.team_actions_in_flight.of(&agent.0).holds_stop()
+                && !pane
+                    .team_actions_in_flight
+                    .of(&agent.0)
+                    .holds_stop(pane.agents.runs(&agent.0))
             {
                 menu.stopping = ask.then(|| agent.clone());
                 cx.notify();
@@ -529,7 +532,7 @@ fn agent_row(
                                     TeamAgentAction::Restart { resume: true },
                                 ));
                         }
-                        let held = out.holds_stop();
+                        let held = out.holds_stop(pane.agents.runs(&name));
                         if stopping {
                             menu.child(
                                 entry("stop-confirm", "Stop agent", held)

@@ -3497,9 +3497,10 @@ impl ViewPane {
         {
             return;
         }
+        let runs = self.agents.runs(&name);
         if !self
             .team_actions_in_flight
-            .begin(name.clone(), action.asked())
+            .begin(name.clone(), action.asked(), runs)
         {
             return;
         }

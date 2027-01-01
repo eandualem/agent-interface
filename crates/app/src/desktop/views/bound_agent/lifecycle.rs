@@ -17,9 +17,10 @@ impl Card {
 
     pub(super) fn run_lifecycle(&mut self, action: TeamAgentAction, cx: &mut Context<Self>) {
         let restart = matches!(action, TeamAgentAction::Restart { .. });
+        let runs = self.agents.runs(&self.name);
         if self.removal == Removal::Done
             || (restart && self.restarting())
-            || !self.in_flight.begin(action.asked())
+            || !self.in_flight.begin(action.asked(), runs)
         {
             return;
         }

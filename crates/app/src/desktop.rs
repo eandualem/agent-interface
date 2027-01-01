@@ -485,6 +485,8 @@ struct AgentMenu {
     may_start_unheard: bool,
     machine: Option<String>,
     in_flight: views::in_flight::Out,
+    /// Whether the agent was known to run as the menu was opened.
+    runs: bool,
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
 }
