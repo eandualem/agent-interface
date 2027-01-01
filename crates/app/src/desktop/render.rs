@@ -39,6 +39,9 @@ impl Render for Browser {
                     // One that is down now may have been pressed in another window.
                     browser.escape_in_terminal = false;
                     if !window.is_window_active() {
+                        for terminal in browser.terminals.values() {
+                            terminal.read(cx).let_go_of_said();
+                        }
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
                             cx.notify();

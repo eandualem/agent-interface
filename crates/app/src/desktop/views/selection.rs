@@ -140,6 +140,11 @@ impl Selection {
         self.dragging && self.has_selection()
     }
 
+    /// End a drag whose release may go unheard; what it selected stays.
+    pub(in crate::desktop) fn let_go(&mut self) {
+        self.dragging = false;
+    }
+
     /// Whether the last press was on row text and selected some of it.
     pub(in crate::desktop) fn drags_row(&self) -> bool {
         self.row_press && self.has_selection()

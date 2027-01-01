@@ -1080,6 +1080,36 @@ mod tests {
         assert_eq!(still, other);
     }
 
+    /// A window left during a drag may never hear the release. Back in it, Copy
+    /// is again of the pane that has the keys.
+    #[gpui::test]
+    fn a_window_left_in_a_drag_ends_it(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = refused("left-in-drag", cx);
+        split(&harness, &mut vcx);
+        vcx.update(|window, _| window.activate_window());
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some("before"));
+    }
+
     /// A card that goes out of sight while it is dragged over, as by a shortcut,
     /// leaves Copy to what is seen.
     #[gpui::test]
@@ -1135,9 +1165,9 @@ mod tests {
     }
 
     /// A press on the card whose release was never heard chooses nothing at a
-    /// later click on another pane.
+    /// later drag from another pane that is let go over the card.
     #[gpui::test]
-    fn a_lost_release_takes_no_keys_from_a_later_click(cx: &mut TestAppContext) {
+    fn a_lost_release_takes_no_keys_from_a_later_drag(cx: &mut TestAppContext) {
         let (harness, mut vcx, worker) = refused("lost-release", cx);
         split(&harness, &mut vcx);
         let other = chosen(&harness, &vcx);
@@ -1153,7 +1183,13 @@ mod tests {
             .window
             .read_with(&vcx, |browser, _| browser.pane_bounds.borrow()[&other])
             .unwrap();
-        click_at(&mut vcx, pane.bottom_left() + point(px(6.), px(-6.)));
+        let beside = pane.bottom_left() + point(px(6.), px(-6.));
+        vcx.simulate_mouse_move(beside, None, Modifiers::none());
+        vcx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
         let chosen = chosen(&harness, &vcx);
         harness.close(&mut vcx);
         assert_eq!(chosen, other);

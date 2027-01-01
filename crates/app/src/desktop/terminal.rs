@@ -1968,6 +1968,11 @@ impl LiveTerminal {
         key.key == "c" && said.key(key, cx)
     }
 
+    /// End a drag over the pane's own words, as the window loses the focus.
+    pub(super) fn let_go_of_said(&self) {
+        self.said.borrow_mut().let_go();
+    }
+
     /// Whether a drag over the pane's own words goes on.
     pub(super) fn said_dragged(&self) -> bool {
         self.said.borrow().dragging()
