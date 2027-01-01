@@ -816,82 +816,7 @@ impl Render for Browser {
                                 | views::ViewEvent::WatchBrowser(_)
                                 | views::ViewEvent::Decide(_) => {}
                                 views::ViewEvent::Focus => {
-                                    // Page IPC is asynchronous: a click notification can
-                                    // arrive after a native overlay has taken focus.
-                                    // Only a page shown now: not one hidden under
-                                    // something, nor one an expanded pane hides, nor
-                                    // in a hidden window. (Not the active window
-                                    // alone: on X11 the page pressed takes the X
-                                    // focus, and GPUI takes its window for inactive.)
-                                    let drawn = sender.read(cx).page_shown()
-                                        && !browser.web_content_occluded()
-                                        && !views::ImageCover::covers(
-                                            window.window_handle().window_id(),
-                                            cx,
-                                        )
-                                        && !browser.window_hidden
-                                        && browser.layout.as_ref().is_some_and(|layout| {
-                                            layout.model().tab().is_some_and(|tab| {
-                                                tab.tree.leaves().iter().any(|pane| pane.id == leaf)
-                                                    // A draft shows the panes beside it.
-                                                    && (!layout.model().focus_mode()
-                                                        || browser.draft.is_some()
-                                                        || tab.focus == leaf)
-                                            })
-                                        });
-                                    if !drawn {
-                                        return;
-                                    }
-                                    // A press on a shown page closes any open
-                                    // reader bar menu, whose outside-press
-                                    // listener never sees native webview clicks.
-                                    for (view, _) in browser.views.values() {
-                                        view.update(cx, |pane, cx| {
-                                            pane.close_bar_menu(cx);
-                                        });
-                                    }
-                                    // A press on a page beside Settings is a
-                                    // press beside it: it closes Settings, or,
-                                    // kept open, Settings keeps the keyboard.
-                                    let had_settings = browser.settings.is_some();
-                                    browser.dismiss_settings_for_page(cx);
-                                    // Kept open, it takes the native keyboard back,
-                                    // unless the window is not in use: a report from
-                                    // a page there must not take another window's
-                                    // keyboard. (On X11 a press on the page leaves
-                                    // GPUI's window inactive: the page keeps the keys.)
-                                    if browser.settings.is_some() {
-                                        if window.is_window_active() {
-                                            for (view, _) in browser.views.values() {
-                                                view.read(cx).focus_native();
-                                            }
-                                        }
-                                        return;
-                                    }
-                                    if had_settings {
-                                        // The page pressed has the keys: what had
-                                        // them before Settings does not get them back.
-                                        browser.focus_before_overlay = None;
-                                        browser.reset_focus = false;
-                                        if let Some(focus) = &browser.navigation {
-                                            window.focus(focus, cx);
-                                        }
-                                    }
-                                    // As a press beside a quick view does, it
-                                    // takes the keys from the view.
-                                    browser.quick_lets_go(window, cx);
-                                    if let Some(layout) = &mut browser.layout
-                                        && layout.navigate_mut(|m| m.choose_pane(&leaf))
-                                    {
-                                        browser.leave_draft();
-                                        // GPUI also handles key equivalents forwarded by
-                                        // child webviews. Leave any terminal's dispatch
-                                        // path without changing AppKit's first responder.
-                                        if let Some(focus) = &browser.navigation {
-                                            window.focus(focus, cx);
-                                        }
-                                        cx.notify();
-                                    }
+                                    browser.page_pressed(&leaf, sender, window, cx)
                                 }
                             }
                         },
@@ -1989,6 +1914,94 @@ impl Browser {
         // It has the keys now, not a quick view open beside it.
         self.quick_lets_go(window, cx);
         true
+    }
+
+    /// The page of `sender`, in the pane `leaf`, was pressed: the pane is chosen, and
+    /// what stood beside or over it lets go of the keys.
+    fn page_pressed(
+        &mut self,
+        leaf: &str,
+        sender: &gpui::Entity<views::ViewPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Page IPC is asynchronous: a click notification can arrive after a native
+        // overlay has taken focus. Only a page shown now: not one hidden under
+        // something, nor one an expanded pane hides, nor in a hidden window. (Not the
+        // active window alone: on X11 the page pressed takes the X focus, and GPUI
+        // takes its window for inactive.) A draft shows the panes beside it.
+        let drawn = sender.read(cx).page_shown()
+            && !self.web_content_occluded()
+            && !views::ImageCover::covers(window.window_handle().window_id(), cx)
+            && !self.window_hidden
+            && self.layout.as_ref().is_some_and(|layout| {
+                let all = !layout.model().focus_mode() || self.draft.is_some();
+                layout.model().tab().is_some_and(|tab| {
+                    tab.tree.leaves().iter().any(|pane| pane.id == leaf)
+                        && (all || tab.focus == leaf)
+                })
+            });
+        if !drawn {
+            return;
+        }
+        // A press on a shown page closes any open reader bar menu, whose
+        // outside-press listener never sees native webview clicks.
+        for (view, _) in self.views.values() {
+            view.update(cx, |pane, cx| {
+                pane.close_bar_menu(cx);
+            });
+        }
+        // A press on a page beside Settings is a press beside it: it closes
+        // Settings, or, kept open, Settings keeps the keyboard.
+        let had_settings = self.settings.is_some();
+        self.dismiss_settings_for_page(cx);
+        // Kept open, it takes the native keyboard back, unless the window is not in
+        // use: a report from a page there must not take another window's keyboard.
+        // (On X11 a press on the page leaves GPUI's window inactive: the page keeps
+        // the keys.)
+        if self.settings.is_some() {
+            if window.is_window_active() {
+                for (view, _) in self.views.values() {
+                    view.read(cx).focus_native();
+                }
+            }
+            return;
+        }
+        if had_settings {
+            // The page pressed has the keys: what had them before Settings does not
+            // get them back.
+            self.focus_before_overlay = None;
+            self.reset_focus = false;
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+        }
+        // As a press beside a quick view does, it takes the keys from the view.
+        self.quick_lets_go(window, cx);
+        if let Some(layout) = &mut self.layout
+            && layout.navigate_mut(|m| m.choose_pane(leaf))
+        {
+            self.leave_draft();
+            // GPUI also handles key equivalents forwarded by child webviews. Leave any
+            // terminal's dispatch path without changing AppKit's first responder.
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Choose the pane whose page has the keyboard by a press, for a key that comes from
+    /// it: the page's own word of the press can come after the key.
+    #[cfg(target_os = "linux")]
+    pub(super) fn choose_pressed_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut views = self.views.iter();
+        let pressed = views
+            .find(|(_, (view, _))| view.read(cx).page_pressed())
+            .map(|(leaf, (view, _))| (leaf.clone(), view.clone()));
+        if let Some((leaf, view)) = pressed {
+            self.page_pressed(&leaf, &view, window, cx);
+        }
     }
 
     /// Give the keys to the selected pane: its chooser or connected

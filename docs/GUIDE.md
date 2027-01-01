@@ -3052,7 +3052,8 @@ menu saves the revision as one HTML file, its pictures written in; when it
 can't, the bar says so beside **Share**. In a pane narrower than 900 points the
 bar has no room for when the revision was kept: **Versions** is then the first
 choice in **More**, with that time beside it. While a menu of the bar is open,
-Escape closes it and other keys wait.
+Escape closes it, the key that finds text opens the find bar in its place, and other
+keys wait.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another

@@ -92,6 +92,24 @@ pub(in crate::desktop::views) fn has_keys(
     bar(pane).is_some_and(|bar| bar.field.read(cx).focus.is_focused(window))
 }
 
+/// Chat lies over the page, and over the bar with it: a pane made narrow with both open.
+/// What is typed goes where it is seen.
+pub(super) fn leave_to_chat(pane: &ViewPane, window: &mut Window, cx: &mut Context<ViewPane>) {
+    if has_keys(pane, window, cx)
+        && let Some(chat) = pane.conversation.clone()
+        && chat.read(cx).panel_is_open()
+    {
+        chat.update(cx, |chat, cx| chat.take_keys(window, cx));
+    }
+}
+
+/// The page is there. What was typed before then got no answer.
+pub(super) fn page_loaded(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if bar(pane).is_some_and(|bar| !bar.field.read(cx).value().is_empty()) {
+        find(pane, Step::Here, cx);
+    }
+}
+
 /// Close the bar if it is open: the reader's own Escape.
 pub(in crate::desktop::views) fn escape(
     pane: &mut ViewPane,

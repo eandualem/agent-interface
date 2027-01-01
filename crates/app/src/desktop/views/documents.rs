@@ -784,6 +784,7 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
         figures.bind_generation(generation);
     }
     pane.documents.surface.borrow().ground_last();
+    find::page_loaded(pane, cx);
     arm_figures(pane, cx);
     picture(pane, id, generation, cx);
 }
@@ -1037,7 +1038,7 @@ fn in_front(pane: &ViewPane, cx: &gpui::App) -> bool {
 }
 
 /// Whether the Document is [in front](in_front) with no menu or Chat over it, and
-/// nobody writes in the Chat beside it, which a video puts away.
+/// nobody writes in the Chat beside it or the find bar, which a video puts away.
 fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
     let documents = &pane.documents;
     let menu = documents.menu_open()
@@ -1049,7 +1050,7 @@ fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
         let chat = chat.read(cx);
         chat.panel_is_open() && (chat.covers() || chat.has_focus(window, cx))
     });
-    in_front(pane, cx) && !menu && !chat
+    in_front(pane, cx) && !menu && !chat && !find::has_keys(pane, window, cx)
 }
 
 /// Open the video the page of `generation` asks for with `word` in its place.
@@ -1951,7 +1952,11 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn reader(pane: &ViewPane, window: &Window, cx: &mut Context<ViewPane>) -> AnyElement {
+pub(super) fn reader(
+    pane: &ViewPane,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
     // Drop any rectangle left by a menu or covering chat drawn while no page
     // canvas ran (still loading, error, or too large), before this frame's
     // prepaint.
@@ -2118,6 +2123,9 @@ pub(super) fn reader(pane: &ViewPane, window: &Window, cx: &mut Context<ViewPane
         .conversation
         .as_ref()
         .is_some_and(|conversation| conversation.read(cx).covers());
+    if covering {
+        find::leave_to_chat(pane, window, cx);
+    }
     let chat_panel = pane.conversation.clone().map(|conversation| {
         if covering {
             div()

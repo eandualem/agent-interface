@@ -848,7 +848,7 @@ impl Surface {
                     let handle = window.window_handle();
                     let context = cx.to_async();
                     let parked = self.placing.parked();
-                    move || {
+                    move |is_held| {
                         let parked = parked.clone();
                         // The app may close this view, so only after WebKit's
                         // own call; a late key must not act on another tab.
@@ -859,9 +859,7 @@ impl Surface {
                                         key: "escape".into(),
                                         ..Default::default()
                                     };
-                                    let _ = handle.update(cx, |_, window, cx| {
-                                        held::from_page(escape, window, cx)
-                                    });
+                                    key_from_page(handle, escape, is_held, cx);
                                 }
                             })
                             .detach();
@@ -1003,13 +1001,26 @@ pub(in crate::desktop) fn linux_dispatch(
 ) -> impl Fn(gpui::Keystroke) -> bool + use<> {
     let handle = window.window_handle();
     let context = std::cell::RefCell::new(cx.to_async());
-    move |key| {
-        handle
-            .update(&mut *context.borrow_mut(), |_, window, cx| {
-                held::from_page(key, window, cx)
-            })
-            .unwrap_or(false)
-    }
+    move |key| key_from_page(handle, key, false, &mut context.borrow_mut())
+}
+
+/// Gives the window of `handle` a key from a page of it, `is_held` if it is a repeat, and
+/// tells whether the window had a use for it. It acts in the pane of that page.
+#[cfg(target_os = "linux")]
+fn key_from_page(
+    handle: gpui::AnyWindowHandle,
+    key: gpui::Keystroke,
+    is_held: bool,
+    cx: &mut gpui::AsyncApp,
+) -> bool {
+    handle
+        .update(cx, |root, window, cx| {
+            if let Ok(browser) = root.downcast::<crate::desktop::Browser>() {
+                browser.update(cx, |browser, cx| browser.choose_pressed_page(window, cx));
+            }
+            held::from_page(key, is_held, window, cx)
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -1149,11 +1160,12 @@ const DIALOG_KEEPS_ESCAPE: &str = "{
 
 /// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
 /// pressed page has the keyboard, and with it the key that leads back out of
-/// it. An Escape that ended a word of an input method is not one of them. WebKit
+/// it. It is told whether that is a repeat of an Escape held on. An Escape that ended a
+/// word of an input method is not one of them. WebKit
 /// passes one its page did not use to the view's parent, inside a call of its
 /// own: `on_escape` must not drop the view.
 #[cfg(target_os = "linux")]
-fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
+fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn(bool) + 'static) {
     use gtk::gdk::{ModifierType as M, keys::constants::Escape};
     use gtk::prelude::WidgetExt;
     use webkit2gtk::{InputMethodContextExt, WebViewExt};
@@ -1180,6 +1192,32 @@ fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
             written.set(Some(at));
         });
     }
+    let escapes = std::rc::Rc::new(std::cell::RefCell::new(held::PageEscapes::default()));
+    view.connect_key_press_event({
+        let escapes = escapes.clone();
+        move |_, event| {
+            if event.keyval() == Escape {
+                escapes.borrow_mut().press(event.time());
+            }
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    view.connect_key_release_event({
+        let escapes = escapes.clone();
+        move |_, event| {
+            if event.keyval() == Escape {
+                escapes.borrow_mut().let_go(event.time());
+            }
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    view.connect_focus_in_event({
+        let escapes = escapes.clone();
+        move |_, _| {
+            escapes.borrow_mut().arrived();
+            gtk::glib::Propagation::Proceed
+        }
+    });
     parent.connect_key_press_event(move |_, event| {
         let modifiers =
             M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
@@ -1189,8 +1227,9 @@ fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
         let ended_a_word = written
             .take()
             .is_some_and(|at| at.wrapping_sub(event.time()) as i32 >= 0);
+        let is_held = escapes.borrow_mut().was_held(event.time());
         if !ended_a_word {
-            on_escape();
+            on_escape(is_held);
         }
         gtk::glib::Propagation::Stop
     });
