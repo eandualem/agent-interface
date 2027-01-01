@@ -31,7 +31,7 @@ pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
 pub use scrolls::*;
-pub use stops::{Stops, field_focus, stop_field, stop_quiet};
+pub use stops::{Stops, button_focus, field_focus, stop_field, stop_quiet};
 pub use views::*;
 
 /// Apply a type style.

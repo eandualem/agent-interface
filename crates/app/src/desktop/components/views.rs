@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::super::design::{Colors, colors, tokens};
-use super::{icon, keycap, mix, over, stop_quiet, text, wash};
+use super::{icon, keycap, mix, over, stop_quiet, stops::stop, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -845,7 +845,8 @@ pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         .when(on, |el| el.justify_end().bg(c.accent))
         .when(!on, |el| el.bg(c.line_strong))
         .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()));
-    stop_quiet(switch)
+    // The ring's own colour is the accent, which fills the track when on.
+    stop(switch, if on { c.on_accent } else { c.focus })
 }
 
 /// A bar split into coloured parts by their shares of the whole.

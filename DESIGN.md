@@ -1129,8 +1129,9 @@ opened from, then the one it makes. Other workspaces show as they are.
   up to five miniature windows per row, grouped by the resolved theme type.
   Every page works by keyboard, as first run does: Tab and Shift+Tab go through
   the list of pages, Close and the page, and stay in Settings. Return and Space
-  press what has the keys, which stay there. An open menu keeps Tab to itself, and
-  Esc gives the keys back to its button. The theme's text takes Tab as its indent;
+  press what has the keys, which stay there. Esc closes an open menu first and
+  gives the keys back to its button. Import's menu, which lies over the page, keeps
+  Tab to itself. While an input method is composing, Tab is its own. The theme's text takes Tab as its indent;
   Shift+Tab leaves it. Only the order of the status row needs the pointer.
 
 **Choosing a plan during sign-in.** When an account has more than one plan,

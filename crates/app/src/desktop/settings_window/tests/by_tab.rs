@@ -299,7 +299,24 @@ fn shift_tab_leaves_the_theme_text(cx: &mut gpui::TestAppContext) {
     assert_eq!(keys.on(), None, "the text keeps the keys");
     keys.press("shift-tab");
     assert_eq!(keys.on().as_deref(), Some("theme-save"));
+    let written = text(&keys);
     keys.press("tab");
     assert_eq!(keys.on(), None, "and gets them again");
+    let held = gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("tab").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    };
+    keys.cx.simulate_event(held.clone());
+    keys.settle();
+    assert_eq!(
+        text(&keys),
+        written,
+        "the press that came here writes nothing"
+    );
+    keys.press("tab");
+    keys.cx.simulate_event(held);
+    keys.settle();
+    assert_eq!(text(&keys).len(), written.len() + 4, "one of its own does");
     keys.harness.close(&mut keys.cx);
 }

@@ -225,13 +225,15 @@ fn agreement() -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let ring = px(t.size.focus_ring);
     let link = |id: &'static str, label: &'static str, page: &'static str| {
-        ui::stop_quiet(div().id(id))
+        div()
+            .id(id)
             .debug_selector(move || id.into())
             // The ring keeps its room around the words, so they stay as it comes.
             .m(-ring)
             .border(ring)
             .border_color(gpui::transparent_black())
             .rounded(px(t.radius.icon_button))
+            .map(ui::stop_quiet)
             .cursor_pointer()
             .text_color(c.accent_text)
             .child(label)
@@ -430,12 +432,14 @@ impl Terms {
                 |root| {
                     root.child(
                         onboarding::corner(true).tab_group().tab_index(-1).child(
-                            ui::stop_quiet(div().id("replay-opening"))
+                            div()
+                                .id("replay-opening")
                                 .debug_selector(|| "replay-opening".into())
                                 .flex()
                                 .items_center()
                                 .gap(px(t.space.s10))
                                 .rounded(px(t.radius.icon_button))
+                                .map(ui::stop_quiet)
                                 .cursor_pointer()
                                 .child(ui::icon("refresh-cw", t.size.icon, c.muted))
                                 .child("Replay the opening")

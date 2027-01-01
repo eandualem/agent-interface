@@ -654,7 +654,10 @@ impl Render for ThemeEditor {
                     });
                 }
             })
-            .track_focus(&super::components::field_focus(&self.focus))
+            .track_focus(&super::components::field_focus(
+                &self.focus,
+                self.text.marked.is_some(),
+            ))
             .cursor_text()
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|editor, _: &super::Copy, window, cx| {

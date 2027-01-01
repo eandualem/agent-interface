@@ -115,6 +115,8 @@ pub struct SettingsWindow {
     stops: ui::Stops,
     /// Where the list of pages is scrolled to.
     pages_scroll: gpui::ScrollHandle,
+    /// The last Tab pressed moved the keys, so held on it writes nothing.
+    tab_moved: bool,
     /// What had the keys as Settings was last drawn.
     had_keys: Option<gpui::WeakFocusHandle>,
     /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
@@ -580,6 +582,7 @@ impl SettingsWindow {
             scroll: stops.scroll.clone(),
             stops,
             pages_scroll: gpui::ScrollHandle::new(),
+            tab_moved: false,
             had_keys: None,
             focus: cx.focus_handle(),
             recording: None,
@@ -711,14 +714,23 @@ impl SettingsWindow {
 
     /// Tab and Shift+Tab go through the list of pages and the page, or through an
     /// open menu alone. The theme's text takes Tab itself, and Shift+Tab leaves it.
-    fn tab(&self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn tab(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let writes = !event.keystroke.modifiers.shift
+            && event.keystroke.key == "tab"
             && self
                 .editing
                 .as_ref()
                 .is_some_and(|editing| editing.editor.read(cx).focus.is_focused(window));
         if writes {
+            if !super::held::is_held(event) {
+                self.tab_moved = false;
+            } else if self.tab_moved {
+                cx.stop_propagation();
+            }
             return;
+        }
+        if event.keystroke.key == "tab" {
+            self.tab_moved = true;
         }
         let screen = match self.import_open {
             true => &self.import_menu,

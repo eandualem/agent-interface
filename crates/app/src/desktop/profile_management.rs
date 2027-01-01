@@ -359,6 +359,8 @@ pub(super) struct Management {
     error: Option<controller::Error>,
     /// The ⋯ menu is open.
     more: bool,
+    /// The button that opens it, which has the keys again once Escape closes it.
+    more_button: Option<gpui::FocusHandle>,
     pub focus: FocusHandle,
 }
 impl EventEmitter<Back> for Management {}
@@ -396,6 +398,7 @@ impl Management {
             busy: true,
             error: None,
             more: false,
+            more_button: None,
             focus: cx.focus_handle(),
         };
         let ticket = pane.ticket.begin();
@@ -1617,6 +1620,7 @@ impl Render for Management {
             Page::Detail(profile) => {
                 let item = profile.item();
                 let ready = item.state == State::Ready && !self.busy;
+                self.more_button = ui::button_focus("management-more");
                 body = body.child(
                     div()
                         .flex()
@@ -1951,6 +1955,13 @@ impl Render for Management {
                 }
                 cx.stop_propagation();
                 if crate::desktop::held::is_held(event) {
+                    return;
+                }
+                if pane.more && !pane.busy && matches!(pane.page, Page::Detail(_)) {
+                    pane.more = false;
+                    let button = pane.more_button.as_ref().unwrap_or(&pane.focus);
+                    window.focus(button, cx);
+                    cx.notify();
                     return;
                 }
                 // Escape closes an open folder or secret field, focused or

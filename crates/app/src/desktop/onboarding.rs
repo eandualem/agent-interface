@@ -1843,9 +1843,11 @@ fn size_steps(row: gpui::Div) -> gpui::Div {
     // At the end of the sizes a step still keeps the keys it has: they would
     // fall to the screen, whose main button the next Enter would press.
     let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
-        ui::stop_quiet(div().id(id))
+        div()
+            .id(id)
             .size(px(t.size.revision_step))
             .rounded(px(t.radius.icon_button))
+            .map(ui::stop_quiet)
             .flex()
             .items_center()
             .justify_center()

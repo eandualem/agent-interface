@@ -1115,7 +1115,10 @@ impl Render for NameField {
                     cx.listener(|field, event, _, cx| field.scroll_wheel(event, cx)),
                 )
             })
-            .track_focus(&super::components::field_focus(&self.focus))
+            .track_focus(&super::components::field_focus(
+                &self.focus,
+                self.composing(),
+            ))
             .map(|field| super::components::stop_field(field, &self.focus))
             .cursor_text()
             .on_key_down(cx.listener(Self::key))

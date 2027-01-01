@@ -34,6 +34,8 @@ pub struct Stops {
     pub scroll: ScrollHandle,
     outer: Option<ScrollHandle>,
     handles: Rc<RefCell<HashMap<ElementId, FocusHandle>>>,
+    /// The field whose input method is composing, and so has its keys.
+    composing: Rc<RefCell<Option<FocusHandle>>>,
     /// Handles for buttons not drawn before: these are made without an app.
     spare: Rc<RefCell<Vec<FocusHandle>>>,
 }
@@ -89,7 +91,7 @@ impl Stops {
     }
 
     /// Tab and Shift+Tab go to the next stop inside `screen`. False for any
-    /// other key.
+    /// other key, and while the field that has the keys is composing.
     pub fn key<V>(
         &self,
         event: &gpui::KeyDownEvent,
@@ -100,6 +102,10 @@ impl Stops {
         let key = &event.keystroke;
         let back = key.modifiers.shift;
         if key.key != "tab" || key.modifiers.number_of_modifiers() != u8::from(back) {
+            return false;
+        }
+        let composing = self.composing.borrow().clone();
+        if composing.is_some_and(|field| field.is_focused(window)) {
             return false;
         }
         let before = window.focused(cx);
@@ -329,7 +335,24 @@ pub fn stop_field<E: Styled + ParentElement>(frame: E, focus: &FocusHandle) -> E
 }
 
 /// What a field tracks for its `focus`: a stop where [`Stops::around`] draws it.
-pub fn field_focus(focus: &FocusHandle) -> FocusHandle {
-    let stop = focus.tab_stop || SCREEN.with_borrow(Option::is_some);
-    focus.clone().tab_stop(stop)
+/// While it is `composing`, Tab stays with its input method.
+pub fn field_focus(focus: &FocusHandle, composing: bool) -> FocusHandle {
+    let screen = SCREEN.with_borrow(Clone::clone);
+    if let Some(stops) = &screen {
+        let mut field = stops.composing.borrow_mut();
+        if composing {
+            *field = Some(focus.clone());
+        } else if field.as_ref() == Some(focus) {
+            *field = None;
+        }
+    }
+    focus.clone().tab_stop(focus.tab_stop || screen.is_some())
+}
+
+/// What the button `id` of the screen being drawn tracks, to give it the keys
+/// back when what it opened closes.
+pub fn button_focus(id: impl Into<ElementId>) -> Option<FocusHandle> {
+    SCREEN
+        .with_borrow(Clone::clone)
+        .and_then(|stops| stops.handle(id.into()))
 }

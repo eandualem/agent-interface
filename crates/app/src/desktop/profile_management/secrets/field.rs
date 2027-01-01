@@ -179,7 +179,7 @@ impl Render for Masked {
         let shown = self.value.chars().count();
         ui::setup_field(self.focus.is_focused(window))
             .id("secret-value")
-            .track_focus(&ui::field_focus(&self.focus))
+            .track_focus(&ui::field_focus(&self.focus, false))
             .map(|field| ui::stop_field(field, &self.focus))
             .cursor_text()
             .on_key_down(cx.listener(Self::key))

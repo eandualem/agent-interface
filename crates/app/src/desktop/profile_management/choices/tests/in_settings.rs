@@ -375,6 +375,49 @@ fn saved_setups_open_by_keys_and_follow_them(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_closes_a_profiles_menu_before_its_page(cx: &mut TestAppContext) {
+    let mut settings = InSettings::page(ready(), LOW, 0, cx);
+    settings.to("management-more");
+    settings.press("enter");
+    settings.to("saved-setup");
+    settings.press("escape");
+    assert_eq!(settings.on(), "management-more");
+    let met = settings.around(|_, _| ());
+    assert!(!met.iter().any(|on| on == "saved-setup"), "{met:?}");
+    settings.close();
+}
+
+#[gpui::test]
+fn tab_stays_with_a_field_that_is_composing(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let mut settings = InSettings::open(ready(), USUAL, cx);
+    let name = settings
+        .form()
+        .read_with(&settings.cx, |form, _| form.name.clone());
+    name.update_in(&mut settings.cx, |name, window, cx| {
+        window.focus(&name.focus, cx);
+        name.replace_and_mark_text_in_range(None, "ka", None, window, cx);
+        cx.notify();
+    });
+    settings.settle();
+    let in_name = |settings: &mut InSettings| {
+        name.update_in(&mut settings.cx, |name, window, _| {
+            name.focus.is_focused(window)
+        })
+    };
+    settings.press("tab");
+    assert!(in_name(&mut settings));
+    name.update_in(&mut settings.cx, |name, window, cx| {
+        name.replace_text_in_range(None, "か", window, cx);
+        cx.notify();
+    });
+    settings.settle();
+    settings.press("tab");
+    assert!(!in_name(&mut settings));
+    settings.close();
+}
+
+#[gpui::test]
 fn a_profile_is_joined_by_keys(cx: &mut TestAppContext) {
     let mut settings = InSettings::page(ready(), LOW, 0, cx);
     settings.to("management-back");
