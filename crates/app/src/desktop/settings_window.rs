@@ -119,8 +119,8 @@ pub struct SettingsWindow {
     pages_scroll: gpui::ScrollHandle,
     /// The last Tab pressed moved the keys, so held on it writes nothing.
     tab_moved: bool,
-    /// What had the keys as Settings was last drawn.
-    had_keys: Option<gpui::WeakFocusHandle>,
+    /// What had the keys as Settings was last drawn, and the window's size then.
+    had_keys: Option<(Option<gpui::WeakFocusHandle>, gpui::Size<gpui::Pixels>)>,
     /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
     /// Built when Pro is first chosen, so other pages never ask Agent Interface Core.
@@ -1133,6 +1133,7 @@ impl SettingsWindow {
         let t = tokens();
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .size(px(t.size.chip + t.space.s4))
             .flex()
             .flex_shrink_0()
@@ -2192,7 +2193,10 @@ impl Render for SettingsWindow {
         let rail = compact(window);
         self.narrow = rail;
         // What takes the keys by itself comes into view too, as a field that opens.
-        let keys = window.focused(cx).map(|focus| focus.downgrade());
+        // So does what has them where the page is laid out anew: a larger interface,
+        // chosen by keys, makes the rows above its button longer.
+        let focus = window.focused(cx).map(|focus| focus.downgrade());
+        let keys = Some((focus, window.viewport_size()));
         if keys != self.had_keys {
             self.had_keys = keys;
             if window.last_input_was_keyboard() {

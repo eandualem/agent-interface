@@ -237,6 +237,27 @@ fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
     keys.harness.close(&mut keys.cx);
 }
 
+/// What has the keys stays in sight as the page is laid out anew around it, as a
+/// larger interface does to a window: it has less room, and fewer themes in a row.
+#[gpui::test]
+fn what_has_the_keys_stays_in_sight_in_a_smaller_window(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-smaller", Page::Appearance, cx);
+    keys.cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    keys.to("interface-larger", "tab");
+    for (width, height) in [(1000., 700.), (760., 520.), (480., 400.), (360., 340.)] {
+        keys.cx.simulate_resize(gpui::size(px(width), px(height)));
+        keys.settle();
+        assert_eq!(keys.on().as_deref(), Some("interface-larger"));
+        let page = keys.cx.debug_bounds("settings-page-body").unwrap();
+        let button = keys.cx.debug_bounds("interface-larger").unwrap();
+        assert!(
+            page.contains(&button.center()),
+            "{button:?} in {page:?} at {width} by {height}"
+        );
+    }
+    keys.harness.close(&mut keys.cx);
+}
+
 /// Space and Enter press what has the keys, which stay there. A key held on
 /// presses it once.
 #[gpui::test]
