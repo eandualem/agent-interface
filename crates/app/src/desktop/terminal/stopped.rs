@@ -438,6 +438,12 @@ impl LiveTerminal {
                     this.card.pressed = left.then(|| Press {
                         keys: window.focused(cx),
                     });
+                    // The press itself may take them from Jump or Notes.
+                    cx.defer_in(window, |this, window, cx| {
+                        if let Some(press) = &mut this.card.pressed {
+                            press.keys = window.focused(cx);
+                        }
+                    });
                 }))
                 // With Control held macOS reports the release as a right one.
                 .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
@@ -1054,8 +1060,12 @@ mod tests {
             said.origin + point(px(1.), px(3.)),
             said.bottom_right() - point(px(1.), px(3.)),
         );
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.dispatch_action(crate::desktop::Copy);
+        let by_menu = vcx.read_from_clipboard().and_then(|item| item.text());
         harness.close(&mut vcx);
         assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(by_menu.as_deref(), Some(WHY));
     }
 
     /// A drag that ends beside the card has the keys go to its pane too.
@@ -1295,6 +1305,38 @@ mod tests {
         );
         let chosen = chosen(&harness, &vcx);
         harness.close(&mut vcx);
+        assert_eq!(chosen, worker);
+        assert_eq!(copied.as_deref(), Some(WHY));
+    }
+
+    /// The press that begins the drag closes Jump, which gives its keys up. The
+    /// card's pane takes them at the release all the same.
+    #[gpui::test]
+    fn a_drag_that_closes_jump_chooses_its_pane(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("jump-then-drag", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_jump(point(px(12.), px(12.)), window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+        );
+        let closed = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.jump.is_none())
+            .unwrap();
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert!(closed, "the press did not close Jump");
         assert_eq!(chosen, worker);
         assert_eq!(copied.as_deref(), Some(WHY));
     }
