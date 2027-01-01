@@ -135,6 +135,11 @@ impl Selection {
         self.drags_row() && matches!(event, gpui::ClickEvent::Mouse(_))
     }
 
+    /// Whether a drag that has selected text still goes on.
+    pub(in crate::desktop) fn dragging(&self) -> bool {
+        self.dragging && self.has_selection()
+    }
+
     /// Whether the last press was on row text and selected some of it.
     pub(in crate::desktop) fn drags_row(&self) -> bool {
         self.row_press && self.has_selection()

@@ -1280,6 +1280,11 @@ impl Render for Browser {
                     }
                 },
             ))
+            .capture_action(cx.listener(|browser, _: &Copy, _, cx| {
+                if browser.copy_dragged(&super::launch::edit_key("c").keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(
                 cx.listener(|browser, _: &Copy, window, cx| browser.reader_edit("c", window, cx)),
             )
@@ -1310,6 +1315,12 @@ impl Render for Browser {
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
+                    if shortcuts::command_for(&event.keystroke).is_none()
+                        && browser.copy_dragged(&event.keystroke, cx)
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
                     // A Start press can outlive the notice and its watch.
                     // On X11 a repeat may include a synthetic key release.
                     if browser.service_press.as_ref() == Some(&event.keystroke.key) {

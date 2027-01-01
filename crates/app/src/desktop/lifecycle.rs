@@ -30,6 +30,16 @@ impl Browser {
         }
     }
 
+    /// Copy what a drag over a pane's own words has selected so far. The keys
+    /// go to that pane only once it is let go, and until then may be a running
+    /// terminal's, which must not hear the Ctrl-C.
+    pub(super) fn copy_dragged(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        self.terminals.values().any(|terminal| {
+            terminal.read(cx).said_dragged()
+                && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
+        })
+    }
+
     pub(super) fn reader_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let handled = self.reader_has_keys(window, cx)
             && !self.profile_flow_here(cx)

@@ -1966,6 +1966,11 @@ impl LiveTerminal {
         key.key == "c" && said.key(key, cx)
     }
 
+    /// Whether a drag over the pane's own words goes on.
+    pub(super) fn said_dragged(&self) -> bool {
+        self.said.borrow().dragging()
+    }
+
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (design::tokens(), design::colors());
         // Settings changes apply to terminals that are already connected.

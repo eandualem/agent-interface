@@ -1044,6 +1044,37 @@ mod tests {
         assert_eq!(chosen, worker);
     }
 
+    /// Copy pressed before the drag is let go takes what it has selected, and is
+    /// not heard by the pane that still has the keys.
+    #[gpui::test]
+    fn the_reason_is_copied_while_it_is_dragged_over(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("copy-reason-held", cx);
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        assert_ne!(other, worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        let still = chosen(&harness, &vcx);
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(still, other);
+    }
+
     /// A drag with Shift held chooses the card's pane as another does.
     #[gpui::test]
     fn the_reason_is_copied_after_a_drag_with_shift(cx: &mut TestAppContext) {
