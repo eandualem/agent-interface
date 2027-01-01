@@ -4792,6 +4792,61 @@ mod tests {
             );
         }
 
+        /// The middle of a cell of the first pane.
+        fn cell_at(
+            view: &gpui::Entity<TerminalView>,
+            vcx: &mut gpui::VisualTestContext,
+            row: f32,
+            col: f32,
+        ) -> gpui::Point<Pixels> {
+            let (bounds, cell) = view
+                .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                .unwrap();
+            bounds.origin + point(cell.width * (col + 0.5), cell.height * (row + 0.5))
+        }
+
+        /// Also in a program that takes clicks, which then hears nothing of it.
+        /// Any other click is the terminal's own, as before.
+        fn opens_the_address(screen: &[u8], cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), screen);
+            let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+            let on = cell_at(&view, vcx, 0., 10.);
+            let beside = cell_at(&view, vcx, 0., 1.);
+            let away = cell_at(&view, vcx, 5., 10.);
+            let held = Modifiers::secondary_key();
+
+            vcx.simulate_click(beside, held);
+            vcx.simulate_click(on, Modifiers::none());
+            vcx.simulate_mouse_down(on, MouseButton::Left, held);
+            vcx.simulate_mouse_move(away, Some(MouseButton::Left), held);
+            vcx.simulate_mouse_up(away, MouseButton::Left, held);
+            assert_eq!(
+                vcx.opened_url(),
+                None,
+                "beside it, without the key, dragged off"
+            );
+
+            wait_answered(&view, vcx);
+            let before = session.sent.lock().unwrap().len();
+            vcx.simulate_click(on, held);
+            assert_eq!(vcx.opened_url().as_deref(), Some("https://example.com/a"));
+            wait_answered(&view, vcx);
+            assert_eq!(session.sent.lock().unwrap().len(), before);
+        }
+
+        #[gpui::test]
+        fn a_click_with_the_key_held_opens_the_address_under_it(cx: &mut TestAppContext) {
+            opens_the_address(b"see https://example.com/a for it", cx);
+        }
+
+        #[gpui::test]
+        fn an_address_opens_in_a_program_that_takes_clicks(cx: &mut TestAppContext) {
+            opens_the_address(
+                b"\x1b[?1000h\x1b[?1006hsee https://example.com/a for it",
+                cx,
+            );
+        }
+
         #[gpui::test]
         fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
