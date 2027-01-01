@@ -199,6 +199,12 @@ impl Text {
         }
     }
 
+    /// The one line as it is drawn, byte for byte: a tab has no sign of its own, and is
+    /// as long as a space.
+    fn drawn(&self) -> String {
+        self.value.replace('\t', " ")
+    }
+
     pub(super) fn snap(&self, offset: usize) -> usize {
         self.value
             .grapheme_indices(true)
@@ -601,7 +607,7 @@ impl NameField {
             return self.text.value.len();
         }
         match (&self.line, self.bounds) {
-            (Some(line), Some(bounds)) if line.text.as_ref() == self.text.value => self
+            (Some(line), Some(bounds)) if *line.text == self.text.drawn() => self
                 .text
                 .snap(line.closest_index_for_x(position.x - bounds.left() + self.scroll)),
             _ => self.text.cursor,
@@ -721,8 +727,7 @@ impl NameField {
             strikethrough: None,
         };
         let line = window.text_system().shape_line(
-            // A tab has no sign of its own, and is as long as a space.
-            self.text.value.replace('\t', " ").into(),
+            self.text.drawn().into(),
             style.font_size.to_pixels(window.rem_size()),
             &[run],
             None,
@@ -1019,7 +1024,7 @@ impl EntityInputHandler for NameField {
             ));
         }
         let line = self.line.as_ref()?;
-        if line.text.as_ref() != self.text.value {
+        if *line.text != self.text.drawn() {
             return None;
         }
         let range = self.text.bytes(range);
@@ -1460,6 +1465,28 @@ mod tests {
             ))],
         };
         assert!(!holds_images(&mixed_paths));
+    }
+
+    #[gpui::test]
+    fn a_click_finds_its_place_beside_a_tab(cx: &mut gpui::TestAppContext) {
+        let (field, vcx) = cx.add_window_view(|window, cx| {
+            let mut field = NameField::new("", window, cx);
+            field.keep_tabs();
+            field.text.replace(None, "name\tvalue\n", false);
+            field
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        field.read_with(vcx, |field, _| {
+            assert_eq!(field.text.value, "name\tvalue");
+            let line = field.line.as_ref().unwrap();
+            let origin = field.bounds.unwrap().origin;
+            for byte in [0, 2, 5, 10] {
+                let at = origin + point(line.x_for_index(byte) - field.scroll, px(1.));
+                assert_eq!(field.hit(at), byte);
+            }
+        });
     }
 
     #[gpui::test]
