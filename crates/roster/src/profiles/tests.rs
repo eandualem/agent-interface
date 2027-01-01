@@ -557,7 +557,7 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
             answer(
                 stream,
                 match path.as_str() {
-                    "/api/swarms" => json!({"items": []}),
+                    path if path.starts_with("/api/swarms") => json!({"items": []}),
                     "/api/status/services" => json!({"machines": []}),
                     _ => json!({"state": "dnd", "set_at": null}),
                 },
@@ -571,7 +571,12 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
     let roster = profile.connect().unwrap().roster().unwrap();
     assert_eq!(
         server.join().unwrap(),
-        ["/api/presence", "/api/status/services", "/api/swarms"]
+        [
+            "/api/presence",
+            "/api/status/services",
+            // Not the teams that have ended: nothing shows them, and they pile up.
+            "/api/swarms?ended_since=9999-12-31T23:59:59Z",
+        ]
     );
     assert_eq!(roster.states["coder"], "busy");
     assert!(roster.swarms_read && roster.machines_read);
