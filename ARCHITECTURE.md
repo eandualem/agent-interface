@@ -6200,7 +6200,10 @@ remain unavailable.
 Team, Plans and agent cards send Start and Resume with `wait: true` so Core
 can report why the CLI exited before coming online. An offline
 roster entry alone cannot explain a launch failure. The navigation panel's agent
-menu does the same. A terminal pane keeps `wait: false`.
+menu and a stopped agent's pane do the same. Core then answers only once the CLI is at
+its prompt, asks a person something, exits or runs out of time, a minute by default. So
+the pane does not open with the answer but as soon as the roster lists the agent
+running, which it does about when a start that does not wait would be answered.
 
 Core can take minutes to answer a start, stop, restart or removal. Each one
 runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
@@ -7793,7 +7796,7 @@ unbound.
 A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
 pane offers Resume and Start new. Both send `POST /api/agents/{name}/start`
-with `wait: false` and `resume: true` for Resume or `resume: false` for Start new.
+with `wait: true` and `resume: true` for Resume or `resume: false` for Start new.
 Every start and restart of an agent that the roster lists, from a pane, the agent
 menu, Team, Plans or an agent's card, names the registration shown there
 (`expected_registration_id`), if the service listed

@@ -469,7 +469,7 @@ fn a_start_and_a_restart_name_the_agent_they_are_meant_for() {
         [
             json!({"resume": true, "wait": false, "expected_registration_id": expected}),
             json!({
-                "resume": false, "wait": false, "runtime": "codex",
+                "resume": false, "wait": true, "runtime": "codex",
                 "expected_registration_id": expected
             }),
             json!({"resume": false, "start": true, "expected_registration_id": expected}),
@@ -485,7 +485,7 @@ fn a_core_that_checks_no_registration_is_sent_none() {
         sent,
         [
             json!({"resume": true, "wait": false}),
-            json!({"resume": false, "wait": false, "runtime": "codex"}),
+            json!({"resume": false, "wait": true, "runtime": "codex"}),
             json!({"resume": false, "start": true}),
         ]
     );

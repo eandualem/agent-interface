@@ -191,7 +191,11 @@ impl LiveTerminal {
     /// `agent` is the stopped agent the pane may start now.
     fn over(&self, ended: &Ended, agent: Option<&str>) -> Option<Over> {
         let launch = self.card.launch.clone();
-        if self.launching {
+        // A pane that stopped trying to open, or goes on although the service
+        // failed several times, says why.
+        let opening = (self.awaited || self.connecting) && !self.failures.said();
+        // Core may answer long after the roster lists the agent running.
+        if self.launching && (self.agent.is_some() || opening) {
             return launch.map(Over::Starting);
         }
         let started = matches!(
@@ -201,13 +205,11 @@ impl LiveTerminal {
         // A remote agent the roster lists running, whose pane failed to open.
         let reopens = agent.is_none() && self.target.remote_bound() && ended.error.is_some();
         match (&self.launch_result, launch) {
-            // Its remote pane stopped trying to open, or goes on although the
-            // service failed several times: say why.
             (_, Some(_))
                 if started
                     && self.agent.is_some()
                     && self.target.remote().is_some()
-                    && (self.failures.said() || !(self.awaited || self.connecting)) =>
+                    && !opening =>
             {
                 self.error.clone().map(Over::Unopened)
             }
@@ -384,7 +386,8 @@ impl LiveTerminal {
             (0, seconds) => format!("{label} · {seconds}s"),
             (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
         };
-        let unanswered = self.launching && waited >= WAITS;
+        // Once the roster lists it running, its machine has been heard from.
+        let unanswered = self.launching && self.agent.is_some() && waited >= WAITS;
         let counts = match over {
             Over::Stopped(_) => self.card.since.is_some(),
             _ => starting,

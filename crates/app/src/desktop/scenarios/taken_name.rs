@@ -489,7 +489,7 @@ fn a_resume_names_the_agent_that_the_card_is_of(cx: &mut TestAppContext) {
         agents.update(stopped_as(THIRD));
     });
     let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
-    let sent = json!({ "resume": true, "wait": false, "expected_registration_id": SHOWN });
+    let sent = json!({ "resume": true, "wait": true, "expected_registration_id": SHOWN });
     assert_eq!(request.json(), sent);
     close_browser(window, &mut vcx);
 }
@@ -513,7 +513,7 @@ fn a_pane_opens_whom_an_older_core_started(cx: &mut TestAppContext) {
         agents.update(stopped_as(THIRD));
     });
     let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
-    assert_eq!(request.json(), json!({ "resume": true, "wait": false }));
+    assert_eq!(request.json(), json!({ "resume": true, "wait": true }));
     wait_until(&mut vcx, window, |_, _| {
         expected(&core).last().unwrap().as_deref() == Some(THIRD)
     });

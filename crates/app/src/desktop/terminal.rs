@@ -657,6 +657,12 @@ impl LiveTerminal {
                 self.launch_result_agent = None;
             }
             self.retry = Retry::default();
+            // What was started here is up. Core answers the start only once the CLI
+            // is at its prompt, and the pane does not wait for that.
+            if self.launching && self.agent.is_none() && !self.attached(cx) {
+                self.awaited = self.target.remote().is_some();
+                self.start(cx);
+            }
             self.sync_reconnect_task(cx);
             self.redraw(cx);
         }
@@ -801,8 +807,10 @@ impl LiveTerminal {
         }
     }
 
-    /// Ask Core once to resume or start this pane's agent. The saved
-    /// attachment then connects through the automatic retry. `shown` is the
+    /// Ask Core once to resume or start this pane's agent, and to answer once its CLI
+    /// is at its prompt or has exited, since it then says why. The saved attachment
+    /// connects as soon as the roster lists the agent running ([`Self::set_agent`]),
+    /// or else with the answer. `shown` is the
     /// registration of the agent that the card was drawn for, if it knew one. An
     /// older Core starts whoever has the name, so the pane goes on with that one.
     fn launch(&mut self, launch: Launch, shown: Option<String>, cx: &mut Context<Self>) {
@@ -833,7 +841,7 @@ impl LiveTerminal {
             let since = Instant::now();
             let outcome = match runtime {
                 Some(runtime) => connection.start_agent_in(&name, shown.as_deref(), &runtime),
-                None => connection.start_agent(&name, shown.as_deref(), resume, false),
+                None => connection.start_agent(&name, shown.as_deref(), resume, true),
             };
             slow_start::record("terminal", since, &outcome);
             outcome
@@ -848,11 +856,12 @@ impl LiveTerminal {
                 terminal.launching = false;
                 let remote = terminal.target.remote().is_some();
                 let same = terminal.agent.as_ref() == Some(&agent);
-                // The roster may list a remote agent as running before its
-                // start returns; its pane still has to open.
-                if same || (remote && terminal.agent.is_none()) {
-                    // A remote stream that opened meanwhile stays as it is.
-                    let closed = !remote || terminal.error.is_some();
+                // The roster mostly lists the agent as running before its start
+                // returns. Its pane may still have to open, and its CLI may have
+                // exited since.
+                if same || terminal.agent.is_none() {
+                    // A terminal that opened meanwhile stays as it is.
+                    let closed = !terminal.attached(cx);
                     let refused = matches!(
                         result,
                         Outcome::Refused(_) | Outcome::RegistrationChanged(_)
@@ -2880,7 +2889,7 @@ mod tests {
         let asked = core.wait_for_request(0, "POST", "/api/agents/worker/start");
         assert_eq!(
             asked.json(),
-            serde_json::json!({ "resume": false, "wait": false, "runtime": "codex" })
+            serde_json::json!({ "resume": false, "wait": true, "runtime": "codex" })
         );
         launch_settles(&terminal, vcx);
         // Its own CLI is a plain fresh start.
@@ -2897,7 +2906,7 @@ mod tests {
         let asked = core.wait_for_request(since, "POST", "/api/agents/worker/start");
         assert_eq!(
             asked.json(),
-            serde_json::json!({ "resume": false, "wait": false })
+            serde_json::json!({ "resume": false, "wait": true })
         );
     }
 
