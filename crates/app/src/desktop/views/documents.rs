@@ -2115,10 +2115,6 @@ pub(super) fn reader(
                 .min_h_0()
                 .child(body),
         );
-    let measure = pane
-        .conversation
-        .as_ref()
-        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
     let covering = pane
         .conversation
         .as_ref()
@@ -2126,6 +2122,10 @@ pub(super) fn reader(
     if covering {
         find::leave_to_chat(pane, window, cx);
     }
+    let measure = pane
+        .conversation
+        .as_ref()
+        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
     let chat_panel = pane.conversation.clone().map(|conversation| {
         if covering {
             div()
