@@ -124,7 +124,7 @@ fn press_coder(harness: &BrowserHarness, vcx: &mut VisualTestContext, action: Ag
         .update(vcx, |browser, window, cx| {
             browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
             let menu = browser.agent_menu.as_ref().unwrap();
-            let (busy, ticket) = (menu.in_flight, menu.ticket.clone());
+            let (busy, ticket) = (menu.in_flight.any(), menu.ticket.clone());
             browser.agent_action(&ticket, action, window, cx);
             busy
         })

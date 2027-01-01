@@ -12,7 +12,7 @@ use super::{
     AgentAction, AgentMenu, Browser, TabAction, TabMenu,
     agent_status::LiveAgents,
     navigation_origin, profile_reads,
-    views::{NOT_SENT, apart, slow_start},
+    views::{NOT_SENT, apart, in_flight::Asked, slow_start},
     workspace_profiles,
 };
 use crate::library::Library;
@@ -84,7 +84,7 @@ impl UnderWay {
             let ended = loop {
                 cx.background_executor().timer(RESTART_ASK).await;
                 let Ok(Some(read)) = this.update(cx, |browser, cx| {
-                    browser.keeps_restart(&self).then(|| {
+                    browser.keeps(&self).then(|| {
                         let connection = self.connection.clone();
                         let name = self.name.clone();
                         profile_reads::owned(cx, &self.connection, move || {
@@ -126,8 +126,8 @@ impl UnderWay {
 }
 
 impl Browser {
-    fn keeps_restart(&self, restart: &Rc<UnderWay>) -> bool {
-        self.under_way.iter().any(|own| Rc::ptr_eq(own, restart))
+    fn keeps(&self, asked: &Rc<UnderWay>) -> bool {
+        self.under_way.iter().any(|own| Rc::ptr_eq(own, asked))
     }
 
     /// What the status row says of the newest start or stop from the agent menu,
@@ -166,7 +166,7 @@ impl Browser {
         ended: Option<Option<Restarted>>,
         cx: &mut Context<Self>,
     ) {
-        if !self.keeps_restart(restart) {
+        if !self.keeps(restart) {
             return;
         }
         self.under_way.retain(|own| !Rc::ptr_eq(own, restart));
@@ -278,13 +278,14 @@ impl Browser {
         let status = agents.known(name);
         let unheard = agents.unheard(name);
         let may_start_unheard = agents.may_start_unheard(name);
+        let runs = agents.runs(name);
         let machine = agents
             .machine(name)
             .filter(|machine| machine.is_remote(connection.identity()))
             .map(|machine| agents.machine_display_name(&machine));
         let in_flight = self
             .agent_actions_in_flight
-            .contains(&action_key(connection, name));
+            .of(&action_key(connection, name));
         let registration_id = shown.or_else(|| agents.registration_id(name));
         let connection = connection.clone();
         self.close_menus();
@@ -306,6 +307,7 @@ impl Browser {
             may_start_unheard,
             machine,
             in_flight,
+            runs,
             confirming_stop: false,
         });
         if let Some(focus) = &self.navigation {
@@ -369,15 +371,20 @@ impl Browser {
             cx.notify();
             return;
         }
-        match action {
+        let asked = match action {
             AgentAction::OpenTerminal => {
                 self.go_to_agent_target(&menu.target, window, cx);
                 return;
             }
-            AgentAction::Start { .. } | AgentAction::Stop | AgentAction::Restart { .. } => {}
-        }
+            AgentAction::Start { .. } => Asked::Start,
+            AgentAction::Stop => Asked::Stop,
+            AgentAction::Restart { .. } => Asked::Restart,
+        };
         let key = action_key(&menu.connection, &menu.name);
-        if !self.agent_actions_in_flight.insert(key.clone()) {
+        // By now, and not as the menu was opened.
+        let agents = self.active_agents();
+        let runs = agents.is_some_and(|agents| agents.runs(&menu.name));
+        if !self.agent_actions_in_flight.begin(key.clone(), asked, runs) {
             return;
         }
         let generation = self.library_generation;
@@ -401,6 +408,12 @@ impl Browser {
             connection: connection.clone(),
             origin,
         });
+        if asked == Asked::Stop {
+            // What becomes of its start matters no longer.
+            self.under_way.retain(|old| {
+                !(matches!(old.does, Does::Start { .. }) && old.same_agent(&under_way))
+            });
+        }
         self.under_way.push(under_way.clone());
         // `under_way` says it from here.
         self.save_notice = None;
@@ -447,14 +460,23 @@ impl Browser {
                 if browser.library_generation != generation {
                     return;
                 }
-                browser.agent_actions_in_flight.remove(&key);
-                // Opened meanwhile, it only opens the terminal and shows what the agent
-                // did before.
-                let old = browser.agent_menu.as_ref();
-                if old.is_some_and(|menu| action_key(&menu.connection, &menu.name) == key) {
-                    browser.close_menus();
-                    // The panel had the keys for it: they go back as it is drawn.
-                    browser.menu_dismissed = true;
+                browser.agent_actions_in_flight.end(&key, asked);
+                let out = browser.agent_actions_in_flight.of(&key);
+                let old = browser.agent_menu.as_mut();
+                if let Some(menu) =
+                    old.filter(|menu| action_key(&menu.connection, &menu.name) == key)
+                {
+                    let came_up = asked == Asked::Start && message.is_none();
+                    if came_up && menu.runs {
+                        // It still holds, and the person may be about to stop the agent
+                        // in it.
+                        menu.in_flight = out;
+                    } else {
+                        // Opened meanwhile, it shows what the agent did before.
+                        browser.close_menus();
+                        // The panel had the keys for it: they go back as it is drawn.
+                        browser.menu_dismissed = true;
+                    }
                     cx.notify();
                 }
                 if let Some(id) = taken {
@@ -466,8 +488,9 @@ impl Browser {
                     under_way.follow(id, cx);
                     return;
                 }
+                let kept = browser.keeps(&under_way);
                 browser.under_way.retain(|old| !Rc::ptr_eq(old, &under_way));
-                if let Some(message) = message {
+                if let Some(message) = message.filter(|_| kept) {
                     // The person may have moved on, or asked something of another
                     // agent: the result replaces whatever is said by now.
                     browser.save_notice = Some(format!("{agent}: {message}"));

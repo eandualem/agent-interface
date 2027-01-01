@@ -2093,7 +2093,8 @@ mod tests {
                         .unwrap()
                 };
                 click(&mut vcx, "agent-action-stop");
-                assert_eq!(menu(&vcx), Some(false), "{label}: Stop waits");
+                let asks = verb == "start";
+                assert_eq!(menu(&vcx), Some(asks), "{label}: Stop waits for a stop");
                 click(&mut vcx, "agent-action-open");
                 assert_eq!(menu(&vcx), None, "{label}: Open terminal does not");
                 harness.wait_until(&mut vcx, |browser| {
@@ -2108,6 +2109,174 @@ mod tests {
                 held.release();
                 harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
                 harness.close(&mut vcx);
+            }
+        }
+
+        /// Core keeps the answer to a start until the CLI is at its prompt, and carries
+        /// out a stop asked for meanwhile right after it.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn an_agent_that_still_starts_can_be_stopped_from_its_menu(cx: &mut TestAppContext) {
+            #[derive(Clone, Copy, PartialEq)]
+            enum Answered {
+                /// While the menu asks whether to stop.
+                Asked,
+                /// While the stop is out.
+                Stopping,
+                /// After the stop.
+                Stopped,
+            }
+            use Answered::{Asked, Stopped, Stopping};
+
+            const WHY: &str = "The CLI exited with status 17.";
+            for (label, came_up, answered) in [
+                ("lc-stop-asked-up", true, Asked),
+                ("lc-stop-asked-exited", false, Asked),
+                ("lc-stop-up", true, Stopping),
+                ("lc-stop-exited", false, Stopping),
+                ("lc-stop-late", false, Stopped),
+            ] {
+                let snapshot = coder_snapshot("offline", None);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let answer = if came_up {
+                    serde_json::json!({
+                        "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                    })
+                } else {
+                    serde_json::json!({ "ok": false, "ready": "exited", "reason": WHY })
+                };
+                let path = "/api/agents/coder/start";
+                let start = server.enqueue_held("POST", path, FakeReply::ok(answer));
+                let done = FakeReply::ok(serde_json::json!({"session": "coder", "ok": true}));
+                let stop = server.enqueue_held("POST", "/api/agents/coder/stop", done);
+                let key = (server.profile_id().to_owned(), "coder".to_owned());
+                start_coder(&harness, &mut vcx);
+                start.wait_arrived();
+                let listed = serde_json::json!({ "items": [{
+                    "name": "coder", "state": "busy", "state_source": "push", "online": true,
+                }] });
+                let mut runs = Snapshot::default();
+                runs.update(listed.to_string().as_bytes());
+                harness.agents.as_ref().unwrap().update(runs);
+                let open_menu = |vcx: &mut VisualTestContext| {
+                    harness
+                        .window
+                        .update(vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu("coder", None, at, window, cx);
+                        })
+                        .unwrap();
+                    vcx.refresh().unwrap();
+                };
+                let asks = |vcx: &mut VisualTestContext| {
+                    vcx.debug_bounds("agent-action-stop-confirm").is_some()
+                };
+                open_menu(&mut vcx);
+                click(&mut vcx, "agent-action-stop");
+                assert!(asks(&mut vcx), "{label}: Stop can be chosen");
+                let mut start = Some(start);
+                if answered == Asked {
+                    start.take().unwrap().release();
+                    harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                    vcx.refresh().unwrap();
+                    // Only an agent that came up is still to be stopped.
+                    assert_eq!(asks(&mut vcx), came_up, "{label}: the question");
+                    let held = harness.window.read_with(&vcx, |browser, _| {
+                        browser.agent_menu.as_ref().map(|menu| menu.in_flight.any())
+                    });
+                    assert_eq!(held.unwrap(), came_up.then_some(false), "{label}: Restart");
+                }
+                if answered == Asked && !came_up {
+                    let why = format!("coder in {label}: {WHY}");
+                    assert_eq!(said(&harness, &vcx), Some(why));
+                    harness.close(&mut vcx);
+                    continue;
+                }
+                click(&mut vcx, "agent-action-stop-confirm");
+                stop.wait_arrived();
+                open_menu(&mut vcx);
+                click(&mut vcx, "agent-action-stop");
+                assert!(!asks(&mut vcx), "{label}: one stop at a time");
+                if answered == Stopping {
+                    start.take().unwrap().release();
+                    harness.wait_until(&mut vcx, |b| {
+                        !b.agent_actions_in_flight.of(&key).start_is_out()
+                    });
+                }
+                let pending = said(&harness, &vcx);
+                assert_eq!(pending.as_deref(), Some("Stopping coder…"), "{label}");
+                stop.release();
+                let done = format!("coder in {label}: Stopped coder.");
+                harness.wait_until(&mut vcx, |b| b.save_notice.as_ref() == Some(&done));
+                if let Some(start) = start {
+                    start.release();
+                }
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                assert_eq!(said(&harness, &vcx), Some(done), "{label}");
+                harness.close(&mut vcx);
+            }
+        }
+
+        /// A stop could reach Core before the start until the agent is known to have come
+        /// up since, which one that ran already as the start was chosen is not. And a
+        /// menu that still offers the start goes with the answer.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_stop_waits_for_a_start_that_core_may_not_have_yet(cx: &mut TestAppContext) {
+            let list = |state: &str, online: bool| {
+                let listed = serde_json::json!({ "items": [{
+                    "name": "coder", "state": state, "online": online,
+                    "machine": { "id": "other-machine", "name": "laptop" },
+                }] });
+                let machines = serde_json::json!({ "machines": [{
+                    "id": "other-machine", "name": "laptop", "home": false, "state": "online",
+                }] });
+                let mut snapshot = Snapshot::default();
+                snapshot.update(listed.to_string().as_bytes());
+                snapshot.update_machines(Some(machines.to_string().as_bytes()));
+                snapshot
+            };
+            let up = serde_json::json!({
+                "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+            });
+            // Whether the agent came up by itself under the open menu, before the press.
+            for (label, ran) in [("lc-unheard", false), ("lc-ran", true)] {
+                let unknown = list("unknown", false);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, unknown, cx);
+                let server = harness.server.as_ref().unwrap();
+                let agents = harness.agents.as_ref().unwrap();
+                let path = "/api/agents/coder/start";
+                let start = server.enqueue_held("POST", path, FakeReply::ok(up.clone()));
+                let open_menu = |vcx: &mut VisualTestContext| {
+                    harness
+                        .window
+                        .update(vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu("coder", None, at, window, cx);
+                        })
+                        .unwrap();
+                    vcx.refresh().unwrap();
+                };
+                open_menu(&mut vcx);
+                if ran {
+                    agents.update(list("busy", true));
+                }
+                click(&mut vcx, "agent-action-start");
+                start.wait_arrived();
+                open_menu(&mut vcx);
+                let offers = vcx.debug_bounds("agent-action-start").is_some();
+                click(&mut vcx, "agent-action-stop");
+                let asks = vcx.debug_bounds("agent-action-stop-confirm").is_some();
+                agents.update(list("busy", true));
+                start.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                let open = harness
+                    .window
+                    .read_with(&vcx, |b, _| b.agent_menu.is_some());
+                harness.close(&mut vcx);
+                // One that ran as it was opened still holds.
+                assert_eq!((offers, asks, open.unwrap()), (!ran, false, ran), "{label}");
             }
         }
 
@@ -2665,7 +2834,7 @@ mod tests {
                         .update(vcx, |browser, window, cx| {
                             let at = point(px(80.0), px(120.0));
                             browser.open_agent_menu(name, None, at, window, cx);
-                            browser.agent_menu.as_ref().unwrap().in_flight
+                            browser.agent_menu.as_ref().unwrap().in_flight.any()
                         })
                         .unwrap()
                 };

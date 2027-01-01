@@ -667,6 +667,12 @@ impl LiveAgents {
         self.0.current.borrow().silences.get(name).cloned()
     }
 
+    /// Whether the agent `name` is known to run.
+    pub fn runs(&self, name: &str) -> bool {
+        let status = self.known(name);
+        status.online && !status.stale && status.silence.is_none()
+    }
+
     /// Whether the agent `name` is known to have stopped.
     pub fn stopped(&self, name: &str) -> bool {
         self.get(name).state == AgentState::Offline && self.silence(name).is_none()

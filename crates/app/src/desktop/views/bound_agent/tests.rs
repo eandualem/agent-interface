@@ -308,7 +308,7 @@ mod view_tests {
                 .enqueue("POST", "/api/agents/builder/restart", taken);
             harness.click("bound-agent-restart");
             harness.wait_until(|pane, cx| {
-                !pane.bound_agent.as_ref().unwrap().read(cx).action_in_flight
+                !pane.bound_agent.as_ref().unwrap().read(cx).in_flight.any()
             });
             harness.draw();
             harness
@@ -565,7 +565,7 @@ mod view_tests {
         harness.wait_until(|pane, cx| {
             pane.bound_agent
                 .as_ref()
-                .is_some_and(|c| !c.read(cx).action_in_flight)
+                .is_some_and(|c| !c.read(cx).in_flight.any())
         });
         assert_eq!(harness.posts(since), 1);
         harness.finish();
@@ -596,7 +596,7 @@ mod view_tests {
         harness.wait_until(|pane, cx| {
             pane.bound_agent
                 .as_ref()
-                .is_some_and(|c| !c.read(cx).action_in_flight)
+                .is_some_and(|c| !c.read(cx).in_flight.any())
         });
         assert_eq!(harness.posts(since), 0, "the second press is no answer");
         harness.draw();
