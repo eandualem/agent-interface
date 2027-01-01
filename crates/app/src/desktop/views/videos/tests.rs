@@ -792,13 +792,10 @@ fn a_list_hears_of_videos_only_while_it_is_on_screen(cx: &mut gpui::TestAppConte
 }
 
 /// The list to look at, alone in a window, with invented videos.
-#[cfg(all(
-    not(any(feature = "skip-shell-tests", feature = "skip-views-tests")),
-    target_os = "macos"
-))]
+#[cfg(target_os = "macos")]
 mod pictures {
     use super::*;
-    use crate::desktop::scenarios::pictures::draw;
+    use crate::desktop::scenarios::studio::draw;
 
     fn still(ground: [u8; 3]) -> Vec<u8> {
         let picture = image::RgbImage::from_fn(640, 360, |x, y| {

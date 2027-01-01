@@ -33,11 +33,7 @@ mod input;
 mod jobs;
 mod lines;
 mod next;
-#[cfg(all(
-    test,
-    not(any(feature = "skip-shell-tests", feature = "skip-views-tests")),
-    target_os = "macos"
-))]
+#[cfg(all(test, not(feature = "skip-views-tests"), target_os = "macos"))]
 mod pictures;
 mod seen;
 mod select;

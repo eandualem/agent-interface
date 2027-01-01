@@ -26,7 +26,7 @@ mod input_and_resize;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod moved_agents;
 #[cfg(not(feature = "skip-shell-tests"))]
-pub(in crate::desktop) mod pictures;
+mod pictures;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod preview_browser;
 #[cfg(not(feature = "skip-shell-tests"))]
@@ -39,6 +39,7 @@ mod setup_in_front;
 mod silent_machine;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod standalone;
+pub(in crate::desktop) mod studio;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod taken_name;
 #[cfg(debug_assertions)]

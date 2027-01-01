@@ -13,7 +13,7 @@ use agent_interface_code_text::{
 use gpui::Entity;
 
 use super::*;
-use crate::desktop::{design::colors, scenarios::pictures::draw};
+use crate::desktop::{design::colors, scenarios::studio::draw};
 
 /// The file as it was. No line of it is anybody's.
 const BASE: &str = r#"//! Ferries, and the quays they cross between.
