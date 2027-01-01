@@ -91,7 +91,7 @@ impl Selection {
 
     pub fn finish(&mut self) -> bool {
         if self.next != self.parts.len() {
-            self.clear();
+            self.changed_from(self.next);
             self.parts.truncate(self.next);
         }
         self.invalidated
@@ -167,12 +167,21 @@ impl Selection {
         self.add(&words)
     }
 
-    /// The next part, not painted yet. Other words than it had clear the
-    /// selection.
+    /// The parts from `index` on have other words, or are gone. A selection that
+    /// ends before them stays.
+    fn changed_from(&mut self, index: usize) {
+        let end = self.anchor.max(self.cursor);
+        if end.is_some_and(|end| end.part >= index) {
+            self.clear();
+        }
+    }
+
+    /// The next part, not painted yet. Other words than it had clear a
+    /// selection that reaches it.
     fn add(&mut self, words: &Rc<Words>) -> usize {
         let index = self.next;
         if !self.put(words) {
-            self.clear();
+            self.changed_from(index);
         }
         index
     }
@@ -239,9 +248,8 @@ impl Selection {
         for words in &words[known..] {
             same &= self.put(words);
         }
-        let selected = self.anchor.max(self.cursor);
-        if !same && selected.is_some_and(|last| last.part >= first + known) {
-            self.clear();
+        if !same {
+            self.changed_from(first + known);
         }
         self.long = Some(Long {
             first,

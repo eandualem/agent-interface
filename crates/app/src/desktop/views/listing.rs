@@ -1777,7 +1777,8 @@ pub(super) fn restore_action(kind: &str, place: &str, id: &str) -> Stateful<Div>
 }
 
 /// The line a list shows when it shows nothing. One longer than the pane is wide
-/// wraps.
+/// wraps, its rows not centred: GPUI would take a press on such a row for one
+/// elsewhere in the text.
 pub(super) fn nothing<V: Selectable>(view: &V, line: &str, cx: &Context<V>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -1794,7 +1795,6 @@ pub(super) fn nothing<V: Selectable>(view: &V, line: &str, cx: &Context<V>) -> D
         div()
             .debug_selector(|| "list-nothing".into())
             .min_w_0()
-            .text_center()
             .child(super::selection::text(view, line, cx)),
     )
 }
