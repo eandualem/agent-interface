@@ -706,38 +706,53 @@ fn why_a_video_is_not_shown_wraps_in_a_slim_pane(cx: &mut TestAppContext) {
     pane.finish();
 }
 
-/// A person can hand it on, as to the agent that made the video.
+/// A person can hand it on, as to the agent that made the video, whether it was
+/// opened in the list or from a Document.
 #[gpui::test]
 fn why_a_video_is_not_shown_can_be_copied(cx: &mut TestAppContext) {
-    let video = format!("/api/videos/{BOATS}");
-    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
-    let setup = |core: &FakeCore| core.route("GET", &video, moving);
-    let mut pane = BoundViewHarness::open_section("videos-copied", Section::Documents, setup, cx);
-    let videos = pane.update(|pane, window, cx| {
-        pane.show_video(BOATS, None, window, cx);
-        pane.videos.clone().unwrap()
-    });
-    let refused = |cx: &gpui::App| match &videos.read(cx).open.as_ref()?.state {
-        State::Refused(why) => Some(why.to_string()),
-        _ => None,
-    };
-    pane.wait_until(|_, cx| refused(cx).is_some());
-    pane.draw();
-    let why = pane.read(|_, cx| refused(cx));
-
-    let line = pane.visual.debug_bounds("list-nothing").unwrap();
-    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
-    let from = gpui::point(line.left() + gpui::px(1.), line.center().y);
-    let to = gpui::point(line.right() + gpui::px(20.), line.center().y);
-    pane.visual.simulate_mouse_down(from, left, none);
-    pane.visual.simulate_mouse_move(to, left, none);
-    pane.visual.simulate_mouse_up(to, left, none);
-    pane.draw();
-    pane.visual.simulate_keystrokes("secondary-c");
-    let copied = pane.visual.read_from_clipboard();
-    assert_eq!(copied.and_then(|item| item.text()), why);
-    drop(videos);
-    pane.finish();
+    let why = "It lacks a player";
+    let copy = gpui::Keystroke::parse("secondary-c").unwrap();
+    let mut wrong = Vec::new();
+    for listed in [true, false] {
+        let label = format!("videos-copied-{listed}");
+        let mut pane = BoundViewHarness::open_section(&label, Section::Documents, |_| {}, cx);
+        pane.update(|pane, window, cx| {
+            if listed {
+                pane.open_section(Section::Videos, window, cx);
+            }
+            let videos = pane.videos(window, cx).unwrap();
+            videos.update(cx, |videos, cx| {
+                videos.lacks = Some(why.into());
+                videos.open(record("boats", "video/mp4"), listed, window, cx);
+            });
+        });
+        pane.draw();
+        let line = pane.visual.debug_bounds("list-nothing").unwrap();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        let from = gpui::point(line.left() + gpui::px(1.), line.center().y);
+        let to = gpui::point(line.right() + gpui::px(20.), line.center().y);
+        pane.visual.simulate_mouse_down(from, left, none);
+        pane.visual.simulate_mouse_move(to, left, none);
+        pane.visual.simulate_mouse_up(to, left, none);
+        pane.draw();
+        // The press gave the video the keys, or the pane around it kept them.
+        for has_keys in [true, false] {
+            let before = gpui::ClipboardItem::new_string("before".into());
+            pane.visual.write_to_clipboard(before);
+            if has_keys {
+                pane.visual.simulate_keystrokes("secondary-c");
+            } else {
+                pane.update(|pane, window, cx| pane.key(&copy, window, cx));
+            }
+            let copied = pane.visual.read_from_clipboard();
+            let copied = copied.and_then(|item| item.text());
+            if copied.as_deref() != Some(why) {
+                wrong.push((listed, has_keys, copied));
+            }
+        }
+        pane.finish();
+    }
+    assert!(wrong.is_empty(), "listed, has the keys, copied: {wrong:?}");
 }
 
 #[gpui::test]
