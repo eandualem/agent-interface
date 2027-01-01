@@ -1645,6 +1645,20 @@ impl Render for Browser {
                         cx.stop_propagation();
                         return;
                     }
+                    // What is selected of a pane's own words, such as why its
+                    // session is not shown.
+                    if browser
+                        .navigation
+                        .as_ref()
+                        .is_some_and(|focus| focus.is_focused(window))
+                        && !browser.profile_flow_here(cx)
+                        && let Some(pane) = browser.keyboard_pane().map(|leaf| leaf.id.clone())
+                        && let Some(terminal) = browser.terminals.get(&pane)
+                        && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
                     let sidebar = command == Some(shortcuts::Command::FocusPanel);
                     let navigated = browser
                         .layout

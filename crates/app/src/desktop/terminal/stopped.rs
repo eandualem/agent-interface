@@ -7,10 +7,13 @@ use crate::desktop::{
     components::{self as ui, Scrolling as _},
     design::{self, colors, tokens},
     pane_cards::{cli_mark, runtime_name},
-    views,
+    views::{self, selection},
 };
 use agent_interface_roster::{lifecycle::Outcome, profiles::setup::start::Tools};
-use gpui::{AnyElement, Context, FocusHandle, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FocusHandle, MouseButton, MouseDownEvent, SharedString, Task, Window, div,
+    prelude::*, px,
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How much of the last output shows behind the card.
@@ -75,6 +78,8 @@ pub(super) struct Card {
     /// When a press outside closed the menu, so that press, reaching
     /// Start new, does not open it again.
     dismissed: Option<((), Instant)>,
+    /// A press on the card not let go yet.
+    pressed: bool,
 }
 
 /// The Start new menu: the agent's own CLI, then the others its machine
@@ -385,6 +390,7 @@ impl LiveTerminal {
             (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
         };
         let unanswered = self.launching && waited >= WAITS;
+        let counts = matches!(over, Over::Stopped(_) | Over::Starting(_));
         let reason = match over {
             Over::Stopped(reason) => reason,
             Over::Refused { reason, .. } | Over::Unopened(reason) => Some(reason),
@@ -400,6 +406,19 @@ impl LiveTerminal {
                 // Once the click is done: choosing the pane may lay the panes
                 // out again, away from the pointer.
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(CardPressed)))
+                // A drag over its words may end beside it, which is no click.
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.card.pressed = event.button == MouseButton::Left;
+                }))
+                .capture_any_mouse_up(cx.listener(|this, _, _, _| this.card.pressed = false))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if std::mem::take(&mut this.card.pressed) {
+                            cx.emit(CardPressed);
+                        }
+                    }),
+                )
                 .w_full()
                 .max_w(px(t.size.over_width))
                 .min_h(px(least))
@@ -425,7 +444,12 @@ impl LiveTerminal {
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_color(color)
-                .child(label),
+                // What counts the time would end a selection with each step.
+                .child(if counts {
+                    label.into_any_element()
+                } else {
+                    selection::row_text(self, &label, cx).into_any_element()
+                }),
         )
         .children(unanswered.then(|| {
             div()
@@ -435,7 +459,11 @@ impl LiveTerminal {
                 .mb(px(t.space.s2))
                 .line_height(gpui::relative(1.5))
                 .text_color(c.text_2)
-                .child("No answer from the agent's machine yet. This can take a few minutes.")
+                .child(selection::row_text(
+                    self,
+                    "No answer from the agent's machine yet. This can take a few minutes.",
+                    cx,
+                ))
         }))
         // Whole, wrapping, as the service wrote it, on a line of its own.
         .children(reason.map(|reason| {
@@ -446,7 +474,7 @@ impl LiveTerminal {
                 .mb(px(t.space.s2))
                 .line_height(gpui::relative(1.5))
                 .text_color(c.text_2)
-                .child(reason)
+                .child(selection::row_text(self, &reason, cx))
         }))
         .children(buttons)
         // A notice leaves less room for the card in a short split.

@@ -1260,7 +1260,8 @@ Interface Core refuses, the card says so with its
 reason, and **Start new** becomes the main button. When an agent on another
 machine starts but its pane cannot open, the card says why and offers **Open
 again**; an agent that stops again before it is listed running gets its
-buttons back. While Agent Interface Core restarts an
+buttons back. You can select and copy these reasons, and the error under any
+other pane whose session could not be shown. While Agent Interface Core restarts an
 agent that asked for a fresh session, its live terminal is marked **Restart
 pending**; once the old session ends, the pane says the agent is restarting,
 offers neither Resume nor Start new, and attaches the new session by itself. A

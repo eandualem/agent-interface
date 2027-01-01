@@ -14,7 +14,7 @@ use super::{
 };
 
 /// A view whose rendered text can be selected and copied.
-pub(super) trait Selectable: 'static {
+pub(in crate::desktop) trait Selectable: 'static {
     fn selection(&self) -> &RefCell<Selection>;
 }
 
@@ -57,7 +57,7 @@ struct Part {
 }
 
 #[derive(Default)]
-pub(super) struct Selection {
+pub(in crate::desktop) struct Selection {
     parts: Vec<Part>,
     next: usize,
     anchor: Option<Position>,
@@ -126,7 +126,7 @@ impl Selection {
         self.selected_text()
     }
 
-    pub(super) fn has_selection(&self) -> bool {
+    pub(in crate::desktop) fn has_selection(&self) -> bool {
         self.anchor != self.cursor
     }
 
@@ -496,7 +496,7 @@ pub(super) fn blocks<V: Selectable, E>(
 
 /// One block with the existing typography and its inline styles. The caller
 /// supplies its outer styles; selection adds no field chrome or editing.
-pub(super) fn text<V: Selectable>(
+pub(in crate::desktop) fn text<V: Selectable>(
     view: &V,
     text: &str,
     cx: &Context<V>,
@@ -528,7 +528,7 @@ pub(super) fn dressed<V: Selectable, E: IntoElement>(
 }
 
 /// Let a click on the text reach the row. The row ignores drags.
-pub(super) fn row_text<V: Selectable>(
+pub(in crate::desktop) fn row_text<V: Selectable>(
     view: &V,
     text: &str,
     cx: &Context<V>,
@@ -699,7 +699,7 @@ pub(super) fn area<V: Selectable>(element: gpui::Div, cx: &mut Context<V>) -> gp
 }
 
 /// Keep drag selection and release working beyond the initial text block.
-pub(super) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
+pub(in crate::desktop) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
     let entity = cx.entity().downgrade();
     canvas(
         |_, _, _| (),

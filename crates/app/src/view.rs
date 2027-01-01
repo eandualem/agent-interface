@@ -320,6 +320,16 @@ pub(crate) struct Disconnected(pub Option<String>);
 /// How long after a click a second one still makes it a double click.
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Whether `key` is Copy in a terminal. Linux also takes the CUA keys, which
+/// Omarchy's universal Super+C and Super+V send to every window.
+pub(crate) fn copies(key: &gpui::Keystroke) -> bool {
+    let mods = key.modifiers;
+    let linux = !cfg!(target_os = "macos") && mods.control && !mods.alt;
+    (mods.platform && !mods.control && !mods.alt && key.key == "c")
+        || (linux && mods.shift && key.key == "c")
+        || (linux && !mods.shift && !mods.platform && key.key == "insert")
+}
+
 /// Apply a published pane update to `grid`. Screen-cache pruning and selection
 /// clearing run only when `update.layout` differs from `grid.layout`; every
 /// incoming screen still validates selection bounds and recycles its displaced
@@ -1271,24 +1281,7 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        // Linux also takes the CUA keys, which Omarchy's universal Super+C
-        // and Super+V send to every window.
-        let copy = (key.modifiers.platform
-            && !key.modifiers.control
-            && !key.modifiers.alt
-            && key.key == "c")
-            || (!cfg!(target_os = "macos")
-                && key.modifiers.control
-                && key.modifiers.shift
-                && !key.modifiers.alt
-                && key.key == "c")
-            || (!cfg!(target_os = "macos")
-                && key.modifiers.control
-                && !key.modifiers.shift
-                && !key.modifiers.alt
-                && !key.modifiers.platform
-                && key.key == "insert");
-        if copy {
+        if copies(key) {
             self.copy(cx);
             cx.stop_propagation();
             return;

@@ -47,6 +47,18 @@ impl Browser {
                         view.key(&edit_key(key).keystroke, window, cx)
                     })
                 });
+        let handled = handled
+            || (!self.quick.keyed()
+                && self.reader_has_keys(window, cx)
+                && !self.profile_flow_here(cx)
+                && self
+                    .keyboard_pane()
+                    .and_then(|pane| self.terminals.get(&pane.id))
+                    .is_some_and(|terminal| {
+                        terminal.update(cx, |terminal, cx| {
+                            terminal.copy_said(&edit_key(key).keystroke, cx)
+                        })
+                    }));
         if !handled {
             cx.propagate();
         }
