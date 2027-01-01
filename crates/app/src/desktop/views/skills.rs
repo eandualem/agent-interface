@@ -1245,7 +1245,7 @@ mod tests {
                     "GET",
                     "/api/agents",
                     FakeReply::ok(json!({ "items": [{
-                        "name": "builder", "tags": ["web", "design"]
+                        "name": "builder", "tags": ["web"]
                     }] })),
                 );
                 core.route(
@@ -1277,7 +1277,7 @@ mod tests {
                             "name": "rust-audit",
                             "description": "Audit Rust crates for safety.",
                             "artifact_id": skill_id,
-                            "tags": ["web", "design"],
+                            "tags": ["web", "agent:builder"],
                             "error": null,
                             "reaches": ["builder"]
                         }]
@@ -1346,14 +1346,18 @@ mod tests {
             copied.push(harness.copy_all());
         }
         harness.finish();
-        let reach = "web\n\ndesign\n\nreaches every agent";
         let purpose = "Audit Rust crates for safety.";
         let text = "Rust Audit\n\nCheck unsafe blocks.";
         assert_eq!(
             copied,
             [
-                format!("rust-audit\n\n{reach}\n\n{purpose}\n\n{text}"),
-                format!("rust-audit\n\n{purpose}\n\n{reach}\n\n{text}"),
+                format!(
+                    "rust-audit\n\nweb\n\n1\n\nby name\n\n1\n\nreaches every agent\n\n\
+                     {purpose}\n\n{text}"
+                ),
+                format!(
+                    "rust-audit\n\n{purpose}\n\nweb\n\n+1 direct\n\nreaches every agent\n\n{text}"
+                ),
             ],
             "copied in the order it stands: side by side, then in one column"
         );
