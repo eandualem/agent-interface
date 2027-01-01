@@ -2114,7 +2114,9 @@ impl LiveTerminal {
                 view.update(cx, |view, cx| view.set_appearance(&current, cx));
                 self.applied_appearance = Some(appearance_key);
             }
-            let over = super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
+            // A remote pane's bar lies above the terminal, and is the higher one.
+            let over = self.access.is_none()
+                && super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
             let height = if over { t.size.pane_header } else { 0.0 };
             view.read(cx).header_over(gpui::px(height));
         }

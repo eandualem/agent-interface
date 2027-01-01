@@ -6,7 +6,7 @@
 
 use super::{Grid, hit_pane, selection_point};
 use crate::agent_browser::web_address;
-use agent_interface_term::{Attributes, Screen};
+use agent_interface_term::{Attributes, Screen, Width};
 use agent_interface_tmux::control::PaneId;
 use gpui::{Pixels, Point, Window, px};
 use std::ops::Range;
@@ -50,6 +50,20 @@ impl Address {
         let taken = start + scheme..start + scheme + url.len();
         // Letters up to the end of the last row may go on below it.
         if !taken.contains(&at) || (end == line.len() && last + 1 == screen.rows()) {
+            return None;
+        }
+        // What goes on in other letters is another address than its beginning.
+        let cell = |at: usize| screen.cell(first + (at / cols) as u16, (at % cols) as u16);
+        let next = cell(end)
+            .filter(|(_, next)| next.width != Width::WrapSpacer)
+            .or_else(|| cell(end + 1));
+        if next.is_some_and(|(text, next)| {
+            !next.style.attributes.contains(Attributes::INVISIBLE)
+                && text
+                    .chars()
+                    .next()
+                    .is_some_and(|next| !next.is_ascii() && next.is_alphanumeric())
+        }) {
             return None;
         }
         let url = web_address(url)?.to_owned();
@@ -209,6 +223,24 @@ mod tests {
         assert_eq!(found, expected);
         assert_eq!(Address::at(&screen, 9, 0), None);
         assert_eq!(Address::at(&screen, 0, 40), None);
+    }
+
+    /// Its beginning alone would be another site or page.
+    #[test]
+    fn an_address_that_goes_on_in_other_letters_does_not_open() {
+        for (cols, text) in [
+            (40, "https://example.com.例子.test/path"),
+            (40, "https://a.dev/wiki/Köln"),
+            // The wide letter does not fit the last column, or begins a row.
+            (19, "https://a.dev/xyz.例"),
+            (18, "https://a.dev/xyz.例"),
+        ] {
+            let screen = screen(cols, text);
+            assert_eq!(Address::at(&screen, 0, 10), None, "{text} in {cols}");
+        }
+        let ended = screen(40, "https://a.dev/x。例");
+        let found = Address::at(&ended, 0, 10).map(|found| found.url);
+        assert_eq!(found.as_deref(), Some("https://a.dev/x"));
     }
 
     /// Hidden letters, and those below the last row.
