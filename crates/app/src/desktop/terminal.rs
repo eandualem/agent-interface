@@ -381,8 +381,8 @@ pub(super) struct LiveTerminal {
     remote_restarting: bool,
     /// The remote opens in a row that the service failed at.
     failures: Failures,
-    /// Its remote agent was started here, or the roster lists it running:
-    /// keep opening it until its session is there.
+    /// Its agent was started here, or the roster lists it running, and the pane has
+    /// not failed to open since: keep opening a remote one until its session is there.
     awaited: bool,
     /// Whether the session it last showed is known to be over, not only out of
     /// reach. The next one is then another program, which must not get what is
@@ -888,8 +888,7 @@ impl LiveTerminal {
             self.launch_result = Some(Outcome::AlreadyRunning);
             self.launch_result_agent = Some(agent);
         } else if news && (self.agent.is_none() || self.agent.as_ref() == Some(&agent)) {
-            self.awaited = self.target.remote().is_some()
-                && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
+            self.awaited = matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
             if self.awaited {
                 // Open it as soon as it is up, not after an earlier backoff.
                 self.retry = Retry::default();
@@ -897,7 +896,8 @@ impl LiveTerminal {
             self.launch_result = Some(result);
             self.launch_result_agent = Some(agent);
             self.forget_ended_launch();
-            if !refused {
+            // The name can be another agent's by now.
+            if !refused && !self.blocks_an_open() {
                 self.start(cx);
             }
             self.sync_reconnect_task(cx);
@@ -923,14 +923,14 @@ impl LiveTerminal {
         )
     }
 
-    /// Whether the pane is being opened, or is tried again by itself. One that the
-    /// service failed at several times says why instead. So does one that was refused,
-    /// which a later roster makes awaited again without another try, and one whose name
-    /// is another agent's by now.
+    /// Whether the pane is being opened for an agent that is up, or a remote one is
+    /// tried again by itself. One that the service failed at several times says why
+    /// instead. So does one that was refused, which a later roster makes awaited again
+    /// without another try, one whose name is another agent's by now, and one of this
+    /// machine after its first failure.
     fn opening(&self) -> bool {
-        let again = self.awaited && self.remote_retry && self.maintenance().reconnect;
-        let tries = self.connecting || again;
-        tries && !self.failures.said()
+        let tries = self.connecting || (self.remote_retry && self.maintenance().reconnect);
+        self.awaited && tries && !self.failures.said()
     }
 
     /// An open succeeded, so what its agent's last start came to is over. `answered`
@@ -1371,7 +1371,8 @@ impl LiveTerminal {
             // Its next tries come as quickly as after a loss.
             self.failures = Failures::default();
             self.retry = Retry::default();
-            self.start(cx)
+            self.start(cx);
+            self.redraw(cx);
         }
     }
 
@@ -1800,6 +1801,7 @@ impl LiveTerminal {
                         terminal.error_is_end = false;
                         terminal.restarts.connected(switching);
                         terminal.restoring = false;
+                        terminal.awaited = false;
                         terminal.launch_opened(answered);
                         terminal.socket = Some(ready.socket.clone());
                         terminal.started_in = ready.started_in.take();
@@ -1883,6 +1885,7 @@ impl LiveTerminal {
                             );
                         } else {
                             terminal.restoring = false;
+                            terminal.awaited = false;
                             terminal.error = Some(error.message);
                             terminal.missing = error.gone;
                             terminal.mismatched = error.mismatched;

@@ -1070,6 +1070,52 @@ fn a_start_behind_another_tab_is_over_once_its_agent_stopped(cx: &mut TestAppCon
     }
 }
 
+/// A pane on this machine that can't open an agent that is up says so, and goes on saying
+/// so while it tries again by itself.
+#[gpui::test]
+fn a_pane_that_fails_to_open_says_so_through_its_next_tries(cx: &mut TestAppContext) {
+    let worker = Worker::stopped(false, cx);
+    let _held = worker.start(started(), cx);
+    worker.listed(false, cx);
+    let pane = &worker.pane;
+    let opening = |cx: &mut TestAppContext| pane.terminal.read_with(cx, |pane, _| pane.opening());
+    assert!(opening(cx), "the card goes as it opens");
+    pane.wait("failure", NO_TICK, cx, |terminal, _| !terminal.connecting);
+    assert!(!opening(cx));
+    pane.terminal.update(cx, |terminal, cx| {
+        terminal.start(cx);
+        assert!(terminal.connecting);
+    });
+    assert!(!opening(cx), "the card comes back for each try");
+}
+
+/// Another agent can have the name by the time Core answers. Its session is not opened
+/// without a person's word.
+#[gpui::test]
+fn an_answer_does_not_open_the_session_of_another_agent(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(started(), cx);
+        worker.pane.terminal.update(cx, |terminal, _| {
+            terminal.registration = Some("019a7b201f007a528b136c4d2e9f0a99".into());
+        });
+        worker.runs();
+        worker.listed(false, cx);
+        worker.pane.terminal.update(cx, |terminal, cx| {
+            assert!(
+                !terminal.connecting,
+                "remote: {remote}, the roster opens it"
+            );
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+            assert!(
+                !terminal.connecting,
+                "remote: {remote}, the answer opens it"
+            );
+        });
+    }
+}
+
 /// An open can end with the session of a CLI that Core has just said to have exited.
 /// The reason stays until an open that begins later succeeds.
 #[gpui::test]
