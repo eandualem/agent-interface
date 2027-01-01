@@ -105,10 +105,6 @@ impl Blocks {
         asked: Range<u64>,
         cancel: &StreamCancel,
     ) -> Result<(Range<u64>, Vec<u8>), Error> {
-        // Kept blocks ask nobody who would look.
-        if !cancel.is_live() {
-            return Err(Error::Cancelled);
-        }
         if asked.start >= asked.end || asked.end > self.size {
             return Err(Error::Unsatisfiable);
         }
@@ -130,6 +126,8 @@ impl Blocks {
     fn wait_for(&self, number: u64, cancel: &StreamCancel) -> Result<MutexGuard<'_, Desk>, Error> {
         let mut desk = self.shared.desk();
         desk.wanted = Some(number);
+        // One that is there ends no read: a player can look at two places by turns,
+        // and would end the read for each with the other.
         if !desk.has(number) {
             desk.failure = None;
             if let Some(out) = &desk.out
@@ -140,14 +138,14 @@ impl Blocks {
         }
         self.shared.changed.notify_all();
         loop {
+            if !cancel.is_live() {
+                return Err(Error::Cancelled);
+            }
             if desk.has(number) {
                 return Ok(desk);
             }
             if let Some(error) = desk.failure {
                 return Err(error);
-            }
-            if !cancel.is_live() {
-                return Err(Error::Cancelled);
             }
             if self.ahead.as_ref().is_none_or(JoinHandle::is_finished) {
                 return Err(Error::Connection(profiles::Error::Unavailable));
@@ -227,13 +225,15 @@ impl Shared {
     }
 
     /// Read what [`Desk::next`] names until it is over. A read that broke off is
-    /// tried again, unless the one before it did too and it brought no block.
+    /// tried again, unless it was that second try and brought no block.
     fn read_ahead(&self, media: &Media) {
         let count = media.size().div_ceil(BLOCK);
-        let mut broke = false;
+        // The block at which the last read broke off, while it is to be tried again.
+        let mut broke = None;
         let mut desk = self.desk();
         while !desk.over {
             let Some(blocks) = desk.next(count) else {
+                broke = None;
                 desk = (self.changed.wait(desk)).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
@@ -245,24 +245,24 @@ impl Shared {
             drop(desk);
             let read = self.bring(media, blocks, &cancel);
             desk = self.desk();
-            let brought = (desk.out.as_ref()).is_some_and(|out| out.blocks.start > first);
+            let missing = desk.out.as_ref().map(|out| out.blocks.start);
             match read {
                 Err(error) if cancel.is_live() => {
-                    if may_pass(error) && (brought || !broke) {
+                    if may_pass(error) && (missing != Some(first) || broke != missing) {
                         // Who asks for another place ends this as it ends a read.
                         desk = (self.changed)
                             .wait_timeout_while(desk, AGAIN, |_| cancel.is_live())
                             .unwrap_or_else(PoisonError::into_inner)
                             .0;
-                        broke = cancel.is_live();
+                        broke = missing.filter(|_| cancel.is_live());
                     } else {
-                        broke = false;
+                        broke = None;
                         desk.failure = Some(error);
                         self.changed.notify_all();
                     }
                 }
                 // Read, or given up for another place or for good.
-                _ => broke = false,
+                _ => broke = None,
             }
             desk.out = None;
         }
@@ -273,7 +273,7 @@ impl Shared {
         let size = media.size();
         let mut number = blocks.start;
         let mut block = Vec::with_capacity(BLOCK as usize);
-        let asked = number * BLOCK..size.min(blocks.end * BLOCK);
+        let asked = number * BLOCK..size.min(blocks.end.saturating_mul(BLOCK));
         media.read(asked, cancel, &mut |mut piece| {
             while !piece.is_empty() {
                 let length = BLOCK.min(size - number * BLOCK) as usize;

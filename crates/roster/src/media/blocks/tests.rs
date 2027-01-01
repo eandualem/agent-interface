@@ -275,6 +275,32 @@ fn a_read_that_breaks_off_goes_on_where_it_was() {
     assert_eq!(server.stop(), [0..3, 1..3].map(|read| read_of(read, size)));
 }
 
+/// That one read was tried again takes no try from the one for another place.
+#[test]
+fn each_place_has_a_second_try_of_its_own() {
+    let (_dir, connection, listener) = crate::transport::tests::served_connection();
+    let size = 18 * BLOCK;
+    let file = file(size);
+    let server = Server::start(listener, file.clone(), |number| match number {
+        // Enough came of it, so that it needs no second try yet.
+        0 => Answer::Breaks((ENOUGH + 1) * BLOCK),
+        1 => Answer::Breaks(9),
+        _ => Answer::Whole,
+    });
+    let cancel = StreamCancel::new();
+    let mut blocks = Blocks::new(open(&connection, size));
+    blocks.read(0..2, &cancel).unwrap();
+    // Until the time of the second try has come and gone.
+    thread::sleep(2 * AGAIN);
+    let (_, bytes) = blocks.read(size - 9..size, &cancel).unwrap();
+    assert_eq!(bytes, file[size as usize - 9..]);
+    drop(blocks);
+    assert_eq!(
+        server.stop(),
+        [0..16, 17..18, 17..18].map(|read| read_of(read, size))
+    );
+}
+
 /// A read that fails for good is an error for who waits for its blocks alone, and
 /// is tried again for the next who does.
 #[test]
@@ -322,16 +348,19 @@ fn the_end_waits_for_no_read() {
     let (_dir, connection, listener) = crate::transport::tests::served_connection();
     let (late, until) = mpsc::channel::<()>();
     let mut until = Some(until);
+    let (begun, begins) = mpsc::channel();
     let server = Server::start(listener, file(BLOCK), move |_| {
+        begun.send(()).unwrap();
         Answer::Waits(9, until.take().unwrap())
     });
     let cancel = StreamCancel::new();
+    let stops = cancel.clone();
     let mut blocks = Blocks::new(open(&connection, BLOCK));
     let start = Instant::now();
     let read = thread::scope(|scope| {
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(100));
-            cancel.stop();
+        scope.spawn(move || {
+            begins.recv().unwrap();
+            stops.stop();
         });
         blocks.read(0..2, &cancel)
     });

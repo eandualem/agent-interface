@@ -4293,14 +4293,17 @@ ahead of what was asked for last, and answers those ranges out of blocks of 1 Mi
 
 - One read brings up to 16 blocks, each given as soon as it is whole, so the wait
   is paid once for all of them and a first picture needs no more than one. The next
-  read begins once fewer than eight are left. A place that the read does not bring
-  within its next four blocks ends it, and a new one begins there.
+  read begins once fewer than eight are left. An ask for a block that is not there,
+  and that the read does not bring among its next four, ends it, and a new one begins
+  there. An ask for one that is there ends none, as a player can look at two places by
+  turns.
 - The 32 blocks that came or were used last are kept, so the video that plays takes
-  up to 32 MiB of memory, and up to 16 MiB can be read that nobody looks at. Nothing
-  is read before the first range is asked for. A range over more than four blocks
-  gets the bytes in its first four.
+  up to 32 MiB of memory, and up to 16 MiB can be read that nobody looks at, twice
+  that after a jump back to a block that is kept. Nothing is read before the first
+  range is asked for. A range over more than four blocks gets the bytes in its first
+  four.
 - A read that breaks off goes on a second later at the block that was missing. If
-  the next one brings no block either, or the file is gone, changed or refused, that
+  this second try brings no block either, or the file is gone, changed or refused, that
   is an error for who waits for a missing block, and for nobody while the blocks
   asked for are there. Who asks for one later has it tried again.
 
