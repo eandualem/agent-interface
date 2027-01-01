@@ -1860,6 +1860,148 @@ fn a_pressed_page_goes_on_with_the_keys_in_the_chosen_pane_alone(cx: &mut TestAp
     close_browser(window, &mut vcx);
 }
 
+/// A page tells of a press in it only once its own code gets to it. A key pressed
+/// in it meanwhile is for its pane all the same, not for the one chosen before.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_key_from_a_page_acts_in_the_pane_of_that_page(cx: &mut TestAppContext) {
+    use crate::desktop::{shortcuts::platform_key, views::artifact_web::linux_dispatch};
+    let core = FakeCore::start("key-from-page");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    let right = agent_interface_model::Direction::Right;
+    let other = super::split_current_pane(window, &mut vcx, right, true);
+    let on_key = window
+        .update(&mut vcx, |browser, window, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            assert!(layout.navigate_mut(|model| model.choose_pane(&other)));
+            browser.views[&pane].0.read(cx).focus_page_for_test();
+            linux_dispatch(window, cx)
+        })
+        .expect("press the page");
+    assert!(on_key(
+        gpui::Keystroke::parse(platform_key("cmd-w")).unwrap()
+    ));
+    wait_for_save(window, &mut vcx);
+    let left = window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let leaves = model.tab().unwrap().tree.leaves();
+            leaves
+                .iter()
+                .map(|leaf| leaf.id.clone())
+                .collect::<Vec<_>>()
+        })
+        .expect("read the panes left");
+    assert_eq!(left, [other], "the pane beside the pressed page was closed");
+    close_browser(window, &mut vcx);
+}
+
+/// A page that is slow to answer hands an Escape on late, here after another was pressed.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_late_escape_counts_only_while_its_page_has_the_keys(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    let core = FakeCore::start("late-escape");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let heard = Rc::new(Cell::new(0));
+    let focused = Rc::new(Cell::new(true));
+    let on_escape = window
+        .update(&mut vcx, |_, window, cx| {
+            let heard = heard.clone();
+            cx.intercept_keystrokes(move |_, _, _| heard.set(heard.get() + 1))
+                .detach();
+            let parked = Rc::new(Cell::new(false));
+            crate::desktop::views::artifact_web::linux_escape(parked, focused.clone(), window, cx)
+        })
+        .expect("read the window");
+    on_escape(false);
+    vcx.run_until_parked();
+    assert_eq!(heard.get(), 1, "the page has the keys");
+    on_escape(false);
+    focused.set(false);
+    vcx.run_until_parked();
+    assert_eq!(heard.get(), 1, "another page has them");
+    close_browser(window, &mut vcx);
+}
+
+/// The bar that finds text goes with its page. Typed into at that time, it leaves the
+/// keys to the window, not to a field that nobody sees.
+#[gpui::test]
+fn a_find_bar_that_goes_with_its_page_gives_its_keys_back(cx: &mut TestAppContext) {
+    let core = FakeCore::start("find-page-lost");
+    route_default_core(&core);
+    let document: Value =
+        serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
+    core.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(json!({ "items": [&document], "has_more": false, "next_before_id": null })),
+    );
+    core.route_document(41, &document);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.keep_lost_focus(window, cx);
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let view = browser.views.get(&pane);
+        view.is_some_and(|(view, _)| view.read(cx).shown_reports_count() == 1)
+    });
+    let view = window
+        .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
+        .expect("read browser");
+    view.update(&mut vcx, |pane, cx| {
+        pane.stand_in_page_for_test();
+        assert!(pane.open_first_report_for_test(cx));
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        view.read(cx).open_document_served_html().is_some()
+    });
+    assert!(view.update_in(&mut vcx, |pane, window, cx| pane.open_find(window, cx)));
+    vcx.refresh().expect("draw the bar");
+    vcx.run_until_parked();
+    let typed_into = view.update_in(&mut vcx, |pane, window, cx| pane.finds(window, cx));
+    assert!(typed_into, "the open bar has no keys");
+
+    view.update(&mut vcx, |pane, cx| pane.lose_page_for_test(cx));
+    for _ in 0..2 {
+        vcx.refresh().expect("draw without the page");
+        vcx.run_until_parked();
+    }
+    window
+        .update(&mut vcx, |browser, window, _| {
+            let navigation = browser.navigation.as_ref().expect("navigation");
+            assert!(navigation.is_focused(window), "nothing drawn has the keys");
+        })
+        .expect("read who has the keys");
+    close_browser(window, &mut vcx);
+}
+
 /// Connections takes the keys at every press, and leaves its view at Escape.
 /// After a double click on its header, Escape brings the other panes back.
 #[cfg(debug_assertions)]

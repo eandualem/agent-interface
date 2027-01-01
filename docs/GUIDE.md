@@ -559,7 +559,7 @@ a shortcut's keys and press the new ones. Changes apply and save
 immediately; Escape or a second click stops editing. A conflict is shown beside
 the shortcut. Changed rows offer **Reset**, and **Restore default shortcuts**
 at the bottom resets them all. Dimmed rows (**Fixed** on hover) cannot be changed in this editor. If a new
-Close, Detach or Find in terminal default conflicts with a saved shortcut after an
+Close, Detach or Find text default conflicts with a saved shortcut after an
 upgrade, your saved shortcut wins; the new command shows **Not assigned** until you choose
 keys for it. **Settings → Agents** holds the **Show agents in the panel**
 toggle (the same library setting as **Agents** in the status row's editor) and a
@@ -3038,7 +3038,12 @@ app checks every three seconds whether a newer revision is published, reading
 only revision metadata; over an earlier revision the bar shows **Show the
 newest**, which opens the newest revision known in one step. A document with
 more than one heading besides its title has **Headings** in its bar, listing
-them, each set in by its level; choose one to go to it in the page. The bar's
+them, each set in by its level; choose one to go to it in the page. Command-F
+(Control-Shift-F on Linux) finds text in the page: it starts at what is selected in
+it, or else at the top, and capitals make no difference. Enter or Down goes to the
+next place and Shift-Enter or Up to the one before, past the end on at the top. Text
+inside a part that is folded away is not found. Escape closes the find bar and leaves
+the place selected. The bar's
 **More** menu (**⋯**) pins or unpins the document, shows **More from** its
 author, archives it (back to the list, with **Undo**) or restores it once
 archived, and **Read it again** rereads the revision, its correction
@@ -3047,7 +3052,8 @@ menu saves the revision as one HTML file, its pictures written in; when it
 can't, the bar says so beside **Share**. In a pane narrower than 900 points the
 bar has no room for when the revision was kept: **Versions** is then the first
 choice in **More**, with that time beside it. While a menu of the bar is open,
-Escape closes it and other keys wait.
+Escape closes it, the key that finds text opens the find bar in its place, and other
+keys wait.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
@@ -3198,7 +3204,7 @@ Control keys such as Ctrl-C, Ctrl-D and Ctrl-R still reach the terminal.
 | New / rename workspace | Ctrl+Alt+Shift+N / Ctrl+Alt+Shift+R |
 | Previous / next workspace | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down |
 | Focus panel / Jump | Ctrl+Shift+B / Ctrl+Shift+K |
-| Find in terminal | Ctrl+Shift+F |
+| Find text in a terminal or Document | Ctrl+Shift+F |
 | Select tab / workspace 1–9 | Alt+1–9 / Ctrl+Alt+1–9 |
 | Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Close pane / close tab | Ctrl+Shift+W / Ctrl+Alt+Shift+W |
