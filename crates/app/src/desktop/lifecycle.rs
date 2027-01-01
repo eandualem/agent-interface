@@ -1929,6 +1929,57 @@ mod tests {
             }
         }
 
+        /// Two profiles can each have an agent of the name, and both starts say the same.
+        #[gpui::test]
+        fn a_start_that_worked_leaves_the_line_of_another_profiles_start(cx: &mut TestAppContext) {
+            const PATH: &str = "/api/agents/coder/start";
+            let up = || {
+                FakeReply::ok(serde_json::json!({
+                    "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                }))
+            };
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-one"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            let first = server.enqueue_held("POST", PATH, up());
+            start_coder(&harness, &mut vcx);
+            first.wait_arrived();
+
+            let other = FakeCore::start("lc-two");
+            let second = other.enqueue_held("POST", PATH, up());
+            harness
+                .window
+                .update(&mut vcx, |browser, _, _| {
+                    let connection = other.connection();
+                    let layout = browser.layout.as_mut().unwrap();
+                    layout.navigate_mut(|model| {
+                        model.add_workspace("Elsewhere".into());
+                        let space = model.workspaces.last_mut().unwrap();
+                        space.profile_id = Some(other.profile_id().to_owned());
+                    });
+                    let space = layout.model().workspace().unwrap().clone();
+                    let agents = crate::desktop::agent_status::LiveAgents::for_identity(
+                        connection.identity().clone(),
+                        coder_snapshot("offline", None),
+                    );
+                    let roster = (connection.connection_key(), agents);
+                    browser.workspace_rosters.insert(space.id.clone(), roster);
+                    assert!(browser.workspace_profiles.bind(&space, connection));
+                    browser.retire_profile_panes();
+                })
+                .unwrap();
+            start_coder(&harness, &mut vcx);
+            second.wait_arrived();
+            assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
+            first.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.len() == 1);
+            assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
+            second.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            assert_eq!(said(&harness, &vcx), None);
+            harness.close(&mut vcx);
+        }
+
         /// The agent runs before its start has its answer: its terminal can be opened.
         #[cfg(debug_assertions)]
         #[gpui::test]
@@ -1969,6 +2020,17 @@ mod tests {
             assert_eq!(menu(&vcx), Some(false), "Stop waits for the answer");
             click(&mut vcx, "agent-action-open");
             assert_eq!(menu(&vcx), None, "Open terminal does not");
+            harness.wait_until(&mut vcx, |browser| {
+                let pane = browser.layout.as_ref().unwrap().model().pane();
+                let shown = pane.and_then(|pane| pane.attachment.as_ref());
+                shown.is_some_and(|shown| {
+                    shown.session == "coder"
+                        && shown.remote_profile.as_deref() == Some(server.profile_id())
+                })
+            });
+            let waits = |browser: &Browser| !browser.agent_actions_in_flight.is_empty();
+            let waits = harness.window.read_with(&vcx, |browser, _| waits(browser));
+            assert!(waits.unwrap(), "Core has not answered the start");
             held.release();
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
             harness.close(&mut vcx);
