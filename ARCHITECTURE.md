@@ -1277,8 +1277,9 @@ with a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
 colours: medians at 240x80 in a release build, frames with and without the rule
 alternating in one loop. The web address under the pointer (`view/address.rs`)
 is looked for only while Command (Control on Linux) is held, in the rows on
-screen: what opens is what stands there, never the target of a hyperlink a
-program put behind other words. tmux gives back a wrapped row as one that ended,
+screen. A click opens what the last frame underlined, whatever came since, so
+it is what the person reads: never the target of a hyperlink a program put
+behind other words, letters it hid, or an address partly out of sight. tmux gives back a wrapped row as one that ended,
 so an address that fills its row goes on in the next one either way. Files are
 saved atomically, and a theme
 that fails to read leaves Dark in use with the reason shown in Settings.

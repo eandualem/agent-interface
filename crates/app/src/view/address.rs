@@ -1,11 +1,12 @@
 //! The web address on a terminal's screen under the pointer.
 //!
-//! It is found in what the screen shows, so that what opens is what a person
-//! reads, never a target a program hid behind other words.
+//! What opens is what a person reads: the address is found in the text in
+//! sight, never in a target or letters a program hid, and a click opens only
+//! one that is drawn underlined.
 
-use super::{Grid, selection_point};
+use super::{Grid, hit_pane, selection_point};
 use crate::agent_browser::web_address;
-use agent_interface_term::Screen;
+use agent_interface_term::{Attributes, Screen};
 use agent_interface_tmux::control::PaneId;
 use gpui::{Pixels, Point, Window};
 use std::ops::Range;
@@ -47,7 +48,8 @@ impl Address {
             .min()?;
         let url = without_punctuation(&line[start + scheme..end]);
         let taken = start + scheme..start + scheme + url.len();
-        if !taken.contains(&at) {
+        // At the end of the last row, more of it may be below.
+        if !taken.contains(&at) || (taken.end == line.len() && last + 1 == screen.rows()) {
             return None;
         }
         let url = web_address(url)?.to_owned();
@@ -66,7 +68,10 @@ impl Address {
 /// The cell's text, if it can be part of an address. Brackets and quotes
 /// stand around one far more often than in it.
 fn letter(screen: &Screen, row: u16, col: u16) -> Option<char> {
-    let (text, _) = screen.cell(row, col)?;
+    let (text, cell) = screen.cell(row, col)?;
+    if cell.style.attributes.contains(Attributes::INVISIBLE) {
+        return None;
+    }
     match text.as_bytes() {
         [byte] if byte.is_ascii_alphanumeric() || b"-._~:/?#@!$&()*+,;=%".contains(byte) => {
             Some(char::from(*byte))
@@ -85,36 +90,75 @@ fn runs_on(screen: &Screen, row: u16) -> bool {
 }
 
 /// `address` without what ends the sentence or the brackets it stands in.
-fn without_punctuation(mut address: &str) -> &str {
-    while let Some(last) = address.chars().last() {
-        let count = |sought| address.matches(sought).count();
-        let ends = match last {
-            ')' => count(')') > count('('),
-            '(' | '.' | ',' | ';' | ':' | '!' | '?' | '*' => true,
-            _ => false,
-        };
-        if !ends {
-            break;
+fn without_punctuation(address: &str) -> &str {
+    let count = |sought| address.matches(sought).count();
+    let (mut opened, mut closed) = (count('('), count(')'));
+    address.trim_end_matches(|last| {
+        match last {
+            ')' if closed > opened => closed -= 1,
+            '(' => opened -= 1,
+            '.' | ',' | ';' | ':' | '!' | '?' | '*' => {}
+            _ => return false,
         }
-        address = &address[..address.len() - last.len_utf8()];
-    }
-    address
+        true
+    })
 }
 
 impl Grid {
-    /// The address drawn at `position`.
-    pub(super) fn address_at(&self, position: Point<Pixels>) -> Option<(PaneId, Address)> {
-        let bounds = self.bounds?;
-        let pane = super::hit_pane(&self.layout, &self.screens, self.cell, bounds, position)?;
-        let (row, col) = selection_point(self, pane, position, false)?;
-        Some((pane, Address::at(&self.screens[&pane], row, col)?))
+    /// The address to underline now: the one under the pointer while the key
+    /// is held.
+    pub(super) fn address_pointed_at(&self, window: &Window) -> Option<(PaneId, Address)> {
+        if !window.modifiers().secondary() || !window.is_window_active() {
+            return None;
+        }
+        let (pane, row, col) = self.cell_at(window.mouse_position())?;
+        let address = Address::at(&self.screens[&pane], row, col)?;
+        self.in_sight(pane, &address).then_some((pane, address))
     }
 
-    /// The address a click would open now: the one under the pointer while the
-    /// key is held.
-    pub(super) fn address_pointed_at(&self, window: &Window) -> Option<(PaneId, Address)> {
-        (window.modifiers().secondary() && window.is_window_active())
-            .then(|| self.address_at(window.mouse_position()))?
+    /// What a click at `position` opens: the address underlined there, whatever
+    /// the session has sent since it was drawn.
+    pub(super) fn underlined_at(&self, position: Point<Pixels>) -> Option<String> {
+        let (pane, row, col) = self.cell_at(position)?;
+        let (_, address) = self.pointed.as_ref().filter(|(id, _)| *id == pane)?;
+        address
+            .cells
+            .iter()
+            .any(|(of, cols)| *of == row && cols.contains(&col))
+            .then(|| address.url.clone())
+    }
+
+    fn cell_at(&self, position: Point<Pixels>) -> Option<(PaneId, u16, u16)> {
+        let pane = hit_pane(
+            &self.layout,
+            &self.screens,
+            self.cell,
+            self.bounds?,
+            position,
+        )?;
+        let (row, col) = selection_point(self, pane, position, false)?;
+        Some((pane, row, col))
+    }
+
+    /// Whether all of `address` can be read: an ended session's screen is cut at
+    /// the right, one under a card at the top, and a notice covers the foot.
+    fn in_sight(&self, pane: PaneId, address: &Address) -> bool {
+        let pane = self.layout.iter().find(|layout| layout.id == pane);
+        let (Some(bounds), Some(pane)) = (self.bounds, pane) else {
+            return false;
+        };
+        let foot = self
+            .notice_top
+            .map_or(bounds.bottom(), |top| top.min(bounds.bottom()));
+        // Sizes are rounded, so a cell counts as seen with half of it.
+        let half = (self.cell.width * 0.5, self.cell.height * 0.5);
+        address.cells.iter().all(|(row, cols)| {
+            let right = bounds.left() + self.cell.width * f32::from(pane.left + cols.end);
+            let top = bounds.top() + self.cell.height * f32::from(pane.top + row);
+            right <= bounds.right() + half.0
+                && top + half.1 >= bounds.top() + self.lifted
+                && top + half.1 <= foot
+        })
     }
 }
 
@@ -142,6 +186,7 @@ mod tests {
             ),
             ("[x](https://a.dev/x),", "https://a.dev/x"),
             ("https://a.dev/x_(y)", "https://a.dev/x_(y)"),
+            ("https://a.dev/x_(y)).", "https://a.dev/x_(y)"),
             ("**http://localhost:3000/**", "http://localhost:3000/"),
         ] {
             let screen = screen(40, text);
@@ -162,6 +207,17 @@ mod tests {
         assert_eq!(found, expected);
         assert_eq!(Address::at(&screen, 9, 0), None);
         assert_eq!(Address::at(&screen, 0, 40), None);
+    }
+
+    /// Hidden letters, and those below the last row.
+    #[test]
+    fn what_can_not_be_read_opens_nothing_else() {
+        let hidden = screen(40, "https://a.dev\x1b[8m.b.dev\x1b[0m");
+        let found = Address::at(&hidden, 0, 9).map(|found| found.url);
+        assert_eq!(found.as_deref(), Some("https://a.dev"));
+
+        let cut = screen(20, "\r\n\r\n\r\nhttps://a.dev/pull/1");
+        assert_eq!(Address::at(&cut, 3, 9), None);
     }
 
     /// Wrapped by the terminal, and as tmux gives the same rows back: each

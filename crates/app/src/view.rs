@@ -540,6 +540,8 @@ struct Grid {
     lifted: Pixels,
     /// The address drawn underlined, which a click would open.
     pointed: Option<(PaneId, Address)>,
+    /// Where the notice drawn over the foot begins.
+    notice_top: Option<Pixels>,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -695,6 +697,7 @@ impl TerminalView {
                 text_rows: None,
                 lifted: px(0.),
                 pointed: None,
+                notice_top: None,
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -1608,6 +1611,7 @@ impl TerminalView {
     ) {
         self.mouse_move(event, window, cx);
         self.follow_address(window, cx);
+        self.drop_dragged_address(event.position);
         let mut grid = self.grid.borrow_mut();
         let Some(pane) = grid
             .selection
@@ -1643,11 +1647,18 @@ impl TerminalView {
     }
 
     /// Draw anew when another address, or none, is to be underlined.
-    fn follow_address(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn follow_address(&self, window: &Window, cx: &mut Context<Self>) {
         let grid = self.grid.borrow();
         if grid.address_pointed_at(window) != grid.pointed {
             cx.notify();
         }
+    }
+
+    /// A pointer that leaves the address it pressed does not open it any more.
+    fn drop_dragged_address(&mut self, position: gpui::Point<Pixels>) {
+        let most = f64::from(self.grid.borrow().cell.height);
+        self.pressed_address
+            .take_if(|(_, at)| (position - *at).magnitude() >= most);
     }
 
     /// While a selection is dragged past its pane's top or bottom, scroll the
@@ -1683,11 +1694,8 @@ impl TerminalView {
     ) {
         self.mouse_up(event, window);
         self.drag = None;
-        // Output may have moved the address on since the press: what was
-        // pressed opens, unless the pointer was dragged off it.
-        if let Some((url, at)) = self.pressed_address.take()
-            && (event.position - at).magnitude() < f64::from(self.grid.borrow().cell.height)
-        {
+        self.drop_dragged_address(event.position);
+        if let Some((url, _)) = self.pressed_address.take() {
             cx.open_url(&url);
         }
         let mut grid = self.grid.borrow_mut();
@@ -1887,6 +1895,8 @@ impl TerminalView {
         window: &mut Window,
         _: &mut Context<Self>,
     ) {
+        // macOS reports the release of a left press so once Control is held.
+        self.pressed_address = None;
         self.mouse_up(event, window);
     }
 }
@@ -1921,6 +1931,8 @@ impl Render for TerminalView {
         let panes = self.panes.clone();
         // When the pane keeps room for a card it draws the notice with it.
         let has_card = self.grid.borrow().clear_foot > px(0.);
+        self.grid.borrow_mut().notice_top = None;
+        let noticed_grid = Rc::clone(&self.grid);
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
@@ -1945,7 +1957,10 @@ impl Render for TerminalView {
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
-            .capture_any_mouse_down(cx.listener(|view, _, _, _| view.click = None))
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| {
+                view.click = None;
+                view.pressed_address = None;
+            }))
             .capture_any_mouse_up(cx.listener(|view, _, _, cx| view.take_size_back_after_click(cx)))
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
@@ -2066,10 +2081,9 @@ impl Render for TerminalView {
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     let address = (event.modifiers.secondary() && event.click_count == 1)
-                        .then(|| grid.address_at(event.position))
+                        .then(|| grid.underlined_at(event.position))
                         .flatten();
-                    view.pressed_address =
-                        address.map(|(_, address)| (address.url, event.position));
+                    view.pressed_address = address.map(|url| (url, event.position));
                     if view.pressed_address.is_some() {
                         window.focus(&view.focus, cx);
                     } else if let Some(pane) = hit {
@@ -2189,7 +2203,12 @@ impl Render for TerminalView {
             )
             .when(!has_card, |el| {
                 el.when_some(self.message_line(), |el, line| {
-                    el.child(line.absolute().bottom_0().left_0())
+                    el.child(line.absolute().bottom_0().left_0().on_children_prepainted(
+                        move |words, _, _| {
+                            noticed_grid.borrow_mut().notice_top =
+                                words.iter().map(|words| words.top()).min();
+                        },
+                    ))
                 })
             })
     }
@@ -4848,6 +4867,14 @@ mod tests {
             );
         }
 
+        /// A test's window counts as the one in front, yet hears so only once it
+        /// comes back.
+        fn bring_to_front(vcx: &mut gpui::VisualTestContext) {
+            vcx.deactivate_window();
+            vcx.update(|window, _| window.activate_window());
+            vcx.run_until_parked();
+        }
+
         /// The middle of a cell of the first pane.
         fn cell_at(
             view: &gpui::Entity<TerminalView>,
@@ -4866,6 +4893,7 @@ mod tests {
         fn opens_the_address(screen: &[u8], cx: &mut TestAppContext) {
             let session = TestBackend::with_text(PaneId(1), screen);
             let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+            bring_to_front(vcx);
             let on = cell_at(&view, vcx, 0., 10.);
             let beside = cell_at(&view, vcx, 0., 1.);
             let away = cell_at(&view, vcx, 5., 10.);
@@ -4873,17 +4901,26 @@ mod tests {
 
             vcx.simulate_click(beside, held);
             vcx.simulate_click(on, Modifiers::none());
+            vcx.simulate_mouse_move(on, None, held);
             vcx.simulate_mouse_down(on, MouseButton::Left, held);
             vcx.simulate_mouse_move(away, Some(MouseButton::Left), held);
-            vcx.simulate_mouse_up(away, MouseButton::Left, held);
+            vcx.simulate_mouse_move(on, Some(MouseButton::Left), held);
+            vcx.simulate_mouse_up(on, MouseButton::Left, held);
             assert_eq!(
                 vcx.opened_url(),
                 None,
-                "beside it, without the key, dragged off"
+                "beside it, without the key, dragged off and back"
             );
+
+            // A release that macOS reports for another button leaves nothing behind.
+            vcx.simulate_mouse_down(on, MouseButton::Left, held);
+            vcx.simulate_mouse_up(on, MouseButton::Right, held);
+            vcx.simulate_mouse_up(on, MouseButton::Left, held);
+            assert_eq!(vcx.opened_url(), None, "let go as another button");
 
             wait_answered(&view, vcx);
             let before = session.sent.lock().unwrap().len();
+            vcx.simulate_mouse_move(on, None, held);
             vcx.simulate_click(on, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://example.com/a"));
             wait_answered(&view, vcx);
@@ -4903,12 +4940,50 @@ mod tests {
             );
         }
 
+        /// Not what a notice covers, and what was drawn, not what came since.
+        #[gpui::test]
+        fn a_click_opens_only_the_address_in_sight(cx: &mut TestAppContext) {
+            let session =
+                TestBackend::with_text(PaneId(1), b"https://a.dev\x1b[10;1Hhttps://b.dev");
+            let (view, vcx) = mount_terminal(Arc::clone(&session), cx);
+            bring_to_front(vcx);
+            let held = Modifiers::secondary_key();
+            vcx.simulate_resize(size(px(600.), {
+                let (_, cell) = view
+                    .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                    .unwrap();
+                cell.height * 10.
+            }));
+            view.update(vcx, |view, cx| {
+                view.input_rejection = Some("Click was not sent".into());
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            let foot = cell_at(&view, vcx, 9., 9.);
+            vcx.simulate_mouse_move(foot, None, held);
+            vcx.simulate_click(foot, held);
+            assert_eq!(vcx.opened_url(), None, "under the notice");
+
+            let top = cell_at(&view, vcx, 0., 9.);
+            vcx.simulate_mouse_move(top, None, held);
+            vcx.run_until_parked();
+            view.update(vcx, |view, _| {
+                let mut terminal = agent_interface_term::Terminal::new(40, 10, 0).unwrap();
+                terminal.write(b"https://c.dev");
+                let mut screen = Screen::default();
+                terminal.read_screen(&mut screen).unwrap();
+                view.grid.borrow_mut().screens.insert(PaneId(1), screen);
+            });
+            vcx.simulate_click(top, held);
+            assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
+        }
+
         /// Only while the key is held, and only the address under the pointer.
         #[gpui::test]
         fn the_address_a_click_would_open_is_underlined(cx: &mut TestAppContext) {
             let session = TestBackend::with_text(PaneId(1), b"see https://example.com/a for it");
             let (view, vcx) = mount_terminal(session, cx);
-            vcx.update(|window, _| window.activate_window());
+            bring_to_front(vcx);
             assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
             let on = cell_at(&view, vcx, 0., 10.);
             let beside = cell_at(&view, vcx, 0., 1.);

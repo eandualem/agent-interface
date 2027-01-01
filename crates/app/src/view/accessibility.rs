@@ -455,6 +455,7 @@ mod tests {
             text_rows: None,
             lifted: px(0.),
             pointed: None,
+            notice_top: None,
             paint_cache: GridPaintCache::default(),
             a11y_cache: A11yCache::default(),
         }

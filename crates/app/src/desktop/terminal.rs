@@ -989,6 +989,13 @@ impl LiveTerminal {
         self.shown
     }
 
+    /// See [`TerminalView::follow_address`].
+    pub fn follow_address(&self, window: &gpui::Window, cx: &mut gpui::App) {
+        if let Some(view) = self.view.as_ref().filter(|_| self.shown) {
+            view.update(cx, |view, cx| view.follow_address(window, cx));
+        }
+    }
+
     /// Whether [`Self::hide`] has anything to do: still shown, or its inner
     /// view has not yet been hidden / still contributes size after an earlier
     /// failed `ignore_size`.
