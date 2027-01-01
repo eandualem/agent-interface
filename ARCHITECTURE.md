@@ -2538,7 +2538,11 @@ paste on, so no line runs before the user sends it). File drops use
 `drop_files` and `receive_paths` to route the files before pasting.
 A note dropped on a conversation goes into its draft at the caret.
 Neither note drop submits the text. Both report the note over them to the window, so its copy says
-it will be pasted, except where the lifted panel hides them.
+it will be pasted, except where the lifted panel hides them. A terminal
+reports it only if the note would go to its session (`takes_note`): not while
+typed input is held back for the session's own screen, nor one with images
+where the file route is not local. Whether a note of several lines is refused
+is known only to the session, once it is let go.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A

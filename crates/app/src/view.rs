@@ -864,6 +864,12 @@ impl TerminalView {
         !grid.screens.is_empty() && !grid.last_screen
     }
 
+    /// Whether it refuses what is typed: what was typed last did not arrive,
+    /// and its session has sent no screen since.
+    fn holds_typing_back(&self) -> bool {
+        self.refused_typing && !self.has_own_screen()
+    }
+
     /// What it says of typed input that was not sent, or only in part.
     fn unsent(&self) -> Option<&'static str> {
         // A full queue is this view's own: elsewhere only the loss is true.
@@ -1436,7 +1442,7 @@ impl TerminalView {
         // session has come cannot be known here: none goes to it before its
         // screen is seen.
         let typed = is_typed(&operation);
-        if typed && self.refused_typing && !self.has_own_screen() {
+        if typed && self.holds_typing_back() {
             // What is said already says as much, or more.
             let said = self.unsent().unwrap_or(remote::NOT_SENT);
             self.typed_lost.get_or_insert(said);
@@ -1492,7 +1498,7 @@ impl TerminalView {
 
     /// The pane what is let go at `at` is pasted into: the drawn pane under
     /// it, else, on the inset or a divider, the pane typed in, if drawn.
-    pub fn drop_target(&self, at: gpui::Point<Pixels>) -> Option<PaneId> {
+    fn drop_target(&self, at: gpui::Point<Pixels>) -> Option<PaneId> {
         if self.panes().is_finished() || self.panes().read_only() {
             return None;
         }
@@ -1507,6 +1513,24 @@ impl TerminalView {
         grid.screens.contains_key(&pane).then_some(pane)
     }
 
+    /// Whether a note let go at `at` goes to the session. That may still
+    /// refuse one of several lines.
+    pub(crate) fn takes_note(
+        &self,
+        at: gpui::Point<Pixels>,
+        has_local_images: bool,
+        cx: &gpui::App,
+    ) -> bool {
+        self.drop_target(at).is_some()
+            && !self.holds_typing_back()
+            && (!has_local_images || self.reads_local_files(cx))
+    }
+
+    /// Whether its session can read this computer's files by their paths.
+    fn reads_local_files(&self, cx: &gpui::App) -> bool {
+        matches!(self.destination(cx), files::Route::Local)
+    }
+
     /// Set a note's `text` at the prompt of the pane under the pointer, for
     /// the user to send: text with a line ending goes only to a program that
     /// takes bracketed paste. Returns whether the pane took it.
@@ -1517,7 +1541,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if has_local_images && !matches!(self.destination(cx), files::Route::Local) {
+        if has_local_images && !self.reads_local_files(cx) {
             self.refuse_paste(NOTE_HAS_IMAGES, cx);
             return false;
         }
