@@ -515,16 +515,18 @@ impl Videos {
                 Next::Absent => "Videos need a newer Agent Interface Core",
                 _ => "Reading…",
             };
-            page = page.child(listing::nothing(self, line, cx));
+            page = page.child(listing::nothing(selection::text(self, line, cx)));
         }
         if let Next::Failed(_) = self.next {
+            // Not selectable: it comes below the cards, and text that is new on a
+            // page ends the selection, which may be a card's title.
             page = page.child(
                 div()
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(listing::nothing(self, "The videos could not be read", cx))
+                    .child(listing::nothing("The videos could not be read"))
                     .child(
                         ui::text_action("videos-again", "Try again")
                             .on_click(cx.listener(|view, _, _, cx| view.try_again(cx))),

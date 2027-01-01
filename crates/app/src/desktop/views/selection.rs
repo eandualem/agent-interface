@@ -91,7 +91,7 @@ impl Selection {
 
     pub fn finish(&mut self) -> bool {
         if self.next != self.parts.len() {
-            self.changed_from(self.next);
+            self.clear();
             self.parts.truncate(self.next);
         }
         self.invalidated
@@ -167,21 +167,12 @@ impl Selection {
         self.add(&words)
     }
 
-    /// The parts from `index` on have other words, or are gone. A selection that
-    /// ends before them stays.
-    fn changed_from(&mut self, index: usize) {
-        let end = self.anchor.max(self.cursor);
-        if end.is_some_and(|end| end.part >= index) {
-            self.clear();
-        }
-    }
-
-    /// The next part, not painted yet. Other words than it had clear a
-    /// selection that reaches it.
+    /// The next part, not painted yet. Other words than it had clear the
+    /// selection.
     fn add(&mut self, words: &Rc<Words>) -> usize {
         let index = self.next;
         if !self.put(words) {
-            self.changed_from(index);
+            self.clear();
         }
         index
     }
@@ -248,8 +239,9 @@ impl Selection {
         for words in &words[known..] {
             same &= self.put(words);
         }
-        if !same {
-            self.changed_from(first + known);
+        let selected = self.anchor.max(self.cursor);
+        if !same && selected.is_some_and(|last| last.part >= first + known) {
+            self.clear();
         }
         self.long = Some(Long {
             first,
@@ -866,30 +858,6 @@ mod tests {
         sel.register("Hello docs and label", &links);
         assert!(sel.finish());
         assert!(sel.selected_text().is_empty());
-
-        // So does other text behind it, which comes and goes; not in it.
-        let mut page = Selection::default();
-        let mut kept = Vec::new();
-        for texts in [
-            &["One", "Two"][..],
-            &["One", "Two", "Three"],
-            &["One"],
-            &["Other"],
-        ] {
-            page.begin();
-            for text in texts {
-                page.register(text, &[]);
-            }
-            kept.push((page.finish(), page.selected_text()));
-            if texts.len() == 2 {
-                page.press(Position { part: 0, byte: 0 }, false, 3);
-            }
-        }
-        let one = || (false, "One".to_owned());
-        assert_eq!(
-            kept,
-            [(false, String::new()), one(), one(), (true, String::new())]
-        );
 
         // A long list that grew at its end keeps it; one of other text does not.
         let mut words = vec![Words::plain("One"), Words::plain("Two")];

@@ -114,11 +114,14 @@ impl Code {
                 _ if is_not_saved => scroll = self.not_saved_page(scroll, cx),
                 LoadingState::Empty => {}
                 LoadingState::Reading => {
-                    scroll = scroll.child(listing::nothing(self, "Reading…", cx));
+                    scroll = scroll.child(listing::nothing("Reading…"));
                 }
                 LoadingState::Nothing | LoadingState::Ready if shown.is_empty() => {
-                    scroll =
-                        scroll.child(listing::nothing(self, nothing_line(&shown, &self.list), cx));
+                    scroll = scroll.child(listing::nothing(super::super::selection::text(
+                        self,
+                        nothing_line(&shown, &self.list),
+                        cx,
+                    )));
                 }
                 LoadingState::Nothing | LoadingState::Ready => {}
             }

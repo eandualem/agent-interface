@@ -24,7 +24,7 @@ use futures::{
 };
 use gpui::{Context, SharedString, Task, WeakEntity, Window, prelude::*};
 
-use super::{Placing, Videos, apart, listing};
+use super::{Placing, Videos, apart, listing, selection};
 
 mod page;
 pub(super) use page::lacks;
@@ -688,7 +688,9 @@ impl Videos {
         cover.set(None);
         let menu = self.versions.menu_cover();
         let inside = match &self.open.as_ref()?.state {
-            State::Refused(why) => listing::nothing(self, why, cx).into_any_element(),
+            State::Refused(why) => {
+                listing::nothing(selection::text(self, why, cx)).into_any_element()
+            }
             State::Plays(player) if player.found => {
                 let (page, placing) = (player.page.clone(), self.placing.clone());
                 gpui::canvas(
@@ -706,7 +708,7 @@ impl Videos {
                 .into_any_element()
             }
             State::Sought(_) | State::Plays(_) => {
-                listing::nothing(self, "Opening video…", cx).into_any_element()
+                listing::nothing("Opening video…").into_any_element()
             }
         };
         Some(self.beside_chat(inside, cx).bg(listing::page_ground()))
