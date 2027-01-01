@@ -134,7 +134,7 @@ fn page<'a>(
                         .gap_x(px(t.space.s14))
                         .gap_y(px(t.space.s6))
                         .text_color(c.muted)
-                        .child(why(&row.why))
+                        .child(why(&row.why, said))
                         // A skill kept without a folder has only its name.
                         .when(row.path != row.name, |el| {
                             el.child(ui::mono_with(said(row.path)).text_color(c.muted))
@@ -161,12 +161,13 @@ enum Why {
     Plain(String),
 }
 
-fn why(why: &Why) -> Div {
+/// That as a pill, `said` making its words.
+fn why<E: IntoElement>(why: &Why, said: impl Fn(&str) -> E) -> Div {
     match why {
-        Why::Store(Some(reason @ Reason::Tag(_))) => ui::tag(reason.label(), Tone::Tag),
-        Why::Store(Some(reason)) => ui::tag(reason.label(), Tone::Plain),
-        Why::Store(None) => ui::tag("linked", Tone::Quiet),
-        Why::Plain(label) => ui::tag(label.clone(), Tone::Plain),
+        Why::Store(Some(reason @ Reason::Tag(_))) => ui::tag_with(said(&reason.label()), Tone::Tag),
+        Why::Store(Some(reason)) => ui::tag_with(said(&reason.label()), Tone::Plain),
+        Why::Store(None) => ui::tag_with(said("linked"), Tone::Quiet),
+        Why::Plain(label) => ui::tag_with(said(label), Tone::Plain),
     }
 }
 
@@ -313,7 +314,7 @@ pub(super) fn skills_section<V: 'static>(
                     row.name.to_owned(),
                     match row.error {
                         Some(error) => div().text_color(c.attention_text).child(line(error)),
-                        None => div().child(self::why(&row.why)),
+                        None => div().child(self::why(&row.why, str::to_owned)),
                     },
                 )
                 .on_click(cx.listener(move |host, _, _, cx| open(host, target.clone(), cx))),
@@ -464,7 +465,7 @@ pub(super) fn policies_section<V: 'static>(
                             .text_ellipsis()
                             .child(policies::title(source)),
                     )
-                    .child(policies::scope(source))
+                    .child(policies::scope(source, str::to_owned))
                     // Said in words, not by the faded row alone.
                     .when(!source.applied, |facts| {
                         facts.child(ui::tag("not applied", Tone::Quiet))

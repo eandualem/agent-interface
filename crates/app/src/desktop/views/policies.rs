@@ -51,10 +51,10 @@ fn words(scope: &Scope) -> String {
 }
 
 /// One scope as a pill: everyone on the neutral fill, a tag in the accent
-/// tint, a role or a swarm in outline.
-fn pill(scope: &Scope) -> Div {
-    ui::tag(
-        words(scope),
+/// tint, a role or a swarm in outline. `said` makes its words.
+fn pill<E: IntoElement>(scope: &Scope, said: impl Fn(&str) -> E) -> Div {
+    ui::tag_with(
+        said(&words(scope)),
         match scope {
             Scope::All | Scope::Persistent => Tone::Plain,
             Scope::Tag(_) => Tone::Tag,
@@ -64,12 +64,16 @@ fn pill(scope: &Scope) -> Div {
 }
 
 /// Who a source reaches, as the pills on its row: `every agent`,
-/// `role main`, `tag X`; for an amendment, its runtime or model.
-pub(super) fn scope(source: &Source) -> Div {
+/// `role main`, `tag X`; for an amendment, its runtime or model. `said`
+/// makes their words: selectable, or plain on a row that opens on a click.
+pub(super) fn scope<E: IntoElement>(source: &Source, said: impl Fn(&str) -> E) -> Div {
     let pills = div().flex().gap(px(tokens().space.s4));
     match source.kind {
-        SourceKind::Base => pills.child(ui::tag("every agent", Tone::Plain)),
-        SourceKind::Setup => pills.child(ui::tag("a new profile's first agent", Tone::Quiet)),
+        SourceKind::Base => pills.child(ui::tag_with(said("every agent"), Tone::Plain)),
+        SourceKind::Setup => pills.child(ui::tag_with(
+            said("a new profile's first agent"),
+            Tone::Quiet,
+        )),
         // An amendment's runtime or model, and a kind this version does not
         // know, say their scope words as the service wrote them.
         SourceKind::Amendment | SourceKind::Unknown => pills.children(
@@ -77,14 +81,14 @@ pub(super) fn scope(source: &Source) -> Div {
                 .scope
                 .split(", ")
                 .filter(|part| !part.is_empty())
-                .map(|part| ui::tag(part.replacen(':', " ", 1), Tone::Quiet)),
+                .map(|part| ui::tag_with(said(&part.replacen(':', " ", 1)), Tone::Quiet)),
         ),
         SourceKind::Policy => {
             let scopes = Scope::all_of(source);
             if scopes.is_empty() {
-                pills.child(ui::tag("no one", Tone::Quiet))
+                pills.child(ui::tag_with(said("no one"), Tone::Quiet))
             } else {
-                pills.children(scopes.iter().map(pill))
+                pills.children(scopes.iter().map(|scope| pill(scope, &said)))
             }
         }
     }
@@ -481,6 +485,7 @@ fn side(
     if open.bound.is_some() {
         page.text = super::skills::text(open);
     }
+    let said = |words: &str| selection::text(pane, words, cx);
     let given = match source.kind {
         SourceKind::Policy => {
             let scopes = Scope::all_of(source);
@@ -491,7 +496,7 @@ fn side(
                 .gap(px(t.space.s6))
                 .child("Given to")
                 .when(scopes.is_empty(), |el| {
-                    el.child(ui::reach_pill("no one", None))
+                    el.child(ui::reach_pill(said("no one"), None))
                 })
                 .children(scopes.into_iter().map(|scope| {
                     // A tag says how many agents carry it.
@@ -519,7 +524,7 @@ fn side(
             .items_center()
             .gap(px(t.space.s6))
             .child("For")
-            .child(scope(source)),
+            .child(scope(source, said)),
         SourceKind::Base | SourceKind::Setup => div()
             .flex()
             .items_center()
@@ -527,8 +532,8 @@ fn side(
             .child("The frame of")
             .child(ui::reach_pill(
                 match source.kind {
-                    SourceKind::Base => reach(&Scope::All),
-                    _ => "A new profile's first agent".to_owned(),
+                    SourceKind::Base => said(&reach(&Scope::All)),
+                    _ => said("A new profile's first agent"),
                 },
                 None,
             )),
@@ -664,7 +669,7 @@ fn index(
                 .items_center()
                 .gap(px(t.space.s6))
                 .when(source.kind == SourceKind::Amendment, |facts| {
-                    facts.child("for").child(scope(source))
+                    facts.child("for").child(scope(source, str::to_owned))
                 })
                 .children(scopes.iter().map(|scope| match scope {
                     // A tag says how many agents carry it.
@@ -679,7 +684,7 @@ fn index(
                             Tone::Tag,
                         )
                     }
-                    _ => pill(scope),
+                    _ => pill(scope, str::to_owned),
                 }))
                 .when(source.built_in, |facts| {
                     facts.child(div().text_color(c.faint).child("built in"))
@@ -950,7 +955,7 @@ pub(super) fn card(
             .when(source.file().is_some(), |facts| {
                 facts.child(ui::mono_with(said(&source.path)).text_color(c.text_2))
             })
-            .child(scope(source))
+            .child(scope(source, said))
             .when(one_agent, |facts| {
                 facts.child(said(if source.applied {
                     "applied at the next start"

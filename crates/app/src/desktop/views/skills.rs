@@ -269,17 +269,20 @@ pub(super) fn shelf_of(pane: &ViewPane, library: &SkillLibrary, path: &str) -> O
 }
 
 /// A store skill's delivery as pills: `all`, its tags, and how many agents it
-/// names directly.
-fn delivery(tags: &[String]) -> Div {
+/// names directly. `said` makes their words.
+fn delivery<E: IntoElement>(tags: &[String], said: impl Fn(&str) -> E) -> Div {
     let t = tokens();
     let direct = tags.iter().filter(|tag| tag.starts_with("agent:")).count();
     let mut pills = div().flex().flex_wrap().gap(px(t.space.s4));
     for tag in tags.iter().filter(|tag| !tag.starts_with("agent:")) {
         let tone = if tag == "all" { Tone::Plain } else { Tone::Tag };
-        pills = pills.child(ui::tag(tag.clone(), tone));
+        pills = pills.child(ui::tag_with(said(tag), tone));
     }
     if direct > 0 {
-        pills = pills.child(ui::tag(format!("+{direct} direct"), Tone::Quiet));
+        pills = pills.child(ui::tag_with(
+            said(&format!("+{direct} direct")),
+            Tone::Quiet,
+        ));
     }
     pills
 }
@@ -533,7 +536,9 @@ fn side(
                 .when(skill.tags.is_empty(), |el| {
                     el.child(ui::reach_pill(said("no one"), None))
                 })
-                .when(reach, |el| el.child(reaches(skill, library.agents.len())))
+                .when(reach, |el| {
+                    el.child(said(&reaches(skill, library.agents.len())))
+                })
         }
         (None, Some((_, place))) if library.repositories.contains(place) => loaded
             .child("every agent working in")
@@ -1001,7 +1006,7 @@ fn detail(
                     .items_center()
                     .gap(px(t.space.s6))
                     .child("tags")
-                    .child(delivery(&skill.tags)),
+                    .child(delivery(&skill.tags, said)),
             )
             .child(said(&reaches(skill, library.agents.len()))),
         (None, Some((_, place))) if library.repositories.contains(place) => {
