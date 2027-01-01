@@ -1159,6 +1159,7 @@ fn an_answer_does_not_open_the_session_of_another_agent(cx: &mut TestAppContext)
                 !terminal.connecting,
                 "remote: {remote}, the answer opens it"
             );
+            assert_eq!(terminal.launch_result, None, "remote: {remote}, it starts");
         });
     }
 }

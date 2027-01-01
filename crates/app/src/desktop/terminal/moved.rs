@@ -436,9 +436,7 @@ impl LiveTerminal {
         // From then on the roster says what became of the start, but for why it failed:
         // that it worked is news while the agent runs, that nobody knows is none.
         let worked = running && self.launch_worked();
-        // So is either where another agent has the name by now.
-        let over = (self.came_up && !worked) || self.another_is_listed();
-        if over && !self.launch_refused() && self.launch_result.is_some() {
+        if self.came_up && !worked && !self.launch_refused() && self.launch_result.is_some() {
             self.launch_result = None;
             self.launch_result_agent = None;
             self.redraw(cx);
