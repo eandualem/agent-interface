@@ -552,6 +552,70 @@ fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
     assert!(!guide.shows("sandbox-refusal"), "an empty box");
 }
 
+/// A person passes it on as Core wrote it, and the main button goes on as before.
+#[gpui::test]
+fn why_a_start_was_refused_is_copied_whole(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-copy-why", Some(ready()), cx);
+    guide.refuses(NO_GIT);
+    guide.tools(json!([
+        unfound("git", false, FIRST),
+        unfound("gh", true, THEN)
+    ]));
+    assert_eq!(guide.enter(), START);
+    assert!(guide.shows(NO_GIT) && guide.shows(THEN));
+    for (copy, words) in [
+        ("sandbox-refusal-copy", NO_GIT),
+        ("sandbox-step-copy-0", FIRST),
+        ("sandbox-step-copy-1", THEN),
+    ] {
+        assert!(guide.shows(copy), "nothing copies {words:?}");
+        assert_eq!(guide.copies(copy).as_deref(), Some(words));
+    }
+    assert_eq!(guide.button(), Some("Check again"));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+}
+
+#[gpui::test]
+fn why_the_service_cannot_sandbox_is_copied_whole(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::behind("sandbox-copy-details", None, cx);
+    guide.click("sandbox-details");
+    assert!(guide.shows("sandbox-reason"));
+    assert!(guide.shows("sandbox-reason-copy"), "nothing copies it");
+    assert_eq!(guide.copies("sandbox-reason-copy").as_deref(), Some(BEHIND));
+    assert!(guide.shows("sandbox-reason"), "it stays open");
+}
+
+#[gpui::test]
+fn why_a_profile_is_not_served_is_copied_whole(cx: &mut gpui::TestAppContext) {
+    let entry = not_served("failed", "database_unreachable", json!("Example reason."));
+    let mut guide = Guide::unserved("sandbox-copy-unserved", ready(), entry, cx);
+    assert!(guide.shows("profile-unserved"));
+    assert!(guide.shows("profile-unserved-copy"), "nothing copies it");
+    let copied = guide.copies("profile-unserved-copy");
+    assert_eq!(copied.as_deref(), Some("Example reason."));
+}
+
+/// With a command, that is what there is to copy. Without one the person has to
+/// ask elsewhere what to do.
+#[gpui::test]
+fn what_is_missing_is_copied_where_core_knows_no_command(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!(null), "nothing");
+    let mut guide = Guide::open("sandbox-copy-missing", Some(check), cx);
+    assert!(guide.shows("sandbox-missing-0") && guide.shows("sandbox-no-command"));
+    assert!(
+        guide.shows("sandbox-missing-copy-0"),
+        "nothing copies what is missing"
+    );
+    assert_eq!(
+        guide.copies("sandbox-missing-copy-0").as_deref(),
+        Some("Example title\nExample reason.")
+    );
+
+    guide.answers(lacks(json!("one"), "nothing"));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(guide.shows("sandbox-copy") && !guide.shows("sandbox-missing-copy-0"));
+}
+
 /// Whether the main button is a tool's sign-in, and no start.
 fn asks_for_the_sign_in(guide: &mut Guide) -> bool {
     let first = |form: &Form, cx: &gpui::App| form.sign_in_first(cx).is_some();

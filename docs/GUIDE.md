@@ -113,6 +113,9 @@ sandbox agents. **How to fix it** then lists the commands to run in a terminal,
 and **Details** shows Agent Interface Core's reason. The step shows the same when
 restarting the service didn't help. Fix it, then choose **Check again**.
 
+**Copy** beside Agent Interface Core's reason takes it whole, to ask somebody or to
+look it up.
+
 If a start was refused because the agent can't be sandboxed, no agent was added,
 and Agent Interface Core's reason stands on the step. Do what it says, then
 choose **Try again**. If Agent Interface Core also finds no Git or GitHub CLI that
