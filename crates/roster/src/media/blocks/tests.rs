@@ -231,7 +231,8 @@ fn a_block_is_given_before_the_rest_of_its_read_came() {
     assert_eq!(server.stop(), [read_of(0..3, size)]);
 }
 
-/// Another place in the file doesn't wait for the read that is out.
+/// Another place in the file doesn't wait for the read that is out, which without an
+/// answer ends only after a minute and a half by itself.
 #[test]
 fn a_seek_gives_up_the_read_that_is_out() {
     let (_dir, connection, listener) = crate::transport::tests::served_connection();
@@ -245,7 +246,9 @@ fn a_seek_gives_up_the_read_that_is_out() {
     let cancel = StreamCancel::new();
     let mut blocks = Blocks::new(open(&connection, size));
     blocks.read(0..2, &cancel).unwrap();
+    let start = Instant::now();
     let (_, bytes) = blocks.read(size - 9..size, &cancel).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(30));
     assert_eq!(bytes, file[size as usize - 9..]);
     drop((late, blocks));
     assert_eq!(
