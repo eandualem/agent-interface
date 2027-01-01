@@ -31,10 +31,12 @@ use crate::desktop::reads::{contrast, luminance, step_that_reads};
 use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
+mod address;
 pub(crate) mod backend;
 #[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod perf_r2;
 pub(crate) mod remote;
+use address::Address;
 use backend::Backend;
 mod clipboard;
 pub(crate) mod files;
@@ -302,6 +304,8 @@ pub struct TerminalView {
     first_screen_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
+    /// The address that was pressed, and where: letting go there opens it.
+    pressed_address: Option<(String, gpui::Point<Pixels>)>,
     pointer_subscriptions: Vec<gpui::Subscription>,
     wheel_gesture: WheelGesture,
     /// The last click, while it can still be the first half of a double click.
@@ -534,6 +538,8 @@ struct Grid {
     /// How far the screen was drawn up when last painted: a selection does
     /// not reach the rows clipped above the view.
     lifted: Pixels,
+    /// The address drawn underlined, which a click would open.
+    pointed: Option<(PaneId, Address)>,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -688,6 +694,7 @@ impl TerminalView {
                 clear_foot: px(0.),
                 text_rows: None,
                 lifted: px(0.),
+                pointed: None,
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -712,6 +719,7 @@ impl TerminalView {
             first_screen_reported: false,
             wheel: None,
             program_press: None,
+            pressed_address: None,
             pointer_subscriptions: Vec::new(),
             wheel_gesture: WheelGesture::default(),
             click: None,
@@ -1599,6 +1607,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.mouse_move(event, window, cx);
+        self.follow_address(window, cx);
         let mut grid = self.grid.borrow_mut();
         let Some(pane) = grid
             .selection
@@ -1630,6 +1639,14 @@ impl TerminalView {
                 }
             })
             .detach();
+        }
+    }
+
+    /// Draw anew when another address, or none, is to be underlined.
+    fn follow_address(&self, window: &Window, cx: &mut Context<Self>) {
+        let grid = self.grid.borrow();
+        if grid.address_pointed_at(window) != grid.pointed {
+            cx.notify();
         }
     }
 
@@ -1666,6 +1683,13 @@ impl TerminalView {
     ) {
         self.mouse_up(event, window);
         self.drag = None;
+        // Output may have moved the address on since the press: what was
+        // pressed opens, unless the pointer was dragged off it.
+        if let Some((url, at)) = self.pressed_address.take()
+            && (event.position - at).magnitude() < f64::from(self.grid.borrow().cell.height)
+        {
+            cx.open_url(&url);
+        }
         let mut grid = self.grid.borrow_mut();
         if grid
             .selection
@@ -1688,6 +1712,7 @@ impl TerminalView {
     /// last click asks for nothing any more.
     fn leave(&mut self) {
         self.click = None;
+        self.pressed_address = None;
         self.release_mouse();
     }
 
@@ -1925,6 +1950,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
             .on_mouse_move(cx.listener(Self::hover_mouse))
+            .on_modifiers_changed(cx.listener(|view, _, window, cx| {
+                view.follow_address(window, cx);
+            }))
             .on_scroll_wheel(
                 cx.listener(|view, event: &gpui::ScrollWheelEvent, window, cx| {
                     view.take_size_back(cx);
@@ -2037,7 +2065,14 @@ impl Render for TerminalView {
                     view.answer_dismissed = true;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
-                    if let Some(pane) = hit {
+                    let address = (event.modifiers.secondary() && event.click_count == 1)
+                        .then(|| grid.address_at(event.position))
+                        .flatten();
+                    view.pressed_address =
+                        address.map(|(_, address)| (address.url, event.position));
+                    if view.pressed_address.is_some() {
+                        window.focus(&view.focus, cx);
+                    } else if let Some(pane) = hit {
                         let (row, cell) =
                             selection_point(&grid, pane, event.position, false).unwrap();
                         let screen = &grid.screens[&pane];
@@ -2103,8 +2138,8 @@ impl Render for TerminalView {
             )
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
                         let mut grid = grid.borrow_mut();
                         if embedded {
                             // Size the session to this leaf as a terminal of
@@ -2129,6 +2164,13 @@ impl Render for TerminalView {
                             bounds.bottom_right(),
                         );
                         grid.bounds = Some(bounds);
+                        grid.pointed = hitbox
+                            .is_hovered(window)
+                            .then(|| grid.address_pointed_at(window))
+                            .flatten();
+                        if grid.pointed.is_some() {
+                            window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+                        }
                         grid.paint(bounds, window, cx);
                         // The element's hovered-only move handler loses drags
                         // outside its bounds. Register during paint for the
@@ -2759,6 +2801,20 @@ impl Grid {
                 if let Some(entry) = slot.as_ref() {
                     style.paint_row_runs(&entry.bg_runs, &entry.text_runs, origin.x, y, window, cx);
                 }
+            }
+            let pointed = self.pointed.as_ref().filter(|(id, _)| *id == pane.id);
+            for (row, cols) in pointed.iter().flat_map(|(_, address)| &address.cells) {
+                let foot = point(
+                    self.cell.width * f32::from(cols.start),
+                    self.cell.height * f32::from(row + 1) - px(1.),
+                );
+                let width = self.cell.width * f32::from(cols.end - cols.start);
+                let line = UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(self.appearance.foreground.into()),
+                    wavy: false,
+                };
+                window.paint_underline(origin + foot, width, &line);
             }
         }
     }
@@ -4845,6 +4901,36 @@ mod tests {
                 b"\x1b[?1000h\x1b[?1006hsee https://example.com/a for it",
                 cx,
             );
+        }
+
+        /// Only while the key is held, and only the address under the pointer.
+        #[gpui::test]
+        fn the_address_a_click_would_open_is_underlined(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"see https://example.com/a for it");
+            let (view, vcx) = mount_terminal(session, cx);
+            vcx.update(|window, _| window.activate_window());
+            assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+            let on = cell_at(&view, vcx, 0., 10.);
+            let beside = cell_at(&view, vcx, 0., 1.);
+            let held = Modifiers::secondary_key();
+            let underlined = |vcx: &mut gpui::VisualTestContext| {
+                vcx.run_until_parked();
+                view.read_with(vcx, |view, _| {
+                    let pointed = view.grid.borrow().pointed.clone();
+                    pointed.map(|(_, address)| address.cells)
+                })
+            };
+
+            vcx.simulate_mouse_move(on, None, Modifiers::none());
+            assert_eq!(underlined(vcx), None, "without the key");
+            vcx.simulate_modifiers_change(held);
+            assert_eq!(underlined(vcx), Some(vec![(0, 4..25)]), "once it is held");
+            vcx.simulate_mouse_move(beside, None, held);
+            assert_eq!(underlined(vcx), None, "beside the address");
+            vcx.simulate_mouse_move(on, None, held);
+            assert_eq!(underlined(vcx), Some(vec![(0, 4..25)]), "back on it");
+            vcx.simulate_modifiers_change(Modifiers::none());
+            assert_eq!(underlined(vcx), None, "once the key is let go");
         }
 
         #[gpui::test]
