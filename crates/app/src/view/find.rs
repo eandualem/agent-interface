@@ -115,10 +115,11 @@ impl Search {
     }
 }
 
-/// A letter as it is compared: small, and every blank a space.
+/// A letter as it is compared: every blank a space, and by way of its capital
+/// small, as two small letters can have the same one.
 fn folded(letter: char) -> impl Iterator<Item = char> {
     let letter = if letter.is_whitespace() { ' ' } else { letter };
-    letter.to_lowercase()
+    letter.to_uppercase().flat_map(char::to_lowercase)
 }
 
 /// Which of `places` a `step` leads to from the cell `from`.
@@ -139,7 +140,7 @@ impl TerminalView {
     /// stands in the pane that is typed into, out from under what is `covered` at
     /// its top. Without a selection it steps from the last row in sight. None
     /// without a text, or if the rows got other numbers or something else was
-    /// selected meanwhile. Once dropped it reads no further.
+    /// selected meanwhile: then nothing changes. Once dropped it reads no further.
     pub(crate) fn find(
         &mut self,
         text: &str,
@@ -151,12 +152,11 @@ impl TerminalView {
             self.clear_selection(cx);
             return Task::ready(None);
         }
-        let pane = self.input.unwrap_or(self.initial_input);
-        let grid = self.grid.borrow();
-        let screen = grid.screens.get(&pane).cloned();
-        let (Some(panes), Some(screen)) = (self.panes.clone(), screen) else {
+        let (Some(panes), Some(pane)) = (self.panes.clone(), self.ready_pane()) else {
             return Task::ready(None);
         };
+        let grid = self.grid.borrow();
+        let screen = grid.screens[&pane].clone();
         let asked = Asked {
             pane,
             screen,
@@ -169,36 +169,34 @@ impl TerminalView {
         cx.spawn(async move |view, cx| {
             let screen = &asked.screen;
             let (cols, epoch) = (screen.cols(), screen.history_epoch());
-            let whole = async {
-                // The session now connected has not drawn its own yet.
-                if asked.last_screen {
-                    return None;
-                }
-                let mut search = Search::new(&text);
-                let mut next = screen.first();
-                while next < screen.end() {
-                    let rows = next..(next + ROWS).min(screen.end());
-                    next = rows.end;
-                    let last = next == screen.end();
-                    let panes = Arc::clone(&panes);
-                    let read = cx.background_executor().spawn(async move {
-                        let part = panes.read_rows(pane, rows).ok()?;
-                        // None of them may be held any more.
-                        let same = part.cols() == cols && part.history_epoch() == epoch;
-                        (same || part.rows() == 0).then(|| {
-                            search.read(&part);
-                            if last {
-                                search.end_line();
-                            }
-                            search
-                        })
-                    });
-                    search = read.await?;
-                }
-                Some(search)
+            // The session now connected has not drawn its own screen yet.
+            let mut search = (!asked.last_screen).then(|| Search::new(&text));
+            let mut next = screen.first();
+            while next < screen.end()
+                && let Some(mut reading) = search.take()
+            {
+                let rows = next..(next + ROWS).min(screen.end());
+                next = rows.end;
+                let last = next == screen.end();
+                let panes = Arc::clone(&panes);
+                let read = cx.background_executor().spawn(async move {
+                    let part = panes.read_rows(pane, rows).ok()?;
+                    // None of them may be held any more.
+                    let same = part.cols() == cols && part.history_epoch() == epoch;
+                    Some((same || part.rows() == 0).then(|| {
+                        reading.read(&part);
+                        if last {
+                            reading.end_line();
+                        }
+                        reading
+                    }))
+                });
+                search = match read.await {
+                    Some(None) => return None,
+                    read => read.flatten(),
+                };
             }
-            .await;
-            let search = match whole {
+            let search = match search {
                 Some(search) => search,
                 // The history of a session that has ended can't be read: what
                 // it left in sight can.
@@ -224,6 +222,8 @@ impl TerminalView {
         places: &[Range<usize>],
         cx: &mut Context<Self>,
     ) -> Option<Found> {
+        // Nothing scrolls the last screen of a session that is over.
+        let scrolls = !asked.last_screen && !self.panes().is_finished();
         let mut grid = self.grid.borrow_mut();
         let grid = &mut *grid;
         let screen = grid.screens.get(&asked.pane)?;
@@ -239,8 +239,7 @@ impl TerminalView {
         // The oldest rows may have made room for new ones.
         let gone = places.partition_point(|place| place.start < screen.first() * cols);
         let places = &places[gone..];
-        let rows = usize::from(screen.rows());
-        let foot = ((screen.top() + rows) * cols).saturating_sub(1);
+        let foot = ((screen.top() + usize::from(screen.rows())) * cols).saturating_sub(1);
         let from = grid
             .selection
             .as_ref()
@@ -251,19 +250,28 @@ impl TerminalView {
             return Some(Found::default());
         };
         let place = Selection::of(asked.pane, screen, places[at].clone());
-        let row = place.rows().start;
+        let shown = place.rows();
         let height = f32::from(grid.cell.height).max(1.0);
         let covered = (f32::from(asked.covered + grid.lifted) / height).ceil() as usize;
-        if !place.shown_by(screen) || row < screen.top() + covered {
-            let scroll = Scroll::Row {
-                row: row.saturating_sub((rows / 2).max(covered)),
+        let highest = if scrolls {
+            screen.first()
+        } else {
+            screen.top()
+        };
+        // Whether it is in sight shows where the session's output is kept: an
+        // earlier step may still be scrolling.
+        if scrolls {
+            let scroll = Scroll::Show {
+                row: shown.start,
+                end: shown.end,
+                covered,
                 epoch: screen.history_epoch(),
             };
             let _ = self
                 .input_queue
                 .try_send((asked.pane, Input::Scroll(scroll)));
         }
-        let covered = row < screen.first() + covered;
+        let covered = shown.start < highest + covered;
         grid.selection = Some(place);
         Some(Found {
             places: places.len(),
@@ -296,6 +304,11 @@ mod tests {
     #[test]
     fn text_is_found_as_a_person_reads_it() {
         assert_eq!(places("an Error\r\nERROR", "error"), [(0, 3, 5), (1, 0, 5)]);
+        assert_eq!(
+            places("\u{39f}\u{3a3}", "\u{3bf}\u{3c2}"),
+            [(0, 0, 2)],
+            "sigma"
+        );
         assert_eq!(places("say one\u{a0}two", "ONE two"), [(0, 4, 7)]);
         assert_eq!(places("the long word", "long word"), [(0, 4, 9)], "wrapped");
         assert!(places("one\r\ntwo", "onetwo").is_empty());

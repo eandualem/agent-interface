@@ -32,13 +32,18 @@ pub struct KeyPress {
 pub enum Scroll {
     /// Move by rows; negative moves toward earlier output.
     Lines(isize),
-    /// Show this row first, or the nearest to it that can be: numbered as
-    /// [`crate::Screen::top`] numbers them, in this
-    /// [`crate::Screen::history_epoch`]. In another one it does nothing.
-    Row {
-        /// The row's number.
+    /// Bring rows into sight: if not all of them are, or some stand in the first
+    /// `covered` rows of the view, the first of them goes to its middle. They
+    /// are numbered as [`crate::Screen::top`] numbers them in this
+    /// [`crate::Screen::history_epoch`]; in another one it does nothing.
+    Show {
+        /// The first row.
         row: usize,
-        /// The epoch it was numbered in.
+        /// The row after the last.
+        end: usize,
+        /// How many rows at the top of the view don't count as in sight.
+        covered: usize,
+        /// The epoch they were numbered in.
         epoch: u64,
     },
     /// Show the oldest retained output.
@@ -408,12 +413,21 @@ impl Terminal {
             Input::Scroll(scroll) => {
                 let to = match scroll {
                     Scroll::Lines(rows) => ScrollViewport::Delta(*rows),
-                    Scroll::Row { row, epoch } => {
+                    Scroll::Show {
+                        row,
+                        end,
+                        covered,
+                        epoch,
+                    } => {
                         self.refresh_history_epoch()?;
-                        if self.history_epoch != *epoch {
+                        let bar = self.engine.scrollbar().map_err(Error)?;
+                        let (top, rows) = (self.dropped + bar.offset as usize, bar.len as usize);
+                        let in_sight = *row >= top + covered && *end <= top + rows;
+                        if self.history_epoch != *epoch || in_sight {
                             return Ok(Vec::new());
                         }
-                        ScrollViewport::Row(row.saturating_sub(self.dropped))
+                        let first = row.saturating_sub((rows / 2).max(*covered));
+                        ScrollViewport::Row(first.saturating_sub(self.dropped))
                     }
                     Scroll::Top => ScrollViewport::Top,
                     Scroll::Bottom => ScrollViewport::Bottom,
@@ -1078,27 +1092,42 @@ mod tests {
     }
 
     #[test]
-    fn a_row_of_the_history_is_shown_by_its_number() {
-        let mut terminal = Terminal::new(20, 3, 100).unwrap();
+    fn rows_of_the_history_are_brought_into_sight_by_their_numbers() {
+        let mut terminal = Terminal::new(20, 10, 100).unwrap();
         for row in 0..50 {
             terminal.write(format!("row {row}\r\n").as_bytes());
         }
         let mut screen = crate::Screen::default();
         terminal.read_screen(&mut screen).unwrap();
         let epoch = screen.history_epoch();
-        let show = |terminal: &mut Terminal, row| {
-            let scroll = Scroll::Row { row, epoch };
+        let show = |terminal: &mut Terminal, (row, end)| {
+            let scroll = Scroll::Show {
+                row,
+                end,
+                covered: 3,
+                epoch,
+            };
             terminal.encode_input(&Input::Scroll(scroll)).unwrap();
         };
-        for (row, top) in [(7, 7), (0, 0), (500, 48)] {
-            show(&mut terminal, row);
+        for (rows, top) in [
+            ((48, 49), 41),
+            ((20, 21), 15),
+            // In sight, then under what covers the top, then past the foot.
+            ((18, 19), 15),
+            ((17, 18), 12),
+            ((21, 23), 16),
+            ((0, 1), 0),
+            ((500, 501), 41),
+        ] {
+            show(&mut terminal, rows);
             terminal.read_screen(&mut screen).unwrap();
-            assert_eq!((screen.top(), screen.first(), screen.end()), (top, 0, 51));
+            let seen = (screen.top(), screen.first(), screen.end());
+            assert_eq!(seen, (top, 0, 51), "{rows:?}");
         }
         assert!(terminal.scrolled_row().unwrap().is_none());
         // Another width numbers the rows anew.
-        terminal.resize(10, 3).unwrap();
-        show(&mut terminal, 7);
+        terminal.resize(10, 10).unwrap();
+        show(&mut terminal, (7, 8));
         assert!(terminal.scrolled_row().unwrap().is_none());
     }
 }

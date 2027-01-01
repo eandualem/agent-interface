@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, WindowHandle, px};
 
 use super::core_terminals::{typed, wait_for_the_next_open};
 use super::moved_agents::{open_worker, place_worker};
@@ -93,6 +93,11 @@ fn text_is_found_in_an_agents_history_without_a_key_for_the_agent(cx: &mut TestA
     let below = vcx.debug_bounds("find-below").expect("the button");
     vcx.simulate_click(below.center(), Modifiers::none());
     wait_for_place(window, &mut vcx, &pane, 3, "NEEDLE 2500");
+    // A press anywhere on the bar takes the keys from the terminal.
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let bar = vcx.debug_bounds("find-in-terminal").unwrap();
+    let glass = bar.origin + gpui::point(px(24.), bar.size.height / 2.);
+    vcx.simulate_click(glass, Modifiers::none());
     vcx.simulate_input("s");
     wait_until(&mut vcx, window, |browser, cx| {
         browser.terminals[&pane].read(cx).found() == Some(Found::default())

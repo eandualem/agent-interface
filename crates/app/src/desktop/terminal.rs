@@ -1056,6 +1056,12 @@ impl LiveTerminal {
         }
     }
 
+    /// The view of its session, unless another window of that one is being opened.
+    fn drawn_view(&self, cx: &gpui::App) -> Option<&Entity<TerminalView>> {
+        let drawn = !self.connecting || self.error.is_some() || !self.attached(cx);
+        self.view.as_ref().filter(|_| drawn)
+    }
+
     /// Whether this leaf's terminal has keyboard focus.
     pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
         self.view
@@ -2289,11 +2295,7 @@ impl LiveTerminal {
                     })
                     // The last screen of a session that ended stays until the
                     // next one is there.
-                    .children(
-                        (!self.connecting || self.error.is_some() || !attached)
-                            .then(|| self.view.clone())
-                            .flatten(),
-                    ),
+                    .children(self.drawn_view(cx).cloned()),
             )
             .when(self.connecting && self.error.is_none() && !calm, |el| {
                 el.child(line("Connecting…".into_any_element(), c.muted))

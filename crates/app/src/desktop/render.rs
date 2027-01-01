@@ -1620,16 +1620,21 @@ impl Render for Browser {
                         Some(shortcuts::Command::Find) => {
                             let pane = browser.keyboard_pane().map(|leaf| leaf.id.clone());
                             // Only in a terminal that is drawn.
+                            let chosen_for = browser
+                                .chooser
+                                .as_ref()
+                                .map(|chooser| &chooser.destination.pane);
                             let terminal = pane
                                 .filter(|pane| {
                                     !browser.profile_flow_here(cx)
-                                        && browser.chooser.is_none()
+                                        && chosen_for != Some(pane)
                                         && !browser.views.contains_key(pane)
                                 })
                                 .and_then(|pane| browser.terminals.get(&pane).cloned());
-                            terminal.is_some_and(|terminal| {
-                                terminal.update(cx, |terminal, cx| terminal.open_find(window, cx))
-                            })
+                            if let Some(terminal) = &terminal {
+                                terminal.update(cx, |terminal, cx| terminal.open_find(window, cx));
+                            }
+                            terminal.is_some()
                         }
                         _ => false,
                     };
