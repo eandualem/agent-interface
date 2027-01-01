@@ -1964,7 +1964,8 @@ finished ones and stays there whatever an older frame says. What was told of
 when a pass comes to the runs is taken in first, so the list, which is newer,
 replaces it. A run told of from then until the list is there is taken in after it,
 as the roster does with its changes. When the source ends, its stream ends first, so
-the worker still keeps every run that was told of. The opening
+the worker still keeps every run that was told of. It begins no read then, though the
+stream asks for one as it ends. The opening
 `hello`, `agent.place`, `agent.restart` (each step of an agent's own restart),
 `resync`, a run in a state this app doesn't know or without a valid ID, and a change
 for a registration the roster doesn't hold or can't be read each ask the roster
@@ -1980,8 +1981,9 @@ last list doesn't tell of as it is: the list has a restart only while it is unde
 way, a pane asks how it ended only once it has seen it there, and a pane on another
 machine opens again only after a newer list. So a step of a restart is read at once
 until a list holds that restart, and its end always. While the last list holds any,
-the stream's opening and its end are read at once too, since the restart may have
-ended unheard. A restart that begins and ends between two reads, while the stream is
+the stream's opening and its end, `resync` and a frame that can't be read
+(`Change::Read`) are read at once too, since the restart may have ended unheard. A new
+place or access record never is. A restart that begins and ends between two reads, while the stream is
 down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.

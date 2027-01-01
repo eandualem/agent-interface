@@ -543,15 +543,17 @@ fn a_restart_the_last_list_does_not_tell_of_is_read_at_once() {
 /// What a service with a push stream was asked for, in order.
 enum Asked {
     Stream(std::os::unix::net::UnixStream),
-    Agents,
+    /// Whether the answer is held, see [`Served::hold`].
+    Agents(bool),
     Runs,
 }
 
 /// What a test has the service of [`streaming`] do.
 #[derive(Default)]
 struct Served {
-    /// While a test holds it, the agents are not answered for.
-    agents: Mutex<()>,
+    /// The next read of the agents takes it, and is not answered until the test
+    /// lets go of the other end.
+    hold: Mutex<Option<mpsc::Receiver<()>>>,
     /// The runs it lists.
     runs: Mutex<Vec<serde_json::Value>>,
 }
@@ -590,8 +592,11 @@ fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Serv
                     .to_string(),
                 ),
                 "/api/agents" => {
-                    let _ = seen.send(Asked::Agents);
-                    drop(lock(&answers.agents));
+                    let hold = lock(&answers.hold).take();
+                    let _ = seen.send(Asked::Agents(hold.is_some()));
+                    if let Some(hold) = hold {
+                        let _ = hold.recv();
+                    }
                     let worker = json!({
                         "name": "worker", "state": "busy", "superior": null, "access_revision": 3
                     });
@@ -686,7 +691,9 @@ fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
     push(&stream, "agent.restart", step("failed"));
     assert!(matches!(next(), Ask::Read), "the restart has ended");
     push(&stream, "agent.place", json!({"agent": "worker"}));
-    assert!(matches!(next(), Ask::Missed));
+    assert!(matches!(next(), Ask::ReadSoon), "a new place");
+    push(&stream, "resync", json!({}));
+    assert!(matches!(next(), Ask::Missed), "events were missed");
     drop(stream);
     assert!(matches!(next(), Ask::Missed), "the stream ended");
     cancel.stop();
@@ -712,12 +719,12 @@ fn runs_told_during_a_pass_give_way_to_its_list_and_are_not_lost_at_a_stop() {
     // The run `told` comes while the agents are read. The stream's worker takes
     // one frame after the other, so it has the run once the browser shows.
     let during_a_pass = |told: serde_json::Value, browser: &str| {
-        let held = lock(&served.agents);
-        // Passes before this one; the next is held.
-        while asked.try_recv().is_ok() {}
+        let (held, hold) = mpsc::channel::<()>();
+        *lock(&served.hold) = Some(hold);
         source.read_now();
-        let pass = asked.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(matches!(pass, Asked::Agents));
+        // Passes before the held one may still be told of.
+        let long = Duration::from_secs(10);
+        while !matches!(asked.recv_timeout(long).unwrap(), Asked::Agents(true)) {}
         push(&stream, "run.changed", json!({ "run": told }));
         let opened = json!({"agent": "worker", "session": browser, "open": true});
         push(&stream, "agent.browser.changed", opened);
@@ -745,4 +752,36 @@ fn runs_told_during_a_pass_give_way_to_its_list_and_are_not_lost_at_a_stop() {
     drop(held);
     shown(&source, &woken, |update| update.runs.finished().len() == 2);
     drop(source);
+}
+
+/// A source that goes begins no read, whatever still asks for one: its stream does
+/// as it ends. What the stream told of is taken in all the same.
+#[test]
+fn a_source_that_goes_begins_no_read() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, _) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let stream = opened(&asked);
+    shown(&source, &woken, |update| {
+        update.snapshot.details.contains_key("worker")
+    });
+    let tell = |id: u8| {
+        push(&stream, "run.changed", json!({"run": run(id, "finished")}));
+        shown(&source, &woken, |update| {
+            update.runs.finished().len() == usize::from(id)
+        });
+    };
+    // As dropping it does. With the first run taken in, a read that was under way
+    // has ended.
+    source.polling.store(false, Ordering::Relaxed);
+    tell(1);
+    while asked.try_recv().is_ok() {}
+    source.read_now();
+    tell(2);
+    drop(source);
+    assert!(asked.try_iter().next().is_none());
 }

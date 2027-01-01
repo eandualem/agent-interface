@@ -19,9 +19,12 @@ const LINE_LIMIT: usize = 64 * 1024;
 /// What one frame of the push stream changes in the roster.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// Read the roster again: the stream opened, an agent's place changed,
-    /// events were missed, or a change could not be read.
+    /// Read the roster again: the stream opened, events were missed, or a
+    /// change could not be read.
     Read,
+    /// An agent's place in the team changed, from `agent.place`. Only the list
+    /// tells the places.
+    Place,
     /// A step of an agent's own restart, from `agent.restart`. Only the list and
     /// an inspection tell whose it is and how it went.
     Restart {
@@ -94,8 +97,8 @@ pub enum Change {
 impl Connection {
     /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, a run, a step of an agent's own restart, the owner's
-    /// presence, or [`Change::Read`] when the stream opens or the service says
+    /// apply to an agent, a run, a step of an agent's own restart, a new place,
+    /// the owner's presence, or [`Change::Read`] when the stream opens or the service says
     /// events were missed. A service that doesn't know a kind ignores it.
     /// No cursor is kept: a stream that is opened again starts with a read.
     ///
@@ -297,7 +300,8 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             .map_or(Change::Read, |changed| of(changed.agent, changed.browser))
     };
     Some(match kind {
-        b"hello" | b"resync" | b"agent.place" => Change::Read,
+        b"hello" | b"resync" => Change::Read,
+        b"agent.place" => Change::Place,
         b"agent.restart" => {
             serde_json::from_slice::<Restarted>(data).map_or(Change::Read, |step| Change::Restart {
                 id: step.id,
@@ -381,7 +385,7 @@ mod tests {
             agent: "worker".into(),
             revision: 2,
         };
-        assert_eq!(change(b"agent.place", data.as_bytes()), Some(Change::Read));
+        assert_eq!(change(b"agent.place", data.as_bytes()), Some(Change::Place));
         assert_eq!(change(b"agent.access", data.as_bytes()), Some(access));
         let without = br#"{"agent":"worker"}"#;
         assert_eq!(change(b"agent.access", without), Some(Change::Read));

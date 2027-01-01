@@ -87,7 +87,7 @@ pub struct BoundRosterUpdate {
 pub struct BoundRosterSource {
     state: Arc<Mutex<Shown>>,
     asks: mpsc::Sender<Ask>,
-    /// Cleared before a stop, so the worker starts no further runs read.
+    /// Cleared before a stop, so the worker starts no further read.
     polling: Arc<AtomicBool>,
     /// Whether a window shows the roster; reads are slowed while none does.
     shown: Arc<AtomicBool>,
@@ -403,6 +403,9 @@ impl BoundRosterSource {
                         keep(&book);
                         match woken {
                             Woken::Stop => break 'reads,
+                            // The source ends: its stream still asks for a read as it
+                            // ends, but only the stop is waited for.
+                            Woken::Read if !live() => due = Instant::now() + HIDDEN,
                             Woken::Read => break,
                             Woken::Runs => {}
                         }
