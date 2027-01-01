@@ -114,7 +114,7 @@ fn a_pane_that_did_not_open_is_opened_again_with_enter(cx: &mut TestAppContext) 
     press("enter", cx);
     assert_eq!(*asked.borrow(), ["pane"; 2]);
     fails(cx);
-    tabs(2, cx);
+    tabs(3, cx); // Try again, Copy the reason
     press("enter", cx);
     assert_eq!(*asked.borrow(), ["pane", "pane", "terminal"]);
 }
@@ -133,13 +133,14 @@ fn a_tmux_that_failed_is_tried_again_and_homebrews_command_copied(cx: &mut TestA
     view.read_with(cx, |view, _| assert!(view.checking && !view.recheck));
     settle(cx);
     assert!(shows("own-tmux-copy", cx));
-    tabs(2, cx);
+    tabs(3, cx); // Try again, the reason's Copy
     press("enter", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(BREW_TMUX));
 
     // The button that has the keys goes while it checks: the same page then has
     // them, and a key held on into the next page installs nothing.
+    press("shift-tab", cx);
     press("shift-tab", cx);
     press("enter", cx);
     assert!(shows("own-tmux-again", cx));

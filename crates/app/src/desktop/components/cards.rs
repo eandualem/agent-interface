@@ -8,8 +8,9 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, Bounds, BoxShadow, Div, Pixels, Rgba, SharedString, Stateful,
-    Transformation, TransformationMatrix, Window, div, percentage, point, prelude::*, px, size,
+    Animation, AnimationExt, App, Bounds, BoxShadow, ClipboardItem, Div, Pixels, Rgba,
+    SharedString, Stateful, Transformation, TransformationMatrix, Window, div, percentage, point,
+    prelude::*, px, size,
 };
 
 use super::super::design::{colors, tokens};
@@ -889,6 +890,30 @@ pub fn setup_field(focused: bool) -> Div {
 /// fill under the pointer, such as Change, More options or Skip.
 pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     text_action_if(true, id, label)
+}
+
+/// A [`text_action`] that copies `reason`, why something failed, for the person
+/// to pass on. It says Copied while the same reason stands. One `id` at a time
+/// in a view.
+pub fn copy_reason(
+    id: &'static str,
+    label: &'static str,
+    reason: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let key = SharedString::from(format!("{id}-copied"));
+    let copied = window.use_keyed_state(key, cx, |_, _| None::<SharedString>);
+    let done = copied.read(cx).as_ref() == Some(&reason);
+    text_action(id, if done { "Copied" } else { label })
+        .debug_selector(move || id.into())
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(reason.to_string()));
+            copied.update(cx, |copied, cx| {
+                *copied = Some(reason.clone());
+                cx.notify();
+            });
+        })
 }
 
 /// A [`text_action`] that is `ready` or not, as [`button_if`].

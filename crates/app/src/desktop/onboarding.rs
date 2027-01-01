@@ -1180,10 +1180,32 @@ impl Onboarding {
         })
     }
 
+    /// The Copy of why something failed, under what says it.
+    fn reason_copy(
+        label: &'static str,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let reason = reason.to_owned().into();
+        div()
+            .pt(px(tokens().space.s6))
+            .flex()
+            .justify_center()
+            .child(ui::copy_reason(
+                "first-reason-copy",
+                label,
+                reason,
+                window,
+                cx,
+            ))
+    }
+
     /// A screen that needs the person: an install, or a service that won't
     /// start. One button, and for the service, a way on with terminals.
     fn needs(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let (t, c) = (tokens(), colors());
@@ -1206,13 +1228,19 @@ impl Onboarding {
         match screen {
             NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
+                let copy = Self::reason_copy("Copy the reason", reason, window, cx);
                 let body = ui::setup_card(
-                    div().w_full().flex().flex_col().child(Self::main_button(
-                        ui::setup_button("open-again", "Try again", true, false)
-                            .debug_selector(|| "open-again".into()),
-                        main,
-                        cx,
-                    )),
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(Self::main_button(
+                            ui::setup_button("open-again", "Try again", true, false)
+                                .debug_selector(|| "open-again".into()),
+                            main,
+                            cx,
+                        ))
+                        .child(copy),
                 )
                 .child(
                     ui::setup_actions().justify_end().child(
@@ -1240,6 +1268,7 @@ impl Onboarding {
                 let again = ui::setup_button("own-tmux-again", label, true, busy)
                     .debug_selector(|| "own-tmux-again".into());
                 let again = Self::main_button(again, main, cx);
+                let copy = Self::reason_copy("Copy", &reason, window, cx);
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1247,6 +1276,7 @@ impl Onboarding {
                         .flex_col()
                         .child(again)
                         .child(note(reason.into(), true))
+                        .child(copy)
                         .when(brew, |card| card.child(self.brew_tmux(cx))),
                 )
                 .into_any_element();
@@ -1304,7 +1334,8 @@ impl Onboarding {
                                 false,
                             )),
                             Some(Installing::Failed(reason)) => {
-                                Some(note(reason.clone().into(), true))
+                                let copy = Self::reason_copy("Copy", reason, window, cx);
+                                Some(note(reason.clone().into(), true).child(copy))
                             }
                             None => Some(note(
                                 "If you’ve already installed it, choose Check again.".into(),
@@ -1372,7 +1403,7 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::ServiceFailed { reason, line } => {
-                if let Some(parts) = self.unreached(&reason, main.clone(), cx) {
+                if let Some(parts) = self.unreached(&reason, main.clone(), window, cx) {
                     return Some(parts);
                 }
                 let body = ui::setup_card(
@@ -1397,11 +1428,15 @@ impl Onboarding {
                                             .bg(c.field)
                                             .border(px(t.size.hairline))
                                             .border_color(c.line)
-                                            .text_color(c.muted)
-                                            .font_family(t.font.mono.clone()),
+                                            .text_color(c.muted),
                                         &t.text.meta,
                                     )
-                                    .child(reason),
+                                    .child(
+                                        div()
+                                            .font_family(t.font.mono.clone())
+                                            .child(reason.clone()),
+                                    )
+                                    .child(Self::reason_copy("Copy", &reason, window, cx)),
                                 ),
                             )
                         }),
@@ -1537,7 +1572,7 @@ impl Onboarding {
             }
             (scene, next, flow) => {
                 let parts = match next {
-                    Some(Stage::Needs) => self.needs(cx),
+                    Some(Stage::Needs) => self.needs(window, cx),
                     Some(Stage::Way) => self.way_parts(cx),
                     None => self.opening_joined().or_else(|| self.starting_core()),
                     Some(Stage::Profile) => flow.map(|flow| {

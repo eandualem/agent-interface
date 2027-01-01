@@ -149,6 +149,9 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
             let (_, line) = view.words().unwrap();
             assert_eq!(line.as_ref(), "Not cancelled yet. The app keeps trying.");
         });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("join-note-copy").is_some());
         assert_eq!(read_captured(&capture).len(), 2);
 
         pane.update(cx, Pane::back);

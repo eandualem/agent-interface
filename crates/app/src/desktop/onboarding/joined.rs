@@ -13,7 +13,7 @@ use crate::{
     profiles::{Client, Error},
 };
 use agent_interface_roster::profiles::Error as ProfileError;
-use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Task, Window, div, prelude::*, px};
 use std::time::Instant;
 
 const NOT_SERVED: &str = "Agent Interface Core doesn\u{2019}t serve it on this computer yet.";
@@ -230,6 +230,7 @@ impl Onboarding {
         &self,
         reason: &str,
         main: Option<NeedsChoice>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let title = match &self.joined.as_ref()?.name {
@@ -238,7 +239,13 @@ impl Onboarding {
         };
         let again = ui::setup_button("joined-again", "Try again", true, false)
             .debug_selector(|| "joined-again".into());
-        let body = ui::setup_card(Self::main_button(again, main, cx)).child(
+        let again = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(Self::main_button(again, main, cx))
+            .child(Self::reason_copy("Copy the reason", reason, window, cx));
+        let body = ui::setup_card(again).child(
             ui::setup_actions().gap(px(tokens().space.s20)).child(
                 ui::text_action("joined-terminals", "Continue with terminals")
                     .debug_selector(|| "joined-terminals".into())

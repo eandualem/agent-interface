@@ -79,11 +79,15 @@ enum Stage {
         /// It needs Pro: on the profile's home for a machine, here for a
         /// second profile.
         pro: Option<Feature>,
+        /// It couldn't go through, and the note says why.
+        failed: bool,
         /// Core refused it over a workspace root: the join starts anew once
         /// one is typed here or set where it is missing.
         root: Option<RootAsk>,
     },
 }
+
+const COULDNT_JOIN: &str = "Couldn't join";
 
 /// What a join refused over a workspace root waits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1226,13 +1230,24 @@ impl Pane {
             Stage::Ended {
                 pro: None,
                 root: None,
+                note,
+                failed,
                 ..
             } => {
+                let copy = failed.then(|| {
+                    let (id, label) = ("join-reason-copy", "Copy the reason");
+                    ui::copy_reason(id, label, note.clone(), window, cx)
+                });
                 page = page.child(
-                    div().flex().child(
-                        ui::button("join-again", "Start again", ui::Button::Secondary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button("join-again", "Start again", ui::Button::Secondary)
+                                .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
+                        )
+                        .children(copy),
                 );
             }
         }
@@ -1246,6 +1261,12 @@ impl Pane {
                 c.attention_text
             };
             page = page.child(div().text_color(colour).child(note.clone()));
+            // What the app says of a field is nothing to pass on.
+            let asked = matches!(self.stage, Stage::Joining { .. } | Stage::Waiting(_));
+            if asked && !self.note_is_quiet() {
+                let copy = ui::copy_reason("join-note-copy", "Copy", note.clone(), window, cx);
+                page = page.child(div().flex().child(copy));
+            }
         }
         if !self.first_run {
             return page.into_any_element();
@@ -1359,6 +1380,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             note: note.into(),
             keep_code: not_begun && event.status == "action_required" && !cancelling,
             pro: None,
+            failed: title == COULDNT_JOIN,
             root: None,
         })
     };
@@ -1368,6 +1390,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             note: note.into(),
             keep_code: false,
             pro: None,
+            failed: false,
             root: Some(root),
         })
     };
@@ -1435,10 +1458,11 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             } else {
                 Feature::Machines
             }),
+            failed: false,
             root: None,
         }),
         Some(Outcome::Failed { reason }) => ended(
-            "Couldn't join",
+            COULDNT_JOIN,
             match reason.as_str() {
                 "home_unreachable" => format!(
                     "The home of {name} couldn't be reached, or the join code is older than 15 minutes. Check that the home is online, or get a new code."
@@ -1463,7 +1487,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 && matches!(retry, Some("none" | "new_request"))
                 && !matches!(code, Some("service_unavailable" | "outcome_unknown"));
             if not_begun || (final_failure && !cancelling) {
-                ended("Couldn't join", message)
+                ended(COULDNT_JOIN, message)
             } else {
                 // A cancellation is asked again; the page's line says so.
                 Err(message.into())
