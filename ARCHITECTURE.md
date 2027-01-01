@@ -7151,10 +7151,10 @@ generation pinning:
   one. The roster poll does so for a
   workspace that is open: `LiveAgents::away` is the one state for a connection,
   the roster stays as last read however long it takes, and one line stands above
-  the panes. The poll waits for Core's `retry_after`. A profile that can't be
-  opened because its home moves keeps `HomeAway` in the workspace's `Registry`
-  entry; its page says how far the move is, and a timer for each profile looks
-  it up again when Core said so. No other failure is looked up again without the
+  the panes. The poll waits for Core's `retry_after`, at most an hour. A profile
+  that can't be opened because its home moves keeps `HomeAway` in the workspace's
+  `Registry` entry; its page says how far the move is, and a timer for each
+  profile looks it up again after the same wait. No other failure is looked up again without the
   person, `home_moved` included. Core's service restarts at the end of a move, so
   no answer within 30 seconds of the first one missed counts as part of it, for
   both; after that it is an outage as any other. Core can also list the profile as

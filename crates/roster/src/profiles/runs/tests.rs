@@ -561,6 +561,8 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
     // The list the book followed before is long past.
     book.listed_at = Some(at);
     let later = at + 2 * STALE;
+    book.apply(run(BUILD, "running"), later);
+    assert!(book.runs().active().is_empty(), "it has ended");
     book.apply(run(REVIEW, "queued"), later);
     book.apply(run(REVIEW, "running"), later);
     assert_eq!(ids(book.runs().active()), [REVIEW]);

@@ -803,7 +803,12 @@ fn a_run_that_waited_too_long_is_not_shown_as_current() {
         let _ = wake.send(());
     })
     .unwrap();
-    let _stream = opened(&asked);
+    let stream = opened(&asked);
+    // As dropping the source does: no further pass begins. With the first run taken
+    // in, one under way takes in no more, so only the wait after it can tell the age.
+    source.polling.store(false, Ordering::Relaxed);
+    push(&stream, "run.changed", json!({"run": run(2, "finished")}));
+    shown(&source, &woken, |update| update.runs.finished().len() == 1);
     let long_ago = Instant::now() - Duration::from_secs(30);
     let told = serde_json::from_value(run(1, "running")).unwrap();
     lock(&source.state).told.push((told, long_ago));

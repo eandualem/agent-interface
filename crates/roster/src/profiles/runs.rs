@@ -462,12 +462,15 @@ impl Book {
     }
 
     /// Take in `run` as the push stream gave it at `came`, between list reads. One
-    /// that ended stays ended and one asked to stop stays asked, whatever an older
-    /// frame says of it. Whether it is too old to show, [`Self::expire`] says.
+    /// that ended stays ended, one still to read back too, and one asked to stop stays
+    /// asked, whatever an older frame says of it. Whether it is too old to show,
+    /// [`Self::expire`] says.
     pub fn apply(&mut self, run: Run, came: Instant) {
         let id = &run.run_id;
         if run.is_active() {
-            if self.runs.finished.iter().any(|kept| &kept.run_id == id) {
+            if self.recalled.contains(id)
+                || self.runs.finished.iter().any(|kept| &kept.run_id == id)
+            {
                 return;
             }
             if self.runs.active.is_empty() {
