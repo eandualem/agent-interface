@@ -2152,6 +2152,10 @@ exit $(/bin/cat "$exit_file")
                 _ => panic!("expected denied Stage::Ended"),
             }
         });
+        assert!(
+            cx.debug_bounds("join-reason-copy").is_none(),
+            "nothing failed"
+        );
         assert_eq!(read_captured(&capture).len(), 1);
     }
 
@@ -2189,6 +2193,14 @@ exit $(/bin/cat "$exit_file")
             }
             _ => panic!("expected the join to have ended"),
         });
+        assert!(
+            cx.debug_bounds("join-reason-copy").is_some(),
+            "nothing copies it"
+        );
+        let copy = cx.debug_bounds("join-reason-copy").unwrap().center();
+        cx.simulate_click(copy, gpui::Modifiers::default());
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(why));
     }
 
     #[gpui::test]

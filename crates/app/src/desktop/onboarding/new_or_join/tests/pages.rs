@@ -175,6 +175,69 @@ fn git_is_installed_with_enter_one_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(installed(), 3);
 }
 
+/// Clicks the Copy beside the reason the page gives.
+fn copies(cx: &mut VisualTestContext) -> Option<String> {
+    assert!(shows("first-reason-copy", cx), "nothing copies the reason");
+    click("first-reason-copy", cx);
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn why_an_install_failed_is_copied(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    found(machine.no_git());
+    let (view, _bound, cx) = finds(machine.no_git(), None, cx);
+    assert!(!shows("first-reason-copy", cx), "nothing failed yet");
+    view.update(cx, |view, _| view.installer = refuses);
+    press("enter", cx);
+    assert_eq!(copies(cx).as_deref(), Some("No room."));
+    assert_eq!(installed(), 1, "a copy installs nothing");
+}
+
+#[gpui::test]
+fn why_the_apps_tmux_failed_is_copied(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    found(machine.no_tmux());
+    let (_view, _bound, cx) = finds(machine.no_tmux(), None, cx);
+    assert!(shows("own-tmux-again", cx));
+    assert_eq!(copies(cx).as_deref(), Some("The disk is full."));
+}
+
+#[gpui::test]
+fn why_a_pane_did_not_open_is_copied(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[machine.team(Some(true))]);
+    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    view.update(cx, |view, cx| {
+        let open = Open::Agent {
+            profile_id: "profile-team".into(),
+            name: "orchestrator".into(),
+        };
+        view.opening = Some((open, None));
+        view.opened(Err("It could not be reached."), cx);
+    });
+    settle(cx);
+    assert!(shows("open-again", cx));
+    assert_eq!(copies(cx).as_deref(), Some("It could not be reached."));
+}
+
+#[gpui::test]
+fn why_agents_cannot_start_is_copied_from_the_details(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    found(machine.probe());
+    press("enter", cx);
+    assert!(shows("service-again", cx));
+    click("service-details", cx);
+    let reason = view.read_with(cx, |view, _| match &view.service {
+        Service::Failed(reason) => reason.clone(),
+        service => panic!("{service:?}"),
+    });
+    assert!(!reason.is_empty());
+    assert_eq!(copies(cx), Some(reason));
+    assert!(view.read_with(cx, |view, _| view.details), "it stays open");
+}
+
 #[gpui::test]
 fn a_missing_git_is_looked_for_again_or_passed_with_tab(cx: &mut TestAppContext) {
     let machine = Machine::fresh();

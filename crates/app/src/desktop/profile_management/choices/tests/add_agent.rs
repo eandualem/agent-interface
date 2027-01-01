@@ -333,6 +333,18 @@ fn after_a_refused_start_the_computer_is_asked_again(cx: &mut gpui::TestAppConte
     assert_eq!(adds.failure(), said);
 }
 
+#[gpui::test]
+fn why_an_agent_was_not_added_is_copied_whole(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    adds.starts();
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+    assert!(adds.shows("setup-failure-copy"), "nothing copies it");
+    adds.click("setup-failure-copy");
+    let copied = adds.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(REFUSED));
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED), "it stays");
+}
+
 /// The restart's button leaves `left` standing, and the person starts instead:
 /// once Core refuses that, the help begins anew.
 fn a_refused_start_forgets(left: &[&'static str], mut adds: Adds) {
