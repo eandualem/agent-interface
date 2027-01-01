@@ -746,9 +746,10 @@ impl SandboxHelp {
             .and_then(super::profile_management::quote);
         // By its whole path: a new terminal may not find it by name.
         let program = program.unwrap_or_else(|| "agent-interface".into());
-        let ids = match what {
-            For::Sandbox => "sandbox-copy",
-            For::Tool => "service-copy",
+        let ids = if matches!(what, For::Tool) {
+            "service-copy"
+        } else {
+            "sandbox-copy"
         };
         commands
             .into_iter()
