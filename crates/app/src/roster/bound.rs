@@ -1,7 +1,6 @@
 //! Roster polling owned by one verified profile connection.
 
 use std::{
-    collections::HashSet,
     io,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -27,7 +26,7 @@ const HIDDEN: Duration = STREAMED;
 /// From the end of one read to one the push stream asks for, as a third of
 /// [`STREAMED`]. Many changes together, or a stream that breaks again and again,
 /// then leave room on a slow line. A person's own action never waits for it, nor
-/// do the first and the last step of an agent's restart.
+/// does a restart that the last list does not tell of as it is.
 const APART: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
 /// How long the service may take in a pass to say what it is. The runs and the
 /// next roster wait for that.
@@ -106,45 +105,64 @@ enum Ask {
     /// Read, but not within [`APART`] of the last read: the push stream says
     /// that something changed.
     ReadSoon,
-    /// A run as the push stream gives it.
-    Run(Box<Run>),
+    /// The push stream opened or ended, or brought what only a read can tell.
+    /// As [`Self::ReadSoon`], but at once while the last list holds a restart,
+    /// which may have ended unheard.
+    Missed,
+    /// The restart of this number goes on. As [`Self::ReadSoon`] once the last
+    /// list holds it, and at once before: a pane learns how a restart ended only
+    /// if a list had it.
+    Restarting(u64),
+    /// Runs lie in [`Shown::told`].
+    Runs,
 }
 
 /// Why the polling worker goes on.
 #[derive(Debug, PartialEq)]
 enum Woken {
     Stop,
-    /// Read, after taking in the runs that came before.
-    Read(Vec<Run>),
-    /// Runs to take in, in the order they came; it waits again after them.
-    Runs(Vec<Run>),
+    Read,
+    /// Runs came; it waits again after they are taken in.
+    Runs,
 }
 
 /// Wait for the next read, which is due at `due`. An ask moves that forward:
-/// a person's to now, the push stream's to `soonest`. Asks that came together
-/// need one read, and a stop among them stops. Runs never put off a read that
-/// is due, however fast they come.
-fn wait(asks: &mpsc::Receiver<Ask>, due: &mut Instant, soonest: Instant) -> Woken {
+/// a person's to now, the push stream's to `soonest`, or to now for a restart that
+/// `restarts`, the numbers of those in the last list, doesn't tell of as it is.
+/// Asks that came together need one read, and a stop among them stops. Runs never
+/// put off a read that is due, however fast they come.
+fn wait(
+    asks: &mpsc::Receiver<Ask>,
+    due: &mut Instant,
+    soonest: Instant,
+    restarts: &[Option<u64>],
+) -> Woken {
     loop {
         let first = match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(ask) => ask,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Woken::Read(Vec::new()),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Woken::Read,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Woken::Stop,
         };
-        let mut runs = Vec::new();
+        let mut runs = false;
         for ask in std::iter::once(first).chain(asks.try_iter()) {
-            match ask {
+            let at_once = match ask {
                 Ask::Stop => return Woken::Stop,
-                Ask::Read => *due = Instant::now(),
-                Ask::ReadSoon => *due = (*due).min(soonest),
-                Ask::Run(run) => runs.push(*run),
-            }
+                Ask::Runs => {
+                    runs = true;
+                    continue;
+                }
+                Ask::Read => true,
+                Ask::ReadSoon => false,
+                Ask::Missed => !restarts.is_empty(),
+                Ask::Restarting(id) => !restarts.contains(&Some(id)),
+            };
+            *due = (*due).min(if at_once { Instant::now() } else { soonest });
         }
         if *due <= Instant::now() {
-            return Woken::Read(runs);
+            return Woken::Read;
         }
-        if !runs.is_empty() {
-            return Woken::Runs(runs);
+        if runs {
+            return Woken::Runs;
         }
     }
 }
@@ -177,10 +195,11 @@ impl BoundRosterSource {
     /// seconds after the start of a good read while the Rust service's push
     /// stream is open, and 15 seconds after each while no window shows the
     /// roster ([`Self::set_shown`]). The stream, when the connection has one, changes an
-    /// agent's state or wait and the runs at once. The first and the last step of
-    /// an agent's restart are read at once. For anything else, and when it ends, it
-    /// asks for a read, which comes at least five seconds after the last one. What the service says of tmux and then the runs are
-    /// read after each roster is published, so states never wait on them. The
+    /// agent's state or wait and the runs at once. A restart that the last list does
+    /// not hold, and the end of one, are read at once. For anything else, and when it
+    /// ends, it asks for a read, which comes at least five seconds after the last
+    /// one. What the service says of tmux and then the runs are read after each
+    /// roster is published, so states never wait on them. The
     /// connection retains its verified identity and socket for this worker's
     /// lifetime. `wake` runs when an unread update becomes pending.
     pub fn start(connection: Connection, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
@@ -197,6 +216,7 @@ impl BoundRosterSource {
             },
             pending: false,
             applied: None,
+            told: Vec::new(),
         }));
         let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(Box::new(wake)));
         let (asks, asked) = mpsc::channel();
@@ -239,6 +259,13 @@ impl BoundRosterSource {
                     };
                     if should_wake {
                         (lock(&wake))();
+                    }
+                };
+                // The runs the stream told of since the last time, in their order.
+                let take_told = |book: &mut Book| {
+                    let told = std::mem::take(&mut lock(&worker_state).told);
+                    for run in told {
+                        book.apply(run);
                     }
                 };
                 // Keep the IDs of the ended runs for the next start. A failed
@@ -342,6 +369,8 @@ impl BoundRosterSource {
                     if let Some(facts) = listed
                         && live()
                     {
+                        // What was told before the list is read is older than it.
+                        take_told(&mut book);
                         // The new list shows before its ended runs are read.
                         let gone = book.list_for(&connection, facts.observed_at, facts.reported);
                         good &= !gone.missed();
@@ -365,21 +394,17 @@ impl BoundRosterSource {
                     };
                     let ended = Instant::now();
                     let mut due = ended + pause;
+                    let restarts = lock(&worker_state).restarts();
                     loop {
-                        let (runs, read) = match wait(&asked, &mut due, ended + APART) {
+                        let woken = wait(&asked, &mut due, ended + APART, &restarts);
+                        // At the end too: no list tells of a run that has ended.
+                        take_told(&mut book);
+                        show_runs(book.runs());
+                        keep(&book);
+                        match woken {
                             Woken::Stop => break 'reads,
-                            Woken::Read(runs) => (runs, true),
-                            Woken::Runs(runs) => (runs, false),
-                        };
-                        if !runs.is_empty() {
-                            for run in runs {
-                                book.apply(run);
-                            }
-                            show_runs(book.runs());
-                            keep(&book);
-                        }
-                        if read {
-                            break;
+                            Woken::Read => break,
+                            Woken::Runs => {}
                         }
                     }
                 }
@@ -454,9 +479,7 @@ fn home_wait(error: Error) -> Option<Duration> {
 
 /// Follow the connection's push stream on a worker of its own, applying each
 /// agent's state and wait to `shown`, handing each run to the polling worker and
-/// asking it for a read for any other change, or one `shown` can't take. A pane
-/// follows its agent's restart by the list, which has it only while it is under
-/// way, so its first and its last step are read at once. `open`
+/// asking it for a read for any other change, or one `shown` can't take. `open`
 /// is true from the stream's first frame until it ends, which asks for a read. The
 /// stream is opened again two seconds after it breaks, or as seldom as the reads
 /// while the profile's home is away, and not again once the service says it has
@@ -474,23 +497,21 @@ fn watch(
         .name("bound roster stream".into())
         .spawn(move || {
             while wanted.is_live() {
-                // The restarts that this stream has told of and not the end of.
-                let mut restarts = HashSet::new();
                 let ended = connection.watch_with_cancel(&wanted, &mut |change| {
                     open.store(true, Ordering::Relaxed);
                     let change = match change {
                         Change::Run(run) => {
-                            let _ = refresh.send(Ask::Run(run));
+                            lock(&state).told.push(*run);
+                            let _ = refresh.send(Ask::Runs);
                             return;
                         }
                         Change::Restart { id, under_way } => {
-                            let between = if under_way {
-                                !restarts.insert(id)
-                            } else {
-                                restarts.remove(&id);
-                                false
-                            };
-                            let _ = refresh.send(if between { Ask::ReadSoon } else { Ask::Read });
+                            let step = if under_way { Ask::Restarting(id) } else { Ask::Read };
+                            let _ = refresh.send(step);
+                            return;
+                        }
+                        Change::Read => {
+                            let _ = refresh.send(Ask::Missed);
                             return;
                         }
                         change => change,
@@ -526,7 +547,7 @@ fn watch(
                 });
                 // What the stream would have pushed while it is down is read.
                 if open.swap(false, Ordering::Relaxed) {
-                    let _ = refresh.send(Ask::ReadSoon);
+                    let _ = refresh.send(Ask::Missed);
                 }
                 if ended == Err(Error::Unsupported) {
                     break;
@@ -550,9 +571,20 @@ struct Shown {
     /// The stream's changes since the roster read that is out began; none
     /// between reads.
     applied: Option<Vec<Change>>,
+    /// Runs from the stream that the polling worker, which owns the book of
+    /// them, has not taken in yet, in the order they came.
+    told: Vec<Run>,
 }
 
 impl Shown {
+    /// The numbers of the restarts in the last list, none for one without.
+    fn restarts(&self) -> Vec<Option<u64>> {
+        (self.update.snapshot.details.values())
+            .filter_map(|details| details.restart.as_ref())
+            .map(|restart| restart.id)
+            .collect()
+    }
+
     /// Whether the last list holds the access record of `agent` at `revision`.
     /// An older one in the frame may be that of a new agent of this name.
     fn lists_access(&self, agent: &str, revision: u64) -> bool {

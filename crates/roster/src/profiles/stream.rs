@@ -276,7 +276,9 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     }
     #[derive(Deserialize)]
     struct RunChanged {
-        run: Run,
+        // An array would decode as a run too.
+        #[serde(deserialize_with = "lenient_object")]
+        run: Option<Run>,
     }
     #[derive(Deserialize)]
     struct Restarted {
@@ -307,9 +309,10 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         // kept for the next start either.
         b"run.changed" => serde_json::from_slice::<RunChanged>(data)
             .ok()
-            .filter(|changed| changed.run.is_active() || changed.run.has_ended())
-            .filter(|changed| crate::is_lower_hex(&changed.run.run_id, 32))
-            .map_or(Change::Read, |changed| Change::Run(Box::new(changed.run))),
+            .and_then(|changed| changed.run)
+            .filter(|run| run.is_active() || run.has_ended())
+            .filter(|run| crate::is_lower_hex(&run.run_id, 32))
+            .map_or(Change::Read, |run| Change::Run(Box::new(run))),
         b"agent.access" => {
             serde_json::from_slice::<AccessChanged>(data).map_or(Change::Read, |changed| {
                 Change::Access {
@@ -405,7 +408,11 @@ mod tests {
             assert!(matches!(run(state), Change::Run(run) if run.state == state));
         }
         assert_eq!(run("paused"), Change::Read);
-        assert_eq!(change(b"run.changed", b"{}"), Some(Change::Read));
+        // An array is not a run, though one would decode from it.
+        let positional = br#"{"run":["0193a1b2c3d47e5f8a9b0c1d2e3f4a61",null,"builder","build","cargo build","finished"]}"#;
+        for data in [&b"{}"[..], positional] {
+            assert_eq!(change(b"run.changed", data), Some(Change::Read));
+        }
     }
 
     /// The IDs of ended runs are kept on disk, where one that is no ID would take

@@ -470,8 +470,8 @@ fn run(id: u8, state: &str) -> serde_json::Value {
     })
 }
 
-/// A person's ask is answered at once and the stream's only at its time. The runs
-/// come out in their order, and no ask that came with them is lost.
+/// A person's ask is answered at once and the stream's only at its time. No ask
+/// that came with runs is lost.
 #[test]
 fn a_persons_ask_is_read_at_once_and_the_streams_waits() {
     let far = Duration::from_secs(600);
@@ -481,40 +481,63 @@ fn a_persons_ask_is_read_at_once_and_the_streams_waits() {
     asks.send(Ask::ReadSoon).unwrap();
     asks.send(Ask::Read).unwrap();
     let mut due = start + far;
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read(vec![]));
+    assert_eq!(wait(&asked, &mut due, start + far, &[]), Woken::Read);
 
     let soonest = Instant::now() + Duration::from_millis(300);
     asks.send(Ask::ReadSoon).unwrap();
     asks.send(Ask::ReadSoon).unwrap();
     let mut due = start + far;
-    assert_eq!(wait(&asked, &mut due, soonest), Woken::Read(vec![]));
+    assert_eq!(wait(&asked, &mut due, soonest, &[]), Woken::Read);
     assert!(Instant::now() >= soonest);
     // One that is due earlier is not put off.
     asks.send(Ask::ReadSoon).unwrap();
     let mut due = Instant::now();
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read(vec![]));
+    assert_eq!(wait(&asked, &mut due, start + far, &[]), Woken::Read);
 
-    let taken = |state| serde_json::from_value::<Run>(run(1, state)).unwrap();
     // Runs that go on coming put off no read: it is due with the first of them.
-    for last in [Ask::Read, Ask::ReadSoon] {
-        let soon = matches!(last, Ask::ReadSoon);
-        asks.send(Ask::Run(Box::new(taken("queued")))).unwrap();
-        asks.send(last).unwrap();
-        asks.send(Ask::Run(Box::new(taken("running")))).unwrap();
+    for (last, woken) in [(Ask::Read, Woken::Read), (Ask::ReadSoon, Woken::Runs)] {
+        for ask in [Ask::Runs, last, Ask::Runs] {
+            asks.send(ask).unwrap();
+        }
         let mut due = start + far;
-        let runs = vec![taken("queued"), taken("running")];
-        let woken = wait(&asked, &mut due, start + far / 2);
-        if soon {
-            assert_eq!(woken, Woken::Runs(runs));
+        assert_eq!(wait(&asked, &mut due, start + far / 2, &[]), woken);
+        if woken == Woken::Runs {
             assert_eq!(due, start + far / 2, "the ask is not lost");
-        } else {
-            assert_eq!(woken, Woken::Read(runs));
         }
     }
 
     asks.send(Ask::Read).unwrap();
     asks.send(Ask::Stop).unwrap();
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Stop);
+    assert_eq!(wait(&asked, &mut due, start + far, &[]), Woken::Stop);
+}
+
+/// What the stream tells of restart 7, or may have missed of it, is read at once
+/// unless the last list tells of it as it is.
+#[test]
+fn a_restart_the_last_list_does_not_tell_of_is_read_at_once() {
+    let far = Duration::from_secs(600);
+    let (listed, other, unnumbered) = ([Some(7)], [Some(6)], [None]);
+    let cases: [(Ask, &[Option<u64>], bool); 7] = [
+        (Ask::Restarting(7), &[], true),
+        (Ask::Restarting(7), &other, true),
+        (Ask::Restarting(7), &unnumbered, true),
+        (Ask::Restarting(7), &listed, false),
+        (Ask::Missed, &[], false),
+        (Ask::Missed, &listed, true),
+        (Ask::Missed, &unnumbered, true),
+    ];
+    for (ask, restarts, at_once) in cases {
+        let (asks, asked) = mpsc::channel();
+        let start = Instant::now();
+        asks.send(ask).unwrap();
+        // So that the wait ends if the read is not due.
+        asks.send(Ask::Runs).unwrap();
+        let mut due = start + 2 * far;
+        let woken = wait(&asked, &mut due, start + far, restarts);
+        let expected = if at_once { Woken::Read } else { Woken::Runs };
+        assert_eq!(woken, expected, "{restarts:?}");
+        assert_eq!(due == start + far, !at_once, "{restarts:?}");
+    }
 }
 
 /// What a service with a push stream was asked for, in order.
@@ -524,9 +547,20 @@ enum Asked {
     Runs,
 }
 
-/// A service whose agent `worker` has access revision 3 and no runs in its lists,
-/// which hands over its push stream and tells of each list read.
-fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile) {
+/// What a test has the service of [`streaming`] do.
+#[derive(Default)]
+struct Served {
+    /// While a test holds it, the agents are not answered for.
+    agents: Mutex<()>,
+    /// The runs it lists.
+    runs: Mutex<Vec<serde_json::Value>>,
+}
+
+/// A service whose agent `worker` has access revision 3, which hands over its push
+/// stream and tells of each list read.
+fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Served>) {
+    let served = Arc::new(Served::default());
+    let answers = Arc::clone(&served);
     let directory = tempfile::tempdir().unwrap();
     let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let profile = profile("stream", &path);
@@ -557,6 +591,7 @@ fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile) {
                 ),
                 "/api/agents" => {
                     let _ = seen.send(Asked::Agents(Instant::now()));
+                    drop(lock(&answers.agents));
                     let worker = json!({
                         "name": "worker", "state": "busy", "superior": null, "access_revision": 3
                     });
@@ -564,7 +599,7 @@ fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile) {
                 }
                 "/api/runs" => {
                     let _ = seen.send(Asked::Runs);
-                    (200, r#"{"items":[]}"#.into())
+                    (200, json!({ "items": *lock(&answers.runs) }).to_string())
                 }
                 "/api/swarms" => (200, r#"{"items":[]}"#.into()),
                 "/api/status/services" => (200, r#"{"machines":[]}"#.into()),
@@ -573,24 +608,13 @@ fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile) {
             let _ = unix_http::write_response(&mut stream, status, &body);
         }
     });
-    (directory, profile)
+    (directory, profile, served)
 }
 
-/// The stream's runs show without a read, an access record the list has asks for
-/// none, and what does ask for one gets it only [`APART`] from the last.
-#[test]
-fn the_streams_runs_show_without_a_read_and_its_reads_keep_apart() {
-    use std::io::Write;
-    let (seen, asked) = mpsc::channel();
-    let (_directory, profile) = streaming(seen);
-    let (wake, woken) = mpsc::channel();
-    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
-        let _ = wake.send(());
-    })
-    .unwrap();
-    let limit = Duration::from_secs(10);
-    // The stream opens beside the first reads, and its `hello` asks for one more.
-    // The next is due 15 seconds after that.
+/// The push stream of a source that has just started, once its first reads are
+/// done. The stream opens beside them, and its `hello` asks for one more; the next
+/// is due 15 seconds after that.
+fn opened(asked: &mpsc::Receiver<Asked>) -> std::os::unix::net::UnixStream {
     let mut stream = None;
     while let Ok(seen) = asked.recv_timeout(2 * APART) {
         match seen {
@@ -599,53 +623,110 @@ fn the_streams_runs_show_without_a_read_and_its_reads_keep_apart() {
             Asked::Runs => panic!("no run is known"),
         }
     }
-    let mut stream = stream.unwrap();
-    let mut push = |kind: &str, data: serde_json::Value| {
-        write!(stream, "event: {kind}\ndata: {data}\n\n").unwrap();
-    };
-    // `holds` of the next updates that are shown, until it does.
-    let until = |holds: &dyn Fn(&Runs) -> bool| {
-        loop {
-            if source
-                .take_update()
-                .is_some_and(|update| holds(&update.runs))
-            {
-                break;
-            }
-            woken.recv_timeout(limit).unwrap();
+    stream.unwrap()
+}
+
+fn push(mut stream: &std::os::unix::net::UnixStream, kind: &str, data: serde_json::Value) {
+    use std::io::Write;
+    write!(stream, "event: {kind}\ndata: {data}\n\n").unwrap();
+}
+
+/// The next update that is shown for which `holds` is true.
+fn shown(
+    source: &BoundRosterSource,
+    woken: &mpsc::Receiver<()>,
+    holds: impl Fn(&BoundRosterUpdate) -> bool,
+) -> BoundRosterUpdate {
+    loop {
+        if let Some(update) = source.take_update().filter(&holds) {
+            return update;
         }
+        woken.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+
+/// The stream's runs show without a read, an access record the list has asks for
+/// none, and what does ask for one gets it only [`APART`] from the last.
+#[test]
+fn the_streams_runs_show_without_a_read_and_its_reads_keep_apart() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, _) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let stream = opened(&asked);
+    let until = |holds: &dyn Fn(&Runs) -> bool| {
+        shown(&source, &woken, |update| holds(&update.runs));
     };
-    push("run.changed", json!({"run": run(1, "running")}));
+    push(&stream, "run.changed", json!({"run": run(1, "running")}));
     until(&|runs| runs.active().len() == 1);
-    push("run.changed", json!({"run": run(1, "finished")}));
+    push(&stream, "run.changed", json!({"run": run(1, "finished")}));
     until(&|runs| runs.active().is_empty() && runs.finished().len() == 1);
-    push("agent.access", json!({"agent": "worker", "revision": 3}));
-    push("run.changed", json!({"run": run(2, "finished")}));
+    let access = |revision: u64| json!({"agent": "worker", "revision": revision});
+    push(&stream, "agent.access", access(3));
+    push(&stream, "run.changed", json!({"run": run(2, "finished")}));
     until(&|runs| runs.finished().len() == 2);
     // One that was asked for would begin at once: the last was long ago.
     let none = asked.recv_timeout(2 * APART);
     assert!(none.is_err(), "nothing of this asks for a read");
 
-    let read = || match asked.recv_timeout(limit).unwrap() {
+    let read = || match asked.recv_timeout(Duration::from_secs(10)).unwrap() {
         Asked::Agents(at) => at,
         _ => panic!("only the agents are read"),
     };
-    push("agent.access", json!({"agent": "worker", "revision": 4}));
+    push(&stream, "agent.access", access(4));
     let first = read();
-    push("agent.place", json!({"agent": "worker"}));
-    let second = read();
-    assert!(second.duration_since(first) >= APART);
+    push(&stream, "agent.place", json!({"agent": "worker"}));
+    assert!(read().duration_since(first) >= APART);
+    drop(source);
+}
 
-    // Its first and last step are read at once, those between by the same rule. One
-    // whose steps came together joins the read before it.
-    let step = |status: &str| json!({"id": 7, "status": status});
-    push("agent.restart", step("pending"));
-    let begun = read();
-    assert!(begun.duration_since(second) < APART, "the first step");
-    push("agent.restart", step("pending"));
-    let between = read();
-    assert!(between.duration_since(begun) >= APART, "a step between");
-    push("agent.restart", step("failed"));
-    assert!(read().duration_since(between) < APART, "the last step");
+/// A run the stream told of while a pass was under way is older than the list that
+/// the pass then reads, and one that ended is taken in although the source stops.
+#[test]
+fn runs_told_during_a_pass_give_way_to_its_list_and_are_not_lost_at_a_stop() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, served) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let stream = opened(&asked);
+    // The run `told` comes while the agents are read. The stream's worker takes
+    // one frame after the other, so it has the run once the browser shows.
+    let during_a_pass = |told: serde_json::Value, browser: &str| {
+        let held = lock(&served.agents);
+        source.read_now();
+        let pass = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(pass, Asked::Agents(_)));
+        push(&stream, "run.changed", json!({ "run": told }));
+        let opened = json!({"agent": "worker", "session": browser, "open": true});
+        push(&stream, "agent.browser.changed", opened);
+        shown(&source, &woken, |update| {
+            let details = &update.snapshot.details["worker"];
+            (details.browser.as_ref()).is_some_and(|open| open.session == browser)
+        });
+        held
+    };
+
+    *lock(&served.runs) = vec![run(1, "running")];
+    let held = during_a_pass(run(1, "queued"), "first");
+    drop(held);
+    let list = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(list, Asked::Runs));
+    // All that was told before this one is taken in with it.
+    push(&stream, "run.changed", json!({"run": run(2, "finished")}));
+    let update = shown(&source, &woken, |update| update.runs.finished().len() == 1);
+    assert_eq!(update.runs.active()[0].state, "running");
+
+    // As dropping it does: this pass reads no list, and the worker ends after it.
+    let held = during_a_pass(run(3, "finished"), "second");
+    source.polling.store(false, Ordering::Relaxed);
+    source.asks.send(Ask::Stop).unwrap();
+    drop(held);
+    shown(&source, &woken, |update| update.runs.finished().len() == 2);
     drop(source);
 }

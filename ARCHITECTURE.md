@@ -1957,10 +1957,12 @@ is older than the presence held or missing while the held one has one, so a chan
 the read. A `current_issue`
 of `null` means the agent works on no issue. An older service sends no `current_issue`, so its new state also asks
 for a read behind it, which corrects the row's issue number. A `run.changed`
-event holds the whole run. The stream's worker hands it to the roster worker,
-which owns the runs (`Book::apply`) and publishes them without a read: a queued
-or running one enters the active runs, one that ended goes to the finished ones
-and stays there whatever an older frame says. The opening
+event holds the whole run. The stream's worker leaves it (`Shown::told`) for the
+roster worker, which owns the runs (`Book::apply`) and publishes them without a
+read: a queued or running one enters the active runs, one that ended goes to the
+finished ones and stays there whatever an older frame says. A run told of during a
+pass is taken in before that pass reads the runs, so the list, which is newer,
+replaces it, and one told of before the worker stops is still kept. The opening
 `hello`, `agent.place`, `agent.restart` (each step of an agent's own restart),
 `resync`, a run in a state this app doesn't know or without a valid ID, and a change
 for a registration the roster doesn't hold or can't be read each ask the roster
@@ -1971,11 +1973,14 @@ revision, such as the mode a session runs in, comes with the next read.
 Such a read begins five seconds after the end of the last one at the earliest
 (`APART`), so that many changes together, or a stream that breaks again and
 again, don't fill a slow line with whole lists. What a person does
-(`read_now`, a window that shows again) is read at once. So are the first step of a
-restart that the stream tells of and its last: the list has a restart only while it
-is under way, a pane asks how it ended only once it has seen it there, and a pane on
-another machine opens again only after a newer list. Runs that come while a read is
-due are taken in before it and don't put it off. A read that was out when a change
+(`read_now`, a window that shows again) is read at once. So is a restart that the
+last list doesn't tell of as it is: the list has a restart only while it is under
+way, a pane asks how it ended only once it has seen it there, and a pane on another
+machine opens again only after a newer list. So a step of a restart is read at once
+until a list holds that restart, and its end always. While the last list holds any,
+the stream's opening and its end are read at once too, since the restart may have
+ended unheard. A restart that begins and ends between two reads, while the stream is
+down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
 No cursor is kept, so a stream opened again starts with a read. The worker
@@ -1991,7 +1996,7 @@ is still followed by a read after two), because agents leaving the roster, a cha
 without a change of state, `state_source` and its evidence, swarms and machines
 are not pushed. Fifteen seconds is the service's heartbeat and half the 30
 seconds after which a roster or runs list stops counting as current. When the
-stream ends, the worker reads, by the same five seconds, and polls every two
+stream ends, the worker reads, by the same rules, and polls every two
 seconds until it is open again. While no navigation window of the app is visible, it reads every 15
 seconds instead, and at once when one shows; the stream is followed as before.
 A change read then redraws the windows only when one shows.
