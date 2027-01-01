@@ -7802,7 +7802,8 @@ menu, Team, Plans or an agent's card, names the registration shown there
 (`expected_registration_id`), if the service listed
 `agent_start_restart_registration_v1`, as only a profile's home does. Core then
 refuses it for another agent of the name with 409 `registration_changed`, and its
-sentence is shown. It is the registration as the button was drawn or its menu
+sentence is shown. A pane whose roster already names the other agent says so itself and
+lets go of its start. It is the registration as the button was drawn or its menu
 opened, whatever the roster says by the press; a button is another element for
 another registration, so a press that began on one never ends on the next. An older
 service, and a joined machine's own socket, go by the name, and the pane then opens

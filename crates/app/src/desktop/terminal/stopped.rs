@@ -190,10 +190,8 @@ impl LiveTerminal {
         let launch = self.card.launch.clone();
         let (started, opening) = (self.launch_worked(), self.opening());
         // Core may answer long after the roster lists the agent running, or before. One
-        // that has stopped again has an answer coming, which says why. Where another agent
-        // runs under the name by now, the pane says that instead.
-        let heard = self.came_up || self.another_is_listed();
-        let waits = self.launching && (self.agent.is_some() || !heard);
+        // that has stopped again has an answer coming, which says why.
+        let waits = self.launching && (self.agent.is_some() || !self.came_up);
         if waits || ((self.launching || started) && opening) {
             return launch.map(Over::Starting);
         }
