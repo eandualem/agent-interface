@@ -458,8 +458,8 @@ pub(super) struct LiveTerminal {
     protect_size: bool,
     default_size: Option<(u16, u16)>,
     launching: bool,
-    /// Whether the roster has listed its agent as no longer stopped since the last
-    /// start asked for here.
+    /// Whether the pane has heard of what its last start brought up: the roster no
+    /// longer listed the agent stopped, or its terminal opened.
     came_up: bool,
     launch_result: Option<agent_interface_roster::lifecycle::Outcome>,
     launch_result_agent: Option<String>,
@@ -662,12 +662,10 @@ impl LiveTerminal {
             self.retry = Retry::default();
             // What was started here is up. Core answers the start only once the CLI
             // is at its prompt, and the pane does not wait for that.
-            if self.launching && self.agent.is_none() {
+            if self.launching && self.agent.is_none() && !self.came_up {
                 self.came_up = true;
-                if !self.holds_session() {
-                    self.awaited = self.target.remote().is_some();
-                    self.start(cx);
-                }
+                self.awaited = self.target.remote().is_some();
+                self.start(cx);
             }
             self.sync_reconnect_task(cx);
             self.redraw(cx);
@@ -879,22 +877,16 @@ impl LiveTerminal {
     ) {
         use agent_interface_roster::lifecycle::Outcome;
         self.launching = false;
-        // The roster mostly lists the agent as running before its start returns.
-        // Its pane may still have to open, and its CLI may have exited since.
-        if self.agent.is_none() || self.agent.as_ref() == Some(&agent) {
-            // A terminal that opened meanwhile stays as it is.
-            let closed = !self.holds_session();
-            let refused = matches!(
-                result,
-                Outcome::Refused(_) | Outcome::RegistrationChanged(_)
-            );
-            // It came up and has stopped again. Only why it did is still news.
-            if self.came_up && self.agent.is_some() && !refused {
-                cx.notify();
-                return;
-            }
+        let refused = matches!(
+            result,
+            Outcome::Refused(_) | Outcome::RegistrationChanged(_)
+        );
+        // That the start worked is news only to a pane that has not heard of the agent
+        // yet. One that has is open, opens, or says why not, and its CLI may have
+        // exited since.
+        let news = refused || !self.came_up;
+        if news && (self.agent.is_none() || self.agent.as_ref() == Some(&agent)) {
             self.awaited = self.target.remote().is_some()
-                && closed
                 && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
             if self.awaited {
                 // Open it as soon as it is up, not after an earlier backoff.
@@ -903,7 +895,7 @@ impl LiveTerminal {
             self.launch_result = Some(result);
             self.launch_result_agent = Some(agent);
             self.forget_ended_launch();
-            if closed && !refused {
+            if !refused {
                 self.start(cx);
             }
             self.sync_reconnect_task(cx);
@@ -911,17 +903,12 @@ impl LiveTerminal {
         cx.notify();
     }
 
-    /// Whether it shows a session and has not heard that it ended. One that ended
-    /// just now says so first: why it did decides whether the pane opens again.
-    fn holds_session(&self) -> bool {
-        self.view.is_some() && self.error.is_none() && !self.connecting
-    }
-
     /// An open succeeded, so what its agent's last start came to is over. `answered`
     /// is whether the open began after the answer: a refusal that came during the
     /// open is of the CLI whose session this is, which has exited since.
     fn launch_opened(&mut self, answered: bool) {
         use agent_interface_roster::lifecycle::Outcome;
+        self.came_up |= self.launching;
         if answered || !matches!(self.launch_result, Some(Outcome::Refused(_))) {
             self.launch_result = None;
             self.launch_result_agent = None;
@@ -3053,7 +3040,15 @@ mod tests {
             assert_eq!(vcx.debug_bounds("stopped-card").is_some(), connecting);
             assert_eq!(vcx.debug_bounds("reopen-remote").is_some(), !connecting);
         }
+        // Whether to open it again is left to the person after the answer too.
         held.release();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminal.read_with(vcx, |terminal, _| terminal.launching) {
+            assert!(Instant::now() < deadline, "no answer");
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        opened(vcx, 2);
     }
 
     /// The card stays until the terminal is there, also where a fresh roster opens the

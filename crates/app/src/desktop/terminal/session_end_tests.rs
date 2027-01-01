@@ -988,28 +988,44 @@ fn a_cli_that_exits_in_its_open_pane_says_why(cx: &mut TestAppContext) {
     }
 }
 
-/// The whole session can come and go before Core says that the start worked, and the
-/// roster need not say since when the agent is stopped. The card is then of a stopped
-/// agent, not of one that starts.
+/// The session can come and go around Core's word that the start worked. The roster
+/// may have listed the agent stopped all the while, and need not say since when. The
+/// card is then of a stopped agent, not of one that starts.
 #[gpui::test]
 fn a_start_that_worked_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
-    for remote in [true, false] {
+    for case in 0..8 {
+        let [remote, listed, ends_first] = [1, 2, 4].map(|bit| case & bit != 0);
+        let case = format!("remote: {remote}, listed: {listed}, ends first: {ends_first}");
         let worker = Worker::stopped(remote, cx);
+        let pane = &worker.pane;
         let held = worker.start(started(), cx);
         worker.runs();
-        worker.listed(false, cx);
-        let pane = &worker.pane;
+        if listed {
+            worker.listed(false, cx);
+        } else {
+            // As the pane does by itself every few seconds.
+            pane.terminal.update(cx, |terminal, cx| terminal.start(cx));
+        }
         pane.wait("open while the start is out", NO_TICK, cx, attached);
-        worker.exits();
-        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
-        worker.listed(true, cx);
+        let ends = |cx: &mut TestAppContext| {
+            worker.exits();
+            pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        };
+        if ends_first {
+            ends(cx);
+            worker.listed(true, cx);
+        }
         held.release();
         pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
-        assert_eq!(worker.said(cx), None, "remote: {remote}");
+        if !ends_first {
+            ends(cx);
+            worker.listed(true, cx);
+        }
+        assert_eq!(worker.said(cx), None, "{case}");
         let tries = pane
             .terminal
             .read_with(cx, |terminal, _| terminal.connecting || terminal.awaited);
-        assert!(!tries, "remote: {remote}, opens an ended session");
+        assert!(!tries, "{case}: opens an ended session");
     }
 }
 
