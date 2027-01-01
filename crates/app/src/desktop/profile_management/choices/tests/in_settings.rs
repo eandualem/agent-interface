@@ -382,10 +382,14 @@ fn a_profile_is_joined_by_keys(cx: &mut TestAppContext) {
     settings.to("settings-join-profile");
     settings.press("enter");
     let met = settings.around(|_, _| ());
-    in_order(
-        &met,
-        &["Profiles", "settings-close", "a field", "join-back"],
-    );
+    let order = [
+        "settings-close",
+        "join-back",
+        "a field",
+        "a field",
+        "join-folder-choose",
+    ];
+    in_order(&met, &order);
     settings.to("join-back");
     settings.press("enter");
     settings.to("settings-join-profile");
