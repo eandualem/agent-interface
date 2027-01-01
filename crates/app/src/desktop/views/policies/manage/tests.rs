@@ -377,15 +377,27 @@ fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpu
 #[gpui::test]
 fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
+    let read = h.copy_both();
+    edit(&mut h);
+    let edited = h.copy_both();
+    let policy = revision(&h.core, "5", DRAFT);
+    h.core.route("PUT", &path(), FakeReply::ok(policy));
+    click(&mut h, "policy-save");
+    h.wait_until(|pane, _| current(pane, "5", DRAFT));
+    h.update(|pane, _, cx| pane.ask_removal(true, cx));
+    let asked = h.copy_both();
     h.core.route(
         "GET",
         &format!("{}/versions?limit=25", path()),
         FakeReply::ok(json!({"items":[
+            {"revision_id":"5","label":"v5","changed_by":"owner","created_at":"2026-11-10T12:10:00Z"},
             {"revision_id":"4","label":"v4","changed_by":"owner","created_at":"2026-11-10T12:05:00Z"}
         ],"has_more":false})),
     );
-    let read = h.copy_both();
-    h.update(|pane, _, cx| pane.policy_versions(None, None, cx));
+    h.update(|pane, _, cx| {
+        pane.ask_removal(false, cx);
+        pane.policy_versions(None, None, cx);
+    });
     h.wait_until(|pane, _| {
         matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
             Some(Mode::History(history)) if history.page.is_some())
@@ -397,18 +409,12 @@ fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
             Some(Mode::History(history)) if history.selected.is_some())
     });
     let version = h.copy_both();
-    h.update(|pane, window, cx| pane.leave_policy_mode(window, cx));
-    edit(&mut h);
-    let edited = h.copy_both();
-    let policy = revision(&h.core, "5", DRAFT);
-    h.core.route("PUT", &path(), FakeReply::ok(policy));
-    click(&mut h, "policy-save");
-    h.wait_until(|pane, _| current(pane, "5", DRAFT));
-    h.update(|pane, _, cx| pane.ask_removal(true, cx));
-    let asked = h.copy_both();
     h.finish();
 
-    let at = written("2026-11-10T12:05:00Z");
+    let (now, at) = (
+        written("2026-11-10T12:10:00Z"),
+        written("2026-11-10T12:05:00Z"),
+    );
     let notice = "Reviewers only. Changes apply to independent reviews requested after you save, \
         and to reviewer sessions started after you save.";
     let question = "Replace this policy's text with Agent Interface Core's default? Earlier \
@@ -419,21 +425,21 @@ fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
     );
     let same = |words: String| [words.clone(), words];
     assert_eq!(
-        [read, versions, version, edited, asked],
+        [read, edited, asked, versions, version],
         [
             [
                 format!("role-reviewer\n\n{text}\n\nbuilt in\n\n{notice}"),
                 format!("role-reviewer\n\n{notice}\n\n{text}"),
             ],
-            same(format!("role-reviewer\n\n{at}\n\nowner")),
-            same(format!("role-reviewer\n\n{at}\n\n{text}")),
             same(format!("role-reviewer\n\n{notice}")),
             [
                 format!("role-reviewer\n\n{draft}\n\n{notice}\n\n{question}"),
                 format!("role-reviewer\n\n{notice}\n\n{question}\n\n{draft}"),
             ],
+            same(format!("role-reviewer\n\n{now}\n\nowner\n\n{at}\n\nowner")),
+            same(format!("role-reviewer\n\n{at}\n\n{text}")),
         ],
-        "read, its versions, one of them, edited, its removal asked: \
+        "read, edited, its removal asked, its versions, an earlier one: \
          side by side, then in one column"
     );
 }
