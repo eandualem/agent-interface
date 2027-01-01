@@ -6308,7 +6308,8 @@ An agent card follows Start, Resume and Restart through the same roster
 observer and looks up numbered restarts in the same history. The line replaces the
 card's ordinary action notice. Dismissing it, choosing Refresh or replacing it
 with another action's notice ends tracking. An automatic reread of the card
-leaves the line in place.
+leaves the line in place, and so does Refresh while a start, stop or restart waits
+for Core's answer. The answer needs a line to go to: after a dismissal it says nothing.
 
 ### Runtime accounts
 

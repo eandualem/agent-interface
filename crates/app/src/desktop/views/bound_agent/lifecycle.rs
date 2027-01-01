@@ -60,8 +60,8 @@ impl Card {
                     if start {
                         card.agents.read_now();
                     }
-                } else if !restart || !card.notices.is_empty() {
-                    // A restart closed or replaced during the POST stays closed.
+                } else if card.action_notice.is_some() || !card.notices.is_empty() {
+                    // A line that the person closed meanwhile stays closed.
                     card.dismiss_notice();
                     card.action_notice = Some(outcome.text);
                 }

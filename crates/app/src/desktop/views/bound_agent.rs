@@ -985,7 +985,10 @@ impl Card {
                     ui::segment("bound-agent-refresh", "Refresh", false)
                         .debug_selector(|| "bound-agent-refresh".into())
                         .on_click(cx.listener(|card, _, _, cx| {
-                            card.dismiss_notice();
+                            // What is still out has yet to say how it went.
+                            if !card.in_flight.any() {
+                                card.dismiss_notice();
+                            }
                             card.refresh(cx);
                             cx.notify();
                         }))
