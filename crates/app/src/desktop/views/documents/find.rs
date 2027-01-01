@@ -20,6 +20,7 @@ pub(super) struct Bar {
     generation: u64,
     /// Whether the text stands in the page, once the page has answered.
     found: Option<bool>,
+    /// What the page was asked last. None if it was hidden then.
     search: Option<Task<()>>,
     _events: Subscription,
 }
@@ -107,6 +108,13 @@ pub(super) fn leave_to_chat(pane: &ViewPane, window: &mut Window, cx: &mut Conte
 pub(super) fn page_loaded(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     if bar(pane).is_some_and(|bar| !bar.field.read(cx).value().is_empty()) {
         find(pane, Step::Here, cx);
+    }
+}
+
+/// The page is in sight again. What was typed while it was hidden was asked of nobody.
+pub(super) fn page_shown(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if bar(pane).is_some_and(|bar| bar.search.is_none()) {
+        page_loaded(pane, cx);
     }
 }
 

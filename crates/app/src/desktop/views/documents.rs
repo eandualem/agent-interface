@@ -789,6 +789,14 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
     picture(pane, id, generation, cx);
 }
 
+/// The page is in sight again. Hidden, it was asked nothing.
+fn page_shown(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
+    if pane.documents.surface.borrow().page_generation() == generation {
+        find::page_shown(pane, cx);
+        arm_figures(pane, cx);
+    }
+}
+
 fn wake_figures(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
     if pane.documents.surface.borrow().page_generation() == generation {
         arm_figures(pane, cx);
@@ -2075,7 +2083,7 @@ pub(super) fn reader(
                     }),
                 };
             },
-            wake_figures,
+            page_shown,
             move |pane, failed_generation, error, cx| {
                 if selected(pane).is_some_and(|metadata| metadata.id == id)
                     && pane.documents.surface.borrow().page_generation() == failed_generation
@@ -2689,6 +2697,20 @@ mod tests {
         harness.visual.run_until_parked();
         let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
         assert_eq!(found, Some(true));
+
+        // Hidden, the page is asked nothing, and once as it is shown again.
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        harness.visual.simulate_input("s");
+        harness.visual.run_until_parked();
+        assert!(!finds(&asked(&harness)), "asked while hidden");
+        harness.update(|pane, _, _| pane.occlude_web(false));
+        for (expected, case) in [(true, "typed while hidden"), (false, "asked already")] {
+            harness.update(|pane, _, cx| {
+                let generation = pane.documents.surface.borrow().page_generation();
+                page_shown(pane, generation, cx);
+            });
+            assert_eq!(finds(&asked(&harness)), expected, "{case}");
+        }
         harness.finish();
     }
 

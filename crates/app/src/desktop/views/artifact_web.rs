@@ -844,27 +844,10 @@ impl Surface {
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
                 #[cfg(target_os = "linux")]
-                on_unused_escape(&view, {
-                    let handle = window.window_handle();
-                    let context = cx.to_async();
-                    let parked = self.placing.parked();
-                    move |is_held| {
-                        let parked = parked.clone();
-                        // The app may close this view, so only after WebKit's
-                        // own call; a late key must not act on another tab.
-                        context
-                            .spawn(async move |cx| {
-                                if !parked.get() {
-                                    let escape = gpui::Keystroke {
-                                        key: "escape".into(),
-                                        ..Default::default()
-                                    };
-                                    key_from_page(handle, escape, is_held, cx);
-                                }
-                            })
-                            .detach();
-                    }
-                });
+                on_unused_escape(
+                    &view,
+                    linux_escape(self.placing.parked(), self.placing.focused(), window, cx),
+                );
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -885,10 +868,7 @@ impl Surface {
             self.theme = Some(theme.clone());
             self.placing.settle(&place);
             let now_shown = self.placing.has_live_view();
-            Ok(
-                (figure_script.is_some() && !created && !was_shown && now_shown)
-                    .then_some(self.page_generation),
-            )
+            Ok((!created && !was_shown && now_shown).then_some(self.page_generation))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -1002,6 +982,35 @@ pub(in crate::desktop) fn linux_dispatch(
     let handle = window.window_handle();
     let context = std::cell::RefCell::new(cx.to_async());
     move |key| key_from_page(handle, key, false, &mut context.borrow_mut())
+}
+
+/// Gives `window` each Escape that a page of it has no use for, told whether it is a
+/// repeat. A page that is slow to answer hands one on late: it counts only while the page
+/// is not `parked` and still `focused`, or it would act on what came after it.
+#[cfg(target_os = "linux")]
+pub(in crate::desktop) fn linux_escape(
+    parked: std::rc::Rc<std::cell::Cell<bool>>,
+    focused: std::rc::Rc<std::cell::Cell<bool>>,
+    window: &Window,
+    cx: &gpui::App,
+) -> impl Fn(bool) + use<> {
+    let handle = window.window_handle();
+    let context = cx.to_async();
+    move |is_held| {
+        let (parked, focused) = (parked.clone(), focused.clone());
+        // The app may close the page's view, so only after WebKit's own call.
+        context
+            .spawn(async move |cx| {
+                if !parked.get() && focused.get() {
+                    let escape = gpui::Keystroke {
+                        key: "escape".into(),
+                        ..Default::default()
+                    };
+                    key_from_page(handle, escape, is_held, cx);
+                }
+            })
+            .detach();
+    }
 }
 
 /// Gives the window of `handle` a key from a page of it, `is_held` if it is a repeat, and

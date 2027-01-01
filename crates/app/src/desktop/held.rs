@@ -290,6 +290,9 @@ mod x11 {
             if self.last.is_none_or(|last| later(at, last)) {
                 self.last = Some(at);
                 if self.mark.press() {
+                    // A page that uses them hands none on.
+                    self.repeats
+                        .retain(|repeat| at.wrapping_sub(*repeat) < 10_000);
                     self.repeats.push(at);
                 }
             }
@@ -302,6 +305,7 @@ mod x11 {
         }
 
         /// The page has the keys from now on. A press or a release may have gone elsewhere.
+        /// One pressed just before the app hears this is taken for held, once.
         pub fn arrived(&mut self) {
             let is_down = with(|watch| {
                 let down = down(&watch.server);

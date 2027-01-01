@@ -1910,6 +1910,35 @@ fn a_key_from_a_page_acts_in_the_pane_of_that_page(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// A page that is slow to answer hands an Escape on late, here after another was pressed.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_late_escape_counts_only_while_its_page_has_the_keys(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    let core = FakeCore::start("late-escape");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let heard = Rc::new(Cell::new(0));
+    let focused = Rc::new(Cell::new(true));
+    let on_escape = window
+        .update(&mut vcx, |_, window, cx| {
+            let heard = heard.clone();
+            cx.intercept_keystrokes(move |_, _, _| heard.set(heard.get() + 1))
+                .detach();
+            let parked = Rc::new(Cell::new(false));
+            crate::desktop::views::artifact_web::linux_escape(parked, focused.clone(), window, cx)
+        })
+        .expect("read the window");
+    on_escape(false);
+    vcx.run_until_parked();
+    assert_eq!(heard.get(), 1, "the page has the keys");
+    on_escape(false);
+    focused.set(false);
+    vcx.run_until_parked();
+    assert_eq!(heard.get(), 1, "another page has them");
+    close_browser(window, &mut vcx);
+}
+
 /// The bar that finds text goes with its page. Typed into at that time, it leaves the
 /// keys to the window, not to a field that nobody sees.
 #[gpui::test]
