@@ -58,16 +58,25 @@ impl Address {
             .or_else(|| schemes.next())?;
         let open_ended = &line[start + scheme..end];
         let closed = opened(scheme).and_then(|opened| up_to_close(open_ended, opened));
-        let around = (scheme == 0 && start > 0)
-            .then(|| seen(screen, first, start - 1).zip(seen(screen, first, end)))
-            .flatten();
+        // These are no letters of an address, so they stand beside the word.
+        let before = match (start, first) {
+            _ if scheme > 0 => None,
+            (0, 0) => None,
+            (0, _) => seen(screen, first - 1, cols - 1),
+            _ => seen(screen, first, start - 1),
+        };
+        let closes = before.and_then(|(before, _)| match before {
+            '"' | '`' => Some(before),
+            '<' => Some('>'),
+            _ => None,
+        });
+        let after = seen(screen, first, end).map(|(after, _)| after);
+        let held = closes.is_some() && after == closes;
         // Quotes, or brackets that are marks, hold an address as it is. In round
         // ones may stand a sentence.
         let as_it_is = match closed {
             Some(_) => opened(scheme) != Some('(') || word[..scheme].ends_with("]("),
-            None => around.is_some_and(|((before, _), (after, _))| {
-                matches!((before, after), ('"', '"') | ('`', '`') | ('<', '>'))
-            }),
+            None => held,
         };
         let mut url = closed.unwrap_or(open_ended);
         if !as_it_is {
@@ -80,7 +89,8 @@ impl Address {
         // The beginning of a longer one is another address. In the last row it
         // may go on below, with a wide letter also behind a blank.
         let below = end + 1 >= line.len() && last + 1 == screen.rows();
-        if closed.is_none() && (below || goes_on(screen, first, end)) {
+        let unread = closes.is_some() && after.is_some_and(|after| !after.is_ascii());
+        if closed.is_none() && !held && (below || unread || goes_on(screen, first, end)) {
             return None;
         }
         let url = web_address(url)?.to_owned();
@@ -172,22 +182,26 @@ fn runs_on(screen: &Screen, row: u16) -> bool {
 }
 
 /// `address` without what ends the sentence or the brackets it stands in.
-fn without_punctuation(address: &str) -> &str {
+fn without_punctuation(mut address: &str) -> &str {
     let count = |sought| address.matches(sought).count() as isize;
     let (mut round, mut square) = (count(')') - count('('), count(']') - count('['));
     let only_quote = count('\'') == 1;
-    address.trim_end_matches(|last| {
+    while let Some(last) = address.chars().next_back() {
+        let rest = &address[..address.len() - last.len_utf8()];
         match last {
             ')' if round > 0 => round -= 1,
             ']' if square > 0 => square -= 1,
             '(' => round += 1,
             '[' => square += 1,
-            '\'' => return only_quote,
-            '.' | ',' | ';' | ':' | '!' | '?' | '*' => {}
-            _ => return false,
+            '\'' if only_quote => {}
+            // Of `?q=*` it is the value, of `**address**` a mark.
+            '*' if !rest.ends_with('=') => {}
+            '.' | ',' | ';' | ':' | '!' | '?' => {}
+            _ => break,
         }
-        true
-    })
+        address = rest;
+    }
+    address
 }
 
 impl Grid {
@@ -288,6 +302,7 @@ mod tests {
             ("curl 'https://a.dev/?q=*'", "https://a.dev/?q=*"),
             ("curl \"https://a.dev/?q=*\"", "https://a.dev/?q=*"),
             ("[J!](https://a.dev/J!)", "https://a.dev/J!"),
+            ("[x](https://a.dev/?q=* \"All\")", "https://a.dev/?q=*"),
             ("(https://a.dev/x!)", "https://a.dev/x"),
             ("\u{201c}https://a.dev/x\u{201d} and", "https://a.dev/x"),
             ("https://a.dev/x\u{2014} and", "https://a.dev/x"),
@@ -312,6 +327,21 @@ mod tests {
         assert_eq!(found, expected);
         assert_eq!(Address::at(&screen, 9, 0), None);
         assert_eq!(Address::at(&screen, 0, 40), None);
+    }
+
+    /// The one before it in the row above, and the one behind it in the last
+    /// cell of the last row.
+    #[test]
+    fn quotes_at_the_edges_still_hold_an_address() {
+        for text in [
+            "              curl \"https://a.dev/?q=!\"",
+            "\r\n\r\n\r\n\"https://a.dev/?q=!\"",
+        ] {
+            let screen = screen(20, text);
+            let row = if text.starts_with(' ') { 1 } else { 3 };
+            let found = Address::at(&screen, row, 9).map(|found| found.url);
+            assert_eq!(found.as_deref(), Some("https://a.dev/?q=!"), "{text:?}");
+        }
     }
 
     #[test]
@@ -344,6 +374,7 @@ mod tests {
             (40, "https://a.dev/O\u{2019}Brien"),
             (40, "https://a.dev/users/{id}"),
             (40, "https://a.dev/in/\u{20ac}100.pdf"),
+            (40, "\"https://a.dev/search?q=\u{20ac}\""),
             (40, "https://a.dev/pull/1\u{2026} and"),
             (40, "https://a.dev/wiki/Ko\u{308}ln"),
             // The wide letter does not fit the last column, or begins a row.
