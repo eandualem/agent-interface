@@ -207,6 +207,10 @@ fn a_file_played_through_takes_few_reads() {
     for start in (0..size).step_by(BLOCK as usize / 2) {
         let (_, bytes) = blocks.read(start..start + 9, &cancel).unwrap();
         assert_eq!(bytes, file[start as usize..start as usize + 9]);
+        // From here on the rest comes without being asked for.
+        while start == ENOUGH * BLOCK && !blocks.shared.desk().has(17) {
+            thread::sleep(LOOK);
+        }
     }
     drop(blocks);
     assert_eq!(
