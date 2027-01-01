@@ -74,10 +74,10 @@ def play(program, name):
                 ui.shot(name)
                 # The address that a click would open is underlined while Control is held.
                 ui.command("xdotool", "keydown", "ctrl")
-                ui.hover("https://example.com/notes", min_x=270)
+                address = ui.hover("https://example.com/notes", min_x=270)
                 ui.shot(f"{name}-address", rest=False)
                 ui.command("xdotool", "keyup", "ctrl")
-                return None if found else f"missing the screen of {program}"
+                return None if found and address else f"missing the screen of {program} or its address"
         finally:
             server.shutdown()
             server.server_close()

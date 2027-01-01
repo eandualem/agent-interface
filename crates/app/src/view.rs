@@ -540,6 +540,8 @@ struct Grid {
     lifted: Pixels,
     /// The address drawn underlined, which a click would open.
     pointed: Option<(PaneId, Address)>,
+    /// Where that was drawn, a part for each of its rows.
+    underlined: Vec<Bounds<Pixels>>,
     /// Where the notice or the card drawn over the foot begins.
     covered_from: Option<Pixels>,
     /// Where a header that shows while the pointer is in the pane ends.
@@ -699,6 +701,7 @@ impl TerminalView {
                 text_rows: None,
                 lifted: px(0.),
                 pointed: None,
+                underlined: Vec::new(),
                 covered_from: None,
                 header_foot: None,
                 paint_cache: GridPaintCache::default(),
@@ -2754,6 +2757,7 @@ impl Grid {
             batch_ascii: self.batch_ascii,
             font: &self.font,
         };
+        self.underlined.clear();
         for pane in &self.layout {
             let selection = self
                 .selection
@@ -2844,6 +2848,13 @@ impl Grid {
             }
             let pointed = self.pointed.as_ref().filter(|(id, _)| *id == pane.id);
             for (row, cols) in pointed.iter().flat_map(|(_, address)| &address.cells) {
+                let place = point(
+                    self.cell.width * f32::from(cols.start),
+                    self.cell.height * f32::from(*row),
+                );
+                let wide = self.cell.width * f32::from(cols.end - cols.start);
+                self.underlined
+                    .push(Bounds::new(origin + place, size(wide, self.cell.height)));
                 for col in cols.clone() {
                     let Some((_, cell)) = screen.cell(*row, col) else {
                         continue;
@@ -5011,6 +5022,21 @@ mod tests {
             });
             vcx.simulate_click(top, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
+        }
+
+        /// A new layout that is not drawn yet moves nothing under the pointer.
+        #[gpui::test]
+        fn a_click_beside_the_underlined_address_opens_nothing(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"https://a.dev");
+            let (view, vcx) = mount_terminal(session, cx);
+            bring_to_front(vcx);
+            let held = Modifiers::secondary_key();
+            let [on, behind] = [5., 13.].map(|col| cell_at(&view, vcx, 0., col));
+            vcx.simulate_mouse_move(on, None, held);
+            view.update(vcx, |view, _| view.grid.borrow_mut().layout[0].left = 1);
+            vcx.simulate_mouse_down(behind, MouseButton::Left, held);
+            vcx.simulate_mouse_up(behind, MouseButton::Left, held);
+            assert_eq!(vcx.opened_url(), None);
         }
 
         #[test]

@@ -89,7 +89,7 @@ impl Address {
         // The beginning of a longer one is another address. In the last row it
         // may go on below, with a wide letter also behind a blank.
         let below = end + 1 >= line.len() && last + 1 == screen.rows();
-        let unread = closes.is_some() && after.is_some_and(|after| !after.is_ascii());
+        let unread = closes.is_some() && after.is_some_and(|after| after != ' ');
         if closed.is_none() && !held && (below || unread || goes_on(screen, first, end)) {
             return None;
         }
@@ -140,7 +140,7 @@ fn seen(screen: &Screen, first: u16, at: usize) -> Option<(char, Width)> {
 /// Whether what ends an address at cell `end`, counted from the row `first`,
 /// belongs to it all the same: a letter outside ASCII, the dots of a shortened
 /// one, a place to fill in, or a sign inside a word. Wide signs are the
-/// punctuation of texts without blanks.
+/// punctuation of texts without blanks, and lines are drawn around a table.
 fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
     let word = |at: usize| seen(screen, first, at).filter(|(letter, _)| letter.is_alphanumeric());
     match seen(screen, first, end) {
@@ -152,7 +152,10 @@ fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
         Some((letter, width)) => {
             letter.is_alphanumeric()
                 || matches!(letter, '{' | '\u{2026}')
-                || (!letter.is_ascii() && width == Width::Narrow && word(end + 1).is_some())
+                || (!letter.is_ascii()
+                    && !('\u{2500}'..='\u{257f}').contains(&letter)
+                    && width == Width::Narrow
+                    && word(end + 1).is_some())
         }
         None => false,
     }
@@ -219,13 +222,9 @@ impl Grid {
     /// What a click at `position` opens: the address underlined there, whatever
     /// the session has sent since it was drawn.
     pub(super) fn underlined_at(&self, position: Point<Pixels>) -> Option<String> {
-        let (pane, row, col) = self.cell_at(position)?;
-        let (_, address) = self.pointed.as_ref().filter(|(id, _)| *id == pane)?;
-        address
-            .cells
-            .iter()
-            .any(|(of, cols)| *of == row && cols.contains(&col))
-            .then(|| address.url.clone())
+        let (_, address) = self.pointed.as_ref()?;
+        let on_it = self.underlined.iter().any(|row| row.contains(&position));
+        on_it.then(|| address.url.clone())
     }
 
     fn cell_at(&self, position: Point<Pixels>) -> Option<(PaneId, u16, u16)> {
@@ -304,6 +303,10 @@ mod tests {
             ("[J!](https://a.dev/J!)", "https://a.dev/J!"),
             ("[x](https://a.dev/?q=* \"All\")", "https://a.dev/?q=*"),
             ("(https://a.dev/x!)", "https://a.dev/x"),
+            (
+                "\u{2502}https://a.dev/issues/1\u{2502}open",
+                "https://a.dev/issues/1",
+            ),
             ("\u{201c}https://a.dev/x\u{201d} and", "https://a.dev/x"),
             ("https://a.dev/x\u{2014} and", "https://a.dev/x"),
             ("https://a.dev/x_(y)).", "https://a.dev/x_(y)"),
@@ -373,6 +376,7 @@ mod tests {
             (40, "https://a.dev/2024\u{2013}2025.pdf"),
             (40, "https://a.dev/O\u{2019}Brien"),
             (40, "https://a.dev/users/{id}"),
+            (40, r#""https://a.dev/?q=a\u0026b=2""#),
             (40, "https://a.dev/in/\u{20ac}100.pdf"),
             (40, "\"https://a.dev/search?q=\u{20ac}\""),
             (40, "https://a.dev/pull/1\u{2026} and"),
