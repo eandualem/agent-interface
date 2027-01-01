@@ -11,8 +11,8 @@ use crate::desktop::{
 };
 use agent_interface_roster::{lifecycle::Outcome, profiles::setup::start::Tools};
 use gpui::{
-    AnyElement, Context, FocusHandle, MouseButton, MouseDownEvent, MouseUpEvent, SharedString,
-    Task, Window, div, prelude::*, px,
+    AnyElement, Context, FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    SharedString, Task, Window, div, prelude::*, px,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -78,13 +78,8 @@ pub(super) struct Card {
     /// When a press outside closed the menu, so that press, reaching
     /// Start new, does not open it again.
     dismissed: Option<((), Instant)>,
-    /// A press on the card not let go yet.
-    pressed: Option<Press>,
-}
-
-/// A press on the card, and what had the keys then.
-struct Press {
-    keys: Option<FocusHandle>,
+    /// A press on the card not let go yet. It hears the keys meanwhile.
+    pressed: Option<gpui::Subscription>,
 }
 
 /// The Start new menu: the agent's own CLI, then the others its machine
@@ -99,13 +94,6 @@ impl Card {
     /// Forget a press that is not let go yet.
     pub(super) fn let_go(&mut self) {
         self.pressed = None;
-    }
-
-    /// The press is let go. Whether it still counts: not once something took the
-    /// keys meanwhile, as Settings opened over the card.
-    fn released(&mut self, window: &Window, cx: &gpui::App) -> bool {
-        let press = self.pressed.take();
-        press.is_some_and(|press| press.keys == window.focused(cx))
     }
 
     /// A launch asked for now.
@@ -357,9 +345,23 @@ impl LiveTerminal {
         self.launch(Launch::Fresh { cli, runtime }, shown, cx);
     }
 
+    /// A press on the card, which counts until it is let go. A key other than Copy
+    /// ends it: a shortcut may choose another pane or open Settings, and the
+    /// release must not take the keys back.
+    fn press_card(&mut self, cx: &mut Context<Self>) {
+        let pane = cx.weak_entity();
+        self.card.pressed = Some(cx.intercept_keystrokes(move |event, _, cx| {
+            let key = &event.keystroke;
+            let copy = key.key == "c" && key.modifiers == Modifiers::secondary_key();
+            if !copy && !crate::view::copies(key) {
+                let _ = pane.update(cx, |pane, _| pane.let_go_of_said());
+            }
+        }));
+    }
+
     /// The button was let go beside the card: a drag over its words chooses its pane.
-    fn released_beside(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.card.released(window, cx) && self.said.borrow().drags_row() {
+    fn released_beside(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.card.pressed.take().is_some() && self.said.borrow().drags_row() {
             cx.emit(CardPressed);
         }
     }
@@ -433,21 +435,14 @@ impl LiveTerminal {
                 // Chosen once the press is let go: choosing the pane may lay the
                 // panes out again, away from the pointer. Words keep some
                 // presses to themselves, which then are no click of the card.
-                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    let left = event.button == MouseButton::Left;
-                    this.card.pressed = left.then(|| Press {
-                        keys: window.focused(cx),
-                    });
-                    // The press itself may take them from Jump or Notes.
-                    cx.defer_in(window, |this, window, cx| {
-                        if let Some(press) = &mut this.card.pressed {
-                            press.keys = window.focused(cx);
-                        }
-                    });
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.button == MouseButton::Left {
+                        this.press_card(cx);
+                    }
                 }))
                 // With Control held macOS reports the release as a right one.
-                .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
-                    if this.card.released(window, cx) {
+                .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+                    if this.card.pressed.take().is_some() {
                         cx.emit(CardPressed);
                     }
                 }))
@@ -1341,6 +1336,38 @@ mod tests {
         assert_eq!(copied.as_deref(), Some(WHY));
     }
 
+    /// The pane chosen by a shortcut during the drag stays chosen, though it has no
+    /// keys of its own either.
+    #[gpui::test]
+    fn a_pane_chosen_in_a_drag_stays_chosen(cx: &mut TestAppContext) {
+        use crate::desktop::shortcuts::{Command, current};
+        let (harness, mut vcx, worker) = refused("next-in-drag", cx);
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        let next = current().chord(Command::NextPane).unwrap().to_text();
+        vcx.simulate_keystrokes(&next);
+        vcx.run_until_parked();
+        assert_eq!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let card = drawn(&mut vcx, "stopped-card");
+        let from = said.origin + point(px(1.), px(3.));
+        let beside = point(said.right() - px(1.), card.bottom() + px(4.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
+        vcx.simulate_keystrokes(&next);
+        vcx.run_until_parked();
+        let by_key = chosen(&harness, &vcx);
+        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(by_key, other);
+        assert_eq!(chosen, other);
+    }
+
     /// Settings opened by its shortcut during the drag keeps the keys it took.
     #[gpui::test]
     fn settings_opened_in_a_drag_keeps_the_keys(cx: &mut TestAppContext) {
@@ -1355,6 +1382,12 @@ mod tests {
         vcx.run_until_parked();
         vcx.refresh().unwrap();
         vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        // The harness binds no keys of the app: the shortcut, then what it does.
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-,"
+        } else {
+            "ctrl-,"
+        });
         harness
             .window
             .update(&mut vcx, |browser, window, cx| {
