@@ -2650,6 +2650,29 @@ mod tests {
         harness.draw();
         harness.draw();
         assert_eq!(keys(&mut harness), (false, true), "the Chat over the page");
+
+        // It opens by itself with another revision, and the bar takes its place and its keys.
+        let next = document(2, "<p>Ships</p>");
+        harness.update(|pane, _, cx| {
+            open(pane, next.metadata.clone(), cx);
+            serve(pane, &next, cx);
+        });
+        harness.draw();
+        harness.draw();
+        harness.update(|pane, window, cx| {
+            let chat = pane.conversation.clone().unwrap();
+            chat.update(cx, |chat, cx| chat.take_keys(window, cx));
+        });
+        assert_eq!(keys(&mut harness), (false, true), "open again");
+        let given = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = given.clone();
+        harness.visual.update(|_, cx| {
+            cx.on_action(move |_: &crate::desktop::GiveKeysBack, _| seen.set(true));
+        });
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.visual.run_until_parked();
+        assert!(harness.update(|pane, window, cx| pane.finds(window, cx)));
+        assert!(!given.get(), "the keys are taken from the bar again");
         harness.finish();
     }
 
@@ -2711,6 +2734,12 @@ mod tests {
             });
             assert_eq!(finds(&asked(&harness)), expected, "{case}");
         }
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        for _ in 0.."boatss".len() {
+            harness.visual.simulate_keystrokes("backspace");
+        }
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, None, "nothing is looked for");
         harness.finish();
     }
 

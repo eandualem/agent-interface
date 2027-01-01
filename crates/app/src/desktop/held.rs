@@ -275,7 +275,8 @@ mod x11 {
         mark: Mark,
         /// The newest press.
         last: Option<u32>,
-        repeats: Vec<u32>,
+        /// The presses that are no repeats, until the page has answered one or a later one.
+        presses: Vec<u32>,
     }
 
     /// Whether `a` is a later time of X's than `b`. They wrap.
@@ -289,11 +290,8 @@ mod x11 {
         pub fn press(&mut self, at: u32) {
             if self.last.is_none_or(|last| later(at, last)) {
                 self.last = Some(at);
-                if self.mark.press() {
-                    // A page that uses them hands none on.
-                    self.repeats
-                        .retain(|repeat| at.wrapping_sub(*repeat) < 10_000);
-                    self.repeats.push(at);
+                if !self.mark.press() {
+                    self.presses.push(at);
                 }
             }
         }
@@ -317,8 +315,8 @@ mod x11 {
 
         /// Whether the press at `at`, which the page did not use, was a repeat.
         pub fn was_held(&mut self, at: u32) -> bool {
-            let is_held = self.repeats.contains(&at);
-            self.repeats.retain(|repeat| later(*repeat, at));
+            let is_held = !self.presses.contains(&at);
+            self.presses.retain(|press| later(*press, at));
             is_held
         }
     }
@@ -389,20 +387,20 @@ mod tests {
     fn an_escape_held_in_a_page_is_pressed_once() {
         let mut escapes = PageEscapes::default();
         // Held on, in a page that is slow to answer.
-        for at in [10, 50, 90] {
+        for at in [10, 50, 90_000] {
             escapes.press(at);
         }
-        escapes.let_go(90);
-        for (at, held) in [(10, false), (50, true), (90, true)] {
+        escapes.let_go(90_000);
+        for (at, held) in [(10, false), (50, true), (90_000, true)] {
             escapes.press(at);
             assert_eq!(escapes.was_held(at), held, "{at}");
         }
         // Two presses, with no answer before the second.
-        escapes.press(200);
-        escapes.let_go(200);
-        escapes.press(300);
-        escapes.press(200);
-        assert!(!escapes.was_held(200) && !escapes.was_held(300));
+        escapes.press(90_200);
+        escapes.let_go(90_200);
+        escapes.press(90_300);
+        escapes.press(90_200);
+        assert!(!escapes.was_held(90_200) && !escapes.was_held(90_300));
     }
 
     #[test]

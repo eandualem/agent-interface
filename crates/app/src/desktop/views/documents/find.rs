@@ -55,6 +55,8 @@ pub(in crate::desktop::views) fn open(
         && chat.read(cx).panel_is_open()
         && chat.read(cx).covers()
     {
+        // Closed with the keys, it gives them back, but only after the bar has taken them.
+        window.blur(cx);
         chat.update(cx, |chat, cx| chat.toggle(window, cx));
     }
     if let Some(bar) = bar(pane) {
@@ -147,6 +149,10 @@ fn find(pane: &mut ViewPane, step: Step, cx: &mut Context<ViewPane>) {
     let Some(bar) = &mut pane.documents.find else {
         return;
     };
+    if text.is_empty() {
+        bar.found = None;
+        cx.notify();
+    }
     bar.search = answer.map(|answer| {
         cx.spawn(async move |pane, cx| {
             let Ok(answer) = answer.await else {
