@@ -88,7 +88,8 @@ impl Address {
         }
         // The beginning of a longer one is another address. In the last row it
         // may go on below, with a wide letter also behind a blank.
-        let below = end + 1 >= line.len() && last + 1 == screen.rows();
+        let to_the_edge = end == line.len() || end + 1 == line.len() && after == Some(' ');
+        let below = to_the_edge && last + 1 == screen.rows();
         let unread = closes.is_some() && after.is_some_and(|after| after != ' ');
         if closed.is_none() && !held && (below || unread || goes_on(screen, first, end)) {
             return None;
@@ -335,18 +336,23 @@ mod tests {
         assert_eq!(Address::at(&screen, 0, 40), None);
     }
 
-    /// The one before it in the row above, and the one behind it in the last
-    /// cell of the last row.
+    /// A quote in the row above, and a quote or a table's line in the last cell
+    /// of the last row.
     #[test]
-    fn quotes_at_the_edges_still_hold_an_address() {
+    fn what_closes_an_address_counts_at_the_edges_too() {
         for text in [
             "              curl \"https://a.dev/?q=!\"",
             "\r\n\r\n\r\n\"https://a.dev/?q=!\"",
+            "\r\n\r\n\r\n|https://a.dev/?q=1|",
         ] {
             let screen = screen(20, text);
             let row = if text.starts_with(' ') { 1 } else { 3 };
             let found = Address::at(&screen, row, 9).map(|found| found.url);
-            assert_eq!(found.as_deref(), Some("https://a.dev/?q=!"), "{text:?}");
+            let url = text
+                .trim()
+                .trim_start_matches("curl ")
+                .trim_matches(['"', '|']);
+            assert_eq!(found.as_deref(), Some(url), "{text:?}");
         }
     }
 
