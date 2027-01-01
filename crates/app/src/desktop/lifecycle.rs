@@ -1929,55 +1929,85 @@ mod tests {
             }
         }
 
-        /// Two profiles can each have an agent of the name, and both starts say the same.
+        /// Two profiles can each have an agent of the name. Each start is told for
+        /// itself, whichever is slow first and whichever is answered first.
         #[gpui::test]
-        fn a_start_that_worked_leaves_the_line_of_another_profiles_start(cx: &mut TestAppContext) {
+        fn starts_of_one_name_in_two_profiles_are_told_apart(cx: &mut TestAppContext) {
             const PATH: &str = "/api/agents/coder/start";
+            const OTHER: &str = "Starting coder in lc-two…";
+            const STILL: &str = "Still starting coder. This can take a few minutes.";
             let up = || {
                 FakeReply::ok(serde_json::json!({
                     "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
                 }))
             };
-            let snapshot = coder_snapshot("offline", None);
-            let (harness, mut vcx) = BrowserHarness::start(Some("lc-one"), true, snapshot, cx);
-            let server = harness.server.as_ref().unwrap();
-            let first = server.enqueue_held("POST", PATH, up());
-            start_coder(&harness, &mut vcx);
-            first.wait_arrived();
+            let pass = |vcx: &mut VisualTestContext, seconds| {
+                vcx.executor()
+                    .advance_clock(std::time::Duration::from_secs(seconds));
+                vcx.run_until_parked();
+            };
+            for (other_first, left) in [(true, STILL), (false, OTHER)] {
+                let snapshot = coder_snapshot("offline", None);
+                let (harness, mut vcx) = BrowserHarness::start(Some("lc-one"), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let first = server.enqueue_held("POST", PATH, up());
+                start_coder(&harness, &mut vcx);
+                first.wait_arrived();
+                pass(&mut vcx, 6);
 
-            let other = FakeCore::start("lc-two");
-            let second = other.enqueue_held("POST", PATH, up());
-            harness
-                .window
-                .update(&mut vcx, |browser, _, _| {
-                    let connection = other.connection();
-                    let layout = browser.layout.as_mut().unwrap();
-                    layout.navigate_mut(|model| {
-                        model.add_workspace("Elsewhere".into());
-                        let space = model.workspaces.last_mut().unwrap();
-                        space.profile_id = Some(other.profile_id().to_owned());
-                    });
-                    let space = layout.model().workspace().unwrap().clone();
-                    let agents = crate::desktop::agent_status::LiveAgents::for_identity(
-                        connection.identity().clone(),
-                        coder_snapshot("offline", None),
-                    );
-                    let roster = (connection.connection_key(), agents);
-                    browser.workspace_rosters.insert(space.id.clone(), roster);
-                    assert!(browser.workspace_profiles.bind(&space, connection));
-                    browser.retire_profile_panes();
-                })
-                .unwrap();
-            start_coder(&harness, &mut vcx);
-            second.wait_arrived();
-            assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
-            first.release();
-            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.len() == 1);
-            assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
-            second.release();
-            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
-            assert_eq!(said(&harness, &vcx), None);
-            harness.close(&mut vcx);
+                let other = FakeCore::start("lc-two");
+                let second = other.enqueue_held("POST", PATH, up());
+                let home = harness
+                    .window
+                    .update(&mut vcx, |browser, _, _| {
+                        let connection = other.connection();
+                        let layout = browser.layout.as_mut().unwrap();
+                        let home = layout.model().workspace().unwrap().id.clone();
+                        layout.navigate_mut(|model| {
+                            model.add_workspace("Elsewhere".into());
+                            let space = model.workspaces.last_mut().unwrap();
+                            space.profile_id = Some(other.profile_id().to_owned());
+                        });
+                        let space = layout.model().workspace().unwrap().clone();
+                        let agents = crate::desktop::agent_status::LiveAgents::for_identity(
+                            connection.identity().clone(),
+                            coder_snapshot("offline", None),
+                        );
+                        let roster = (connection.connection_key(), agents);
+                        browser.workspace_rosters.insert(space.id.clone(), roster);
+                        assert!(browser.workspace_profiles.bind(&space, connection));
+                        browser.retire_profile_panes();
+                        home
+                    })
+                    .unwrap();
+                start_coder(&harness, &mut vcx);
+                second.wait_arrived();
+                assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
+
+                // Back, and the first has gone unanswered for long.
+                harness
+                    .window
+                    .update(&mut vcx, |browser, _, _| {
+                        let layout = browser.layout.as_mut().unwrap();
+                        assert!(layout.navigate_mut(|model| model.choose_workspace(&home)));
+                    })
+                    .unwrap();
+                pass(&mut vcx, 5);
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(OTHER));
+
+                let (next, last) = if other_first {
+                    (&second, &first)
+                } else {
+                    (&first, &second)
+                };
+                next.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.len() == 1);
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(left));
+                last.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                assert_eq!(said(&harness, &vcx), None);
+                harness.close(&mut vcx);
+            }
         }
 
         /// The agent runs before its start has its answer: its terminal can be opened.
@@ -2059,10 +2089,7 @@ mod tests {
                 })
                 .unwrap();
             held.wait_arrived();
-            let notice = |vcx: &VisualTestContext| {
-                let notice = harness.window.read_with(vcx, |b, _| b.save_notice.clone());
-                notice.unwrap().unwrap_or_default()
-            };
+            let notice = |vcx: &VisualTestContext| said(&harness, vcx).unwrap_or_default();
             let first = notice(&vcx);
             let slow = std::time::Duration::from_secs(11);
             vcx.executor().advance_clock(slow);
@@ -2079,7 +2106,7 @@ mod tests {
 
         /// Another workspace's status row may speak of an agent of the same name.
         #[gpui::test]
-        fn an_unanswered_start_says_nothing_more_in_another_workspace(cx: &mut TestAppContext) {
+        fn an_unanswered_start_names_its_profile_in_another_workspace(cx: &mut TestAppContext) {
             let snapshot = coder_snapshot("offline", None);
             let (harness, mut vcx) =
                 BrowserHarness::start(Some("lc-slow-other"), true, snapshot, cx);
@@ -2100,11 +2127,12 @@ mod tests {
             let slow = std::time::Duration::from_secs(11);
             vcx.executor().advance_clock(slow);
             vcx.run_until_parked();
-            let notice = harness.window.read_with(&vcx, |b, _| b.save_notice.clone());
+            let notice = said(&harness, &vcx);
             held.release();
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
             harness.close(&mut vcx);
-            assert_eq!(notice.unwrap().as_deref(), Some("Starting coder…"));
+            let still = "Still starting coder in lc-slow-other. This can take a few minutes.";
+            assert_eq!(notice.as_deref(), Some(still));
         }
 
         /// Whoever has the name by the time Core hears of it is not started or
