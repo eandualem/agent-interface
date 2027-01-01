@@ -5246,6 +5246,17 @@ mod tests {
             assert_eq!(ask(rows_of(40), true), None, "ended meanwhile");
             first.covered = true;
             assert_eq!(ask(None, false), Some(first));
+
+            // Drawn up, as over the card of a stopped agent.
+            let found = view.update(vcx, |view, cx| {
+                let mut grid = view.grid.borrow_mut();
+                grid.lifted = grid.cell.height;
+                drop(grid);
+                view.find("first", find::Step::Here, px(20.), cx)
+            });
+            vcx.run_until_parked();
+            let found = futures::FutureExt::now_or_never(found).unwrap();
+            assert_eq!(found, Some(find::Found::default()));
         }
 
         /// The search is asked while the screen is as it is, and answered later.

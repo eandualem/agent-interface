@@ -249,8 +249,18 @@ impl TerminalView {
         }
         cx.notify();
         let cols = usize::from(screen.cols());
-        // The oldest rows may have made room for new ones.
-        let gone = places.partition_point(|place| place.start < screen.first() * cols);
+        let height = f32::from(grid.cell.height).max(1.0);
+        let pane = grid.layout.iter().find(|pane| pane.id == asked.pane);
+        let above = pane.map_or(0, |pane| usize::from(pane.top));
+        // The oldest rows may have made room for new ones, and a last screen may be
+        // drawn up past its first ones, where nothing scrolls to them.
+        let oldest = if asked.live {
+            screen.first()
+        } else {
+            let lifted = (f32::from(grid.lifted) / height).round() as usize;
+            screen.top() + lifted.saturating_sub(above)
+        };
+        let gone = places.partition_point(|place| place.start < oldest * cols);
         let places = &places[gone..];
         let foot = ((screen.top() + usize::from(screen.rows())) * cols).saturating_sub(1);
         let from = grid
@@ -264,15 +274,8 @@ impl TerminalView {
         };
         let place = Selection::of(asked.pane, screen, places[at].clone());
         let shown = place.rows();
-        let height = f32::from(grid.cell.height).max(1.0);
-        let covered = (f32::from(asked.covered + grid.lifted) / height).ceil() as usize;
-        let pane = grid.layout.iter().find(|pane| pane.id == asked.pane);
-        let covered = covered.saturating_sub(pane.map_or(0, |pane| usize::from(pane.top)));
-        let highest = if asked.live {
-            screen.first()
-        } else {
-            screen.top()
-        };
+        let covered = (f32::from(asked.covered) / height).ceil() as usize;
+        let covered = covered.saturating_sub(above);
         // Whether it is in sight shows where the session's output is kept: an
         // earlier step may still be scrolling.
         if asked.live {
@@ -287,7 +290,7 @@ impl TerminalView {
                 return None;
             }
         }
-        let covered = shown.start < highest + covered || usize::from(screen.rows()) <= covered;
+        let covered = shown.start < oldest + covered || usize::from(screen.rows()) <= covered;
         grid.selection = Some(place);
         Some(Found {
             places: places.len(),

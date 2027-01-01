@@ -1469,7 +1469,7 @@ impl Render for Browser {
                             browser.quick_lets_go(window, cx);
                         } else {
                             if navigating
-                                && shortcuts::command_for(key).is_none()
+                                && shortcuts::command_over_page(key).is_none()
                                 && !(super::held::is_held(event) && escape)
                                 && browser.quick.shown().is_some_and(|quick| {
                                     quick.update(cx, |view, cx| view.key(key, window, cx))
@@ -1491,7 +1491,7 @@ impl Render for Browser {
                             // acts on the panes, the view staying open
                             // without the keys; any other key stays with
                             // the view, never reaching the panes under it.
-                            let command = shortcuts::command_for(key);
+                            let command = shortcuts::command_over_page(key);
                             if command == Some(shortcuts::Command::ClosePane) {
                                 browser.close_quick(cx);
                                 cx.stop_propagation();

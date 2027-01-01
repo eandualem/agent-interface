@@ -559,8 +559,8 @@ a shortcut's keys and press the new ones. Changes apply and save
 immediately; Escape or a second click stops editing. A conflict is shown beside
 the shortcut. Changed rows offer **Reset**, and **Restore default shortcuts**
 at the bottom resets them all. Dimmed rows (**Fixed** on hover) cannot be changed in this editor. If a new
-Close or Detach default conflicts with a saved shortcut after an upgrade, your
-saved shortcut wins; the new command shows **Not assigned** until you choose
+Close, Detach or Find in terminal default conflicts with a saved shortcut after an
+upgrade, your saved shortcut wins; the new command shows **Not assigned** until you choose
 keys for it. **Settings → Agents** holds the **Show agents in the panel**
 toggle (the same library setting as **Agents** in the status row's editor) and a
 legend of the agent state symbols.

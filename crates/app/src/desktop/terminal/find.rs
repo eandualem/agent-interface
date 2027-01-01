@@ -8,14 +8,13 @@ use crate::{
         design::{colors, tokens, with_lifted},
         held,
         name::{NameEvent, NameField},
-        settings,
         views::peer_rows::hinted,
     },
     view::find::{Found, Step},
 };
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Subscription,
-    Task, Window, div, prelude::*, px,
+    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 
 pub(super) struct Bar {
@@ -24,12 +23,6 @@ pub(super) struct Bar {
     /// Whether its answer counted.
     search: Option<Task<bool>>,
     _events: Subscription,
-}
-
-/// What a pane's header covers of its terminal while the pointer is in it.
-fn header() -> Pixels {
-    let over = settings::pane_headers() == settings::PaneHeaders::Hover;
-    px(if over { tokens().size.pane_header } else { 0. })
 }
 
 impl LiveTerminal {
@@ -108,7 +101,7 @@ impl LiveTerminal {
         let text = bar.field.read(cx).value().to_owned();
         let size = &tokens().size;
         let bar_height = size.jump_field + (size.menu_padding + size.hairline) * 2.;
-        let covered = header() + px(tokens().space.s8 + bar_height);
+        let covered = px(tokens().space.s8 + bar_height);
         // A step goes on from the place that the one before it leads to, unless the
         // person did something else meanwhile. Another text needs no answer for the
         // last one.
@@ -158,7 +151,7 @@ impl LiveTerminal {
                 .absolute()
                 .map(|el| match bar.found {
                     Some(found) if found.covered => el.bottom(px(t.space.s8)),
-                    _ => el.top(header() + px(t.space.s8)),
+                    _ => el.top(px(t.space.s8)),
                 })
                 .left(px(t.space.s12))
                 .right(px(t.space.s12))

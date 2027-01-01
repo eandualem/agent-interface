@@ -664,8 +664,8 @@ pub fn command_for(keystroke: &gpui::Keystroke) -> Option<Command> {
         .command_for(keystroke)
 }
 
-/// The command a key press runs while a page has the keys. Finding text is a
-/// terminal's alone: the page may have its own.
+/// The command a key press runs while a page or a quick view has the keys. Finding
+/// text is a terminal's alone: the page may have its own, and the view keeps them.
 pub fn command_over_page(keystroke: &gpui::Keystroke) -> Option<Command> {
     command_for(keystroke).filter(|command| *command != Command::Find)
 }
