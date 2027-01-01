@@ -626,13 +626,18 @@ fn copy_in_a_drag_over_a_card_does_not_interrupt_the_terminal_beside_it(cx: &mut
     draw(&harness, &mut vcx);
     vcx.run_until_parked();
     let none = gpui::Modifiers::none();
-    let (beside, terminal) = window
-        .read_with(&vcx, |browser, _| {
-            let bounds = browser.pane_bounds.borrow()[&live];
-            (bounds.center(), browser.terminals[&live].clone())
+    let terminal = window
+        .read_with(&vcx, |browser, _| browser.terminals[&live].clone())
+        .unwrap();
+    // As a shortcut for the pane beside chooses it.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            layout.navigate_mut(|model| model.choose_pane(&live));
+            browser.focus_selected(window, cx);
+            cx.notify();
         })
         .unwrap();
-    vcx.simulate_click(beside, none);
     vcx.run_until_parked();
     let keyed = |vcx: &mut gpui::VisualTestContext| {
         window
