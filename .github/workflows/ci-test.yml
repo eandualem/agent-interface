@@ -3,7 +3,7 @@
 # so neither waits for the other to compile the app. Compiling the tests and
 # running them all takes longer than the five minutes a job may take: the first
 # job only compiles them, and more run a part of them each, two on Linux and
-# three on macOS.
+# four on macOS.
 # On macOS compiling them alone can take longer than that: the unit tests of the
 # app's library are one program. There two jobs compile a half of it each, and a
 # third all other tests (see `share`).
