@@ -219,15 +219,20 @@ resolved again opens nothing either and says the same, until a person presses
 **Open again** in one of its panes or starts its agent there. An open already on
 its way in another pane or window when the access ended still goes out, and only
 the read of the home stands before it: `Connection::open_terminal`, the only place
-that asks for a terminal, first reads `GET /api/agents` anew. Only once the home
-has answered does it ask; until then the home counts as out of reach, and the pane
-tries again later. A home that is stopping ends its terminals first and refuses
-that read soon after, so this makes such an open unlikely, not impossible. Whether
-this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
-Told `machine_removed` away from the home, the client compares the agent's machine
-in that list with the home that `GET /api/status/services` names. Only if both are
-known and differ was it the agent's machine that is stopping, and the pane goes on
-trying as at the home. Otherwise, and for every run view, the refusal is final.
+that asks for a terminal, first reads `GET /api/status/services`, which only the
+home answers. Only once it has does it ask; until then the home counts as out of
+reach, and the pane tries again later. An old home that is stopping ends its
+terminals first and refuses that read soon after, so this makes such an open
+unlikely, not impossible. From 0.5.6 on a home that is stopping says so and removes
+nobody. The same read gives the home's version, and once that is 0.5.6 or newer the
+connection and its clones (`profiles/answers.rs`) ask for every later terminal
+without it. Whether this machine is the home is what `GET /api/profile` says in
+`home` at the check before the open.
+Told `machine_removed` away from the home, the client then reads `GET /api/agents`
+and compares the agent's machine there with the home that `GET /api/status/services`
+names. Only if both are known and differ was it the agent's machine that is stopping,
+and the pane goes on trying as at the home. Otherwise, and for every run view, the
+refusal is final.
 An open answered with 502, 503 or 504 found the home or the agent's machine out of
 reach or too slow, and is tried again. One answered with 500 failed in the service
 itself, as while its database is away: it is tried again too, with the same growing

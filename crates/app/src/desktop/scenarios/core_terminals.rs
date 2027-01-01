@@ -186,8 +186,14 @@ pub(super) fn terminal_opens(core: &FakeCore) -> usize {
     opens.count()
 }
 
+/// What a home that is too old to say that it is stopping says of itself.
+fn old_home() -> FakeReply {
+    let home = json!({"id": "home", "name": "home", "home": true, "version": "0.5.5"});
+    FakeReply::ok(json!({"machines": [home]}))
+}
+
 /// A window at the service of a machine that joined the profile, whose home is
-/// another one, and its pane with `worker`'s first screen.
+/// another and [old](old_home) one, and its pane with `worker`'s first screen.
 pub(super) fn worker_away_from_the_home(
     core: &FakeCore,
     cx: &mut TestAppContext,
@@ -201,6 +207,7 @@ pub(super) fn worker_away_from_the_home(
     profile["home"] = json!(false);
     core.route("GET", "/api/profile", FakeReply::ok(profile));
     route_default_core(core);
+    core.route("GET", "/api/status/services", old_home());
     place_worker(core, "other-machine", "busy");
     core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
     let (dir, window, mut vcx) = open_bound_browser(core, true, cx);
@@ -252,8 +259,8 @@ fn a_pane_at_the_home_outlasts_a_restart_of_its_agents_machine(cx: &mut TestAppC
     close_browser(window, &mut vcx);
 }
 
-/// A home that is stopping ends every terminal and takes a machine that asks for
-/// one then for a machine that was removed from the profile, which costs that
+/// An old home that is stopping ends every terminal and takes a machine that asks
+/// for one then for a machine that was removed from the profile, which costs that
 /// machine all its agents. So a pane asks for nothing while the home does not
 /// answer, not even when it is shown again.
 #[gpui::test]
@@ -261,11 +268,10 @@ fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mu
     let core = FakeCore::start("home-stops");
     let (_dir, window, mut vcx, pane) = worker_away_from_the_home(&core, cx);
     let before = terminal_opens(&core);
-    core.route(
-        "GET",
-        "/api/agents",
-        FakeReply::refused(503, "home_unreachable", "The home cannot be reached."),
-    );
+    for read in ["/api/agents", "/api/status/services"] {
+        let away = FakeReply::refused(503, "home_unreachable", "The home cannot be reached.");
+        core.route("GET", read, away);
+    }
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
@@ -285,6 +291,7 @@ fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mu
     );
 
     place_worker(&core, "other-machine", "busy");
+    core.route("GET", "/api/status/services", old_home());
     pass_a_minute(&mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
     assert_eq!(terminal_opens(&core), before + 1, "once it is back");

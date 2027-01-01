@@ -21,6 +21,8 @@ struct Held {
     /// The start of Core, as `GET /health` gave it before a question that was
     /// answered: `said` is of that run or a later one.
     started: Option<String>,
+    /// See [`Answers::home_tells_stopping`].
+    home_tells_stopping: bool,
 }
 
 impl Answers {
@@ -58,6 +60,18 @@ impl Answers {
     /// Note the start that Core gave before a question it has answered since.
     pub fn note(&self, started: Option<String>) {
         self.held().started = started;
+    }
+
+    /// Whether the profile's home has said that it runs a version that never
+    /// refuses a terminal, while it stops, as if the machine that asks had been
+    /// removed. No home goes back to an older one.
+    pub fn home_tells_stopping(&self) -> bool {
+        self.held().home_tells_stopping
+    }
+
+    /// Note that the home said so, for every clone of the connection.
+    pub fn note_home_tells_stopping(&self) {
+        self.held().home_tells_stopping = true;
     }
 
     /// Never kept while Core is asked.
