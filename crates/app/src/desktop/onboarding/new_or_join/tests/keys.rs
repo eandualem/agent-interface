@@ -290,7 +290,12 @@ fn a_joined_profile_is_tried_again_with_enter(cx: &mut TestAppContext) {
     machine.team.unroute("GET", "/api/agents");
     let (view, bound, cx) = alone(&machine, None, cx);
     assert_not_reached(&view, cx);
-    tabs(2, cx);
+    tabs(2, cx); // Try again, Copy the reason
+    press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.is_some_and(|reason| !reason.is_empty()));
+    assert_not_reached(&view, cx);
+    press("tab", cx);
     press("enter", cx);
     assert!(bound.borrow().is_empty());
     assert!(Settings::current().setup_done, "Continue with terminals");

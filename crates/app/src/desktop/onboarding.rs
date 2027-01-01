@@ -1206,13 +1206,19 @@ impl Onboarding {
         match screen {
             NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
+                let copy = reason_copy("Copy the reason", reason);
                 let body = ui::setup_card(
-                    div().w_full().flex().flex_col().child(Self::main_button(
-                        ui::setup_button("open-again", "Try again", true, false)
-                            .debug_selector(|| "open-again".into()),
-                        main,
-                        cx,
-                    )),
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(Self::main_button(
+                            ui::setup_button("open-again", "Try again", true, false)
+                                .debug_selector(|| "open-again".into()),
+                            main,
+                            cx,
+                        ))
+                        .child(copy),
                 )
                 .child(
                     ui::setup_actions().justify_end().child(
@@ -1240,6 +1246,7 @@ impl Onboarding {
                 let again = ui::setup_button("own-tmux-again", label, true, busy)
                     .debug_selector(|| "own-tmux-again".into());
                 let again = Self::main_button(again, main, cx);
+                let copy = reason_copy("Copy", &reason);
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1247,6 +1254,7 @@ impl Onboarding {
                         .flex_col()
                         .child(again)
                         .child(note(reason.into(), true))
+                        .child(copy)
                         .when(brew, |card| card.child(self.brew_tmux(cx))),
                 )
                 .into_any_element();
@@ -1304,7 +1312,8 @@ impl Onboarding {
                                 false,
                             )),
                             Some(Installing::Failed(reason)) => {
-                                Some(note(reason.clone().into(), true))
+                                let copy = reason_copy("Copy", reason);
+                                Some(note(reason.clone().into(), true).child(copy))
                             }
                             None => Some(note(
                                 "If you’ve already installed it, choose Check again.".into(),
@@ -1386,6 +1395,12 @@ impl Onboarding {
                             main,
                             cx,
                         ))
+                        // Open, the details have it.
+                        .children(
+                            line.as_deref()
+                                .filter(|_| !self.details)
+                                .map(|line| reason_copy("Copy the reason", line)),
+                        )
                         .when(self.details, |body| {
                             body.child(
                                 div().pt(px(t.space.s10)).child(
@@ -1397,11 +1412,15 @@ impl Onboarding {
                                             .bg(c.field)
                                             .border(px(t.size.hairline))
                                             .border_color(c.line)
-                                            .text_color(c.muted)
-                                            .font_family(t.font.mono.clone()),
+                                            .text_color(c.muted),
                                         &t.text.meta,
                                     )
-                                    .child(reason),
+                                    .child(
+                                        div()
+                                            .font_family(t.font.mono.clone())
+                                            .child(reason.clone()),
+                                    )
+                                    .child(reason_copy("Copy", &reason)),
                                 ),
                             )
                         }),
@@ -1451,6 +1470,19 @@ impl Onboarding {
             }
         }
     }
+}
+
+/// The Copy of why something failed, under what says it.
+fn reason_copy(label: &'static str, reason: &str) -> gpui::Div {
+    div()
+        .pt(px(tokens().space.s6))
+        .flex()
+        .justify_center()
+        .child(ui::copy_reason(
+            "first-reason-copy",
+            label,
+            reason.to_owned(),
+        ))
 }
 
 impl Render for Onboarding {

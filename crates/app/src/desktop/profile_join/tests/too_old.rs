@@ -67,6 +67,13 @@ fn it_is_said_and_only_try_again_sends_the_join_once_upgraded(cx: &mut gpui::Tes
         assert!(!view.following.load(Ordering::Acquire));
     });
     assert!(
+        cx.debug_bounds("join-reason-copy").is_some(),
+        "nothing copies it"
+    );
+    press("join-reason-copy", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(profile_picker::core_too_old("0.5.8")));
+    assert!(
         read_captured(&capture).is_empty(),
         "an older Core is never sent setup"
     );

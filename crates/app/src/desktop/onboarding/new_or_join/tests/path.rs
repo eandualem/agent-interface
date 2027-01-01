@@ -95,8 +95,8 @@ fn a_join_begun_anew_goes_through(back: bool, cx: &mut TestAppContext) {
     assert_eq!(machine.stopped(), stopped("join_profile"));
 
     machine.a_tmux_comes();
-    // Past Try again to Cancel, and on to Back.
-    tabs(if back { 3 } else { 2 }, cx);
+    // Past Try again to Cancel, and on past the reason's Copy to Back.
+    tabs(if back { 4 } else { 2 }, cx);
     press("enter", cx);
     if back {
         assert_asked(cx);

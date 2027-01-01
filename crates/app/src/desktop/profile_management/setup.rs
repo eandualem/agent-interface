@@ -1181,7 +1181,7 @@ impl Pane {
                 self.failure(),
             )
         };
-        let mut actions = div().flex().items_center().gap(px(t.space.s8));
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(t.space.s8));
         if !starting {
             // The same request while it may be sent again; a new one only
             // once it is closed, under the text that says to look first.
@@ -1212,6 +1212,10 @@ impl Pane {
                     .debug_selector(|| "setup-leave".into())
                     .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
             );
+            if let Some(why) = &note {
+                let copy = ui::copy_reason("setup-failure-copy", "Copy the reason", why.clone());
+                actions = actions.child(copy);
+            }
         }
         div()
             .size_full()

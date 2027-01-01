@@ -149,6 +149,13 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
             let (_, line) = view.words().unwrap();
             assert_eq!(line.as_ref(), "Not cancelled yet. The app keeps trying.");
         });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let copy = cx.debug_bounds("join-note-copy").expect("no Copy");
+        cx.simulate_click(copy.center(), gpui::Modifiers::default());
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let note = pane.read_with(cx, |view, _| view.note.as_ref().map(ToString::to_string));
+        assert!(note.is_some() && copied == note, "{copied:?}");
         assert_eq!(read_captured(&capture).len(), 2);
 
         pane.update(cx, Pane::back);

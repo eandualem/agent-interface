@@ -83,6 +83,28 @@ fn a_tool_is_installed_from_the_guide_with_keys_only(cx: &mut TestAppContext) {
     close_browser(window, &mut cx);
 }
 
+/// What the Copy drawn as `selector` leaves on the clipboard.
+fn copies(selector: &'static str, cx: &mut VisualTestContext) -> Option<String> {
+    assert!(shows(selector, cx), "nothing copies the reason");
+    click(selector, cx);
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// A person passes it on, or looks it up, and tries again as before.
+#[gpui::test]
+fn why_a_start_failed_is_copied_from_the_guide(cx: &mut TestAppContext) {
+    let (machine, _library, window, mut cx) = open(true, sandbox::ready(), cx);
+    let refused = ("failed", "agent_conflict", "new_request");
+    machine.answers("first_agent", 1, refused, &json!({}));
+    press("enter", &mut cx);
+    assert!(shows("setup-choice-problem", &mut cx));
+    let copied = copies("setup-choice-copy", &mut cx);
+    let said = "Core says agent_conflict. Change what's needed, then start again.";
+    assert_eq!(copied.as_deref(), Some(said));
+    assert_eq!(machine.actions(), ["first_agent"], "a copy starts nothing");
+    close_browser(window, &mut cx);
+}
+
 #[gpui::test]
 fn a_guide_without_a_tool_is_skipped_with_keys_only(cx: &mut TestAppContext) {
     let (machine, _library, window, mut cx) = open(false, sandbox::ready(), cx);

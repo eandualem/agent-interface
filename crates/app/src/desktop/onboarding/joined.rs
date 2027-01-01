@@ -238,7 +238,13 @@ impl Onboarding {
         };
         let again = ui::setup_button("joined-again", "Try again", true, false)
             .debug_selector(|| "joined-again".into());
-        let body = ui::setup_card(Self::main_button(again, main, cx)).child(
+        let again = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(Self::main_button(again, main, cx))
+            .child(super::reason_copy("Copy the reason", reason));
+        let body = ui::setup_card(again).child(
             ui::setup_actions().gap(px(tokens().space.s20)).child(
                 ui::text_action("joined-terminals", "Continue with terminals")
                     .debug_selector(|| "joined-terminals".into())

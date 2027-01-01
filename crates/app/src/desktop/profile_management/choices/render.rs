@@ -1023,7 +1023,12 @@ impl Form {
                 div()
                     .debug_selector(|| "setup-choice-problem".into())
                     .pt(px(t.space.s10))
-                    .child(note(problem.into(), true).w_full().text_center())
+                    .child(note(problem.clone().into(), true).w_full().text_center())
+                    .child(div().flex().justify_center().child(ui::copy_reason(
+                        "setup-choice-copy",
+                        "Copy",
+                        problem,
+                    )))
             }))
             .child({
                 // What was read again can add a line above the button, too.
