@@ -735,11 +735,15 @@ fn why_a_video_is_not_shown_can_be_copied(cx: &mut TestAppContext) {
         pane.visual.simulate_mouse_move(to, left, none);
         pane.visual.simulate_mouse_up(to, left, none);
         pane.draw();
-        // The press gave the video the keys, or the pane around it kept them.
+        // Where the video has the keys, and where the pane around it does.
         for has_keys in [true, false] {
             let before = gpui::ClipboardItem::new_string("before".into());
             pane.visual.write_to_clipboard(before);
             if has_keys {
+                pane.update(|pane, window, cx| {
+                    let videos = pane.videos.clone().unwrap();
+                    window.focus(&videos.read(cx).focus.clone(), cx);
+                });
                 pane.visual.simulate_keystrokes("secondary-c");
             } else {
                 pane.update(|pane, window, cx| pane.key(&copy, window, cx));

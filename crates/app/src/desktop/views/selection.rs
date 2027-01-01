@@ -859,6 +859,30 @@ mod tests {
         assert!(sel.finish());
         assert!(sel.selected_text().is_empty());
 
+        // So does other text behind it, which comes and goes; not in it.
+        let mut page = Selection::default();
+        let mut kept = Vec::new();
+        for texts in [
+            &["One", "Two"][..],
+            &["One", "Two", "Three"],
+            &["One"],
+            &["Other"],
+        ] {
+            page.begin();
+            for text in texts {
+                page.register(text, &[]);
+            }
+            kept.push((page.finish(), page.selected_text()));
+            if texts.len() == 2 {
+                page.press(Position { part: 0, byte: 0 }, false, 3);
+            }
+        }
+        let one = || (false, "One".to_owned());
+        assert_eq!(
+            kept,
+            [(false, String::new()), one(), one(), (true, String::new())]
+        );
+
         // A long list that grew at its end keeps it; one of other text does not.
         let mut words = vec![Words::plain("One"), Words::plain("Two")];
         let mut long = Selection::default();
