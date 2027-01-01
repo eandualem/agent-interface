@@ -204,8 +204,9 @@ pub(super) struct Card {
     in_flight: Out,
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
-    action_notice: Option<String>,
-    /// A start or restart followed through the roster in place of the ordinary notice.
+    /// What came of a background run's stop.
+    run_notice: Option<String>,
+    /// The line of a start, stop or restart, which the roster can take away.
     pub(super) notices: super::Notices,
     /// A background run the person is asking to stop.
     run_stop: agent::RunStop,
@@ -300,7 +301,7 @@ impl Card {
             removal_error: None,
             in_flight: Out::default(),
             confirming_stop: false,
-            action_notice: None,
+            run_notice: None,
             notices: Default::default(),
             run_stop: agent::RunStop::None,
             stops_sent: HashSet::new(),
@@ -434,8 +435,7 @@ impl Card {
             let result = work.await;
             let _ = this.update(cx, |card, cx| {
                 card.run_stop = agent::RunStop::None;
-                card.dismiss_notice();
-                card.action_notice = Some(match result {
+                card.run_notice = Some(match result {
                     Ok(stopped) => {
                         // Earlier ones the roster no longer shows unasked go.
                         let runs = card.agents.runs_of(&card.registration);
@@ -704,8 +704,18 @@ impl Card {
     fn draw(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut body = list("bound-agent-card").gap(px(t.space.s8));
-        let tracked = self.notices.iter().next().map(|line| &line.text);
-        if let Some(message) = tracked.or(self.action_notice.as_ref()) {
+        let asked = self.notices.iter().next().map(|line| &line.text);
+        for (message, close, of_run) in [
+            (asked, "bound-agent-notice-dismiss", false),
+            (
+                self.run_notice.as_ref(),
+                "bound-agent-run-notice-dismiss",
+                true,
+            ),
+        ] {
+            let Some(message) = message else {
+                continue;
+            };
             body = body.child(
                 div()
                     .flex()
@@ -718,10 +728,14 @@ impl Card {
                             .child(super::selection::text(self, message, cx)),
                     )
                     .child(
-                        ui::icon_button("bound-agent-notice-dismiss", "x")
-                            .debug_selector(|| "bound-agent-notice-dismiss".into())
-                            .on_click(cx.listener(|card, _, _, cx| {
-                                card.dismiss_notice();
+                        ui::icon_button(close, "x")
+                            .debug_selector(move || close.into())
+                            .on_click(cx.listener(move |card, _, _, cx| {
+                                if of_run {
+                                    card.run_notice = None;
+                                } else {
+                                    card.notices.dismiss(&card.registration);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -985,9 +999,10 @@ impl Card {
                     ui::segment("bound-agent-refresh", "Refresh", false)
                         .debug_selector(|| "bound-agent-refresh".into())
                         .on_click(cx.listener(|card, _, _, cx| {
-                            // What is still out has yet to say how it went.
+                            card.run_notice = None;
+                            // The answer to what is still out goes to its line.
                             if !card.in_flight.any() {
-                                card.dismiss_notice();
+                                card.notices.dismiss(&card.registration);
                             }
                             card.refresh(cx);
                             cx.notify();

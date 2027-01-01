@@ -56,3 +56,56 @@ fn a_card_says_why_a_request_failed_unless_its_line_was_closed(cx: &mut gpui::Te
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A background run's answer and that of a request about the agent leave each other's
+/// line alone, whether the person closed the request's or not.
+#[gpui::test]
+fn a_run_that_cannot_be_stopped_has_a_line_of_its_own(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::views::agent::{RunStop, StopStep};
+
+    const RUN: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
+    const OF_RUN: &str = "The run is not the agent's.";
+    const OF_RESTART: &str = "builder: Its folder is gone.";
+    for closed in [false, true] {
+        let mut harness = open_running_card("card-run-line", cx);
+        harness.read(|pane, _| pane.agents.stop_updates());
+        let refused = FakeReply::refused(409, "refused", "Its folder is gone.");
+        let path = "/api/agents/builder/restart";
+        let restart = harness.core.enqueue_held("POST", path, refused);
+        let path = format!("/api/agents/builder/runs/{RUN}/stop?expected_registration_id={REG}");
+        let refused = FakeReply::refused(403, "refused", OF_RUN);
+        harness.core.enqueue("POST", &path, refused);
+        harness.click("bound-agent-restart");
+        restart.wait_arrived();
+        if closed {
+            harness.click("bound-agent-notice-dismiss");
+        }
+        let card = harness.read(|pane, _| pane.bound_agent.clone().unwrap());
+        harness.update(|_, _, cx| {
+            card.update(cx, |card, cx| {
+                card.stop_step(StopStep::Ask(RUN.into()), cx);
+                card.stop_step(StopStep::Confirm(RUN.into()), cx);
+            });
+        });
+        harness.wait_until(|_, cx| card.read(cx).run_stop == RunStop::None);
+        restart.release();
+        harness.wait_until(|_, cx| !card.read(cx).in_flight.any());
+        harness.draw();
+        let drawn = harness.read(|_, cx| card.read(cx).selection.borrow().texts());
+        let says = |words: &str| drawn.iter().any(|text| text == words);
+        assert_eq!(
+            (says(OF_RUN), says(OF_RESTART)),
+            (true, !closed),
+            "{drawn:?}"
+        );
+        harness.click("bound-agent-run-notice-dismiss");
+        let drawn = harness.read(|_, cx| card.read(cx).selection.borrow().texts());
+        let says = |words: &str| drawn.iter().any(|text| text == words);
+        assert_eq!(
+            (says(OF_RUN), says(OF_RESTART)),
+            (false, !closed),
+            "{drawn:?}"
+        );
+        harness.finish();
+    }
+}

@@ -1,5 +1,5 @@
-//! Team and Plans show one line per agent. A card follows its own starts and
-//! restarts here too. A line that a start left also goes once
+//! Team and Plans show one line per agent. A card follows its own starts,
+//! stops and restarts here too. A line that a start left also goes once
 //! the roster says that the agent runs, however it was started, that of a stop once
 //! it knows how the agent is, and that of a restart once Core says that it worked.
 //! A refusal because the registration changed stays even when the agent is gone.
@@ -201,10 +201,6 @@ pub(super) struct Notices {
 }
 
 impl Notices {
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = &Notice> {
         self.lines.iter()
     }
