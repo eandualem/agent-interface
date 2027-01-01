@@ -1526,15 +1526,11 @@ impl Flow {
                 )
             }))
             .children(self.error.clone().map(|error| {
-                // What the app asks of a field stops nothing that was begun.
-                let copy = self.stalled.is_some().then(|| {
-                    let copy = ui::copy_reason("profile-reason-copy", "Copy", error.clone());
-                    div().flex().justify_center().child(copy)
-                });
+                let copy = ui::copy_reason("profile-reason-copy", "Copy", error.clone());
                 div()
                     .pt(px(t.space.s10))
                     .child(meta(error, c.attention_text).w_full().text_center())
-                    .children(copy)
+                    .child(div().flex().justify_center().child(copy))
             }))
             .when(sign_in, |el| {
                 el.child(

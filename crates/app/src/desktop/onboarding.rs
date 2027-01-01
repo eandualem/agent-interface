@@ -1395,6 +1395,12 @@ impl Onboarding {
                             main,
                             cx,
                         ))
+                        // Open, the details have it.
+                        .children(
+                            line.as_deref()
+                                .filter(|_| !self.details)
+                                .map(|line| reason_copy("Copy the reason", line)),
+                        )
                         .when(self.details, |body| {
                             body.child(
                                 div().pt(px(t.space.s10)).child(

@@ -18,6 +18,11 @@ fn starting_the_service_during_a_core_upgrade(cx: &mut TestAppContext) {
     assert_eq!(machine.actions(), ["start_service"]);
     assert!(!shows("profile-flow-continue", cx));
     let (_, line, _) = view.update(cx, |view, cx| view.needs(cx).unwrap());
+    // It stands under the title, so nobody has to open the details for it.
+    assert!(shows("first-reason-copy", cx), "nothing copies it");
+    click("first-reason-copy", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(UPDATING));
 
     machine.starts(&[]);
     try_again(&view, &machine, cx);
