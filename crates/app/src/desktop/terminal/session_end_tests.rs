@@ -2,7 +2,7 @@
 //! session is gone, or its repaint stalls.
 
 use super::*;
-use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, allow_external_wakes};
+use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, HeldReply, allow_external_wakes};
 use agent_interface_model::Attachment;
 use agent_interface_roster::{Snapshot, profiles::Change};
 use agent_interface_test_support::{TmuxServer, short_temp_dir};
@@ -849,4 +849,411 @@ fn an_agents_pane_gives_cores_reason_alone_for_a_tmux_that_does_not_fit(cx: &mut
     assert_eq!(says(Some(said)), said);
     assert_eq!(says(None), own);
     harness.close(&mut vcx);
+}
+
+/// The pane of the stopped agent `worker`, whose first open found no session.
+struct Worker {
+    pane: Pane,
+    /// Where its sessions are, unless it runs on another machine.
+    server: Option<TmuxServer>,
+}
+
+const EXITED: &str = "The CLI exited with status 17.";
+
+impl Worker {
+    fn stopped(remote: bool, cx: &mut TestAppContext) -> Self {
+        let (pane, server) = if remote {
+            let core = FakeCore::start("start-there");
+            let profile = core.profile_id().to_owned();
+            (show(core, "worker", Some(profile), cx), None)
+        } else {
+            let server = TmuxServer::start().unwrap();
+            // The server outlives the worker's session.
+            session_on(&server, "other");
+            (open("worker", &server.socket().unwrap(), cx), Some(server))
+        };
+        pane.wait("failed first open", NO_TICK, cx, |terminal, _| {
+            !terminal.connecting && terminal.error.is_some()
+        });
+        pane.terminal
+            .update(cx, |terminal, _| terminal.agent = Some("worker".into()));
+        Self { pane, server }
+    }
+
+    /// Resume it. Core gives `answer` once that is released.
+    fn start(&self, answer: serde_json::Value, cx: &mut TestAppContext) -> HeldReply {
+        let (path, answer) = ("/api/agents/worker/start", FakeReply::ok(answer));
+        let held = self.pane.core.enqueue_held("POST", path, answer);
+        self.pane.terminal.update(cx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+        });
+        held.wait_arrived();
+        held
+    }
+
+    /// Its session is there.
+    fn runs(&self) {
+        match &self.server {
+            Some(server) => session_on(server, "worker"),
+            None => {
+                let screen = b"FIRST_SCREEN".to_vec();
+                let core = &self.pane.core;
+                core.enable_remote_terminal("worker", "type", 80, 20, screen);
+            }
+        }
+    }
+
+    fn exits(&self) {
+        match &self.server {
+            Some(server) => {
+                server.run(&["kill-session", "-t", "=worker"]).unwrap();
+            }
+            None => self.pane.core.stop_remote_terminal("worker"),
+        }
+    }
+
+    /// The roster lists it stopped, or running, as the next frame finds it.
+    fn listed(&self, stopped: bool, cx: &mut TestAppContext) {
+        let agent = stopped.then(|| "worker".to_owned());
+        self.pane
+            .terminal
+            .update(cx, |terminal, cx| terminal.set_agent(agent, None, cx));
+        self.heard(stopped, cx);
+    }
+
+    /// The roster lists it so while its pane is behind another tab.
+    fn heard(&self, stopped: bool, cx: &mut TestAppContext) {
+        self.heard_at(Instant::now(), stopped, cx);
+    }
+
+    /// Core says so, and the last whole read of the roster was at `read`.
+    fn heard_at(&self, read: Instant, stopped: bool, cx: &mut TestAppContext) {
+        let profile = self.pane.core.connection().identity().clone();
+        let machine = match &self.server {
+            Some(_) => profile.installation_id.clone(),
+            None => "other-machine".into(),
+        };
+        let state = if stopped { "offline" } else { "starting" };
+        let listed = serde_json::json!({ "items": [{
+            "name": "worker", "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "runtime": "codex", "state": state, "online": !stopped,
+            "machine": { "id": machine, "name": "laptop" }
+        }] });
+        let mut snapshot = Snapshot::default();
+        snapshot.update(listed.to_string().as_bytes());
+        snapshot.observed_at = Some(read);
+        let agents = crate::desktop::agent_status::LiveAgents::for_identity(profile, snapshot);
+        self.pane.terminal.update(cx, |terminal, cx| {
+            terminal.set_restart(Some(("worker".into(), agents)), cx);
+        });
+    }
+
+    /// What the card would say its start came to.
+    fn said(&self, cx: &TestAppContext) -> Option<String> {
+        self.pane.terminal.read_with(cx, |terminal, _| {
+            let result = terminal.launch_result.as_ref();
+            result.map(|result| result.message())
+        })
+    }
+}
+
+fn exited() -> serde_json::Value {
+    serde_json::json!({ "ok": false, "ready": "exited", "reason": EXITED })
+}
+
+fn started() -> serde_json::Value {
+    serde_json::json!({
+        "ok": true, "session": "worker", "already_existed": false, "ready": "ready"
+    })
+}
+
+/// Core answers a start once the CLI is at its prompt, which can take a minute. The
+/// pane opens when the roster lists the agent running, and the answer leaves it so.
+#[gpui::test]
+fn a_pane_opens_before_its_start_is_answered(cx: &mut TestAppContext) {
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let held = worker.start(started(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        let first = pane.view(cx);
+        let launching = pane
+            .terminal
+            .read_with(cx, |terminal, _| terminal.launching);
+        assert!(launching, "answered before");
+        held.release();
+        pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+        assert!(pane.terminal.read_with(cx, attached), "remote: {remote}");
+        assert_eq!(pane.view(cx), first, "remote: {remote}, opened again");
+    }
+}
+
+/// Core pushes that the agent runs, which is no read of the whole roster. The last one
+/// can be from before the pane's last open found no session, and the next is far off.
+#[gpui::test]
+fn a_pane_opens_as_core_pushes_that_its_agent_runs(cx: &mut TestAppContext) {
+    let read = Instant::now();
+    let worker = Worker::stopped(true, cx);
+    let _held = worker.start(started(), cx);
+    worker.runs();
+    worker.heard_at(read, false, cx);
+    let opens = worker
+        .pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.connecting);
+    assert!(opens, "it waits for the next read");
+}
+
+/// A pane can have been trying again as its agent was started. Such a try finds no
+/// session yet, which says nothing of the one that is on its way.
+#[gpui::test]
+fn a_start_ends_the_tries_from_before_it(cx: &mut TestAppContext) {
+    let read = Instant::now();
+    let worker = Worker::stopped(true, cx);
+    let pane = &worker.pane;
+    pane.terminal.update(cx, |terminal, cx| {
+        terminal.remote_retry = true;
+        terminal.sync_reconnect_task(cx);
+        assert!(terminal.reconnect_task.is_some());
+    });
+    let opens = || {
+        let asked = pane.core.requests();
+        asked
+            .iter()
+            .filter(|asked| asked.path == "/api/terminals/open")
+            .count()
+    };
+    let before = opens();
+    let _held = worker.start(started(), cx);
+    for _ in 0..5 {
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+    }
+    assert_eq!(opens(), before, "it goes on trying");
+    worker.runs();
+    worker.heard_at(read, false, cx);
+    pane.wait("open at the push", NO_TICK, cx, attached);
+    assert_eq!(opens(), before + 1);
+}
+
+/// Such a pane still opens by itself where its start was refused and the agent is
+/// started elsewhere later.
+#[gpui::test]
+fn a_refused_start_leaves_a_pane_that_was_trying_to_open(cx: &mut TestAppContext) {
+    let worker = Worker::stopped(true, cx);
+    let pane = &worker.pane;
+    pane.terminal.update(cx, |terminal, _| {
+        // As after an open that the service was away for.
+        (terminal.remote_retry, terminal.remote_restarting) = (true, false);
+    });
+    worker.start(exited(), cx).release();
+    pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+    assert_eq!(worker.said(cx).as_deref(), Some(EXITED));
+    worker.listed(true, cx);
+    worker.runs();
+    worker.listed(false, cx);
+    pane.wait("open of what was started elsewhere", NO_TICK, cx, attached);
+}
+
+/// The CLI exits in the open pane. The roster and Core's answer say so in either
+/// order, and the reason stays.
+#[gpui::test]
+fn a_cli_that_exits_in_its_open_pane_says_why(cx: &mut TestAppContext) {
+    for (remote, answer_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let worker = Worker::stopped(remote, cx);
+        let held = worker.start(exited(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        worker.exits();
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        if !answer_first {
+            worker.listed(true, cx);
+        }
+        held.release();
+        pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+        if answer_first {
+            worker.listed(true, cx);
+        }
+        let case = format!("remote: {remote}, the answer first: {answer_first}");
+        assert_eq!(worker.said(cx).as_deref(), Some(EXITED), "{case}");
+    }
+}
+
+/// The session can come and go around Core's word that the start worked. The roster
+/// may have listed the agent stopped all the while, and need not say since when. The
+/// card is then of a stopped agent, not of one that starts.
+#[gpui::test]
+fn a_start_that_worked_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
+    for case in 0..8 {
+        let [remote, listed, ends_first] = [1, 2, 4].map(|bit| case & bit != 0);
+        let case = format!("remote: {remote}, listed: {listed}, ends first: {ends_first}");
+        let worker = Worker::stopped(remote, cx);
+        let pane = &worker.pane;
+        let held = worker.start(started(), cx);
+        worker.runs();
+        if listed {
+            worker.listed(false, cx);
+        } else {
+            // As the pane does by itself every few seconds.
+            pane.terminal.update(cx, |terminal, cx| terminal.start(cx));
+        }
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        let ends = |cx: &mut TestAppContext| {
+            worker.exits();
+            pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        };
+        if ends_first {
+            ends(cx);
+            worker.listed(true, cx);
+        }
+        held.release();
+        pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+        if !ends_first {
+            ends(cx);
+            worker.listed(true, cx);
+        }
+        assert_eq!(worker.said(cx), None, "{case}");
+        let tries = pane
+            .terminal
+            .read_with(cx, |terminal, _| terminal.connecting || terminal.awaited);
+        assert!(!tries, "{case}: opens an ended session");
+    }
+}
+
+/// Behind another tab, a pane is not told that its agent stopped again, only the roster
+/// is. What Core said of the start is over with that.
+#[gpui::test]
+fn a_start_behind_another_tab_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(started(), cx);
+        worker.heard(false, cx);
+        worker.pane.terminal.update(cx, |terminal, cx| {
+            assert!(terminal.connecting, "remote: {remote}, it does not open");
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+        });
+        assert!(worker.said(cx).is_some(), "remote: {remote}");
+        worker.heard(true, cx);
+        assert_eq!(worker.said(cx), None, "remote: {remote}");
+    }
+}
+
+/// A pane on this machine that can't open an agent that is up says so, and goes on saying
+/// so while it tries again by itself.
+#[gpui::test]
+fn a_pane_that_fails_to_open_says_so_through_its_next_tries(cx: &mut TestAppContext) {
+    let worker = Worker::stopped(false, cx);
+    let _held = worker.start(started(), cx);
+    worker.listed(false, cx);
+    let pane = &worker.pane;
+    let opening = |cx: &mut TestAppContext| pane.terminal.read_with(cx, |pane, _| pane.opening());
+    assert!(opening(cx), "the card goes as it opens");
+    pane.wait("failure", NO_TICK, cx, |terminal, _| !terminal.connecting);
+    assert!(!opening(cx));
+    pane.terminal.update(cx, |terminal, cx| {
+        terminal.start(cx);
+        assert!(terminal.connecting);
+    });
+    assert!(!opening(cx), "the card comes back for each try");
+}
+
+/// Another agent can have the name by the time Core answers. Its session is not opened
+/// without a person's word.
+#[gpui::test]
+fn an_answer_does_not_open_the_session_of_another_agent(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(started(), cx);
+        worker.pane.terminal.update(cx, |terminal, _| {
+            terminal.registration = Some("019a7b201f007a528b136c4d2e9f0a99".into());
+        });
+        worker.runs();
+        worker.listed(false, cx);
+        worker.pane.terminal.update(cx, |terminal, cx| {
+            assert!(
+                !terminal.connecting,
+                "remote: {remote}, the roster opens it"
+            );
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+            assert!(
+                !terminal.connecting,
+                "remote: {remote}, the answer opens it"
+            );
+            assert_eq!(terminal.launch_result, None, "remote: {remote}, it starts");
+        });
+    }
+}
+
+/// An open can end with the session of a CLI that Core has just said to have exited.
+/// The reason stays until an open that begins later succeeds.
+#[gpui::test]
+fn a_late_open_keeps_why_the_cli_exited(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    type Refusal = fn(String) -> Outcome;
+    let refusals: [Refusal; 2] = [Outcome::Refused, Outcome::RegistrationChanged];
+    for (remote, refusal) in [true, false].into_iter().zip(refusals) {
+        let worker = Worker::stopped(remote, cx);
+        let pane = &worker.pane;
+        // An earlier start was refused, and the pane is being opened as this one is
+        // asked for.
+        pane.terminal.update(cx, |terminal, cx| {
+            let earlier = Outcome::Refused("An earlier reason.".into());
+            terminal.take_launch_answer("worker".into(), earlier, cx);
+            terminal.start(cx);
+        });
+        let _held = worker.start(exited(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        pane.terminal.update(cx, |terminal, cx| {
+            assert!(terminal.connecting, "remote: {remote}, it does not open");
+            let why = refusal(EXITED.into());
+            terminal.take_launch_answer("worker".into(), why, cx);
+        });
+        pane.wait("late open", NO_TICK, cx, attached);
+        let said = worker.said(cx);
+        assert_eq!(said.as_deref(), Some(EXITED), "remote: {remote}");
+        worker.exits();
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        worker.runs();
+        pane.terminal.update(cx, |terminal, cx| terminal.start(cx));
+        pane.wait("next open", NO_TICK, cx, attached);
+        assert_eq!(worker.said(cx), None, "remote: {remote}");
+    }
+}
+
+/// The answer can come when the session has ended and the pane has not heard so yet.
+/// Why it ended decides what is next, so the answer opens nothing.
+#[gpui::test]
+fn an_answer_leaves_a_session_that_just_ended_to_its_end(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(started(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        worker.exits();
+        // Its own thread hears it first.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pane
+            .terminal
+            .read_with(cx, |terminal, cx| terminal.client_gone(cx))
+        {
+            assert!(Instant::now() < deadline, "remote: {remote}, no end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        pane.terminal.update(cx, |terminal, cx| {
+            assert!(!terminal.error_is_end, "the pane has heard of it");
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+            assert!(!terminal.connecting, "remote: {remote}, it opens again");
+        });
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+    }
 }

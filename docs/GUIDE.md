@@ -1263,8 +1263,8 @@ CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
 **Resuming** or **Starting in** the CLI until the agent's session appears and
 the pane connects. When that takes longer, as on a bad connection, the card counts
 the seconds and says while the agent's machine has not answered. When Agent
-Interface Core refuses, the card says so with its
-reason, and **Start new** becomes the main button. When an agent on another
+Interface Core refuses, or finds while it waits for the CLI that it exited, the card
+says so with the reason, and **Start new** becomes the main button. When an agent on another
 machine starts but its pane cannot open, the card says why and offers **Open
 again**; an agent that stops again before it is listed running gets its
 buttons back. You can select and copy these reasons, and the error under any

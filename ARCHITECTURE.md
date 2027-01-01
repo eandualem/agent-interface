@@ -6200,7 +6200,10 @@ remain unavailable.
 Team, Plans and agent cards send Start and Resume with `wait: true` so Core
 can report why the CLI exited before coming online. An offline
 roster entry alone cannot explain a launch failure. The navigation panel's agent
-menu does the same. A terminal pane keeps `wait: false`.
+menu and a stopped agent's pane do the same. Core then answers only once the CLI is at
+its prompt, asks a person something, exits or runs out of time, a minute by default. So
+the pane opens as soon as the roster lists the agent running, and with the answer only
+if that comes first.
 
 Core can take minutes to answer a start, stop, restart or removal. Each one
 runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
@@ -7793,13 +7796,14 @@ unbound.
 A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
 pane offers Resume and Start new. Both send `POST /api/agents/{name}/start`
-with `wait: false` and `resume: true` for Resume or `resume: false` for Start new.
+with `wait: true` and `resume: true` for Resume or `resume: false` for Start new.
 Every start and restart of an agent that the roster lists, from a pane, the agent
 menu, Team, Plans or an agent's card, names the registration shown there
 (`expected_registration_id`), if the service listed
 `agent_start_restart_registration_v1`, as only a profile's home does. Core then
 refuses it for another agent of the name with 409 `registration_changed`, and its
-sentence is shown. It is the registration as the button was drawn or its menu
+sentence is shown. A pane whose roster already names the other agent says so itself and
+lets go of its start. It is the registration as the button was drawn or its menu
 opened, whatever the roster says by the press; a button is another element for
 another registration, so a press that began on one never ends on the next. An older
 service, and a joined machine's own socket, go by the name, and the pane then opens

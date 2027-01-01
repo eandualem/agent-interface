@@ -784,8 +784,9 @@ impl Connection {
 
     /// Start this stopped agent in a new conversation in another CLI,
     /// `runtime`, as the agent's machine lists it. Core saves the CLI on the
-    /// agent, so later starts and resumes use it too. The registration is as in
-    /// [`Self::start_agent`]. Runs on an I/O worker.
+    /// agent, so later starts and resumes use it too. It waits to hear about an early
+    /// exit of the CLI. The registration is as in [`Self::start_agent`]. Runs on an I/O
+    /// worker.
     pub fn start_agent_in(
         &self,
         name: &str,
@@ -795,7 +796,7 @@ impl Connection {
         self.start(
             name,
             expected_registration_id,
-            serde_json::json!({ "resume": false, "wait": false, "runtime": runtime }),
+            serde_json::json!({ "resume": false, "wait": true, "runtime": runtime }),
         )
     }
 
