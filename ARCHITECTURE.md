@@ -5005,8 +5005,8 @@ stands there and is moved along by what an agent writes, until the reader
 scrolls or puts it elsewhere (`Stepped::Back`).
 
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
-view, and past the last or first one ask for another file (`NextFile`,
-`PreviousFile`). Going back from within a long change leads to its start first.
+view and its lines at their start, and past the last or first one ask for another
+file (`NextFile`, `PreviousFile`). Going back from within a long change leads to its start first.
 The arrows in the bar (`desktop::views::code::bar`) make the same steps
 (`File::step`) and give the file the keyboard. They are there while the changes have
 rows, unless an error or a worktree that is gone stands in place of every file.
