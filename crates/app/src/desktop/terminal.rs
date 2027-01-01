@@ -555,6 +555,20 @@ impl LiveTerminal {
         }
     }
 
+    /// Tell the window whether the note dragged over it is pasted if it is
+    /// let go there. It asks the view's file route too, as [`Self::drop_note`].
+    fn note_over(owner: &Entity<Self>, event: &gpui::DragMoveEvent<NoteDrag>, cx: &mut gpui::App) {
+        let (drag, at) = (event.drag(cx).clone(), event.event.position);
+        let terminal = owner.read(cx);
+        let over = terminal.takes_paste()
+            && event.bounds.contains(&at)
+            && terminal
+                .view
+                .as_ref()
+                .is_some_and(|view| view.read(cx).takes_note(at, drag.has_images(), cx));
+        drag.over_input(owner.entity_id(), over, at, cx);
+    }
+
     /// Whether a note let go on it is pasted: it is connected and typed
     /// into, not a run's view nor a terminal shared to watch only.
     fn takes_paste(&self) -> bool {
@@ -2061,21 +2075,14 @@ impl Render for LiveTerminal {
                         )
                     })
                     // A note dragged from the pad is pasted into the pane it is let go on.
-                    .on_drag_move(cx.listener(
-                        |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
-                            let at = event.event.position;
-                            let over = terminal.takes_paste()
-                                && event.bounds.contains(&at)
-                                && terminal
-                                    .view
-                                    .as_ref()
-                                    .is_some_and(|view| view.read(cx).drop_target(at).is_some());
-                            event
-                                .drag(cx)
-                                .clone()
-                                .over_input(cx.entity_id(), over, at, cx);
-                        },
-                    ))
+                    .on_drag_move({
+                        let owner = cx.weak_entity();
+                        move |event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                Self::note_over(&owner, event, cx);
+                            }
+                        }
+                    })
                     .on_drop({
                         let owner = cx.weak_entity();
                         move |drag: &NoteDrag, window, cx| {

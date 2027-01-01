@@ -710,6 +710,90 @@ fn typing_through_a_loss_reaches_the_agent_only_after_the_new_screen(cx: &mut Te
     close_browser(window, &mut vcx);
 }
 
+/// What a note dragged over a terminal says is what letting go of it there does.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_dragged_note_offers_to_be_pasted_only_where_it_will_be(cx: &mut TestAppContext) {
+    use crate::desktop::{notes, quick::Quick};
+    let core = FakeCore::start("note-hint");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    // Refused, so what comes next waits for the session's own screen.
+    type_terminal_text(&mut vcx, "a");
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    vcx.refresh().unwrap();
+    // A click takes back what is said of the key, not that the next ones wait.
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    let grid = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell());
+    let over = grid.unwrap().0.origin + point(gpui::px(10.), gpui::px(10.));
+    vcx.simulate_click(over, Modifiers::none());
+    assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
+
+    notes::NoteDrag::of_new_note_for_test("", "ship it");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            notes::NoteDrag::with_image_for_test(&cx.entity());
+            browser.open_quick(Quick::Notes, window, cx);
+        })
+        .unwrap();
+    // Drag the note over the terminal and let go: what it says there, and
+    // what the terminal says then.
+    let drag = |vcx: &mut VisualTestContext, body: &str| {
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let kept = notes::all_for_test();
+        let note = kept.iter().find(|note| note.body == body).unwrap().id;
+        let row = vcx.debug_bounds(format!("note-{note}").leak());
+        let row = row.expect("the note in the list").center();
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_down(row, left, none);
+        // The first move begins the drag, the next is the first over the pane.
+        vcx.simulate_mouse_move(over, left, none);
+        vcx.simulate_mouse_move(over, left, none);
+        let hint = window
+            .read_with(vcx, |browser, cx| {
+                assert!(browser.note_dragging(cx), "no note is held");
+                let panel = browser.quick_panel_bounds().expect("Notes drawn");
+                assert!(!panel.contains(&over), "Notes lies over the terminal");
+                browser.note_drop_hint()
+            })
+            .unwrap();
+        vcx.simulate_mouse_up(over, left, none);
+        wait_until(vcx, window, |_, cx| view.read(cx).input_answered());
+        let said = view.read_with(vcx, |view, _| view.message());
+        (hint, said.unwrap_or_default())
+    };
+    let (held_back, said) = drag(&mut vcx, "ship it");
+    assert!(said.contains("was not sent"), "typing held back: {said:?}");
+    core.repaint_remote_terminal(b"NEXT_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "NEXT_SCREEN");
+    let (images, said) = drag(&mut vcx, "See [Image #1]");
+    assert!(said.contains("Note not pasted"), "with images: {said:?}");
+    let (taken, _) = drag(&mut vcx, "ship it");
+    wait_until(&mut vcx, window, |_, _| !typed(&received).is_empty());
+    assert_eq!(typed(&received), ["ship it"]);
+
+    let elsewhere = ("Drop it on an agent or an input".to_owned(), false);
+    let here = ("Release to paste it here".to_owned(), true);
+    assert_eq!(
+        [held_back, images, taken],
+        [elsewhere.clone(), elsewhere, here],
+        "typing held back, with images, taken"
+    );
+    close_browser(window, &mut vcx);
+}
+
 /// The same when the beginning waited for a screen that never came, however
 /// often the connection is lost before one does.
 #[gpui::test]
