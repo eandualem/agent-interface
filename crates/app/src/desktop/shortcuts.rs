@@ -664,6 +664,12 @@ pub fn command_for(keystroke: &gpui::Keystroke) -> Option<Command> {
         .command_for(keystroke)
 }
 
+/// The command a key press runs while a page has the keys. Finding text is a
+/// terminal's alone: the page may have its own.
+pub fn command_over_page(keystroke: &gpui::Keystroke) -> Option<Command> {
+    command_for(keystroke).filter(|command| *command != Command::Find)
+}
+
 /// A command's current key, as menus show it.
 pub fn label(command: Command) -> String {
     CURRENT
@@ -676,6 +682,14 @@ pub fn label(command: Command) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_keeps_the_key_that_finds_text_in_a_terminal() {
+        let pressed = |mac| gpui::Keystroke::parse(platform_key(mac)).unwrap();
+        assert_eq!(command_for(&pressed("cmd-f")), Some(Command::Find));
+        assert_eq!(command_over_page(&pressed("cmd-f")), None);
+        assert_eq!(command_over_page(&pressed("cmd-k")), Some(Command::Jump));
+    }
 
     #[test]
     fn assignments_refuse_clashes_and_reserved_keys_and_save_only_changes() {

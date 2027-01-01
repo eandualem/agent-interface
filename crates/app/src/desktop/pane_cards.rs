@@ -305,6 +305,15 @@ impl Browser {
                 Some(Self::pane_header(leaf, focused, state, cards, cx)),
                 None,
             ),
+            // It would hide a place found in the first rows.
+            PaneHeaders::Hover
+                if cards
+                    .terminals
+                    .get(&leaf.id)
+                    .is_some_and(|terminal| terminal.read(cx).find_field(cx).is_some()) =>
+            {
+                (None, None)
+            }
             PaneHeaders::Hover => (
                 None,
                 Some(Self::pane_header(leaf, focused, state, cards, cx)),

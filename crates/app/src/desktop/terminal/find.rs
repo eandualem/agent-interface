@@ -14,8 +14,8 @@ use crate::{
     view::find::{Found, Step},
 };
 use gpui::{
-    Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Subscription, Task, Window,
-    div, prelude::*, px,
+    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 
 pub(super) struct Bar {
@@ -77,10 +77,15 @@ impl LiveTerminal {
         self.find.as_ref()?.found
     }
 
+    /// What has the keys while the bar is typed into, if it is open.
+    pub fn find_field(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        Some(self.find.as_ref()?.field.read(cx).focus.clone())
+    }
+
     /// Whether what is typed goes into the bar.
     pub fn finds(&self, window: &Window, cx: &gpui::App) -> bool {
-        let bar = self.find.as_ref();
-        bar.is_some_and(|bar| bar.field.read(cx).focus.is_focused(window))
+        let field = self.find_field(cx);
+        field.is_some_and(|field| field.is_focused(window))
     }
 
     /// The place found stays in sight, and selected.

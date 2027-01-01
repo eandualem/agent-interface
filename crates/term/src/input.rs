@@ -34,7 +34,8 @@ pub enum Scroll {
     Lines(isize),
     /// Bring rows into sight: if not all of them are, or some stand in the first
     /// `covered` rows of the view, the first of them goes to its middle, or
-    /// above it where the last would not be in sight. They are numbered as [`crate::Screen::top`] numbers them in this
+    /// above it where the last would not be in sight. They are numbered as
+    /// [`crate::Screen::top`] numbers them in this
     /// [`crate::Screen::history_epoch`]; in another one it does nothing.
     Show {
         /// The first row.

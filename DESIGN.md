@@ -1127,7 +1127,8 @@ opened from, then the one it makes. Other workspaces show as they are.
   `2 of 7` or **Not found**, and the buttons for the place above, the one below and
   Close. It lies over the terminal, whose size stays. The place shown is the
   terminal's own selection and stays when Escape closes it. Where it can't be
-  scrolled out from under the bar, the bar moves to the foot.
+  scrolled out from under the bar, the bar moves to the foot. A pane header that shows
+  on hover stays away while the bar is open.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

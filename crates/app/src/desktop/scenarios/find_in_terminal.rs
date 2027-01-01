@@ -132,10 +132,18 @@ fn text_is_found_in_an_agents_history_without_a_key_for_the_agent(cx: &mut TestA
     close_browser(window, &mut vcx);
 }
 
-/// Over the screen that a lost session left, and as the next one connects.
 #[gpui::test]
 fn the_last_screen_is_searched_and_the_next_session_takes_no_keys(cx: &mut TestAppContext) {
-    let core = FakeCore::start("find-last-screen");
+    finds_in_the_last_screen("find-last-screen", false, cx);
+}
+
+#[gpui::test]
+fn the_bar_has_the_keys_again_after_settings(cx: &mut TestAppContext) {
+    finds_in_the_last_screen("find-over-settings", true, cx);
+}
+
+fn finds_in_the_last_screen(label: &str, over_settings: bool, cx: &mut TestAppContext) {
+    let core = FakeCore::start(label);
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     focus_terminal_pane(window, &mut vcx, &pane);
     let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
@@ -174,8 +182,21 @@ fn the_last_screen_is_searched_and_the_next_session_takes_no_keys(cx: &mut TestA
         .unwrap();
     open_the_bar(&mut vcx);
     finds(&mut vcx, "first_", first);
+    if over_settings {
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_settings(Origin::capture(cx), window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+    }
     core.repaint_remote_terminal(b"SECOND_SCREEN");
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    if over_settings {
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+    }
     finds(&mut vcx, "x", Found::default());
     assert!(typed(&received).is_empty(), "{:?}", typed(&received));
     close_browser(window, &mut vcx);

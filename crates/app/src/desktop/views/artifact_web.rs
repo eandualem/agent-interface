@@ -1263,7 +1263,7 @@ pub(super) fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystro
     });
     (fixed
         || crate::desktop::shortcuts::numbered(&key).is_some()
-        || crate::desktop::shortcuts::command_for(&key).is_some())
+        || crate::desktop::shortcuts::command_over_page(&key).is_some())
     .then_some(key)
 }
 

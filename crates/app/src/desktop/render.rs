@@ -1631,8 +1631,6 @@ impl Render for Browser {
                                 })
                                 .and_then(|pane| browser.terminals.get(&pane).cloned());
                             if let Some(terminal) = &terminal {
-                                // The keys are asked for here now.
-                                browser.terminal_to_focus = None;
                                 terminal.update(cx, |terminal, cx| terminal.open_find(window, cx));
                             }
                             terminal.is_some()
@@ -2080,6 +2078,15 @@ impl Browser {
             .then(|| self.focus_before_overlay.take())
             .flatten();
         let closing = closed.is_some();
+        // A find bar that had them goes before the terminal that waits for them.
+        let held = closed.as_ref().and_then(|(focus, _)| focus.upgrade());
+        let finding = held.is_some_and(|held| {
+            let mut terminals = self.terminals.values();
+            terminals.any(|terminal| terminal.read(cx).find_field(cx).as_ref() == Some(&held))
+        });
+        if finding {
+            self.terminal_to_focus = None;
+        }
         let waiting = closed
             .as_ref()
             .filter(|_| !self.profile_flow_here(cx))
