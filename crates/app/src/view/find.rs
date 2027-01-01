@@ -218,7 +218,7 @@ impl TerminalView {
                 });
                 search = read.await;
             }
-            view.update(cx, |view, cx| view.show_place(&asked, &search.places, cx))
+            view.update(cx, |view, cx| view.show_place(&asked, search.places, cx))
                 .ok()?
         })
     }
@@ -232,7 +232,7 @@ impl TerminalView {
     fn show_place(
         &mut self,
         asked: &Asked,
-        places: &[Range<usize>],
+        mut places: Vec<Range<usize>>,
         cx: &mut Context<Self>,
     ) -> Option<Found> {
         if self.live() != asked.live || self.ready_pane() != Some(asked.pane) {
@@ -252,12 +252,18 @@ impl TerminalView {
         let height = f32::from(grid.cell.height).max(1.0);
         let pane = grid.layout.iter().find(|pane| pane.id == asked.pane);
         let above = pane.map_or(0, |pane| usize::from(pane.top));
-        // The oldest rows may have made room for new ones, and a last screen may be
-        // drawn up past its first ones, where nothing scrolls to them.
+        // The oldest rows may have made room for new ones. Nothing scrolls a last
+        // screen, which may be drawn up past its first rows and cut at the right.
         let oldest = if asked.live {
             screen.first()
         } else {
             let lifted = (f32::from(grid.lifted) / height).round() as usize;
+            let width = f32::from(grid.cell.width).max(1.0);
+            let wide = grid
+                .bounds
+                .map_or(f32::MAX, |bounds| f32::from(bounds.size.width) / width);
+            let left = pane.map_or(0, |pane| usize::from(pane.left));
+            places.retain(|place| ((left + place.start % cols + 1) as f32) < wide + 0.01);
             screen.top() + lifted.saturating_sub(above)
         };
         let gone = places.partition_point(|place| place.start < oldest * cols);

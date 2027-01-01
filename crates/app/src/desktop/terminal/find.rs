@@ -127,9 +127,15 @@ impl LiveTerminal {
         }));
     }
 
-    /// The bar, at the right of the terminal's top, or of its foot where the
-    /// place shown would be under it.
-    pub(super) fn find_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// The bar, at the right of the terminal's top, or of its foot, over the card
+    /// if it is `carded`, where the place shown would be under it.
+    pub(super) fn find_bar(
+        &self,
+        carded: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let card = if carded { tokens().size.over_room } else { 0. };
         let bar = self.find.as_ref()?;
         let t = tokens();
         let focused = self.finds(window, cx);
@@ -150,7 +156,7 @@ impl LiveTerminal {
             div()
                 .absolute()
                 .map(|el| match bar.found {
-                    Some(found) if found.covered => el.bottom(px(t.space.s8)),
+                    Some(found) if found.covered => el.bottom(px(card + t.space.s8)),
                     _ => el.top(px(t.space.s8)),
                 })
                 .left(px(t.space.s12))

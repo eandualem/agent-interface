@@ -2230,6 +2230,7 @@ impl LiveTerminal {
             }
         }
         let speaks = ended.is_some() || card.is_some();
+        let bar = self.find_bar(card.is_some(), window, cx);
         let words =
             |text: &str, color: gpui::Rgba| line(self.words(text, cx).into_any_element(), color);
         let over = super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
@@ -2255,47 +2256,56 @@ impl LiveTerminal {
                 ))
             })
             .child(
+                // The bar lies over the output alone, above the card.
                 div()
                     .flex_1()
                     .min_h_0()
-                    // The last output is seen behind the card, at the
-                    // terminal's own size, cut where it is drawn up.
-                    .when(card.is_some(), |el| {
-                        el.overflow_hidden().opacity(stopped::BEHIND)
-                    })
-                    // Under an error stand its message and buttons too, which
-                    // give their place to the session that opens next.
-                    .when(self.error.is_none(), |el| {
-                        let body = Rc::clone(&self.body);
-                        el.child(
-                            gpui::canvas(
-                                |_, _, _| (),
-                                move |bounds, (), _, _| body.set(Some(bounds.size)),
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                    })
-                    // A note dragged from the pad is pasted into the pane it is let go on.
-                    .on_drag_move({
-                        let owner = cx.weak_entity();
-                        move |event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
-                            if let Some(owner) = owner.upgrade() {
-                                Self::note_over(&owner, event, cx);
-                            }
-                        }
-                    })
-                    .on_drop({
-                        let owner = cx.weak_entity();
-                        move |drag: &NoteDrag, window, cx| {
-                            if let Some(owner) = owner.upgrade() {
-                                Self::drop_note(&owner, drag, window, cx);
-                            }
-                        }
-                    })
-                    // The last screen of a session that ended stays until the
-                    // next one is there.
-                    .children(self.drawn_view(cx).cloned()),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            // The last output is seen behind the card, at the
+                            // terminal's own size, cut where it is drawn up.
+                            .when(card.is_some(), |el| {
+                                el.overflow_hidden().opacity(stopped::BEHIND)
+                            })
+                            // Under an error stand its message and buttons too, which
+                            // give their place to the session that opens next.
+                            .when(self.error.is_none(), |el| {
+                                let body = Rc::clone(&self.body);
+                                el.child(
+                                    gpui::canvas(
+                                        |_, _, _| (),
+                                        move |bounds, (), _, _| body.set(Some(bounds.size)),
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                            })
+                            // A note dragged from the pad is pasted into the pane it is let go on.
+                            .on_drag_move({
+                                let owner = cx.weak_entity();
+                                move |event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                                    if let Some(owner) = owner.upgrade() {
+                                        Self::note_over(&owner, event, cx);
+                                    }
+                                }
+                            })
+                            .on_drop({
+                                let owner = cx.weak_entity();
+                                move |drag: &NoteDrag, window, cx| {
+                                    if let Some(owner) = owner.upgrade() {
+                                        Self::drop_note(&owner, drag, window, cx);
+                                    }
+                                }
+                            })
+                            // The last screen of a session that ended stays until the
+                            // next one is there.
+                            .children(self.drawn_view(cx).cloned()),
+                    )
+                    .children(bar),
             )
             .when(self.connecting && self.error.is_none() && !calm, |el| {
                 el.child(line("Connecting…".into_any_element(), c.muted))
@@ -2465,7 +2475,6 @@ impl LiveTerminal {
                             .text_ellipsis(),
                     )
             }))
-            .children(self.find_bar(window, cx))
     }
 }
 

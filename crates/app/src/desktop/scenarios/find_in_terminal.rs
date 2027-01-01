@@ -203,3 +203,36 @@ fn finds_in_the_last_screen(label: &str, over_settings: bool, cx: &mut TestAppCo
     assert!(typed(&received).is_empty(), "{:?}", typed(&received));
     close_browser(window, &mut vcx);
 }
+
+/// Each of its buttons, pressed at its very top, over an agent elsewhere, whose
+/// access stands in a line above the terminal.
+#[gpui::test]
+fn the_bars_buttons_keep_the_place(cx: &mut TestAppContext) {
+    let core = FakeCore::start("find-buttons");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    let output = "\r\n".repeat(9) + "one needle\r\ntwo needle\r\nbig needle\r\nREADY";
+    core.enable_remote_terminal("worker", "type", 80, 20, output.into_bytes());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "READY");
+    focus_terminal_pane(window, &mut vcx, &pane);
+
+    open_the_bar(&mut vcx);
+    vcx.simulate_input("needle");
+    wait_for_place(window, &mut vcx, &pane, 3, "READY");
+    let press = |vcx: &mut VisualTestContext, button: &'static str| {
+        let button = vcx.debug_bounds(button).unwrap();
+        let top = button.top_center() + gpui::point(px(0.), px(1.));
+        vcx.simulate_click(top, Modifiers::none());
+    };
+    press(&mut vcx, "find-above");
+    wait_for_place(window, &mut vcx, &pane, 2, "READY");
+    press(&mut vcx, "find-above");
+    wait_for_place(window, &mut vcx, &pane, 1, "READY");
+    press(&mut vcx, "find-close");
+    vcx.simulate_keystrokes(copy_chord());
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("needle"));
+    close_browser(window, &mut vcx);
+}
