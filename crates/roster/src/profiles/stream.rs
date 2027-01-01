@@ -19,9 +19,17 @@ const LINE_LIMIT: usize = 64 * 1024;
 /// What one frame of the push stream changes in the roster.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// Read the roster again: the stream opened, an agent's place or its own
-    /// restart changed, events were missed, or a change could not be read.
+    /// Read the roster again: the stream opened, an agent's place changed,
+    /// events were missed, or a change could not be read.
     Read,
+    /// A step of an agent's own restart, from `agent.restart`. Only the list and
+    /// an inspection tell whose it is and how it went.
+    Restart {
+        /// The restart's number.
+        id: u64,
+        /// Whether it is still under way after this step.
+        under_way: bool,
+    },
     /// A run as it is now, queued, running or ended, from `run.changed`.
     Run(Box<Run>),
     /// An agent's access record changed, or may have taken effect, from
@@ -86,9 +94,9 @@ pub enum Change {
 impl Connection {
     /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, a run, the owner's presence, or [`Change::Read`] when
-    /// the stream opens, an agent's own restart changes or the service
-    /// says events were missed. A service that doesn't know a kind ignores it.
+    /// apply to an agent, a run, a step of an agent's own restart, the owner's
+    /// presence, or [`Change::Read`] when the stream opens or the service says
+    /// events were missed. A service that doesn't know a kind ignores it.
     /// No cursor is kept: a stream that is opened again starts with a read.
     ///
     /// A service without the stream is `Unsupported`. A stream that ends while
@@ -271,6 +279,11 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         run: Run,
     }
     #[derive(Deserialize)]
+    struct Restarted {
+        id: u64,
+        status: String,
+    }
+    #[derive(Deserialize)]
     struct AccessChanged {
         agent: String,
         revision: u64,
@@ -282,12 +295,20 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             .map_or(Change::Read, |changed| of(changed.agent, changed.browser))
     };
     Some(match kind {
-        b"hello" | b"agent.restart" | b"resync" | b"agent.place" => Change::Read,
+        b"hello" | b"resync" | b"agent.place" => Change::Read,
+        b"agent.restart" => {
+            serde_json::from_slice::<Restarted>(data).map_or(Change::Read, |step| Change::Restart {
+                id: step.id,
+                under_way: step.status == "pending",
+            })
+        }
         // Whether a run in a state this app doesn't know has ended, only the
-        // list of the active ones says.
+        // list of the active ones says. An ID that no read would take is not
+        // kept for the next start either.
         b"run.changed" => serde_json::from_slice::<RunChanged>(data)
             .ok()
             .filter(|changed| changed.run.is_active() || changed.run.has_ended())
+            .filter(|changed| crate::is_lower_hex(&changed.run.run_id, 32))
             .map_or(Change::Read, |changed| Change::Run(Box::new(changed.run))),
         b"agent.access" => {
             serde_json::from_slice::<AccessChanged>(data).map_or(Change::Read, |changed| {
@@ -385,6 +406,44 @@ mod tests {
         }
         assert_eq!(run("paused"), Change::Read);
         assert_eq!(change(b"run.changed", b"{}"), Some(Change::Read));
+    }
+
+    /// The IDs of ended runs are kept on disk, where one that is no ID would take
+    /// the place of the others.
+    #[test]
+    fn a_run_whose_id_is_none_asks_for_a_read() {
+        let data = include_str!("runs/fixtures/run-changed.json");
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        for id in ["", "a\nb", &"A".repeat(32), &"a".repeat(4096)] {
+            let mut data = data.clone();
+            data["run"]["run_id"] = id.into();
+            let read = change(b"run.changed", data.to_string().as_bytes());
+            assert_eq!(read, Some(Change::Read), "{} characters", id.len());
+        }
+    }
+
+    #[test]
+    fn a_step_of_a_restart_says_whether_it_is_under_way() {
+        let steps = |fixture: &str| -> Vec<(u64, bool)> {
+            let events: Vec<serde_json::Value> = serde_json::from_str(fixture).unwrap();
+            let steps = events.iter().map(|event| {
+                let data = event["data"].to_string();
+                match change(b"agent.restart", data.as_bytes()) {
+                    Some(Change::Restart { id, under_way }) => (id, under_way),
+                    other => panic!("{other:?}"),
+                }
+            });
+            steps.collect()
+        };
+        let fresh = include_str!("runs/fixtures/stream-agent-restart-fresh.json");
+        let under_way = (12, true);
+        assert_eq!(
+            steps(fresh),
+            [under_way, under_way, under_way, under_way, (12, false)]
+        );
+        let failed = include_str!("runs/fixtures/stream-agent-restart-failed.json");
+        assert_eq!(steps(failed), [(14, true), (14, false)]);
+        assert_eq!(change(b"agent.restart", b"{}"), Some(Change::Read));
     }
 
     #[test]

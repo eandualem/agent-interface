@@ -1962,15 +1962,20 @@ which owns the runs (`Book::apply`) and publishes them without a read: a queued
 or running one enters the active runs, one that ended goes to the finished ones
 and stays there whatever an older frame says. The opening
 `hello`, `agent.place`, `agent.restart` (each step of an agent's own restart),
-`resync`, a run in a state this app doesn't know, and a change for a registration
-the roster doesn't hold or can't be read each ask the roster worker for a read.
+`resync`, a run in a state this app doesn't know or without a valid ID, and a change
+for a registration the roster doesn't hold or can't be read each ask the roster
+worker for a read.
 So does `agent.access`, unless the last list already holds that revision for that agent:
 Core repeats the event at each step of a restart. What changed without a new
 revision, such as the mode a session runs in, comes with the next read.
 Such a read begins five seconds after the end of the last one at the earliest
 (`APART`), so that many changes together, or a stream that breaks again and
 again, don't fill a slow line with whole lists. What a person does
-(`read_now`, a window that shows again) is read at once. A read that was out when a change
+(`read_now`, a window that shows again) is read at once. So are the first step of a
+restart that the stream tells of and its last: the list has a restart only while it
+is under way, a pane asks how it ended only once it has seen it there, and a pane on
+another machine opens again only after a newer list. Runs that come while a read is
+due are taken in before it and don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
 No cursor is kept, so a stream opened again starts with a read. The worker

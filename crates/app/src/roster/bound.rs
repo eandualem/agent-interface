@@ -1,6 +1,7 @@
 //! Roster polling owned by one verified profile connection.
 
 use std::{
+    collections::HashSet,
     io,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -25,7 +26,8 @@ const STREAMED: Duration = Duration::from_secs(15);
 const HIDDEN: Duration = STREAMED;
 /// From the end of one read to one the push stream asks for, as a third of
 /// [`STREAMED`]. Many changes together, or a stream that breaks again and again,
-/// then leave room on a slow line. A person's own action never waits for it.
+/// then leave room on a slow line. A person's own action never waits for it, nor
+/// do the first and the last step of an agent's restart.
 const APART: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
 /// How long the service may take in a pass to say what it is. The runs and the
 /// next roster wait for that.
@@ -99,7 +101,7 @@ pub struct BoundRosterSource {
 enum Ask {
     /// End.
     Stop,
-    /// Read at once: a person waits for it.
+    /// Read at once: a person waits for it, or a pane for its agent's restart.
     Read,
     /// Read, but not within [`APART`] of the last read: the push stream says
     /// that something changed.
@@ -112,19 +114,21 @@ enum Ask {
 #[derive(Debug, PartialEq)]
 enum Woken {
     Stop,
-    Read,
+    /// Read, after taking in the runs that came before.
+    Read(Vec<Run>),
     /// Runs to take in, in the order they came; it waits again after them.
     Runs(Vec<Run>),
 }
 
 /// Wait for the next read, which is due at `due`. An ask moves that forward:
 /// a person's to now, the push stream's to `soonest`. Asks that came together
-/// need one read, and a stop among them stops.
+/// need one read, and a stop among them stops. Runs never put off a read that
+/// is due, however fast they come.
 fn wait(asks: &mpsc::Receiver<Ask>, due: &mut Instant, soonest: Instant) -> Woken {
     loop {
         let first = match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(ask) => ask,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Woken::Read,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Woken::Read(Vec::new()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Woken::Stop,
         };
         let mut runs = Vec::new();
@@ -135,6 +139,9 @@ fn wait(asks: &mpsc::Receiver<Ask>, due: &mut Instant, soonest: Instant) -> Woke
                 Ask::ReadSoon => *due = (*due).min(soonest),
                 Ask::Run(run) => runs.push(*run),
             }
+        }
+        if *due <= Instant::now() {
+            return Woken::Read(runs);
         }
         if !runs.is_empty() {
             return Woken::Runs(runs);
@@ -170,9 +177,9 @@ impl BoundRosterSource {
     /// seconds after the start of a good read while the Rust service's push
     /// stream is open, and 15 seconds after each while no window shows the
     /// roster ([`Self::set_shown`]). The stream, when the connection has one, changes an
-    /// agent's state or wait and the runs at once. For anything else, and when it
-    /// ends, it asks for a read, which comes at least five seconds after the last
-    /// one. What the service says of tmux and then the runs are
+    /// agent's state or wait and the runs at once. The first and the last step of
+    /// an agent's restart are read at once. For anything else, and when it ends, it
+    /// asks for a read, which comes at least five seconds after the last one. What the service says of tmux and then the runs are
     /// read after each roster is published, so states never wait on them. The
     /// connection retains its verified identity and socket for this worker's
     /// lifetime. `wake` runs when an unread update becomes pending.
@@ -359,16 +366,20 @@ impl BoundRosterSource {
                     let ended = Instant::now();
                     let mut due = ended + pause;
                     loop {
-                        match wait(&asked, &mut due, ended + APART) {
+                        let (runs, read) = match wait(&asked, &mut due, ended + APART) {
                             Woken::Stop => break 'reads,
-                            Woken::Read => break,
-                            Woken::Runs(runs) => {
-                                for run in runs {
-                                    book.apply(run);
-                                }
-                                show_runs(book.runs());
-                                keep(&book);
+                            Woken::Read(runs) => (runs, true),
+                            Woken::Runs(runs) => (runs, false),
+                        };
+                        if !runs.is_empty() {
+                            for run in runs {
+                                book.apply(run);
                             }
+                            show_runs(book.runs());
+                            keep(&book);
+                        }
+                        if read {
+                            break;
                         }
                     }
                 }
@@ -443,7 +454,9 @@ fn home_wait(error: Error) -> Option<Duration> {
 
 /// Follow the connection's push stream on a worker of its own, applying each
 /// agent's state and wait to `shown`, handing each run to the polling worker and
-/// asking it for a read for any other change, or one `shown` can't take. `open`
+/// asking it for a read for any other change, or one `shown` can't take. A pane
+/// follows its agent's restart by the list, which has it only while it is under
+/// way, so its first and its last step are read at once. `open`
 /// is true from the stream's first frame until it ends, which asks for a read. The
 /// stream is opened again two seconds after it breaks, or as seldom as the reads
 /// while the profile's home is away, and not again once the service says it has
@@ -461,11 +474,23 @@ fn watch(
         .name("bound roster stream".into())
         .spawn(move || {
             while wanted.is_live() {
+                // The restarts that this stream has told of and not the end of.
+                let mut restarts = HashSet::new();
                 let ended = connection.watch_with_cancel(&wanted, &mut |change| {
                     open.store(true, Ordering::Relaxed);
                     let change = match change {
                         Change::Run(run) => {
                             let _ = refresh.send(Ask::Run(run));
+                            return;
+                        }
+                        Change::Restart { id, under_way } => {
+                            let between = if under_way {
+                                !restarts.insert(id)
+                            } else {
+                                restarts.remove(&id);
+                                false
+                            };
+                            let _ = refresh.send(if between { Ask::ReadSoon } else { Ask::Read });
                             return;
                         }
                         change => change,

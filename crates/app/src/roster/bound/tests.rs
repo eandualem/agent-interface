@@ -481,27 +481,36 @@ fn a_persons_ask_is_read_at_once_and_the_streams_waits() {
     asks.send(Ask::ReadSoon).unwrap();
     asks.send(Ask::Read).unwrap();
     let mut due = start + far;
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read);
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read(vec![]));
 
     let soonest = Instant::now() + Duration::from_millis(300);
     asks.send(Ask::ReadSoon).unwrap();
     asks.send(Ask::ReadSoon).unwrap();
     let mut due = start + far;
-    assert_eq!(wait(&asked, &mut due, soonest), Woken::Read);
+    assert_eq!(wait(&asked, &mut due, soonest), Woken::Read(vec![]));
     assert!(Instant::now() >= soonest);
     // One that is due earlier is not put off.
     asks.send(Ask::ReadSoon).unwrap();
     let mut due = Instant::now();
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read);
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read(vec![]));
 
     let taken = |state| serde_json::from_value::<Run>(run(1, state)).unwrap();
-    asks.send(Ask::Run(Box::new(taken("queued")))).unwrap();
-    asks.send(Ask::Read).unwrap();
-    asks.send(Ask::Run(Box::new(taken("running")))).unwrap();
-    let mut due = start + far;
-    let runs = vec![taken("queued"), taken("running")];
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Runs(runs));
-    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read);
+    // Runs that go on coming put off no read: it is due with the first of them.
+    for last in [Ask::Read, Ask::ReadSoon] {
+        let soon = matches!(last, Ask::ReadSoon);
+        asks.send(Ask::Run(Box::new(taken("queued")))).unwrap();
+        asks.send(last).unwrap();
+        asks.send(Ask::Run(Box::new(taken("running")))).unwrap();
+        let mut due = start + far;
+        let runs = vec![taken("queued"), taken("running")];
+        let woken = wait(&asked, &mut due, start + far / 2);
+        if soon {
+            assert_eq!(woken, Woken::Runs(runs));
+            assert_eq!(due, start + far / 2, "the ask is not lost");
+        } else {
+            assert_eq!(woken, Woken::Read(runs));
+        }
+    }
 
     asks.send(Ask::Read).unwrap();
     asks.send(Ask::Stop).unwrap();
@@ -613,7 +622,9 @@ fn the_streams_runs_show_without_a_read_and_its_reads_keep_apart() {
     push("agent.access", json!({"agent": "worker", "revision": 3}));
     push("run.changed", json!({"run": run(2, "finished")}));
     until(&|runs| runs.finished().len() == 2);
-    assert!(asked.try_recv().is_err(), "nothing of this asks for a read");
+    // One that was asked for would begin at once: the last was long ago.
+    let none = asked.recv_timeout(2 * APART);
+    assert!(none.is_err(), "nothing of this asks for a read");
 
     let read = || match asked.recv_timeout(limit).unwrap() {
         Asked::Agents(at) => at,
@@ -622,6 +633,19 @@ fn the_streams_runs_show_without_a_read_and_its_reads_keep_apart() {
     push("agent.access", json!({"agent": "worker", "revision": 4}));
     let first = read();
     push("agent.place", json!({"agent": "worker"}));
-    assert!(read().duration_since(first) >= APART);
+    let second = read();
+    assert!(second.duration_since(first) >= APART);
+
+    // Its first and last step are read at once, those between by the same rule. One
+    // whose steps came together joins the read before it.
+    let step = |status: &str| json!({"id": 7, "status": status});
+    push("agent.restart", step("pending"));
+    let begun = read();
+    assert!(begun.duration_since(second) < APART, "the first step");
+    push("agent.restart", step("pending"));
+    let between = read();
+    assert!(between.duration_since(begun) >= APART, "a step between");
+    push("agent.restart", step("failed"));
+    assert!(read().duration_since(between) < APART, "the last step");
     drop(source);
 }
