@@ -150,7 +150,7 @@ Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
 parallel in `.github/workflows/ci-test.yml`. A pull request for `develop` and a
-push to it run no tests on macOS: GitHub has few Macs, and the tests take five.
+push to it run no tests on macOS: GitHub has few Macs, and the tests take seven.
 Clippy and the build compile the code for macOS
 there, so a green `Build and test (macos-15)` does not say that the tests pass
 on a Mac: run `cargo nextest run --workspace --locked` on one before the change
@@ -158,10 +158,10 @@ lands. CI runs them on macOS for `main`, for pull requests to it, and in a run
 started by hand. One job compiles the tests
 (`cargo nextest archive --workspace --locked --timings`) and more
 run a part of them each, two on Linux (`--partition slice:1/2` and `slice:2/2`)
-and three on macOS, where two jobs compile half of them each. Once both Linux targets finish, the graphical checks run in
+and four on macOS, where three jobs compile a share of them each. Once both Linux targets finish, the graphical checks run in
 parallel using the debug apps from those builds.
 Each test job compiles without debug information and keeps Cargo's timings as the
-`cargo-timings-test-<runner>-<half>` artifact. A new entry of its cache keeps only
+`cargo-timings-test-<runner>-<share>` artifact. A new entry of its cache keeps only
 the dependencies' artifacts (`scripts/prune_ci_cache.py`), since every run
 rebuilds the workspace's own crates, and holds Zig's package cache,
 `.zig-cache`, too. On macOS a push saves an entry like it from the build,
@@ -186,11 +186,12 @@ Escape that ends a word of an input method leaves the Document open, which needs
 `ibus`, `ibus-gtk3` and `ibus-hangul`. Record local verification in the pull
 request alongside hosted CI.
 
-On macOS one job compiles the tests under `desktop::views` and another all
-others, because the app's tests together take longer than five minutes there.
-Each leaves the large test modules of the other out, by a feature of the app's
-crate. Give a new test module of about 600 lines or more the attribute of its
-place, or it is compiled in both (it still runs once):
+On macOS the unit tests of the app's library together take longer than five
+minutes to compile. One job compiles those under `desktop::views`, another its
+other ones, and a third every other test. Each leaves the large test modules it
+does not run out, by two features of the app's crate. Give a new test module of
+about 600 lines or more in the library the attribute of its place, or it is
+compiled in all three (it still runs once):
 
 - in `crates/app/src/desktop/views.rs` and the folder `views` beside it:
   `#[cfg(all(test, not(feature = "skip-views-tests")))]`
@@ -198,9 +199,9 @@ place, or it is compiled in both (it still runs once):
   `#[cfg(all(test, not(feature = "skip-shell-tests")))]`
 
 Code outside such a module can't use what is in it, unless it is left out by the
-same feature, so put helpers that both halves need in a module without the
-attribute. Only a macOS test run compiles the halves.
-`scripts/tests/test_halves.py` checks that no test is left out of the half that
+same feature, so put helpers that both need in a module without the attribute.
+Only a macOS test run compiles the library so.
+`scripts/tests/test_halves.py` checks that no test is left out of the job that
 runs it.
 
 ## The terminal engine's native build
