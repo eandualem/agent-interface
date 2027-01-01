@@ -1,5 +1,5 @@
-//! The Rust service's push stream: agent states and waits, and the owner's
-//! presence, as they change, and a signal to read the roster again for
+//! The Rust service's push stream: agent states and waits, runs, and the
+//! owner's presence, as they change, and a signal to read the roster again for
 //! everything else.
 
 use std::time::Duration;
@@ -7,8 +7,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{Connection, Error, presence::Presence};
-use crate::{Background, HeldQueue, Waiting, lenient, lenient_object, transport::local};
+use super::{Connection, Error, presence::Presence, runs::Run};
+use crate::{
+    Background, HeldQueue, Waiting, lenient, lenient_object, object, transport::local, within_depth,
+};
 
 /// The service writes a comment every 15 seconds while nothing else happens,
 /// so three missed ones mean a broken stream.
@@ -19,9 +21,23 @@ const LINE_LIMIT: usize = 64 * 1024;
 /// What one frame of the push stream changes in the roster.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// Read the roster again: the stream opened, a run or an agent's own
-    /// restart changed, events were missed, or a change could not be read.
+    /// Read the roster again: the stream opened, events were missed, or a
+    /// change could not be read.
     Read,
+    /// An agent's place in the team changed, from `agent.place`, or its access
+    /// record or what a launch makes of that, from `agent.access`. Only the list
+    /// tells how: an access record's revision counts its edits alone.
+    PlaceOrAccess,
+    /// A step of an agent's own restart, from `agent.restart`. Only the list and
+    /// an inspection tell whose it is and how it went.
+    Restart {
+        /// The restart's number.
+        id: u64,
+        /// Whether it is still under way after this step.
+        under_way: bool,
+    },
+    /// A run as it is now, queued, running or ended, from `run.changed`.
+    Run(Box<Run>),
     /// An agent's new state, from `agent.state`.
     State {
         /// The agent's name.
@@ -76,9 +92,9 @@ pub enum Change {
 impl Connection {
     /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, the owner's presence, or [`Change::Read`] when the
-    /// stream opens, a run or an agent's own restart changes or the service
-    /// says events were missed. A service that doesn't know a kind ignores it.
+    /// apply to an agent, a run, a step of an agent's own restart, a new place or
+    /// access, the owner's presence, or [`Change::Read`] when the stream opens or the service says
+    /// events were missed. A service that doesn't know a kind ignores it.
     /// No cursor is kept: a stream that is opened again starts with a read.
     ///
     /// A service without the stream is `Unsupported`. A stream that ends while
@@ -256,6 +272,17 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         #[serde(flatten)]
         browser: crate::AgentBrowserLink,
     }
+    #[derive(Deserialize)]
+    struct RunChanged {
+        // An array would decode as a run too.
+        #[serde(deserialize_with = "lenient_object")]
+        run: Option<Run>,
+    }
+    #[derive(Deserialize)]
+    struct Restarted {
+        id: u64,
+        status: String,
+    }
     let browser = |of: fn(String, crate::AgentBrowserLink) -> Change| {
         serde_json::from_slice::<BrowserChanged>(data)
             .ok()
@@ -263,8 +290,20 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             .map_or(Change::Read, |changed| of(changed.agent, changed.browser))
     };
     Some(match kind {
-        b"hello" | b"run.changed" | b"agent.restart" | b"resync" | b"agent.place"
-        | b"agent.access" => Change::Read,
+        b"hello" | b"resync" => Change::Read,
+        b"agent.place" | b"agent.access" => Change::PlaceOrAccess,
+        b"agent.restart" => whole::<Restarted>(data).map_or(Change::Read, |step| Change::Restart {
+            id: step.id,
+            under_way: step.status == "pending",
+        }),
+        // Whether a run in a state this app doesn't know has ended, only the
+        // list of the active ones says. An ID that no read would take is not
+        // kept for the next start either.
+        b"run.changed" => whole::<RunChanged>(data)
+            .and_then(|changed| changed.run)
+            .filter(|run| run.is_active() || run.has_ended())
+            .filter(|run| crate::is_lower_hex(&run.run_id, 32))
+            .map_or(Change::Read, |run| Change::Run(Box::new(run))),
         b"agent.state" => {
             serde_json::from_slice::<State>(data).map_or(Change::Read, |state| Change::State {
                 agent: state.agent,
@@ -293,6 +332,14 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     })
 }
 
+/// `data` as an answer of the API is read: an object, and not nested too deep.
+fn whole<T: serde::de::DeserializeOwned>(data: &[u8]) -> Option<T> {
+    if !within_depth(data) {
+        return None;
+    }
+    std::str::from_utf8(data).ok().and_then(object)
+}
+
 /// A present `current_issue`: `null` is no issue, and a value that is not an
 /// issue number reads as though the frame did not say.
 fn issue<'de, D>(deserializer: D) -> Result<Option<Option<u64>>, D::Error>
@@ -319,15 +366,92 @@ mod tests {
     }
 
     #[test]
-    fn placement_and_access_each_request_a_new_roster() {
+    fn a_new_place_and_a_changed_access_are_left_to_the_list() {
         for kind in ["agent.place", "agent.access"] {
-            let frame = format!("event: {kind}\ndata: {{\"agent\":\"worker\",\"revision\":2}}\n\n");
-            assert_eq!(read(&[frame.as_bytes()]).0, [Change::Read]);
+            let data = br#"{"agent":"worker","revision":2}"#;
+            let asks = Some(Change::PlaceOrAccess);
+            assert_eq!(change(kind.as_bytes(), data), asks, "{kind}");
+        }
+    }
+
+    /// A run whose end this app can't tell, or that can't be read, is left to
+    /// the list.
+    #[test]
+    fn a_run_in_a_state_not_known_asks_for_a_read() {
+        let run = |state: &str| {
+            let data = include_str!("runs/fixtures/run-changed.json");
+            let mut data: serde_json::Value = serde_json::from_str(data).unwrap();
+            data["run"]["state"] = state.into();
+            change(b"run.changed", data.to_string().as_bytes()).unwrap()
+        };
+        for state in [
+            "queued",
+            "running",
+            "finished",
+            "failed",
+            "cancelled",
+            "lost",
+        ] {
+            assert!(matches!(run(state), Change::Run(run) if run.state == state));
+        }
+        assert_eq!(run("paused"), Change::Read);
+        // An array is not a run, though one would decode from it.
+        let positional = br#"{"run":["0193a1b2c3d47e5f8a9b0c1d2e3f4a61",null,"builder","build","cargo build","finished"]}"#;
+        let whole: serde_json::Value =
+            serde_json::from_str(include_str!("runs/fixtures/run-changed.json")).unwrap();
+        let held = serde_json::json!([whole["run"]]).to_string();
+        // Nor is one nested deeper than the API's answers may be.
+        let mut deep = whole.clone();
+        deep["run"]["progress"] =
+            (0..129).fold(serde_json::json!(0), |inner, _| serde_json::json!([inner]));
+        let deep = deep.to_string();
+        for data in [&b"{}"[..], positional, held.as_bytes(), deep.as_bytes()] {
+            assert_eq!(change(b"run.changed", data), Some(Change::Read));
+        }
+    }
+
+    /// The IDs of ended runs are kept on disk, where one that is no ID would take
+    /// the place of the others.
+    #[test]
+    fn a_run_whose_id_is_none_asks_for_a_read() {
+        let data = include_str!("runs/fixtures/run-changed.json");
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        for id in ["", "a\nb", &"A".repeat(32), &"a".repeat(4096)] {
+            let mut data = data.clone();
+            data["run"]["run_id"] = id.into();
+            let read = change(b"run.changed", data.to_string().as_bytes());
+            assert_eq!(read, Some(Change::Read), "{} characters", id.len());
         }
     }
 
     #[test]
-    fn the_services_fixtures_give_their_waits_and_queues_and_a_read_for_a_run() {
+    fn a_step_of_a_restart_says_whether_it_is_under_way() {
+        let steps = |fixture: &str| -> Vec<(u64, bool)> {
+            let events: Vec<serde_json::Value> = serde_json::from_str(fixture).unwrap();
+            let steps = events.iter().map(|event| {
+                let data = event["data"].to_string();
+                match change(b"agent.restart", data.as_bytes()) {
+                    Some(Change::Restart { id, under_way }) => (id, under_way),
+                    other => panic!("{other:?}"),
+                }
+            });
+            steps.collect()
+        };
+        let fresh = include_str!("runs/fixtures/stream-agent-restart-fresh.json");
+        let under_way = (12, true);
+        assert_eq!(
+            steps(fresh),
+            [under_way, under_way, under_way, under_way, (12, false)]
+        );
+        let failed = include_str!("runs/fixtures/stream-agent-restart-failed.json");
+        assert_eq!(steps(failed), [(14, true), (14, false)]);
+        for data in [&b"{}"[..], br#"[7,"pending"]"#] {
+            assert_eq!(change(b"agent.restart", data), Some(Change::Read));
+        }
+    }
+
+    #[test]
+    fn the_services_fixtures_give_their_run_waits_and_queues() {
         let mut stream = String::new();
         for (kind, data) in [
             (
@@ -349,7 +473,13 @@ mod tests {
         }
         let (changes, within) = read(&[stream.as_bytes()]);
         assert!(within);
-        assert_eq!(changes[0], Change::Read);
+        let Change::Run(run) = &changes[0] else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(
+            (run.agent.as_deref(), run.state.as_str(), run.exit_code),
+            (Some("builder"), "failed", Some(101))
+        );
         let Change::Waits {
             agent,
             registration_id,

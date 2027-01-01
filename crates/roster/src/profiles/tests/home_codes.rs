@@ -57,6 +57,11 @@ fn any_route_can_say_that_the_home_moves() {
         assert_eq!(binding_refusal_for(status, body.as_bytes()), Some(error));
         assert!(error.nothing_was_taken());
     }
+    for (said, retry_after) in [(0, 1), (u64::MAX, 3_600)] {
+        let body = json!({"detail": {"code": "home_moving", "retry_after": said}}).to_string();
+        let moving = Some(Error::HomeMoving { retry_after });
+        assert_eq!(binding_refusal_for(503, body.as_bytes()), moving);
+    }
     // The same status with another code is what it was.
     let busy = br#"{"detail":{"code":"unavailable","message":"busy"}}"#;
     assert_eq!(binding_refusal_for(503, busy), None);

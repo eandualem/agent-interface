@@ -8,7 +8,7 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Between reads without the push stream. Tests that wait for the next read
@@ -23,6 +23,11 @@ const STREAMED: Duration = Duration::from_secs(15);
 /// Between reads while no window shows the roster: the same, so it is never
 /// stale when a window shows again, and that window reads at once.
 const HIDDEN: Duration = STREAMED;
+/// From the end of one read to one the push stream asks for, as a third of
+/// [`STREAMED`]. Many changes together, or a stream that breaks again and again,
+/// then leave room on a slow line. A person's own action never waits for it, nor
+/// does a restart that the last list does not tell of as it is.
+const APART: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
 /// How long the service may take in a pass to say what it is. The runs and the
 /// next roster wait for that.
 const HEALTH: Duration = Duration::from_secs(2);
@@ -36,7 +41,7 @@ const RESTART: Duration = Duration::from_secs(30);
 use agent_interface_roster::profiles::{
     Change, Connection, Error, Identity, RosterViews,
     home_move::HomeAway,
-    runs::{Book, Runs},
+    runs::{Book, Run, Runs},
 };
 use agent_interface_roster::{Snapshot, StreamCancel};
 
@@ -81,9 +86,8 @@ pub struct BoundRosterUpdate {
 /// There is no operation to rebind a running worker to another profile.
 pub struct BoundRosterSource {
     state: Arc<Mutex<Shown>>,
-    /// True stops the polling worker; false asks it to read now.
-    stop: mpsc::Sender<bool>,
-    /// Cleared before a stop, so the worker starts no further runs read.
+    asks: mpsc::Sender<Ask>,
+    /// Cleared before a stop, so the worker starts no further read.
     polling: Arc<AtomicBool>,
     /// Whether a window shows the roster; reads are slowed while none does.
     shown: Arc<AtomicBool>,
@@ -92,11 +96,82 @@ pub struct BoundRosterSource {
     stream: Option<(StreamCancel, JoinHandle<()>)>,
 }
 
+/// What reaches the polling worker between its reads.
+enum Ask {
+    /// End.
+    Stop,
+    /// Read at once: a person waits for it, or a pane for its agent's restart.
+    Read,
+    /// Read, but not within [`APART`] of the last read: the push stream says
+    /// that something changed.
+    ReadSoon,
+    /// The push stream opened or ended, or brought what only a read can tell.
+    /// As [`Self::ReadSoon`], but at once while the last list holds a restart,
+    /// which may have ended unheard.
+    Missed,
+    /// The restart of this number goes on. As [`Self::ReadSoon`] once the last
+    /// list holds it, and at once before: a pane learns how a restart ended only
+    /// if a list had it.
+    Restarting(u64),
+    /// Runs lie in [`Shown::told`].
+    Runs,
+}
+
+/// Why the polling worker goes on.
+#[derive(Debug, PartialEq)]
+enum Woken {
+    Stop,
+    Read,
+    /// Runs came; it waits again after they are taken in.
+    Runs,
+}
+
+/// Wait for the next read, which is due at `due`. An ask moves that forward:
+/// a person's to now, the push stream's to `soonest`, or to now for a restart that
+/// `restarts`, the numbers of those in the last list, doesn't tell of as it is.
+/// Asks that came together need one read, and a stop among them stops. Runs never
+/// put off a read that is due, however fast they come.
+fn wait(
+    asks: &mpsc::Receiver<Ask>,
+    due: &mut Instant,
+    soonest: Instant,
+    restarts: &[Option<u64>],
+) -> Woken {
+    loop {
+        let first = match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            Ok(ask) => ask,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Woken::Read,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Woken::Stop,
+        };
+        let mut runs = false;
+        for ask in std::iter::once(first).chain(asks.try_iter()) {
+            let at_once = match ask {
+                Ask::Stop => return Woken::Stop,
+                Ask::Runs => {
+                    runs = true;
+                    continue;
+                }
+                Ask::Read => true,
+                Ask::ReadSoon => false,
+                Ask::Missed => !restarts.is_empty(),
+                Ask::Restarting(id) => !restarts.contains(&Some(id)),
+            };
+            *due = (*due).min(if at_once { Instant::now() } else { soonest });
+        }
+        if *due <= Instant::now() {
+            return Woken::Read;
+        }
+        if runs {
+            return Woken::Runs;
+        }
+    }
+}
+
 /// Scalar facts captured from a successful roster poll under the source lock
 /// so runs listing and poll cadence never need a full [`Snapshot`] clone.
 #[derive(Clone, Copy, Debug)]
 struct PollFacts {
-    observed_at: Option<std::time::Instant>,
+    observed_at: Option<Instant>,
     reported: bool,
     complete: bool,
 }
@@ -120,9 +195,11 @@ impl BoundRosterSource {
     /// seconds after the start of a good read while the Rust service's push
     /// stream is open, and 15 seconds after each while no window shows the
     /// roster ([`Self::set_shown`]). The stream, when the connection has one, changes an
-    /// agent's state or wait at once, and asks for a read at once for anything
-    /// else and when it ends. What the service says of tmux and then the runs are
-    /// read after each roster is published, so states never wait on them. The
+    /// agent's state or wait and the runs at once. A restart that the last list does
+    /// not hold, and the end of one, are read at once. For anything else, and when it
+    /// ends, it asks for a read, which comes at least five seconds after the last
+    /// one. What the service says of tmux and then the runs are read after each
+    /// roster is published, so states never wait on them. The
     /// connection retains its verified identity and socket for this worker's
     /// lifetime. `wake` runs when an unread update becomes pending.
     pub fn start(connection: Connection, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
@@ -139,12 +216,13 @@ impl BoundRosterSource {
             },
             pending: false,
             applied: None,
+            told: Vec::new(),
         }));
         let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(Box::new(wake)));
-        let (stop, stopped) = mpsc::channel();
+        let (asks, asked) = mpsc::channel();
         let (watched, refresh, streamed, stream_wake) = (
             connection.clone(),
-            stop.clone(),
+            asks.clone(),
             Arc::clone(&state),
             Arc::clone(&wake),
         );
@@ -160,13 +238,15 @@ impl BoundRosterSource {
             .spawn(move || {
                 // Ended runs survive a restart only as the IDs kept here.
                 let profile = connection.identity().profile_id.clone();
-                // The IDs this worker kept and those it dropped most
-                // recently: only those may leave the file when it saves.
-                let mut known = super::finished_runs::load(&profile);
+                let known = super::finished_runs::load(&profile);
                 let mut book = Book::recalling(known.clone());
-                let mut kept = book.finished_ids();
+                let mut history = History {
+                    known,
+                    kept: book.finished_ids(),
+                    failed: None,
+                };
                 // Since when Core gives no answer.
-                let mut lost: Option<std::time::Instant> = None;
+                let mut lost: Option<Instant> = None;
                 let live = || wanted.load(Ordering::Relaxed);
                 // Publish the runs only when the book changed.
                 let show_runs = |runs: &Runs| {
@@ -183,8 +263,18 @@ impl BoundRosterSource {
                         (lock(&wake))();
                     }
                 };
-                loop {
-                    let started = std::time::Instant::now();
+                // The runs the stream told of since the last time, in their order.
+                let take_told = |book: &mut Book| {
+                    let told = std::mem::take(&mut lock(&worker_state).told);
+                    for (run, came) in told {
+                        book.apply(run, came);
+                    }
+                };
+                let save = |ids: &[String], known: &[String]| {
+                    super::finished_runs::save(&profile, ids, known)
+                };
+                'reads: loop {
+                    let started = Instant::now();
                     lock(&worker_state).applied = Some(Vec::new());
                     let seq = next_read_seq();
                     let read = connection.roster_with_views();
@@ -207,7 +297,10 @@ impl BoundRosterSource {
                                     snapshot.apply(change);
                                 }
                                 shown.update.snapshot = snapshot;
-                                shown.update.listing = Some(Listing { seq, views: Ok(Arc::new(views)) });
+                                shown.update.listing = Some(Listing {
+                                    seq,
+                                    views: Ok(Arc::new(views)),
+                                });
                                 shown.update.error = None;
                                 shown.update.away = None;
                             }
@@ -216,7 +309,10 @@ impl BoundRosterSource {
                                 let unanswered = lost.map_or(Duration::ZERO, |at| at.elapsed());
                                 let error = standing(shown.update.error, error, unanswered);
                                 shown.update.error = Some(error);
-                                shown.update.listing = Some(Listing { seq, views: Err(error) });
+                                shown.update.listing = Some(Listing {
+                                    seq,
+                                    views: Err(error),
+                                });
                                 // It stands as long as its refusal does.
                                 if away.is_some() || error.home_refusal().is_none() {
                                     shown.update.away = away;
@@ -264,38 +360,23 @@ impl BoundRosterSource {
                     if let Some(facts) = listed
                         && live()
                     {
+                        // What was told until now is older than the list.
+                        take_told(&mut book);
                         // The new list shows before its ended runs are read.
-                        let gone = book.list_for(&connection, facts.observed_at, facts.reported);
+                        let gone =
+                            book.list_for(&connection, facts.observed_at, facts.reported, &live);
                         good &= !gone.missed();
                         show_runs(book.runs());
                         book.settle(&connection, gone, &live);
                         show_runs(book.runs());
-                        // A failed save is tried again after the next read.
-                        let ids = book.finished_ids();
-                        if ids != kept {
-                            for id in &ids {
-                                if !known.contains(id) {
-                                    known.push(id.clone());
-                                }
-                            }
-                            match super::finished_runs::save(&profile, &ids, &known) {
-                                Ok(()) => {
-                                    remember(&mut known, &ids);
-                                    kept = ids;
-                                }
-                                Err(error) => {
-                                    // Bounded all the same, while saves fail.
-                                    remember(&mut known, &ids);
-                                    tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
-                                }
-                            }
-                        }
+                        history.failed = None;
+                        history.keep(book.finished_ids(), save);
                     }
                     // A failed read is tried again soon: the stream's states
                     // wait for a good roster, and runs go stale 30 seconds
                     // after the last good list.
                     let refused = lock(&worker_state).update.error.filter(|_| lost.is_none());
-                    let wait = if !in_view.load(Ordering::Relaxed) {
+                    let pause = if !in_view.load(Ordering::Relaxed) {
                         HIDDEN
                     } else if let Some(wait) = refused.and_then(home_wait) {
                         wait
@@ -304,22 +385,32 @@ impl BoundRosterSource {
                     } else {
                         POLL
                     };
-                    match stopped.recv_timeout(wait) {
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        // Several changes at once need one read; a stop among
-                        // them still stops.
-                        Ok(false) => {
-                            if stopped.try_iter().any(|stop| stop) {
-                                break;
-                            }
+                    let ended = Instant::now();
+                    let mut due = ended + pause;
+                    let restarts = lock(&worker_state).restarts();
+                    loop {
+                        let woken = wait(&asked, &mut due, ended + APART, &restarts);
+                        // At the end too: no list tells of a run that has ended.
+                        take_told(&mut book);
+                        // A run that waited long can be too old to show already.
+                        let failure = lock(&worker_state).update.error;
+                        book.expire(failure);
+                        show_runs(book.runs());
+                        history.keep(book.finished_ids(), save);
+                        match woken {
+                            Woken::Stop => break 'reads,
+                            // The source ends: its stream still asks for a read as it
+                            // ends, but only the stop is waited for.
+                            Woken::Read if !live() => due = Instant::now() + HIDDEN,
+                            Woken::Read => break,
+                            Woken::Runs => {}
                         }
-                        Ok(true) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
             })?;
         let mut source = Self {
             state,
-            stop,
+            asks,
             polling,
             shown: visible,
             worker: Some(worker),
@@ -344,13 +435,53 @@ impl BoundRosterSource {
 
     /// Read at once, or right after the read that is out.
     pub fn read_now(&self) {
-        let _ = self.stop.send(false);
+        let _ = self.asks.send(Ask::Read);
     }
 
     /// Take the newest complete update. Failures replace unread successes and
     /// preserve only this worker's last successful observation and timestamp.
     pub fn take_update(&self) -> Option<BoundRosterUpdate> {
         lock(&self.state).take()
+    }
+}
+
+/// The IDs of the ended runs that the next start of the app reads back.
+struct History {
+    /// Those this worker kept and those it dropped most recently: only those may
+    /// leave the file when it saves.
+    known: Vec<String>,
+    /// As last saved.
+    kept: Vec<String>,
+    /// Those a save failed for, until the next read of the roster: each wake
+    /// between two reads would try it again.
+    failed: Option<Vec<String>>,
+}
+
+impl History {
+    /// Keep `ids` with `save`, if they changed since it last was tried.
+    fn keep(
+        &mut self,
+        ids: Vec<String>,
+        save: impl FnOnce(&[String], &[String]) -> io::Result<()>,
+    ) {
+        if ids == self.kept || self.failed.as_ref() == Some(&ids) {
+            return;
+        }
+        for id in &ids {
+            if !self.known.contains(id) {
+                self.known.push(id.clone());
+            }
+        }
+        let saved = save(&ids, &self.known);
+        // Bounded all the same, while saves fail.
+        remember(&mut self.known, &ids);
+        match saved {
+            Ok(()) => self.kept = ids,
+            Err(error) => {
+                tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
+                self.failed = Some(ids);
+            }
+        }
     }
 }
 
@@ -386,15 +517,15 @@ fn home_wait(error: Error) -> Option<Duration> {
 }
 
 /// Follow the connection's push stream on a worker of its own, applying each
-/// agent's state and wait to `shown` and asking the polling worker for a read
-/// for any other change, or one `shown` can't take. `open` is true from the
-/// stream's first frame until it ends, when a read is asked for at once. The
+/// agent's state and wait to `shown`, handing each run to the polling worker and
+/// asking it for a read for any other change, or one `shown` can't take. `open`
+/// is true from the stream's first frame until it ends, which asks for a read. The
 /// stream is opened again two seconds after it breaks, or as seldom as the reads
 /// while the profile's home is away, and not again once the service says it has
 /// none.
 fn watch(
     connection: Connection,
-    refresh: mpsc::Sender<bool>,
+    refresh: mpsc::Sender<Ask>,
     state: Arc<Mutex<Shown>>,
     wake: Arc<Mutex<Box<dyn Fn() + Send>>>,
     open: Arc<AtomicBool>,
@@ -407,6 +538,23 @@ fn watch(
             while wanted.is_live() {
                 let ended = connection.watch_with_cancel(&wanted, &mut |change| {
                     open.store(true, Ordering::Relaxed);
+                    let change = match change {
+                        Change::Run(run) => {
+                            lock(&state).told.push((*run, Instant::now()));
+                            let _ = refresh.send(Ask::Runs);
+                            return;
+                        }
+                        Change::Restart { id, under_way } => {
+                            let step = if under_way { Ask::Restarting(id) } else { Ask::Read };
+                            let _ = refresh.send(step);
+                            return;
+                        }
+                        Change::Read => {
+                            let _ = refresh.send(Ask::Missed);
+                            return;
+                        }
+                        change => change,
+                    };
                     let (should_wake, should_refresh) = {
                         let mut shown = lock(&state);
                         // A failed read's stale roster waits for a good one.
@@ -427,12 +575,12 @@ fn watch(
                         (lock(&wake))();
                     }
                     if should_refresh {
-                        let _ = refresh.send(false);
+                        let _ = refresh.send(Ask::ReadSoon);
                     }
                 });
                 // What the stream would have pushed while it is down is read.
                 if open.swap(false, Ordering::Relaxed) {
-                    let _ = refresh.send(false);
+                    let _ = refresh.send(Ask::Missed);
                 }
                 if ended == Err(Error::Unsupported) {
                     break;
@@ -456,9 +604,20 @@ struct Shown {
     /// The stream's changes since the roster read that is out began; none
     /// between reads.
     applied: Option<Vec<Change>>,
+    /// Runs from the stream that the polling worker, which owns the book of
+    /// them, has not taken in yet, in the order they came, and when each did.
+    told: Vec<(Run, Instant)>,
 }
 
 impl Shown {
+    /// The numbers of the restarts in the last list, none for one without.
+    fn restarts(&self) -> Vec<Option<u64>> {
+        (self.update.snapshot.details.values())
+            .filter_map(|details| details.restart.as_ref())
+            .map(|restart| restart.id)
+            .collect()
+    }
+
     /// Mark `update` pending and return whether the caller should wake the UI
     /// (true only on the empty-to-pending transition).
     fn mark_pending(&mut self) -> bool {
@@ -482,12 +641,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Drop for BoundRosterSource {
     fn drop(&mut self) {
         self.polling.store(false, Ordering::Relaxed);
-        let _ = self.stop.send(true);
+        // First the stream: what it still tells, the other worker takes in.
         if let Some((cancel, worker)) = self.stream.take() {
             cancel.stop();
             worker.thread().unpark();
             let _ = worker.join();
         }
+        let _ = self.asks.send(Ask::Stop);
         if let Some(worker) = self.worker.take() {
             // The in-flight bounded request finishes before this handle drops.
             let _ = worker.join();

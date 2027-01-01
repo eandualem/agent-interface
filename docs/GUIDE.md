@@ -943,8 +943,10 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team and Access use this same list. A change in an agent's
-role, lead or access prompts a fresh read when Core announces it.
+workspace window can be seen. Team and Access use this same list. An agent's
+reviews, builds and tests show as Core announces them. A change in an agent's
+role, lead or access prompts a fresh read when Core announces it, at least five
+seconds after the last one. A change you make in Access is read at once.
 If Core refuses the original profile binding, Team keeps the last rows
 and asks you to reconnect to that profile.
 
