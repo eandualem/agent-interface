@@ -989,6 +989,13 @@ impl LiveTerminal {
         self.shown
     }
 
+    /// See [`TerminalView::follow_address`].
+    pub fn follow_address(&self, window: &gpui::Window, cx: &mut gpui::App) {
+        if let Some(view) = self.view.as_ref().filter(|_| self.shown) {
+            view.update(cx, |view, cx| view.follow_address(window, cx));
+        }
+    }
+
     /// Whether [`Self::hide`] has anything to do: still shown, or its inner
     /// view has not yet been hidden / still contributes size after an earlier
     /// failed `ignore_size`.
@@ -2214,8 +2221,14 @@ impl LiveTerminal {
         let speaks = ended.is_some() || card.is_some();
         let words =
             |text: &str, color: gpui::Rgba| line(self.words(text, cx).into_any_element(), color);
+        let over = super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
+        let height = over.then(|| gpui::px(t.size.pane_header));
+        let header = self.view.as_ref().map(|view| view.read(cx).header(height));
         div()
             .debug_selector(|| "live-terminal".into())
+            .when_some(header, |el, header| {
+                el.on_children_prepainted(move |held, _, _| header(&held))
+            })
             .size_full()
             .relative()
             .flex()
@@ -2403,8 +2416,12 @@ impl LiveTerminal {
                     .view
                     .as_ref()
                     .and_then(|view| view.read(cx).message_line());
+                let cover = self.view.as_ref().map(|view| view.read(cx).cover());
                 el.child(
                     div()
+                        .when_some(cover, |el, cover| {
+                            el.on_children_prepainted(move |drawn, _, _| cover(&drawn))
+                        })
                         .absolute()
                         .left_0()
                         .right_0()

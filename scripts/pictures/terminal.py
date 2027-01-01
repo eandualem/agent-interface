@@ -2,6 +2,7 @@
 """Shoot what Claude Code and Codex draw in a terminal that is not on the ground
 they take it for: a light theme gets the screens they drew for a dark one, a
 dark theme those for a light one. The grid has to make their text readable.
+Then each with Control held over the address on it.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 terminal.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
@@ -71,7 +72,12 @@ def play(program, name):
                     return over_a_change(ui, root, THEME)
                 ui.still()
                 ui.shot(name)
-                return None if found else f"missing the screen of {program}"
+                # The address that a click would open is underlined while Control is held.
+                ui.command("xdotool", "keydown", "ctrl")
+                address = ui.hover("https://example.com/notes", min_x=270)
+                ui.shot(f"{name}-address", rest=False)
+                ui.command("xdotool", "keyup", "ctrl")
+                return None if found and address else f"missing the screen of {program} or its address"
         finally:
             server.shutdown()
             server.server_close()

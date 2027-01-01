@@ -454,6 +454,10 @@ mod tests {
             clear_foot: px(0.),
             text_rows: None,
             lifted: px(0.),
+            pointed: None,
+            underlined: Vec::new(),
+            covered_from: None,
+            header_foot: None,
             paint_cache: GridPaintCache::default(),
             a11y_cache: A11yCache::default(),
         }

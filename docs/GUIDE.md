@@ -214,6 +214,12 @@ and Shift-click to extend the selection to another point. Escape, typing or a
 new click outside the selection clears it. Copies from recovered screens
 currently retain their displayed row breaks, including wrapped lines.
 Discarding old history, recovering the terminal or switching screen buffers clears the selection.
+Hold Command (Control on Linux) over a web address to underline it, and click
+to open it in your browser. This also works in programs that take the mouse. An
+address that fills its row opens with the rest of it in the next one; if a
+program broke it elsewhere, only the underlined part opens. One that is cut
+off at the pane's edge, or that has letters such as ö in it, is not underlined
+and does not open.
 For programs with mouse reporting enabled, hold Shift to select text locally.
 Ordinary clicks, drags, requested pointer motion and wheel gestures reach the
 program. Each drag stays with its original pane; only one held-button gesture is

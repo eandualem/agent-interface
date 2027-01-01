@@ -1283,7 +1283,11 @@ impl Render for Browser {
             .when_some(self.navigation.clone(), |el, focus| el.track_focus(&focus))
             // The first nine tabs show their keys while those are held.
             .on_modifiers_changed(cx.listener(
-                |browser, event: &gpui::ModifiersChangedEvent, _, cx| {
+                |browser, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    // Told here, as the keys may be in another pane than the pointer.
+                    for terminal in browser.terminals.values() {
+                        terminal.update(cx, |pane, cx| pane.follow_address(window, cx));
+                    }
                     let held = sidebar::numbers_held(&event.modifiers);
                     if held != browser.numbers_held {
                         browser.numbers_held = held;
