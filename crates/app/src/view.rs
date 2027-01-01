@@ -40,6 +40,7 @@ use address::Address;
 use backend::Backend;
 mod clipboard;
 pub(crate) mod files;
+pub(crate) mod find;
 mod readable;
 mod scroll;
 mod selection;

@@ -214,6 +214,13 @@ and Shift-click to extend the selection to another point. Escape, typing or a
 new click outside the selection clears it. Copies from recovered screens
 currently retain their displayed row breaks, including wrapped lines.
 Discarding old history, recovering the terminal or switching screen buffers clears the selection.
+Command-F (Control-Shift-F on Linux) finds text in a terminal, in its retained
+history too. It shows the newest place first, or the nearest above what you are
+reading; capitals make no difference. Enter or Up goes to the one above,
+Shift-Enter or Down to the one below. Escape closes the bar and leaves the place
+selected, so you can copy it. Text that a program broke over lines by itself is
+found only a line at a time, and a program that fills the screen and keeps its own
+history, such as a pager, is searched only as far as you see it.
 Hold Command (Control on Linux) over a web address to underline it, and click
 to open it in your browser. This also works in programs that take the mouse. An
 address that fills its row opens with the rest of it in the next one; if a
@@ -3191,6 +3198,7 @@ Control keys such as Ctrl-C, Ctrl-D and Ctrl-R still reach the terminal.
 | New / rename workspace | Ctrl+Alt+Shift+N / Ctrl+Alt+Shift+R |
 | Previous / next workspace | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down |
 | Focus panel / Jump | Ctrl+Shift+B / Ctrl+Shift+K |
+| Find in terminal | Ctrl+Shift+F |
 | Select tab / workspace 1–9 | Alt+1–9 / Ctrl+Alt+1–9 |
 | Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Close pane / close tab | Ctrl+Shift+W / Ctrl+Alt+Shift+W |

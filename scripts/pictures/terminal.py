@@ -77,6 +77,11 @@ def play(program, name):
                 address = ui.hover("https://example.com/notes", min_x=270)
                 ui.shot(f"{name}-address", rest=False)
                 ui.command("xdotool", "keyup", "ctrl")
+                # The bar that finds text, with the place it shows.
+                ui.command("xdotool", "key", "ctrl+shift+f")
+                ui.command("xdotool", "type", "count")
+                ui.still()
+                ui.shot(f"{name}-find", rest=False)
                 return None if found and address else f"missing the screen of {program} or its address"
         finally:
             server.shutdown()

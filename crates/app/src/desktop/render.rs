@@ -1613,6 +1613,15 @@ impl Render for Browser {
                             browser.open_jump(point(px(t.space.s12), below), window, cx);
                             true
                         }
+                        Some(shortcuts::Command::Find) => {
+                            let pane = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                            let terminal = pane
+                                .filter(|_| !browser.profile_flow_here(cx))
+                                .and_then(|pane| browser.terminals.get(&pane).cloned());
+                            terminal.is_some_and(|terminal| {
+                                terminal.update(cx, |terminal, cx| terminal.open_find(window, cx))
+                            })
+                        }
                         _ => false,
                     };
                     if handled {

@@ -1,0 +1,192 @@
+//! The bar over a terminal that finds text in its output; `view/find.rs` looks
+//! for it.
+
+use super::LiveTerminal;
+use crate::{
+    desktop::{
+        GiveKeysBack, components as ui,
+        design::{colors, tokens, with_lifted},
+        held,
+        name::{NameEvent, NameField},
+        views::peer_rows::hinted,
+    },
+    view::find::{Found, Step},
+};
+use gpui::{
+    Context, Entity, KeyDownEvent, Pixels, Subscription, Task, Window, div, prelude::*, px,
+};
+
+pub(super) struct Bar {
+    field: Entity<NameField>,
+    found: Option<Found>,
+    search: Option<Task<()>>,
+    _events: Subscription,
+}
+
+impl LiveTerminal {
+    /// Open the bar, or give it the keys again. Whether there is output to
+    /// look in.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let view = self.view.as_ref();
+        if !view.is_some_and(|view| view.read(cx).has_screen()) {
+            return false;
+        }
+        if let Some(bar) = &self.find {
+            bar.field.update(cx, |field, cx| {
+                field.select_all(cx);
+                window.focus(&field.focus, cx);
+            });
+            return true;
+        }
+        let field = cx.new(|cx| NameField::search(window, cx).without_frame());
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |terminal, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Changed(_) => terminal.find(Step::Here, cx),
+                NameEvent::Save => terminal.find(Step::Above, cx),
+                NameEvent::Cancel => terminal.close_find(window, cx),
+            },
+        );
+        self.find = Some(Bar {
+            field,
+            found: None,
+            search: None,
+            _events: events,
+        });
+        cx.notify();
+        true
+    }
+
+    /// What the last search came to, once there is one.
+    #[cfg(test)]
+    pub fn found(&self) -> Option<Found> {
+        self.find.as_ref()?.found
+    }
+
+    /// The place found stays in sight, and selected.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        if !self.focus_terminal(window, cx) {
+            window.dispatch_action(Box::new(GiveKeysBack), cx);
+        }
+        cx.notify();
+    }
+
+    fn find(&mut self, step: Step, cx: &mut Context<Self>) {
+        let (Some(bar), Some(view)) = (&mut self.find, &self.view) else {
+            return;
+        };
+        let text = bar.field.read(cx).value().to_owned();
+        let view = view.downgrade();
+        // A step goes on from the place that the one before it leads to. Another
+        // text needs no answer for the last one.
+        let before = bar.search.take().filter(|_| step != Step::Here);
+        bar.search = Some(cx.spawn(async move |terminal, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(search) = view.update(cx, |view, cx| view.find(&text, step, cx)) else {
+                return;
+            };
+            let found = search.await;
+            let _ = terminal.update(cx, |terminal, cx| {
+                if let Some(bar) = &mut terminal.find {
+                    bar.found = found;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The bar, at the right under what is `over` the top of the terminal.
+    pub(super) fn find_bar(
+        &self,
+        over: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let bar = self.find.as_ref()?;
+        let t = tokens();
+        let focused = bar.field.read(cx).focus.is_focused(window);
+        let said = bar.found.map(|found| match found.places {
+            0 => "Not found".to_owned(),
+            places => format!("{} of {places}", found.shown),
+        });
+        let several = bar.found.is_some_and(|found| found.places > 1);
+        let step =
+            |id: &'static str, icon, label: &'static str, step: Step, cx: &mut Context<Self>| {
+                ui::icon_button_if(several, id, icon)
+                    .debug_selector(move || id.into())
+                    .aria_label(label)
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
+                    .on_click(cx.listener(move |terminal, _, window, cx| {
+                        if let Some(bar) = &terminal.find {
+                            window.focus(&bar.field.read(cx).focus.clone(), cx);
+                        }
+                        terminal.find(step, cx);
+                    }))
+            };
+        Some(
+            div()
+                .absolute()
+                .top(over + px(t.space.s8))
+                .left(px(t.space.s12))
+                .right(px(t.space.s12))
+                .flex()
+                .justify_end()
+                .child(with_lifted(|| {
+                    ui::menu()
+                        .id("find-in-terminal")
+                        .debug_selector(|| "find-in-terminal".into())
+                        .occlude()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(t.space.s4))
+                        .w(px(t.size.popover_min_width * 2.0))
+                        .min_w_0()
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .on_key_down(cx.listener(|terminal, event: &KeyDownEvent, _, cx| {
+                            let composing = |bar: &Bar| bar.field.read(cx).composing();
+                            if held::is_held(event) || terminal.find.as_ref().is_some_and(composing)
+                            {
+                                return;
+                            }
+                            let key = &event.keystroke;
+                            let step = match key.key.as_str() {
+                                "up" => Step::Above,
+                                "down" => Step::Below,
+                                "enter" if key.modifiers.shift => Step::Below,
+                                _ => return,
+                            };
+                            terminal.find(step, cx);
+                            cx.stop_propagation();
+                        }))
+                        .child(
+                            ui::field_frame(focused)
+                                .flex_1()
+                                .min_w_0()
+                                .child(ui::icon("search", t.size.icon, colors().muted))
+                                .child(hinted(&bar.field, "Find in terminal", cx))
+                                .children(said.map(|said| div().flex_shrink_0().child(said))),
+                        )
+                        .child(step(
+                            "find-above",
+                            "chevron-up",
+                            "Previous",
+                            Step::Above,
+                            cx,
+                        ))
+                        .child(step("find-below", "chevron-down", "Next", Step::Below, cx))
+                        .child(
+                            ui::icon_button("find-close", "x")
+                                .debug_selector(|| "find-close".into())
+                                .aria_label("Close")
+                                .on_click(cx.listener(|terminal, _, window, cx| {
+                                    terminal.close_find(window, cx);
+                                })),
+                        )
+                })),
+        )
+    }
+}

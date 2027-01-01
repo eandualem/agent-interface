@@ -16,6 +16,8 @@ mod decision_pictures;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod ended_code;
 #[cfg(not(feature = "skip-shell-tests"))]
+mod find_in_terminal;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod first_open;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod handover;

@@ -32,6 +32,9 @@ pub struct KeyPress {
 pub enum Scroll {
     /// Move by rows; negative moves toward earlier output.
     Lines(isize),
+    /// Show this row first, numbered as [`crate::Screen::top`] numbers them, or
+    /// the nearest to it that can be.
+    Row(usize),
     /// Show the oldest retained output.
     Top,
     /// Return to the live screen.
@@ -397,11 +400,16 @@ impl Terminal {
                 Ok(bytes)
             }
             Input::Scroll(scroll) => {
-                self.engine.scroll_viewport(match scroll {
+                let to = match scroll {
                     Scroll::Lines(rows) => ScrollViewport::Delta(*rows),
+                    Scroll::Row(row) => {
+                        self.refresh_history_epoch()?;
+                        ScrollViewport::Row(row.saturating_sub(self.dropped))
+                    }
                     Scroll::Top => ScrollViewport::Top,
                     Scroll::Bottom => ScrollViewport::Bottom,
-                });
+                };
+                self.engine.scroll_viewport(to);
                 self.cached_valid = false;
                 Ok(Vec::new())
             }
@@ -1058,5 +1066,22 @@ mod tests {
         terminal.write(b"\x1b[?2004h");
         assert!(terminal.prepare_paste(false, true).unwrap());
         assert!(terminal.prepare_paste(true, true).unwrap());
+    }
+
+    #[test]
+    fn a_row_of_the_history_is_shown_by_its_number() {
+        let mut terminal = Terminal::new(20, 3, 100).unwrap();
+        for row in 0..50 {
+            terminal.write(format!("row {row}\r\n").as_bytes());
+        }
+        let mut screen = crate::Screen::default();
+        for (row, top) in [(7, 7), (0, 0), (500, 48)] {
+            terminal
+                .encode_input(&Input::Scroll(Scroll::Row(row)))
+                .unwrap();
+            terminal.read_screen(&mut screen).unwrap();
+            assert_eq!((screen.top(), screen.first(), screen.end()), (top, 0, 51));
+        }
+        assert!(terminal.scrolled_row().unwrap().is_none());
     }
 }

@@ -509,6 +509,7 @@ impl Terminal {
         screen.mouse_input = mouse_input;
         screen.top = self.dropped + bar.offset as usize;
         screen.first = self.dropped;
+        screen.end = self.dropped + bar.total as usize;
         screen.history_epoch = self.history_epoch;
         let visible = snapshot.cursor_visible().map_err(Error)?;
         let position = snapshot.cursor_viewport().map_err(Error)?;
@@ -547,6 +548,7 @@ impl Terminal {
         screen.mouse_input = mouse_input;
         screen.top = self.dropped + bar.offset as usize;
         screen.first = self.dropped;
+        screen.end = self.dropped + bar.total as usize;
         screen.history_epoch = self.history_epoch;
         let visible = snapshot.cursor_visible().map_err(Error)?;
         let position = snapshot.cursor_viewport().map_err(Error)?;
@@ -590,6 +592,7 @@ impl Terminal {
         copied?;
         screen.top = dropped + start;
         screen.first = dropped;
+        screen.end = dropped + total;
         screen.history_epoch = self.history_epoch;
         Ok(())
     }

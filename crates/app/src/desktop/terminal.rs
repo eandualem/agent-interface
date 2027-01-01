@@ -1,6 +1,7 @@
 //! Connect each saved leaf to its actual existing tmux session.
 
 mod calm;
+mod find;
 mod moved;
 #[cfg(all(test, target_os = "linux"))]
 mod old_server_tests;
@@ -420,6 +421,8 @@ pub(super) struct LiveTerminal {
     unlisted: bool,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
+    /// What looks for text in its output, while it is open.
+    find: Option<find::Bar>,
     error: Option<String>,
     /// Whether tmux said at its last open that there is no such session.
     missing: bool,
@@ -1156,6 +1159,7 @@ impl LiveTerminal {
             doubt: calm::Doubt::default(),
             unlisted: false,
             view: None,
+            find: None,
             access: None,
             error: None,
             missing: false,
@@ -2006,6 +2010,7 @@ impl LiveTerminal {
             unlisted: false,
             access: None,
             view: Some(view),
+            find: None,
             error: None,
             missing: false,
             mismatched: false,
@@ -2458,6 +2463,7 @@ impl LiveTerminal {
                             .text_ellipsis(),
                     )
             }))
+            .children(self.find_bar(height.unwrap_or_default(), window, cx))
     }
 }
 

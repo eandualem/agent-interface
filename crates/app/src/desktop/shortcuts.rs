@@ -39,6 +39,7 @@ pub enum Command {
     PreviousWorkspace,
     FocusPanel,
     Jump,
+    Find,
 }
 
 /// Every configurable command: its settings key, label, group and default.
@@ -170,6 +171,13 @@ pub const COMMANDS: &[(Command, &str, &str, &str, &str)] = &[
         "Navigation",
         "cmd-k",
     ),
+    (
+        Command::Find,
+        "find",
+        "Find in terminal",
+        "Terminal",
+        "cmd-f",
+    ),
 ];
 
 /// Shipped Linux equivalents only. Saved chords keep their literal meaning.
@@ -195,6 +203,7 @@ pub fn platform_key(mac: &str) -> &str {
         "cmd-alt-left" => "ctrl-shift-pageup",
         "cmd-b" => "ctrl-shift-b",
         "cmd-k" => "ctrl-shift-k",
+        "cmd-f" => "ctrl-shift-f",
         "cmd-q" => "ctrl-shift-q",
         "cmd-n" => "ctrl-shift-n",
         "cmd-o" => "ctrl-shift-o",
@@ -600,7 +609,12 @@ impl Bindings {
                 saved.insert(*command);
             }
         }
-        for command in [Command::ClosePane, Command::CloseTab, Command::Detach] {
+        for command in [
+            Command::ClosePane,
+            Command::CloseTab,
+            Command::Detach,
+            Command::Find,
+        ] {
             if !saved.contains(&command)
                 && bindings.0.iter().any(|(other, chord)| {
                     *other != command && saved.contains(other) && *chord == defaults.0[&command]
