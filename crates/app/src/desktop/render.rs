@@ -40,7 +40,7 @@ impl Render for Browser {
                     browser.escape_in_terminal = false;
                     if !window.is_window_active() {
                         for terminal in browser.terminals.values() {
-                            terminal.read(cx).let_go_of_said();
+                            terminal.update(cx, |terminal, _| terminal.let_go_of_said());
                         }
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
@@ -1763,6 +1763,16 @@ impl Render for Browser {
                         }
                         window.on_mouse_event(
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                                // A pane covered or replaced meanwhile hears
+                                // nothing of it.
+                                if phase.capture()
+                                    && event.button == gpui::MouseButton::Left
+                                    && let Some(browser) = pages.upgrade()
+                                {
+                                    for terminal in browser.read(cx).terminals.values() {
+                                        terminal.read(cx).release_said();
+                                    }
+                                }
                                 if phase.bubble() {
                                     pane_drag_end(event, window, cx);
                                 }
