@@ -39,9 +39,7 @@ impl Render for Browser {
                     // One that is down now may have been pressed in another window.
                     browser.escape_in_terminal = false;
                     if !window.is_window_active() {
-                        for terminal in browser.terminals.values() {
-                            terminal.update(cx, |terminal, _| terminal.let_go_of_said());
-                        }
+                        browser.let_go_of_words(cx);
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
                             cx.notify();
@@ -117,6 +115,8 @@ impl Render for Browser {
         // app's own part: the page pressed before gives the keyboard back. A GPUI
         // focus handle does not move AppKit's first responder or X's focus.
         let press_in_app = cx.listener(|browser, _: &gpui::MouseDownEvent, _, cx| {
+            // Before the card pressed hears of it: an older press is over.
+            browser.let_go_of_words(cx);
             for (view, _) in browser.views.values() {
                 view.read(cx).focus_native();
             }
@@ -1770,13 +1770,7 @@ impl Render for Browser {
                                 if phase.capture()
                                     && let Some(browser) = pages.upgrade()
                                 {
-                                    browser.update(cx, |browser, cx| {
-                                        for terminal in browser.terminals.values() {
-                                            terminal.update(cx, |terminal, _| {
-                                                terminal.let_go_of_said()
-                                            });
-                                        }
-                                    });
+                                    browser.update(cx, |browser, cx| browser.let_go_of_words(cx));
                                 }
                                 if phase.bubble() {
                                     pane_drag_end(event, window, cx);

@@ -424,8 +424,6 @@ impl LiveTerminal {
                 .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
                     this.card.pressed = event.button == MouseButton::Left;
                 }))
-                // One whose release was never heard ends with the next.
-                .on_mouse_down_out(cx.listener(|this, _, _, _| this.card.pressed = false))
                 // With Control held macOS reports the release as a right one.
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
                     if std::mem::take(&mut this.card.pressed) {
@@ -1186,10 +1184,10 @@ mod tests {
         assert_eq!(from_panel.as_deref(), Some("before"));
     }
 
-    /// Nor does the press that began on the card choose its pane at the release of a
-    /// later drag, which began beside it while the chooser stood there.
+    /// Nor does a press on the card whose release was never heard choose its pane at
+    /// that of a later drag, which began beside it while the chooser stood there.
     #[gpui::test]
-    fn a_press_let_go_over_a_chooser_is_over(cx: &mut TestAppContext) {
+    fn a_press_lost_under_a_chooser_is_over(cx: &mut TestAppContext) {
         let (harness, mut vcx, worker) = refused("chooser-press", cx);
         split(&harness, &mut vcx);
         let other = chosen(&harness, &vcx);
@@ -1216,7 +1214,6 @@ mod tests {
         vcx.run_until_parked();
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("stopped-card").is_none());
-        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         vcx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
         harness
             .window

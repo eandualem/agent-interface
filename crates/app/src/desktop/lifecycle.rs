@@ -36,15 +36,25 @@ impl Browser {
         chooser.is_some_and(|chooser| chooser.destination.pane == pane)
     }
 
+    /// End a drag over a pane's own words and the press that began it, in every
+    /// pane: also one that is not drawn and hears nothing itself.
+    pub(super) fn let_go_of_words(&self, cx: &mut Context<Self>) {
+        for terminal in self.terminals.values() {
+            terminal.update(cx, |terminal, _| terminal.let_go_of_said());
+        }
+    }
+
     /// Copy what a drag over a pane's own words has selected so far. The keys
     /// go to that pane only once it is let go, and until then may be a running
     /// terminal's, which must not hear the Ctrl-C.
     pub(super) fn copy_dragged(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        self.terminals.iter().any(|(pane, terminal)| {
-            terminal.read(cx).said_dragged()
-                && !self.chooser_replaces(pane)
-                && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
-        })
+        // Every key typed comes by here.
+        matches!(key.key.as_str(), "c" | "insert")
+            && self.terminals.iter().any(|(pane, terminal)| {
+                terminal.read(cx).said_dragged()
+                    && !self.chooser_replaces(pane)
+                    && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
+            })
     }
 
     pub(super) fn reader_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {

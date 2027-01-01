@@ -724,10 +724,7 @@ pub(in crate::desktop) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoEle
                 if phase == gpui::DispatchPhase::Capture && event.button == gpui::MouseButton::Left
                 {
                     let _ = pressed.update(cx, |view, _| {
-                        let mut selection = view.selection().borrow_mut();
-                        selection.row_press = false;
-                        // One whose release was never heard is over too.
-                        selection.dragging = false;
+                        view.selection().borrow_mut().row_press = false;
                     });
                 }
             });
