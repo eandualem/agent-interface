@@ -562,10 +562,10 @@ impl LiveTerminal {
         let terminal = owner.read(cx);
         let over = terminal.takes_paste()
             && event.bounds.contains(&at)
-            && terminal.view.as_ref().is_some_and(|view| {
-                drag.ready()
-                    .is_some_and(|note| view.read(cx).takes_note(at, note.has_images(), cx))
-            });
+            && terminal
+                .view
+                .as_ref()
+                .is_some_and(|view| view.read(cx).takes_note(at, drag.has_images(), cx));
         drag.over_input(owner.entity_id(), over, at, cx);
     }
 

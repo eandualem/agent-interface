@@ -728,6 +728,17 @@ fn a_dragged_note_offers_to_be_pasted_only_where_it_will_be(cx: &mut TestAppCont
     type_terminal_text(&mut vcx, "a");
     let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
     wait_for_the_next_open(window, &mut vcx, &pane);
+    vcx.refresh().unwrap();
+    // A click takes back what is said of the key, not that the next ones wait.
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    let grid = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell());
+    let over = grid.unwrap().0.origin + point(gpui::px(10.), gpui::px(10.));
+    vcx.simulate_click(over, Modifiers::none());
+    assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
 
     notes::NoteDrag::of_new_note_for_test("", "ship it");
     window
@@ -745,13 +756,6 @@ fn a_dragged_note_offers_to_be_pasted_only_where_it_will_be(cx: &mut TestAppCont
         let note = kept.iter().find(|note| note.body == body).unwrap().id;
         let row = vcx.debug_bounds(format!("note-{note}").leak());
         let row = row.expect("the note in the list").center();
-        let view = window
-            .read_with(vcx, |browser, cx| {
-                browser.terminals[&pane].read(cx).terminal_view().unwrap()
-            })
-            .unwrap();
-        let grid = view.read_with(vcx, |view, _| view.grid_bounds_and_cell());
-        let over = grid.unwrap().0.origin + point(gpui::px(10.), gpui::px(10.));
         let (left, none) = (MouseButton::Left, Modifiers::none());
         vcx.simulate_mouse_down(row, left, none);
         // The first move begins the drag, the next is the first over the pane.

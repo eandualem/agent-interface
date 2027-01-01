@@ -943,6 +943,11 @@ impl NoteDrag {
         note(self.note).filter(|note| !note.is_empty() && !adding_to(self.note))
     }
 
+    /// Whether it has images. Asked at each movement, so nothing is copied.
+    pub(super) fn has_images(&self) -> bool {
+        book().get(self.note).is_some_and(Note::has_images)
+    }
+
     /// What a chat draft that takes images gets: its words, each image
     /// still named where it stands, and its images' files in that order to
     /// attach.
