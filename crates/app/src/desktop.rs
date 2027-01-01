@@ -29,6 +29,7 @@ mod core_service;
 mod design;
 mod earlier_folders;
 mod ended_code;
+mod find_bar;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;

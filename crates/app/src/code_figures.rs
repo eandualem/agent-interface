@@ -231,7 +231,7 @@ impl Prepared {
 
 /// JSON-encode `value` as a safe JavaScript string literal (also escaping
 /// U+2028/U+2029 line separators).
-fn js_string(value: &str) -> String {
+pub(crate) fn js_string(value: &str) -> String {
     let json = serde_json::to_string(value).expect("string serializes to JSON");
     if json.contains('\u{2028}') || json.contains('\u{2029}') {
         json.replace('\u{2028}', "\\u2028")

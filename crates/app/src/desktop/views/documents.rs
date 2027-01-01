@@ -1,5 +1,6 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
+pub(super) mod find;
 mod media;
 mod more;
 mod outline;
@@ -101,6 +102,8 @@ pub(super) struct State {
     /// When a press outside closed the Headings menu, so that press does not
     /// open it again on its button.
     outline_dismissed: Option<((), Instant)>,
+    /// The bar that finds text in the page, once it was opened over one.
+    find: Option<find::Bar>,
     /// The document whose history could not be read on this visit, by ID:
     /// its bar keeps the older and newer arrows until it is opened again or
     /// read again.
@@ -781,8 +784,17 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
         figures.bind_generation(generation);
     }
     pane.documents.surface.borrow().ground_last();
+    find::page_loaded(pane, cx);
     arm_figures(pane, cx);
     picture(pane, id, generation, cx);
+}
+
+/// The page is in sight again. Hidden, it was asked nothing.
+fn page_shown(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
+    if pane.documents.surface.borrow().page_generation() == generation {
+        find::page_shown(pane, cx);
+        arm_figures(pane, cx);
+    }
 }
 
 fn wake_figures(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
@@ -1023,11 +1035,20 @@ async fn apply_one_figure(
     .unwrap_or(ApplyOutcome::Stop)
 }
 
-/// Whether the pane shows its loaded Document, with no menu, video or Chat over
-/// it, and nobody writes in the Chat beside it, which a video puts away.
+/// Whether the pane shows its loaded Document, with no video in its place.
+fn in_front(pane: &ViewPane, cx: &gpui::App) -> bool {
+    let loaded = pane.documents.loaded.as_ref().map(|metadata| metadata.id);
+    pane.visible.get()
+        && pane.shown == super::Shown::Records
+        && loaded.is_some()
+        && selected(pane).map(|metadata| metadata.id) == loaded
+        && pane.videos_shown(cx).is_none()
+}
+
+/// Whether the Document is [in front](in_front) with no menu or Chat over it, and
+/// nobody writes in the Chat beside it or the find bar, which a video puts away.
 fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
     let documents = &pane.documents;
-    let loaded = documents.loaded.as_ref().map(|metadata| metadata.id);
     let menu = documents.menu_open()
         || pane.menu_open(cx)
         || pane.share.as_ref().is_some_and(|s| s.read(cx).is_open());
@@ -1037,13 +1058,7 @@ fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
         let chat = chat.read(cx);
         chat.panel_is_open() && (chat.covers() || chat.has_focus(window, cx))
     });
-    pane.visible.get()
-        && pane.shown == super::Shown::Records
-        && loaded.is_some()
-        && selected(pane).map(|metadata| metadata.id) == loaded
-        && !menu
-        && !chat
-        && pane.videos_shown(cx).is_none()
+    in_front(pane, cx) && !menu && !chat && !find::has_keys(pane, window, cx)
 }
 
 /// Open the video the page of `generation` asks for with `word` in its place.
@@ -1945,7 +1960,11 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
+pub(super) fn reader(
+    pane: &ViewPane,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
     // Drop any rectangle left by a menu or covering chat drawn while no page
     // canvas ran (still loading, error, or too large), before this frame's
     // prepaint.
@@ -2064,7 +2083,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     }),
                 };
             },
-            wake_figures,
+            page_shown,
             move |pane, failed_generation, error, cx| {
                 if selected(pane).is_some_and(|metadata| metadata.id == id)
                     && pane.documents.surface.borrow().page_generation() == failed_generation
@@ -2092,21 +2111,29 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         };
         fallback(message.into(), c.muted)
     };
-    let content = div().size_full().flex().flex_col().child(
-        div()
-            .debug_selector(|| "document-page-body".into())
-            .flex_1()
-            .min_h_0()
-            .child(body),
-    );
-    let measure = pane
-        .conversation
-        .as_ref()
-        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
+    let content = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .children(find::row(pane, window, cx))
+        .child(
+            div()
+                .debug_selector(|| "document-page-body".into())
+                .flex_1()
+                .min_h_0()
+                .child(body),
+        );
     let covering = pane
         .conversation
         .as_ref()
         .is_some_and(|conversation| conversation.read(cx).covers());
+    if covering {
+        find::leave_to_chat(pane, window, cx);
+    }
+    let measure = pane
+        .conversation
+        .as_ref()
+        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
     let chat_panel = pane.conversation.clone().map(|conversation| {
         if covering {
             div()
@@ -2585,6 +2612,158 @@ mod tests {
         assert_eq!(figures.asked(&prepared.word(1), 3, 3, true), None);
     }
 
+    /// The pane has become too narrow for the page and its Chat. What is typed goes
+    /// where it is seen.
+    #[gpui::test]
+    fn the_chat_over_a_find_bar_takes_its_keys(cx: &mut gpui::TestAppContext) {
+        use super::super::{Section, test_core::BoundViewHarness};
+        let mut harness =
+            BoundViewHarness::open_section("doc-find-narrow", Section::Documents, |_| {}, cx);
+        let own = document(1, "<p>Boats</p>");
+        let wide = gpui::size(px(1200.), px(720.));
+        harness.visual.simulate_resize(wide);
+        harness.update(|pane, _, cx| {
+            pane.stand_in_page_for_test();
+            open(pane, own.metadata.clone(), cx);
+            serve(pane, &own, cx);
+        });
+        harness.draw();
+        harness.update(|pane, window, cx| {
+            let chat = pane.conversation.clone().expect("its Chat");
+            chat.update(cx, |chat, cx| chat.open_panel(window, cx));
+        });
+        harness.draw();
+        harness.draw();
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.draw();
+        // Who has the keys: the bar, the Chat.
+        let keys = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, window, cx| {
+                let chat = pane.conversation.as_ref().unwrap().read(cx);
+                assert!(chat.panel_is_open());
+                (pane.finds(window, cx), chat.has_focus(window, cx))
+            })
+        };
+        assert_eq!(keys(&mut harness), (true, false), "side by side");
+        let narrow = gpui::size(px(414.), px(720.));
+        harness.visual.simulate_resize(narrow);
+        harness.draw();
+        harness.draw();
+        assert_eq!(keys(&mut harness), (false, true), "the Chat over the page");
+
+        // It opens by itself with another revision, and the bar takes its place and its keys.
+        let next = document(2, "<p>Ships</p>");
+        harness.update(|pane, _, cx| {
+            open(pane, next.metadata.clone(), cx);
+            serve(pane, &next, cx);
+        });
+        harness.draw();
+        harness.draw();
+        harness.update(|pane, window, cx| {
+            let chat = pane.conversation.clone().unwrap();
+            chat.update(cx, |chat, cx| chat.take_keys(window, cx));
+        });
+        assert_eq!(keys(&mut harness), (false, true), "open again");
+        let given = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = given.clone();
+        harness.visual.update(|_, cx| {
+            cx.on_action(move |_: &crate::desktop::GiveKeysBack, _| seen.set(true));
+        });
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.visual.run_until_parked();
+        assert!(harness.update(|pane, window, cx| pane.finds(window, cx)));
+        assert!(!given.get(), "the keys are taken from the bar again");
+        harness.finish();
+    }
+
+    /// WebKit gives no answer to what it is asked before it has the page.
+    #[gpui::test]
+    fn text_typed_before_the_page_is_there_is_looked_for_then(cx: &mut gpui::TestAppContext) {
+        use super::super::{Section, test_core::BoundViewHarness};
+        let mut harness =
+            BoundViewHarness::open_section("doc-find-early", Section::Documents, |_| {}, cx);
+        let own = document(1, "<p>Boats</p>");
+        harness.update(|pane, _, cx| {
+            pane.stand_in_page_for_test();
+            open(pane, own.metadata.clone(), cx);
+            serve(pane, &own, cx);
+        });
+        harness.draw();
+        let asked = |harness: &BoundViewHarness| {
+            harness.read(|pane, _| {
+                let surface = pane.documents.surface.borrow();
+                surface.figure_calls.as_ref().unwrap().take()
+            })
+        };
+        let loaded = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, _, cx| {
+                let generation = pane.documents.surface.borrow().page_generation();
+                on_page_loaded(pane, 1, generation, cx);
+            });
+            harness.visual.run_until_parked();
+        };
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.draw();
+        loaded(&mut harness);
+        let finds = |calls: &[(String, _)]| calls.iter().any(|(call, _)| call.contains("Find("));
+        assert!(!finds(&asked(&harness)), "nothing is typed yet");
+
+        harness.visual.simulate_input("boats");
+        harness.visual.run_until_parked();
+        // Dropped without a word.
+        assert!(finds(&asked(&harness)));
+        harness.visual.run_until_parked();
+        loaded(&mut harness);
+        let (last, answer) = asked(&harness).pop().expect("asked again");
+        assert!(last.ends_with(r#"Find("boats",false,true)"#), "{last}");
+        answer.send("true".into()).unwrap();
+        harness.visual.run_until_parked();
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, Some(true));
+
+        // Hidden, the page is asked nothing, and once as it is shown again.
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        harness.visual.simulate_input("s");
+        harness.visual.run_until_parked();
+        assert!(!finds(&asked(&harness)), "asked while hidden");
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, None, "the answer was of another text");
+        harness.update(|pane, _, _| pane.occlude_web(false));
+        for (expected, case) in [(true, "typed while hidden"), (false, "asked already")] {
+            harness.update(|pane, _, cx| {
+                let generation = pane.documents.surface.borrow().page_generation();
+                page_shown(pane, generation, cx);
+            });
+            assert_eq!(finds(&asked(&harness)), expected, "{case}");
+        }
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        for _ in 0.."boatss".len() {
+            harness.visual.simulate_keystrokes("backspace");
+        }
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, None, "nothing is looked for");
+
+        // A step to the next place is made up for too.
+        let shown = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(false);
+                let generation = pane.documents.surface.borrow().page_generation();
+                page_shown(pane, generation, cx);
+            });
+            asked(harness).pop().map(|(call, _)| call)
+        };
+        shown(&mut harness);
+        harness.visual.simulate_input("boats");
+        harness.visual.run_until_parked();
+        asked(&harness);
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        harness.visual.simulate_keystrokes("enter");
+        loaded(&mut harness);
+        let call = shown(&mut harness).expect("asked again");
+        assert!(call.ends_with(r#"Find("boats",false,false)"#), "{call}");
+        harness.finish();
+    }
+
     /// Back and Escape leave the Document open under it; another Document or
     /// section ends it. It has no web view here: it is refused as WebM.
     #[cfg(debug_assertions)]
@@ -2644,6 +2823,18 @@ mod tests {
         harness.update(|pane, _, cx| pane.open_bar_menu_for_test(cx));
         assert!(!on_top(&mut harness));
         harness.update(|pane, _, cx| pane.close_bar_menu(cx));
+        // Nor does it take the place of a find bar that somebody types into.
+        harness.update(|pane, window, cx| {
+            pane.stand_in_page_for_test();
+            assert!(pane.open_find(window, cx));
+        });
+        assert!(!on_top(&mut harness), "a find bar is typed into");
+        harness.update(|_, window, cx| window.blur(cx));
+        assert!(on_top(&mut harness), "a find bar only stands there");
+        harness.update(|pane, window, cx| {
+            assert!(find::escape(pane, window, cx));
+            pane.documents.surface.borrow_mut().figure_calls = None;
+        });
         // Its Chat lies over a narrow page. Beside a wide one it only counts
         // while somebody writes in it.
         for (width, over) in [(414., true), (1200., false)] {
@@ -3131,6 +3322,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3162,6 +3354,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3174,6 +3367,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3324,6 +3518,107 @@ mod tests {
             harness.draw();
 
             assert!(harness.read(|pane, _| pane.documents.loaded.is_none()));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn text_is_found_in_the_page_shown(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-find",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    core.route_document(41, &doc);
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({ "items": [] })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, window, cx| {
+                assert!(!pane.open_find(window, cx), "a list has no page");
+                pane.documents.surface.borrow_mut().figure_calls = Some(RefCell::default());
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| pane.documents.page().is_some());
+            harness.draw();
+            assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+            harness.draw();
+            let bar = harness.visual.debug_bounds("find-in-document").unwrap();
+            let page = harness.visual.debug_bounds("document-page-body").unwrap();
+            assert!(bar.bottom() <= page.origin.y, "{bar:?} over {page:?}");
+
+            // What the page is asked, by its last words, and its answers.
+            let asked = |harness: &BoundViewHarness| {
+                harness.read(|pane, _| {
+                    let surface = pane.documents.surface.borrow();
+                    surface.figure_calls.as_ref().unwrap().take()
+                })
+            };
+            let found = |harness: &BoundViewHarness| {
+                harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found())
+            };
+            harness.visual.simulate_input("qu\"");
+            harness.visual.run_until_parked();
+            let mut calls = asked(&harness);
+            let (last, answer) = calls.pop().unwrap();
+            assert!(last.ends_with(r#"("qu\"",false,true)"#), "{last}");
+            // An answer for less than what stands there by now says nothing.
+            for (_, early) in calls {
+                let _ = early.send("false".into());
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), None);
+            answer.send("true".into()).unwrap();
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), Some(true));
+            for (key, step) in [
+                ("enter", "false,false)"),
+                ("shift-enter", "true,false)"),
+                ("up", "true,false)"),
+                ("down", "false,false)"),
+            ] {
+                harness.visual.simulate_keystrokes(key);
+                harness.visual.run_until_parked();
+                let (last, answer) = asked(&harness).pop().unwrap();
+                assert!(last.ends_with(step), "{key}: {last}");
+                answer.send("false".into()).unwrap();
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), Some(false));
+
+            // The reader's Escape closes the bar before the Document.
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+            harness.draw();
+            assert!(harness.visual.debug_bounds("find-in-document").is_none());
+            assert!(harness.read(|pane, _| selected(pane).is_some()));
+
+            // It goes with the page it was opened over.
+            assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+            harness.update(|pane, _, cx| {
+                pane.documents.surface.borrow_mut().clear();
+                cx.notify();
+            });
+            harness.draw();
+            assert!(harness.visual.debug_bounds("find-in-document").is_none());
             harness.finish();
         }
 
