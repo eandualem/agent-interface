@@ -674,6 +674,23 @@ pub(super) mod tests {
         let since = harness.core.request_cursor();
         harness.click("team--worker-more");
         harness.click("team--worker-stop");
+        // The question stands, and can be answered either way, also when nobody knows
+        // any more how the agent is.
+        let mut stale = listed("worker", WORKER, "idle");
+        stale["state_source"] = json!("stale");
+        read_on(&mut harness, &[stale.clone()]);
+        harness.draw();
+        harness.click("team--worker-stop-keep");
+        let question = harness.visual.debug_bounds("team--worker-stop-confirm");
+        assert!(question.is_none(), "kept");
+        harness.click("team--worker-stop");
+        let question = harness.visual.debug_bounds("team--worker-stop-confirm");
+        assert!(question.is_none(), "not known to run");
+        read_on(&mut harness, &[listed("worker", WORKER, "idle")]);
+        harness.draw();
+        harness.click("team--worker-stop");
+        read_on(&mut harness, &[stale]);
+        harness.draw();
         harness.click("team--worker-stop-confirm");
         harness.drive_until_request(since, "POST", &path);
         stop.wait_arrived();

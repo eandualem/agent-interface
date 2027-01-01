@@ -2218,8 +2218,9 @@ mod tests {
             }
         }
 
-        /// Until the agent is known to run, a stop could reach Core before its start. And
-        /// a menu that still offers the start goes with the answer.
+        /// A stop could reach Core before the start until the agent is known to have come
+        /// up since, which one that ran already as the start was chosen is not. And a
+        /// menu that still offers the start goes with the answer.
         #[cfg(debug_assertions)]
         #[gpui::test]
         fn a_stop_waits_for_a_start_that_core_may_not_have_yet(cx: &mut TestAppContext) {
@@ -2236,34 +2237,47 @@ mod tests {
                 snapshot.update_machines(Some(machines.to_string().as_bytes()));
                 snapshot
             };
-            let unknown = list("unknown", false);
-            let (harness, mut vcx) = BrowserHarness::start(Some("lc-unheard"), true, unknown, cx);
-            let server = harness.server.as_ref().unwrap();
             let up = serde_json::json!({
                 "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
             });
-            let path = "/api/agents/coder/start";
-            let start = server.enqueue_held("POST", path, FakeReply::ok(up));
-            start_coder(&harness, &mut vcx);
-            start.wait_arrived();
-            harness
-                .window
-                .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
-                })
-                .unwrap();
-            vcx.refresh().unwrap();
-            assert!(vcx.debug_bounds("agent-action-start").is_some());
-            click(&mut vcx, "agent-action-stop");
-            let asks = vcx.debug_bounds("agent-action-stop-confirm").is_some();
-            harness.agents.as_ref().unwrap().update(list("busy", true));
-            start.release();
-            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
-            let open = harness
-                .window
-                .read_with(&vcx, |b, _| b.agent_menu.is_some());
-            harness.close(&mut vcx);
-            assert_eq!((asks, open.unwrap()), (false, false));
+            // Whether the agent came up by itself under the open menu, before the press.
+            for (label, ran) in [("lc-unheard", false), ("lc-ran", true)] {
+                let unknown = list("unknown", false);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, unknown, cx);
+                let server = harness.server.as_ref().unwrap();
+                let agents = harness.agents.as_ref().unwrap();
+                let path = "/api/agents/coder/start";
+                let start = server.enqueue_held("POST", path, FakeReply::ok(up.clone()));
+                let open_menu = |vcx: &mut VisualTestContext| {
+                    harness
+                        .window
+                        .update(vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu("coder", None, at, window, cx);
+                        })
+                        .unwrap();
+                    vcx.refresh().unwrap();
+                };
+                open_menu(&mut vcx);
+                if ran {
+                    agents.update(list("busy", true));
+                }
+                click(&mut vcx, "agent-action-start");
+                start.wait_arrived();
+                open_menu(&mut vcx);
+                let offers = vcx.debug_bounds("agent-action-start").is_some();
+                click(&mut vcx, "agent-action-stop");
+                let asks = vcx.debug_bounds("agent-action-stop-confirm").is_some();
+                agents.update(list("busy", true));
+                start.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                let open = harness
+                    .window
+                    .read_with(&vcx, |b, _| b.agent_menu.is_some());
+                harness.close(&mut vcx);
+                // One that ran as it was opened still holds.
+                assert_eq!((offers, asks, open.unwrap()), (!ran, false, ran), "{label}");
+            }
         }
 
         /// Core can take minutes to answer a start from the menu.

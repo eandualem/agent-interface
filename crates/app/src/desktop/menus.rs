@@ -195,7 +195,7 @@ impl Browser {
             // Its terminal opens also while Core has yet to answer a request.
             let waits = match action {
                 AgentAction::OpenTerminal => false,
-                AgentAction::Stop => agent.in_flight.holds_stop(agent.runs),
+                AgentAction::Stop => agent.in_flight.holds_question(),
                 AgentAction::Start { .. } | AgentAction::Restart { .. } => agent.in_flight.any(),
             };
             let color = if waits {

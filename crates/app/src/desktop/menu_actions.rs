@@ -380,10 +380,10 @@ impl Browser {
             AgentAction::Restart { .. } => Asked::Restart,
         };
         let key = action_key(&menu.connection, &menu.name);
-        if !self
-            .agent_actions_in_flight
-            .begin(key.clone(), asked, menu.runs)
-        {
+        // By now, and not as the menu was opened.
+        let agents = self.active_agents();
+        let runs = agents.is_some_and(|agents| agents.runs(&menu.name));
+        if !self.agent_actions_in_flight.begin(key.clone(), asked, runs) {
             return;
         }
         let generation = self.library_generation;

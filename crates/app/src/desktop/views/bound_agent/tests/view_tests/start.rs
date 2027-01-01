@@ -155,6 +155,12 @@ fn a_card_stops_an_agent_that_still_starts(cx: &mut gpui::TestAppContext) {
     harness.draw();
     let since = harness.core.request_cursor();
     harness.click("bound-agent-stop");
+    let mut stale = listed("builder", REG, "idle");
+    stale["state_source"] = json!("stale");
+    let stale = roster(Instant::now(), &[stale]);
+    harness.update(|pane, _, cx| take(pane, stale, cx));
+    harness.visual.run_until_parked();
+    harness.draw();
     harness.click("bound-agent-stop-confirm");
     harness.drive_until_request(since, "POST", &path);
     stop.wait_arrived();

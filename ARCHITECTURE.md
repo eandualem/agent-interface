@@ -6273,9 +6273,10 @@ and its profile: by then the status row can speak of another. Opening another li
 clears the pending actions. Core holds the agent's lock until a start's CLI is at its
 prompt or has exited, and a stop sent meanwhile waits for that lock. So the agent menu,
 Team and the card let a stop join a start that is out, and nothing else
-(`views/in_flight.rs`). Only once the roster lists the agent running (`LiveAgents::runs`),
-though: each request has a thread of its own, and until then the stop could reach Core
-first. The stop takes the place of the start in what is said, whichever is answered
+(`views/in_flight.rs`). Only once the roster lists the agent running (`LiveAgents::runs`)
+that did not run as its start was asked for, though: each request has a thread of its
+own, and until then the stop could reach Core first. That holds for asking: a question
+on screen can be answered whatever the roster says since. The stop takes the place of the start in what is said, whichever is answered
 first. A menu opened once the agent ran stays open if the start worked. A late reply checks
 `library_generation` before releasing the key or showing a notice, since the new library
 can use the same profile.
