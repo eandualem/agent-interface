@@ -827,7 +827,10 @@ impl LiveTerminal {
         self.connecting = false;
         self.launching = true;
         self.came_up = false;
+        // The roster has listed the agent stopped since its last session ended. That it
+        // runs is new from here on, also in a state that Core pushes between two reads.
         self.running = false;
+        self.gone = None;
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
@@ -2996,6 +2999,10 @@ mod tests {
 
     /// Core says why only to a start that waits for its CLI.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn a_start_from_the_pane_says_why_the_cli_exited(cx: &mut gpui::TestAppContext) {
         let (core, terminal, vcx) = stopped_worker("pane-exited", cx);
         core.route_fn("POST", START, |request| {
@@ -3028,6 +3035,10 @@ mod tests {
     /// says that it starts while the pane opens, and then leaves it to the pane to
     /// say what is wrong, also once the roster is read again.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn a_pane_that_cannot_open_says_so_before_its_start_is_answered(cx: &mut gpui::TestAppContext) {
         cannot_open("refused-early", false, cx);
     }
@@ -3035,6 +3046,10 @@ mod tests {
     /// Behind another tab the pane hears of the roster first, and only once it is drawn
     /// that its agent is no longer stopped.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn a_pane_refused_behind_another_tab_is_not_opened_again_as_it_shows(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3109,17 +3124,29 @@ mod tests {
     /// The card stays until the terminal is there, also where a fresh roster opens the
     /// pane of an agent whose session had ended.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn the_card_says_that_it_starts_until_its_pane_is_open(cx: &mut gpui::TestAppContext) {
         card_stays("card-stays", false, false, cx);
     }
 
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn the_card_of_an_answered_start_stays_until_its_pane_is_open(cx: &mut gpui::TestAppContext) {
         card_stays("card-stays-answered", true, false, cx);
     }
 
     /// Behind another tab, the answer can come before the pane is drawn again.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn the_card_of_a_start_answered_behind_another_tab_stays(cx: &mut gpui::TestAppContext) {
         card_stays("card-stays-hidden", false, true, cx);
     }
@@ -3187,6 +3214,10 @@ mod tests {
     /// The roster can lose sight of the agent during a start. That says nothing of the
     /// start, so a person still hears that it could not be confirmed.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn a_roster_that_does_not_know_leaves_a_start_unconfirmed(cx: &mut gpui::TestAppContext) {
         use crate::desktop::tests::FakeReply;
         for (remote, answer_first) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -3230,6 +3261,10 @@ mod tests {
     /// Another agent can have the name by the time the roster lists it running. The pane
     /// then tries no more, so the card gives way to what it says of the name.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn the_card_of_a_start_goes_once_its_name_is_anothers(cx: &mut gpui::TestAppContext) {
         use agent_interface_roster::lifecycle::Outcome;
         let (core, terminal, vcx) = stopped_worker("start-name-gone", cx);

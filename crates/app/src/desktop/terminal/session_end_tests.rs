@@ -923,6 +923,11 @@ impl Worker {
 
     /// The roster lists it so while its pane is behind another tab.
     fn heard(&self, stopped: bool, cx: &mut TestAppContext) {
+        self.heard_at(Instant::now(), stopped, cx);
+    }
+
+    /// Core says so, and the last whole read of the roster was at `read`.
+    fn heard_at(&self, read: Instant, stopped: bool, cx: &mut TestAppContext) {
         let profile = self.pane.core.connection().identity().clone();
         let machine = match &self.server {
             Some(_) => profile.installation_id.clone(),
@@ -936,6 +941,7 @@ impl Worker {
         }] });
         let mut snapshot = Snapshot::default();
         snapshot.update(listed.to_string().as_bytes());
+        snapshot.observed_at = Some(read);
         let agents = crate::desktop::agent_status::LiveAgents::for_identity(profile, snapshot);
         self.pane.terminal.update(cx, |terminal, cx| {
             terminal.set_restart(Some(("worker".into(), agents)), cx);
@@ -982,6 +988,22 @@ fn a_pane_opens_before_its_start_is_answered(cx: &mut TestAppContext) {
         assert!(pane.terminal.read_with(cx, attached), "remote: {remote}");
         assert_eq!(pane.view(cx), first, "remote: {remote}, opened again");
     }
+}
+
+/// Core pushes that the agent runs, which is no read of the whole roster. The last one
+/// can be from before the pane's last open found no session, and the next is far off.
+#[gpui::test]
+fn a_pane_opens_as_core_pushes_that_its_agent_runs(cx: &mut TestAppContext) {
+    let read = Instant::now();
+    let worker = Worker::stopped(true, cx);
+    let _held = worker.start(started(), cx);
+    worker.runs();
+    worker.heard_at(read, false, cx);
+    let opens = worker
+        .pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.connecting);
+    assert!(opens, "it waits for the next read");
 }
 
 /// The CLI exits in the open pane. The roster and Core's answer say so in either
