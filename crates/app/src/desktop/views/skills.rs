@@ -1279,6 +1279,76 @@ mod tests {
         harness.finish();
     }
 
+    /// In both layouts, and nothing that is not on the page comes along.
+    #[gpui::test]
+    fn what_an_empty_list_says_can_be_copied(cx: &mut gpui::TestAppContext) {
+        let mut harness = BoundViewHarness::open(
+            "skills-empty",
+            View::of(ViewKind::Skills),
+            |core| {
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(json!({ "total": 0, "items": [] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/builder",
+                    FakeReply::ok(json!({
+                        "tags": [],
+                        "skills": [],
+                        "repository": [],
+                        "user_directories": [],
+                        "user": [],
+                        "notices": []
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        let mut copied = Vec::new();
+        for (width, split) in [(1400., true), (480., false)] {
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(width), px(900.)));
+            harness.draw();
+            harness.draw();
+            assert_eq!(harness.read(|pane, _| pane.split_shown()), split);
+            for query in ["", "absent"] {
+                harness.update(|pane, _, cx| {
+                    pane.query = query.into();
+                    cx.notify();
+                });
+                harness.draw();
+                let before = gpui::ClipboardItem::new_string("before".into());
+                harness.visual.write_to_clipboard(before);
+                for key in ["secondary-a", "secondary-c"] {
+                    let key = gpui::Keystroke::parse(key).unwrap();
+                    harness.update(|pane, window, cx| pane.key(&key, window, cx));
+                }
+                let item = harness.visual.read_from_clipboard();
+                copied.push(item.and_then(|item| item.text()).unwrap_or_default());
+            }
+        }
+        harness.finish();
+        assert_eq!(
+            copied,
+            [
+                "None found.",
+                "Nothing by that name.",
+                "None found.\n\nNone found.\n\nNone found.",
+                "Nothing by that name.",
+            ],
+            "side by side, then in one column: no skills, then none by that name"
+        );
+    }
+
     #[gpui::test]
     fn narrow_skills_steps_across_all_shelves_and_syncs_shelf(cx: &mut gpui::TestAppContext) {
         let repo_path = "/tmp/example-repo/.agents/skills/repo-only";
