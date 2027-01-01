@@ -2758,6 +2758,7 @@ mod tests {
         asked(&harness);
         harness.update(|pane, _, _| pane.occlude_web(true));
         harness.visual.simulate_keystrokes("enter");
+        loaded(&mut harness);
         let call = shown(&mut harness).expect("asked again");
         assert!(call.ends_with(r#"Find("boats",false,false)"#), "{call}");
         harness.finish();

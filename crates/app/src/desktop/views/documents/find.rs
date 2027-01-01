@@ -108,9 +108,10 @@ pub(super) fn leave_to_chat(pane: &ViewPane, window: &mut Window, cx: &mut Conte
     }
 }
 
-/// The page is there. What was typed before then got no answer.
+/// The page is there. What was typed before then got no answer. What it was not asked
+/// while it was hidden waits until it is in sight.
 pub(super) fn page_loaded(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    if bar(pane).is_some_and(|bar| !bar.field.read(cx).value().is_empty()) {
+    if bar(pane).is_some_and(|bar| bar.missed.is_none() && !bar.field.read(cx).value().is_empty()) {
         find(pane, Step::Here, cx);
     }
 }
