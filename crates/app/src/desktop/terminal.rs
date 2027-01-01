@@ -824,10 +824,11 @@ impl LiveTerminal {
         };
         cx.emit(Starting);
         // An open under way is not of what this starts, nor is a remote one's next try.
-        // Each open from here on is.
+        // Each open from here on is. A pane that was trying opens once the agent runs,
+        // also where this start fails and another one brings it up.
         self.task = None;
         self.connecting = false;
-        self.remote_retry = false;
+        self.remote_restarting |= std::mem::take(&mut self.remote_retry);
         self.launching = true;
         self.came_up = false;
         // The roster has listed the agent stopped since its last session ended. That it

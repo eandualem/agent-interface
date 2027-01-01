@@ -1031,6 +1031,25 @@ fn a_start_ends_the_tries_from_before_it(cx: &mut TestAppContext) {
     assert!(opens, "it waits for the next read");
 }
 
+/// Such a pane still opens by itself where its start was refused and the agent is
+/// started elsewhere later.
+#[gpui::test]
+fn a_refused_start_leaves_a_pane_that_was_trying_to_open(cx: &mut TestAppContext) {
+    let worker = Worker::stopped(true, cx);
+    let pane = &worker.pane;
+    pane.terminal.update(cx, |terminal, _| {
+        // As after an open that the service was away for.
+        (terminal.remote_retry, terminal.remote_restarting) = (true, false);
+    });
+    worker.start(exited(), cx).release();
+    pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+    assert_eq!(worker.said(cx).as_deref(), Some(EXITED));
+    worker.listed(true, cx);
+    worker.runs();
+    worker.listed(false, cx);
+    pane.wait("open of what was started elsewhere", NO_TICK, cx, attached);
+}
+
 /// The CLI exits in the open pane. The roster and Core's answer say so in either
 /// order, and the reason stays.
 #[gpui::test]
