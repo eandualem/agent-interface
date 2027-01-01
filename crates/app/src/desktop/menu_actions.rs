@@ -278,6 +278,7 @@ impl Browser {
         let status = agents.known(name);
         let unheard = agents.unheard(name);
         let may_start_unheard = agents.may_start_unheard(name);
+        let runs = agents.runs(name);
         let machine = agents
             .machine(name)
             .filter(|machine| machine.is_remote(connection.identity()))
@@ -306,7 +307,7 @@ impl Browser {
             may_start_unheard,
             machine,
             in_flight,
-            runs: agents.runs(name),
+            runs,
             confirming_stop: false,
         });
         if let Some(focus) = &self.navigation {
