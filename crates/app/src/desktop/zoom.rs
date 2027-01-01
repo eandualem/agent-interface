@@ -171,8 +171,9 @@ pub(super) fn relayout(cx: &mut App) {
                         gpui::px(y),
                     ));
                 }
-                // A minimized window no longer says whether it is maximized.
-                let waits = window.is_maximized() || window.is_fullscreen() || !window.is_visible();
+                // A minimized window no longer says whether it is maximized, and
+                // one on no screen can't be asked on macOS.
+                let waits = !window.is_visible() || window.is_maximized() || window.is_fullscreen();
                 if let Ok(browser) = root.downcast::<super::Browser>() {
                     browser.update(cx, |browser, _| browser.least_size_waits = waits);
                 }
