@@ -34,8 +34,8 @@ fn action_key(connection: &Connection, name: &str) -> (String, String) {
     (connection.identity().profile_id.clone(), name.to_owned())
 }
 
-/// A start or restart asked for in the agent menu. The window says that it is
-/// under way for as long as it keeps this.
+/// A start, stop or restart asked for in the agent menu. The window says that it
+/// is under way for as long as it keeps this.
 pub(super) struct UnderWay {
     does: Does,
     name: String,
@@ -50,6 +50,7 @@ enum Does {
         /// It has gone unanswered for long.
         slow: Cell<bool>,
     },
+    Stop,
     /// Core carries it out later.
     Restart,
 }
@@ -129,7 +130,15 @@ impl Browser {
         self.under_way.iter().any(|own| Rc::ptr_eq(own, restart))
     }
 
-    /// What the status row says while a start or restart from the agent menu is
+    /// What the status row says of the newest start or stop from the agent menu,
+    /// before anything older, as Core soon answers it. A restart can last, and
+    /// stands behind the other messages.
+    pub(super) fn awaits_answer(&self) -> Option<String> {
+        let newest = self.under_way.last()?;
+        (!matches!(newest.does, Does::Restart)).then(|| self.under_way())?
+    }
+
+    /// What the status row says while something asked for in the agent menu is
     /// under way.
     pub(super) fn under_way(&self) -> Option<String> {
         let own = self.under_way.last()?;
@@ -144,6 +153,7 @@ impl Browser {
             }
             Does::Start { resume: true, .. } => format!("Resuming {name}…"),
             Does::Start { resume: false, .. } => format!("Starting {name}…"),
+            Does::Stop => format!("Stopping {name}…"),
             Does::Restart => format!("Restarting {name}…"),
         })
     }
@@ -377,31 +387,29 @@ impl Browser {
         let registration = menu.registration_id;
         let agent = format!("{name} in {}", connection.profile_name());
         let does = match action {
-            AgentAction::Start { resume } => Some(Does::Start {
+            AgentAction::Start { resume } => Does::Start {
                 resume,
                 slow: Cell::new(false),
-            }),
-            AgentAction::Restart { .. } => Some(Does::Restart),
-            AgentAction::Stop | AgentAction::OpenTerminal => None,
+            },
+            AgentAction::Stop => Does::Stop,
+            AgentAction::Restart { .. } => Does::Restart,
+            AgentAction::OpenTerminal => unreachable!(),
         };
-        let under_way = does.map(|does| {
-            Rc::new(UnderWay {
-                does,
-                name: name.clone(),
-                connection: connection.clone(),
-                origin,
-            })
+        let under_way = Rc::new(UnderWay {
+            does,
+            name: name.clone(),
+            connection: connection.clone(),
+            origin,
         });
-        self.under_way.extend(under_way.clone());
-        // `under_way` says the others.
-        self.save_notice = matches!(action, AgentAction::Stop).then(|| format!("Stopping {name}…"));
-        let slow = under_way.clone().map(|own| {
-            slow_start::when_slow(cx, move |_: &mut Self, cx| {
-                if let Does::Start { slow, .. } = &own.does {
-                    slow.set(true);
-                    cx.notify();
-                }
-            })
+        self.under_way.push(under_way.clone());
+        // `under_way` says it from here.
+        self.save_notice = None;
+        let own = under_way.clone();
+        let slow = slow_start::when_slow(cx, move |_: &mut Self, cx| {
+            if let Does::Start { slow, .. } = &own.does {
+                slow.set(true);
+                cx.notify();
+            }
         });
         let work = apart("agent-lifecycle", move || {
             let outcome = match action {
@@ -449,18 +457,16 @@ impl Browser {
                     browser.menu_dismissed = true;
                     cx.notify();
                 }
-                if let Some(own) = under_way {
-                    if let Some(id) = taken {
-                        // Core takes one only when the agent's last has ended:
-                        // how that went no longer matters.
-                        browser
-                            .under_way
-                            .retain(|old| Rc::ptr_eq(old, &own) || !old.same_agent(&own));
-                        own.follow(id, cx);
-                        return;
-                    }
-                    browser.under_way.retain(|old| !Rc::ptr_eq(old, &own));
+                if let Some(id) = taken {
+                    // Core takes one only when the agent's last has ended:
+                    // how that went no longer matters.
+                    browser
+                        .under_way
+                        .retain(|old| Rc::ptr_eq(old, &under_way) || !old.same_agent(&under_way));
+                    under_way.follow(id, cx);
+                    return;
                 }
+                browser.under_way.retain(|old| !Rc::ptr_eq(old, &under_way));
                 if let Some(message) = message {
                     // The person may have moved on, or asked something of another
                     // agent: the result replaces whatever is said by now.

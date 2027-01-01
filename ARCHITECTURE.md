@@ -6260,9 +6260,11 @@ keeps each one (`Browser::under_way`) and asks Core's history every five seconds
 the connection that the restart was asked through, for as long as Core lists it as
 pending. The status row's words come from the newest one kept, as it is drawn, so they name
 the profile once another workspace is shown. A notice that comes later stands before
-them, while asking for a start or restart takes away the one said before. A start stands
-in the same list until Core answers it, with words of its own once that takes long, so
-no start changes the line of another. A failure becomes a notice, always with the
+them, while asking for a start, stop or restart takes away the one said before. A start
+or stop stands in the same list until Core answers it, a start with words of its own
+once that takes long, so none changes the line of another. Core soon answers these two,
+so their words also stand before an older error or presence notice, a restart's behind
+them. A failure becomes a notice, always with the
 profile's name. The window checks for an
 outstanding menu action when each history read returns. While a start, stop
 or restart for that profile and agent awaits a reply, the window ignores
@@ -6272,7 +6274,7 @@ refuses or the outcome is unknown, the window shows that reply and asks again
 about the earlier restart on the next round. A fresh failure can then replace
 the reply. A restart that worked or is no longer kept there says nothing.
 After 24 consecutive failed reads, a notice says that the restart could not be
-confirmed, unless another message is shown or a start or restart is still under way.
+confirmed, unless another message is shown or something else is still under way.
 Opening another library ends the asking.
 
 An agent card follows Start, Resume and Restart through the same roster

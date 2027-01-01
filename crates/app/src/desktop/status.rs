@@ -777,6 +777,7 @@ impl Browser {
     pub(super) fn message(&self) -> Option<String> {
         self.save_notice
             .clone()
+            .or_else(|| self.awaits_answer())
             .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
             .or_else(|| {
                 self.presence_notice
