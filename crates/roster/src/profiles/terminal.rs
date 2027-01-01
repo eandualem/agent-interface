@@ -287,7 +287,7 @@ impl Connection {
     /// check does: a service that restarted since still serves the profile.
     /// Core grants access on the host. Run views require a watch grant.
     ///
-    /// A machine older than [`TELLS_STOPPING`] that is stopping refuses an open
+    /// A machine with a Core older than 0.5.6 that is stopping refuses an open
     /// as if the one that asks had been removed from the profile. Told so by the
     /// home, that one ends all its agents and leaves. So away from such a home a
     /// terminal is asked for only after a read that the home has just answered,
