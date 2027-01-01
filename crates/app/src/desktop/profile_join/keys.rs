@@ -1,5 +1,5 @@
-//! The page by keyboard alone, as first run shows it. In Settings it stays as it
-//! is.
+//! The page by keyboard alone, as first run shows it. In Settings, whose own stops
+//! reach the page, Return presses only what has the keys.
 
 use super::{Pane, Stage};
 use crate::desktop::name::NameField;

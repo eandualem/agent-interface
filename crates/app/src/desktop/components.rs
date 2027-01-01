@@ -31,7 +31,7 @@ pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
 pub use scrolls::*;
-pub use stops::{Stops, stop_field, stop_quiet};
+pub use stops::{Stops, button_focus, field_focus, stop_apart, stop_field, stop_quiet, stop_row};
 pub use views::*;
 
 /// Apply a type style.
@@ -99,7 +99,7 @@ fn icon_button_on(
     hover: Rgba,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    div()
+    let button = div()
         .id(id.into())
         .flex_shrink_0()
         .size(px(t.size.icon_button))
@@ -118,7 +118,8 @@ fn icon_button_on(
                 el
             }
         })
-        .child(icon(name, t.size.icon, color))
+        .child(icon(name, t.size.icon, color));
+    if ready { stop_quiet(button) } else { button }
 }
 
 /// A list row on a surface: rounded, filled when selected or hovered.
@@ -513,7 +514,7 @@ pub fn menu_item_if(
     right: Option<String>,
 ) -> Stateful<Div> {
     let t = tokens();
-    div()
+    let item = div()
         .id(id.into())
         .flex()
         .items_center()
@@ -542,7 +543,8 @@ pub fn menu_item_if(
                 .text_ellipsis()
                 .child(label.into()),
         )
-        .children(right.map(key_hint))
+        .children(right.map(key_hint));
+    if ready { stop_quiet(item) } else { item }
 }
 
 /// Restart in an agent's menus: its conversation ends, or goes on.
