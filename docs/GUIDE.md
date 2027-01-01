@@ -687,8 +687,9 @@ even if Core refuses it.
 In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
 goes away once the agent runs, however it was started. When that takes longer, the
 message says that the agent is still starting; so does the status row after a
-start from the agent menu. If the CLI exits before
-the agent comes online, the message shows the reason Core reports.
+start from the agent menu, until the agent is ready. If the CLI exits before
+the agent comes online, the message shows the reason Core reports, in the status
+row too.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be

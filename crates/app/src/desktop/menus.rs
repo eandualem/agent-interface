@@ -192,16 +192,18 @@ impl Browser {
                    label: &'static str,
                    danger: bool,
                    action: AgentAction| {
-            let color = if agent.in_flight {
+            // Its terminal opens also while Core has yet to answer a request.
+            let waits = agent.in_flight && !matches!(action, AgentAction::OpenTerminal);
+            let color = if waits {
                 c.faint
             } else if danger {
                 c.attention_text
             } else {
                 c.muted
             };
-            let item = ui::menu_item_if(!agent.in_flight, id, mark(icon_name, color), label, None)
+            let item = ui::menu_item_if(!waits, id, mark(icon_name, color), label, None)
                 .debug_selector(move || id.into());
-            if agent.in_flight {
+            if waits {
                 menu.child(item.text_color(c.faint))
             } else {
                 let ticket = ticket.clone();

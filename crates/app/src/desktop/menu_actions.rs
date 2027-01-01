@@ -16,7 +16,7 @@ use super::{
 };
 use crate::library::Library;
 use agent_interface_roster::{
-    lifecycle::{ActionOutcome, start_reason},
+    lifecycle::{ActionOutcome, Outcome, start_reason},
     profiles::{
         Connection,
         runtime_accounts::{RestartStatus, Restarted},
@@ -373,9 +373,13 @@ impl Browser {
             AgentAction::Restart { .. } => None,
             AgentAction::OpenTerminal => unreachable!(),
         };
+        // What the status row says of a start until Core answers it.
+        let mut waits = Vec::new();
         let slow = if let AgentAction::Start { resume } = action {
             let pending = self.save_notice.clone();
             let still = slow_start::still_starting(&name, resume);
+            waits.extend(pending.clone());
+            waits.push(still.clone());
             let origin = origin.clone();
             Some(slow_start::when_slow(cx, move |browser: &mut Self, cx| {
                 // Something else may be said by now, or in another workspace the
@@ -395,10 +399,12 @@ impl Browser {
             let outcome = match action {
                 AgentAction::Start { resume } => {
                     let since = Instant::now();
+                    // Only a start that waits for its CLI hears why that exited.
                     let outcome =
-                        connection.start_agent(&name, registration.as_deref(), resume, false);
+                        connection.start_agent(&name, registration.as_deref(), resume, true);
                     slow_start::record("menu", since, &outcome);
-                    return (outcome.roster_message(), None);
+                    let up = matches!(outcome, Outcome::Accepted(_));
+                    return ((!up).then(|| outcome.roster_message()), None);
                 }
                 AgentAction::Stop => connection.stop_agent(&name, registration.as_deref()),
                 AgentAction::Restart { resume } => {
@@ -410,14 +416,14 @@ impl Browser {
                 ActionOutcome::Restarting { id, .. } => *id,
                 _ => None,
             };
-            (outcome.message(), taken)
+            (Some(outcome.message()), taken)
         });
         cx.spawn(async move |this, cx| {
             let (message, taken) = match work {
                 Some(reply) => reply
                     .await
-                    .unwrap_or_else(|_| (ActionOutcome::Unknown.message(), None)),
-                None => (NOT_SENT.into(), None),
+                    .unwrap_or_else(|_| (Some(ActionOutcome::Unknown.message()), None)),
+                None => (Some(NOT_SENT.into()), None),
             };
             drop(slow);
             let _ = this.update(cx, |browser, cx| {
@@ -426,7 +432,8 @@ impl Browser {
                     return;
                 }
                 browser.agent_actions_in_flight.remove(&key);
-                // Opened meanwhile, it takes no press and shows what the agent did before.
+                // Opened meanwhile, it only opens the terminal and shows what the agent
+                // did before.
                 let old = browser.agent_menu.as_ref();
                 if old.is_some_and(|menu| action_key(&menu.connection, &menu.name) == key) {
                     browser.close_menus();
@@ -446,9 +453,18 @@ impl Browser {
                     }
                     browser.restarts.retain(|own| !Rc::ptr_eq(own, &restart));
                 }
-                // The person may have moved on, or asked something of another agent:
-                // the result replaces whatever is said by now.
-                browser.save_notice = Some(format!("{agent}: {message}"));
+                if let Some(message) = message {
+                    // The person may have moved on, or asked something of another
+                    // agent: the result replaces whatever is said by now.
+                    browser.save_notice = Some(format!("{agent}: {message}"));
+                } else if browser
+                    .save_notice
+                    .as_ref()
+                    .is_some_and(|said| waits.contains(said))
+                {
+                    // It is up, which its row shows.
+                    browser.save_notice = None;
+                }
                 cx.notify();
             });
         })
