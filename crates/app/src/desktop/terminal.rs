@@ -462,8 +462,6 @@ pub(super) struct LiveTerminal {
     /// the agent running, or its terminal opened. That the roster does not list it
     /// stopped is not enough: it may not know.
     came_up: bool,
-    /// The registration that the last start asked for here was meant for, if known.
-    launched: Option<String>,
     launch_result: Option<agent_interface_roster::lifecycle::Outcome>,
     launch_result_agent: Option<String>,
     /// The card over a stopped agent's last output.
@@ -699,7 +697,10 @@ impl LiveTerminal {
         };
         let seen = Observation::of(&agents, &name);
         let status = agents.get(&name);
-        self.set_stopped_detail(status.since, status.runtime.clone(), cx);
+        // Any other state has a time of its own, which says nothing of a stop.
+        let stopped = status.state == super::components::AgentState::Offline;
+        let since = status.since.filter(|_| stopped);
+        self.set_stopped_detail(since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
         let said = agents.tmux_mismatch();
         if self.tmux_said != said {
@@ -839,11 +840,13 @@ impl LiveTerminal {
         self.launch_result_agent = None;
         self.restarts.launched();
         let chosen = if connection.start_registration_listed() {
+            // Core checks it again, at the start and at each open. So the pane goes on
+            // with this one, also where an open of it was refused just now.
+            self.refused = None;
             shown.clone()
         } else {
             self.listed_registration()
         };
-        self.launched = chosen.clone();
         self.choose(chosen, cx);
         let name = agent.clone();
         let (resume, runtime) = match &launch {
@@ -906,7 +909,7 @@ impl LiveTerminal {
             self.launch_result_agent = Some(agent);
             self.forget_ended_launch();
             // The name can be another agent's by now.
-            if !refused && !self.blocks_an_open() && !self.start_lost_its_name() {
+            if !refused && !self.blocks_an_open() {
                 self.start(cx);
             }
             self.sync_reconnect_task(cx);
@@ -1150,7 +1153,6 @@ impl LiveTerminal {
             default_size: None,
             launching: false,
             came_up: false,
-            launched: None,
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
@@ -1993,7 +1995,6 @@ impl LiveTerminal {
             default_size: None,
             launching: false,
             came_up: false,
-            launched: None,
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
@@ -2994,17 +2995,21 @@ mod tests {
     fn running_elsewhere(
         core: &crate::desktop::tests::FakeCore,
     ) -> crate::desktop::agent_status::LiveAgents {
-        listed_elsewhere(core, "starting", true)
+        listed_elsewhere(core, true, "019a7b201f007a528b136c4d2e9f0a17")
     }
 
     fn listed_elsewhere(
         core: &crate::desktop::tests::FakeCore,
-        state: &str,
         online: bool,
+        registration: &str,
     ) -> crate::desktop::agent_status::LiveAgents {
         let mut running = agent_interface_roster::Snapshot::default();
+        // Since when it is in its state, which Core need not say of a stopped one.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let since = online.then(|| now.unwrap().as_secs_f64() + 5.0);
+        let state = if online { "starting" } else { "offline" };
         let listed = serde_json::json!({ "items": [{
-            "name": "worker", "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "name": "worker", "registration_id": registration, "state_since": since,
             "runtime": "codex", "state": state, "online": online,
             "machine": { "id": "other-machine", "name": "laptop" }
         }] });
@@ -3312,42 +3317,62 @@ mod tests {
         assert!(vcx.debug_bounds("reopen-remote").is_some());
     }
 
-    /// Another agent has the name while a start of this pane's own one is out, or once it
-    /// worked. Its terminal is not opened, and no card says that it starts.
+    /// The next frame finds the agent registered as `registration` under the name.
+    fn lists(
+        terminal: &mut LiveTerminal,
+        core: &crate::desktop::tests::FakeCore,
+        online: bool,
+        registration: &str,
+        cx: &mut Context<LiveTerminal>,
+    ) {
+        terminal.set_agent((!online).then(|| "worker".into()), None, cx);
+        let agents = listed_elsewhere(core, online, registration);
+        terminal.set_restart(Some(("worker".into(), agents)), cx);
+    }
+
+    /// A start goes on with the agent that it was pressed for, also where Core refused an
+    /// open of it between the press and its release. Where another one has the name, nothing
+    /// is opened for it, and no card says that it starts.
     #[gpui::test]
     fn a_start_is_not_taken_for_another_agents(cx: &mut gpui::TestAppContext) {
         use agent_interface_roster::lifecycle::Outcome;
         const OWN: &str = "019a7b201f007a528b136c4d2e9f0a99";
-        let core = crate::desktop::tests::FakeCore::start_listing(
-            "start-of-another",
-            &["agent_start_restart_registration_v1"],
-        );
-        let (core, terminal, vcx) = stopped_worker_on(core, cx);
-        let started = serde_json::json!({
-            "ok": true, "session": "worker", "already_existed": false, "ready": "ready"
-        });
-        let answer = crate::desktop::tests::FakeReply::ok(started);
-        let _held = core.enqueue_held("POST", START, answer);
-        let (running, stopped) = (
-            running_elsewhere(&core),
-            listed_elsewhere(&core, "offline", false),
-        );
-        terminal.update(vcx, |terminal, cx| {
-            // Core refused an open of it between the press and its release.
-            terminal.registration = Some(OWN.into());
-            terminal.lose_the_name(Some(OWN.into()), cx);
-            terminal.agent = Some("worker".into());
-            terminal.launch(Launch::Resume, Some(OWN.into()), cx);
-            terminal.set_agent(None, None, cx);
-            terminal.set_restart(Some(("worker".into(), running)), cx);
-            assert!(!terminal.connecting, "it opens the other one");
-
-            terminal.set_agent(Some("worker".into()), None, cx);
-            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
-            assert!(!terminal.connecting, "the answer opens the other one");
-            terminal.set_restart(Some(("worker".into(), stopped)), cx);
-            assert_eq!(terminal.launch_result, None, "the other one starts");
-        });
+        const ANOTHER: &str = "019a7b201f007a528b136c4d2e9f0a17";
+        for answered in [false, true] {
+            let core = crate::desktop::tests::FakeCore::start_listing(
+                "start-of-another",
+                &["agent_start_restart_registration_v1"],
+            );
+            let (core, terminal, vcx) = stopped_worker_on(core, cx);
+            vcx.run_until_parked();
+            let answer = crate::desktop::tests::FakeReply::ok(exited());
+            let _held = core.enqueue_held("POST", START, answer);
+            let since = core.request_cursor();
+            terminal.update(vcx, |terminal, cx| {
+                terminal.registration = Some(OWN.into());
+                terminal.lose_the_name(Some(OWN.into()), cx);
+                terminal.agent = Some("worker".into());
+                terminal.launch(Launch::Resume, Some(OWN.into()), cx);
+                lists(terminal, &core, true, ANOTHER, cx);
+                assert!(!terminal.connecting, "the roster opens the other one");
+                if answered {
+                    let worked = Outcome::AlreadyRunning;
+                    terminal.take_launch_answer("worker".into(), worked, cx);
+                    assert!(!terminal.connecting, "the answer opens the other one");
+                    lists(terminal, &core, false, ANOTHER, cx);
+                    assert_eq!(terminal.launch_result, None, "the other one starts");
+                } else {
+                    // A roster from before can list its own. Core is asked for that one.
+                    lists(terminal, &core, true, OWN, cx);
+                    assert!(terminal.connecting, "it does not open its own");
+                }
+            });
+            if !answered {
+                vcx.run_until_parked();
+                let asked = core.wait_for_request(since, "POST", OPEN);
+                assert_eq!(asked.json()["expected_registration_id"], OWN);
+            }
+        }
     }
 
     /// An open that Core refused may end between the press and its release. The start
