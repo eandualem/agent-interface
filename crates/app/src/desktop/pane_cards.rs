@@ -298,7 +298,19 @@ impl Browser {
             // Unfocused, a pane stands on the window with no outline.
             gpui::transparent_black().into()
         };
-        let (inline, overlay) = match settings::pane_headers() {
+        // One that shows on hover would hide a place found in the first rows.
+        let headers = match settings::pane_headers() {
+            PaneHeaders::Hover
+                if cards
+                    .terminals
+                    .get(&leaf.id)
+                    .is_some_and(|terminal| terminal.read(cx).find_field(cx).is_some()) =>
+            {
+                PaneHeaders::Off
+            }
+            headers => headers,
+        };
+        let (inline, overlay) = match headers {
             // A view draws its own header, as in the design.
             _ if is_view => (None, None),
             PaneHeaders::Always => (
@@ -415,7 +427,7 @@ impl Browser {
                         // panes laid out around it.
                         let in_header = !draft
                             && !left_draft
-                            && (is_view || settings::pane_headers() != PaneHeaders::Off)
+                            && (is_view || headers != PaneHeaders::Off)
                             && browser
                                 .pane_bounds
                                 .borrow()

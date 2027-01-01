@@ -39,6 +39,7 @@ pub enum Command {
     PreviousWorkspace,
     FocusPanel,
     Jump,
+    Find,
 }
 
 /// Every configurable command: its settings key, label, group and default.
@@ -170,6 +171,13 @@ pub const COMMANDS: &[(Command, &str, &str, &str, &str)] = &[
         "Navigation",
         "cmd-k",
     ),
+    (
+        Command::Find,
+        "find",
+        "Find in terminal",
+        "Terminal",
+        "cmd-f",
+    ),
 ];
 
 /// Shipped Linux equivalents only. Saved chords keep their literal meaning.
@@ -195,6 +203,7 @@ pub fn platform_key(mac: &str) -> &str {
         "cmd-alt-left" => "ctrl-shift-pageup",
         "cmd-b" => "ctrl-shift-b",
         "cmd-k" => "ctrl-shift-k",
+        "cmd-f" => "ctrl-shift-f",
         "cmd-q" => "ctrl-shift-q",
         "cmd-n" => "ctrl-shift-n",
         "cmd-o" => "ctrl-shift-o",
@@ -600,7 +609,12 @@ impl Bindings {
                 saved.insert(*command);
             }
         }
-        for command in [Command::ClosePane, Command::CloseTab, Command::Detach] {
+        for command in [
+            Command::ClosePane,
+            Command::CloseTab,
+            Command::Detach,
+            Command::Find,
+        ] {
             if !saved.contains(&command)
                 && bindings.0.iter().any(|(other, chord)| {
                     *other != command && saved.contains(other) && *chord == defaults.0[&command]
@@ -650,6 +664,13 @@ pub fn command_for(keystroke: &gpui::Keystroke) -> Option<Command> {
         .command_for(keystroke)
 }
 
+/// The command a key press runs while a page, a quick view or Jump has the keys.
+/// Finding text is a terminal's alone: the page may have its own, and the others
+/// keep the keys.
+pub fn command_over_page(keystroke: &gpui::Keystroke) -> Option<Command> {
+    command_for(keystroke).filter(|command| *command != Command::Find)
+}
+
 /// A command's current key, as menus show it.
 pub fn label(command: Command) -> String {
     CURRENT
@@ -662,6 +683,14 @@ pub fn label(command: Command) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_keeps_the_key_that_finds_text_in_a_terminal() {
+        let pressed = |mac| gpui::Keystroke::parse(platform_key(mac)).unwrap();
+        assert_eq!(command_for(&pressed("cmd-f")), Some(Command::Find));
+        assert_eq!(command_over_page(&pressed("cmd-f")), None);
+        assert_eq!(command_over_page(&pressed("cmd-k")), Some(Command::Jump));
+    }
 
     #[test]
     fn assignments_refuse_clashes_and_reserved_keys_and_save_only_changes() {

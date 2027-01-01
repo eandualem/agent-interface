@@ -549,7 +549,7 @@ impl BrowserView {
                 .borrow()
                 .all_bindings_for_input(std::slice::from_ref(keystroke))
                 .is_empty()
-                || super::shortcuts::command_for(keystroke).is_some()
+                || super::shortcuts::command_over_page(keystroke).is_some()
                 || super::shortcuts::numbered(keystroke).is_some()
         };
         match key_press(keystroke, event.is_held, cfg!(target_os = "macos")) {

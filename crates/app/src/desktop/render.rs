@@ -477,9 +477,9 @@ impl Render for Browser {
                             let shown = !browser.profile_flow_here(cx)
                                 && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             let focused = window.focused(cx);
-                            // Jump, an inline rename or the banner's code already
-                            // holding the keys keeps them across both Connected
-                            // events.
+                            // Jump, an inline rename, the banner's code or a find bar
+                            // already holding the keys keeps them across both
+                            // Connected events.
                             let typing = [
                                 browser.jump.as_ref().map(|jump| &jump.field),
                                 browser.editing.as_ref().map(|edit| &edit.field),
@@ -488,7 +488,8 @@ impl Render for Browser {
                             .into_iter()
                             .flatten()
                             .any(|field| field.read(cx).focus.is_focused(window))
-                                || browser.code_has_keys(window, cx);
+                                || browser.code_has_keys(window, cx)
+                                || browser.find_has_keys(window, cx);
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -1406,7 +1407,7 @@ impl Render for Browser {
                     // highlight unless an input method is composing. Only a
                     // shortcut that moves focus elsewhere closes Jump first.
                     if let Some(jump) = &browser.jump {
-                        let command = shortcuts::command_for(key);
+                        let command = shortcuts::command_over_page(key);
                         let numbered = if cfg!(target_os = "macos") {
                             key.modifiers.platform
                                 && !key.modifiers.control
@@ -1433,7 +1434,9 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if let Some(chooser) = &browser.chooser {
+                    // One in another pane leaves the find bar its keys.
+                    let finding = browser.find_has_keys(window, cx);
+                    if let Some(chooser) = browser.chooser.as_ref().filter(|_| !finding) {
                         if key.key == "escape" && !chooser.view.read(cx).composing(cx) {
                             browser.chooser = None;
                             if let Some(focus) = &browser.navigation {
@@ -1466,7 +1469,7 @@ impl Render for Browser {
                             browser.quick_lets_go(window, cx);
                         } else {
                             if navigating
-                                && shortcuts::command_for(key).is_none()
+                                && shortcuts::command_over_page(key).is_none()
                                 && !(super::held::is_held(event) && escape)
                                 && browser.quick.shown().is_some_and(|quick| {
                                     quick.update(cx, |view, cx| view.key(key, window, cx))
@@ -1488,7 +1491,7 @@ impl Render for Browser {
                             // acts on the panes, the view staying open
                             // without the keys; any other key stays with
                             // the view, never reaching the panes under it.
-                            let command = shortcuts::command_for(key);
+                            let command = shortcuts::command_over_page(key);
                             if command == Some(shortcuts::Command::ClosePane) {
                                 browser.close_quick(cx);
                                 cx.stop_propagation();
@@ -1612,6 +1615,25 @@ impl Render for Browser {
                             };
                             browser.open_jump(point(px(t.space.s12), below), window, cx);
                             true
+                        }
+                        Some(shortcuts::Command::Find) => {
+                            let pane = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                            // Only in a terminal that is drawn.
+                            let chosen_for = browser
+                                .chooser
+                                .as_ref()
+                                .map(|chooser| &chooser.destination.pane);
+                            let terminal = pane
+                                .filter(|pane| {
+                                    !browser.profile_flow_here(cx)
+                                        && chosen_for != Some(pane)
+                                        && !browser.views.contains_key(pane)
+                                })
+                                .and_then(|pane| browser.terminals.get(&pane).cloned());
+                            if let Some(terminal) = &terminal {
+                                terminal.update(cx, |terminal, cx| terminal.open_find(window, cx));
+                            }
+                            terminal.is_some()
                         }
                         _ => false,
                     };
@@ -2038,6 +2060,13 @@ impl Browser {
             .any(|terminal| terminal.read(cx).has_focus(window, cx))
     }
 
+    /// Whether what is typed goes into a terminal's find bar.
+    fn find_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.terminals
+            .values()
+            .any(|terminal| terminal.read(cx).finds(window, cx))
+    }
+
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
@@ -2049,6 +2078,15 @@ impl Browser {
             .then(|| self.focus_before_overlay.take())
             .flatten();
         let closing = closed.is_some();
+        // A find bar that had them goes before the terminal that waits for them.
+        let held = closed.as_ref().and_then(|(focus, _)| focus.upgrade());
+        let finding = held.is_some_and(|held| {
+            let mut terminals = self.terminals.values();
+            terminals.any(|terminal| terminal.read(cx).find_field(cx).as_ref() == Some(&held))
+        });
+        if finding {
+            self.terminal_to_focus = None;
+        }
         let waiting = closed
             .as_ref()
             .filter(|_| !self.profile_flow_here(cx))

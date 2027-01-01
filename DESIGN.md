@@ -1122,6 +1122,13 @@ opened from, then the one it makes. Other workspaces show as they are.
   workspace, found by parts of words in any order, the best first in each group;
   Up and Down move, Enter goes, Escape closes. An offline agent is there only
   once something is typed, after all that run.
+- Command-F (Ctrl+Shift+F on Linux) opens the find bar over the top right of the
+  chosen terminal (`terminal/find.rs`): a `menu` frame with a field, which says
+  `2 of 7` or **Not found**, and the buttons for the place above, the one below and
+  Close. It lies over the terminal, whose size stays. The place shown is the
+  terminal's own selection and stays when Escape closes it. Where it can't be
+  scrolled out from under the bar, the bar moves to the foot. A pane header that shows
+  on hover stays away while the bar is open.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

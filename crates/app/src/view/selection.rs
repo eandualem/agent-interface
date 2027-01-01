@@ -7,7 +7,7 @@ use agent_interface_term::{Screen, Width};
 use agent_interface_tmux::control::PaneId;
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Unit {
     Character,
     Word,
@@ -15,7 +15,7 @@ enum Unit {
 }
 
 /// Positions count cells from the oldest history row: `row * cols + col`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Selection {
     pub pane: PaneId,
     pub dragging: bool,
@@ -49,6 +49,25 @@ impl Selection {
 
     pub fn reselect(&self, screen: &Screen, row: u16, col: u16, clicks: usize) -> Self {
         Self::new(self.pane, screen, row, col, clicks)
+    }
+
+    /// The cells `place`, counted from the oldest history row as `screen`
+    /// numbers them.
+    pub fn of(pane: PaneId, screen: &Screen, place: Range<usize>) -> Self {
+        Self {
+            pane,
+            dragging: false,
+            cols: usize::from(screen.cols()),
+            history_epoch: screen.history_epoch(),
+            anchor: place.clone(),
+            head: place,
+            unit: Unit::Character,
+        }
+    }
+
+    /// Its first cell.
+    pub fn start(&self) -> usize {
+        self.anchor.start.min(self.head.start)
     }
 
     pub fn uses_boundaries(&self) -> bool {

@@ -40,6 +40,7 @@ use address::Address;
 use backend::Backend;
 mod clipboard;
 pub(crate) mod files;
+pub(crate) mod find;
 mod readable;
 mod scroll;
 mod selection;
@@ -1254,24 +1255,31 @@ impl TerminalView {
         self.focus.is_focused(window)
     }
 
+    /// The pane to type into: the one chosen last if it is still there, else the
+    /// first that has a screen.
+    fn ready_pane(&self) -> Option<PaneId> {
+        let grid = self.grid.borrow();
+        let preferred = self.input.unwrap_or(self.initial_input);
+        let ready = |id: &PaneId| {
+            grid.layout.iter().any(|pane| pane.id == *id) && grid.screens.contains_key(id)
+        };
+        let panes = grid.layout.iter().map(|pane| pane.id);
+        std::iter::once(preferred).chain(panes).find(ready)
+    }
+
+    /// Take the keys for what is shown, as a press on it does: to copy it and
+    /// scroll, also once its session has ended.
+    pub(crate) fn take_keys(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus, cx);
+    }
+
     /// Take the keys; false while there is no screen to type into.
     pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.take_update();
         if self.panes().is_finished() {
             return false;
         }
-        let grid = self.grid.borrow();
-        let preferred = self.input.unwrap_or(self.initial_input);
-        let ready = |id: PaneId| {
-            grid.layout.iter().any(|pane| pane.id == id) && grid.screens.contains_key(&id)
-        };
-        let input = if ready(preferred) {
-            Some(preferred)
-        } else {
-            grid.layout.iter().map(|pane| pane.id).find(|id| ready(*id))
-        };
-        drop(grid);
-        let Some(input) = input else {
+        let Some(input) = self.ready_pane() else {
             return false;
         };
         self.input = Some(input);
@@ -3545,6 +3553,8 @@ mod tests {
             closed: AtomicBool,
             finished: AtomicBool,
             failure: Mutex<Option<String>>,
+            /// The rows that a read of the history answers, whichever it asks for.
+            rows: Mutex<Option<Screen>>,
         }
 
         impl TestBackend {
@@ -3574,6 +3584,7 @@ mod tests {
                     closed: AtomicBool::new(false),
                     finished: AtomicBool::new(false),
                     failure: Mutex::new(None),
+                    rows: Mutex::new(None),
                 })
             }
 
@@ -3634,7 +3645,7 @@ mod tests {
             }
 
             fn read_rows(&self, _pane: PaneId, _rows: Range<usize>) -> io::Result<Screen> {
-                Ok(Screen::default())
+                Ok(self.rows.lock().unwrap().clone().unwrap_or_default())
             }
 
             fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
@@ -5184,6 +5195,114 @@ mod tests {
             }
         }
 
+        /// Whether the place is in sight is for the session's worker to say, which
+        /// knows of the steps before. The last screen of an ended one can't scroll,
+        /// so there the bar would cover its first row.
+        #[gpui::test]
+        fn a_search_answers_only_from_the_history_it_was_asked_of(cx: &mut TestAppContext) {
+            let printed = |cols| {
+                let mut terminal = agent_interface_term::Terminal::new(cols, 10, 1000).unwrap();
+                let output = "hay\r\n".repeat(30) + "first\r\n" + &"hay\r\n".repeat(8);
+                terminal.write(output.as_bytes());
+                let mut screen = Screen::default();
+                terminal.read_screen(&mut screen).unwrap();
+                (terminal, screen)
+            };
+            let rows_of = |cols| {
+                let (mut terminal, mut screen) = printed(cols);
+                let rows = screen.first()..screen.end();
+                terminal.read_rows(rows, &mut screen).unwrap();
+                Some(screen)
+            };
+            let backend = TestBackend::with_text(PaneId(1), b"");
+            let pending = backend.pending.lock().unwrap().take();
+            let screens = vec![(PaneId(1), printed(40).1)];
+            *backend.pending.lock().unwrap() = pending.map(|update| Update { screens, ..update });
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let mut ask = |rows: Option<Screen>, ends: bool| {
+                *backend.rows.lock().unwrap() = rows;
+                let found = view.update(vcx, |view, cx| {
+                    view.find("first", find::Step::Here, px(20.), cx)
+                });
+                backend.finished.fetch_or(ends, Ordering::AcqRel);
+                vcx.run_until_parked();
+                futures::FutureExt::now_or_never(found).unwrap()
+            };
+            let narrower = ask(rows_of(30), false);
+            assert_eq!(narrower, None, "wrapped for another width");
+
+            let mut first = find::Found {
+                places: 1,
+                shown: 1,
+                covered: false,
+            };
+            assert_eq!(ask(rows_of(40), false), Some(first));
+            let (_, sent) = backend.wait_sent(1).remove(0);
+            let Input::Scroll(Scroll::Show { row, end, .. }) = sent else {
+                panic!("{sent:?}");
+            };
+            assert_eq!((row, end), (30, 31));
+
+            assert_eq!(ask(rows_of(40), true), None, "ended meanwhile");
+            first.covered = true;
+            assert_eq!(ask(None, false), Some(first));
+
+            // Drawn up, as over the card of a stopped agent, or cut at the right.
+            for lifts in [true, false] {
+                let found = view.update(vcx, |view, cx| {
+                    let mut grid = view.grid.borrow_mut();
+                    if lifts {
+                        grid.lifted = grid.cell.height;
+                    } else {
+                        // To the middle of the word.
+                        let width = grid.cell.width * 3.;
+                        grid.bounds.as_mut().unwrap().size.width = width;
+                    }
+                    drop(grid);
+                    view.find("first", find::Step::Here, px(20.), cx)
+                });
+                vcx.run_until_parked();
+                let found = futures::FutureExt::now_or_never(found).unwrap();
+                assert_eq!(found, Some(find::Found::default()), "lifts: {lifts}");
+            }
+        }
+
+        /// The search is asked while the screen is as it is, and answered later.
+        #[gpui::test]
+        fn what_is_selected_during_a_search_stays(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"first second");
+            let (view, vcx) = mount_terminal(backend, cx);
+            for (selected, stays) in [(false, false), (true, true)] {
+                let found = view.update(vcx, |view, cx| {
+                    let word = |col| {
+                        let grid = view.grid.borrow();
+                        Selection::new(PaneId(1), &grid.screens[&PaneId(1)], 0, col, 2)
+                    };
+                    let (before, meanwhile) = (word(0), word(7));
+                    view.grid.borrow_mut().selection = Some(before);
+                    let found = view.find("third", find::Step::Here, px(0.), cx);
+                    if selected {
+                        view.grid.borrow_mut().selection = Some(meanwhile);
+                    }
+                    found
+                });
+                vcx.run_until_parked();
+                assert_eq!(
+                    futures::FutureExt::now_or_never(found).unwrap().is_none(),
+                    stays
+                );
+                view.read_with(vcx, |view, _| {
+                    assert_eq!(view.grid.borrow().selection.is_some(), stays)
+                });
+            }
+            let nothing = view.update(vcx, |view, cx| view.find("", find::Step::Above, px(0.), cx));
+            vcx.run_until_parked();
+            assert_eq!(futures::FutureExt::now_or_never(nothing), Some(None));
+            view.read_with(vcx, |view, _| {
+                assert!(view.grid.borrow().selection.is_some())
+            });
+        }
+
         #[gpui::test]
         fn escape_clears_active_selection_without_sending_escape_to_backend(
             cx: &mut TestAppContext,
@@ -5270,6 +5389,7 @@ mod tests {
                 closed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 failure: Mutex::new(None),
+                rows: Mutex::new(None),
             });
             let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
             let backend_for_view = Arc::clone(&backend);
@@ -5935,6 +6055,7 @@ mod tests {
                 closed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 failure: Mutex::new(None),
+                rows: Mutex::new(None),
             });
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
 

@@ -1173,11 +1173,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             let payload = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{screen}"
             );
-            let _ = stream.write_all(payload.as_bytes());
-            let _ = stream.flush();
+            // Written beside the requests: the app asks who answers before it reads
+            // on, and a long screen waits for that where the socket holds little.
             if let Ok(handle) = std::thread::Builder::new()
                 .name("fake-remote-terminal".into())
                 .spawn(move || {
+                    let _ = stream.write_all(payload.as_bytes());
+                    let _ = stream.flush();
                     let mut reader = BufReader::new(stream);
                     let mut line = String::new();
                     while let Ok(n) = reader.read_line(&mut line) {
