@@ -214,8 +214,8 @@ fn a_page_is_chosen_by_keys_and_follows_them_down(cx: &mut gpui::TestAppContext)
     keys.harness.close(&mut keys.cx);
 }
 
-/// In a window as narrow as one at 200% can be made, nothing that Tab reaches on
-/// General is cut off at the side.
+/// In a window narrower than its least size, as a tiling window manager can make
+/// one, nothing that Tab reaches on General is cut off at the side.
 #[gpui::test]
 fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
     let mut keys = Keys::open("settings-tab-narrow", Page::General, cx);
@@ -234,6 +234,118 @@ fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
             "{id} at {link:?} in {page:?}"
         );
     }
+    keys.harness.close(&mut keys.cx);
+}
+
+/// A new window is smaller than its least size once the interface is at 200%: it
+/// grows to that. One with room enough keeps its size.
+#[gpui::test]
+fn a_larger_interface_gives_its_window_room(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-room", Page::Appearance, cx);
+    let t = &tokens().size;
+    let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
+    let roomy = gpui::size(px(t.window_width), px(t.window_height));
+    keys.to("interface-larger", "tab");
+    for (had, has) in [
+        (roomy, roomy),
+        // What a new window has at 200%, and one that is only too low.
+        (roomy.map(|side| side / 2.), least),
+        (
+            gpui::size(roomy.width, least.height - px(20.)),
+            gpui::size(roomy.width, least.height),
+        ),
+    ] {
+        keys.cx.simulate_resize(had);
+        keys.settle();
+        keys.press("enter");
+        let now = keys.cx.update(|window, _| window.viewport_size());
+        assert_eq!(now, has, "from {had:?}");
+    }
+    keys.harness.close(&mut keys.cx);
+}
+
+/// A window that fills the screen keeps its size, and grows once it is restored to a
+/// size that is too small, though it may say only after the resize that it left full
+/// screen. It grows once: a tiling window manager may make it small again.
+#[gpui::test]
+fn a_restored_window_gets_the_room_it_needs(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-restored", Page::Appearance, cx);
+    let t = &tokens().size;
+    let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
+    let small = gpui::size(px(520.), px(350.));
+    let size = |keys: &mut Keys| {
+        keys.cx
+            .update(|window, _| window.window_bounds().get_bounds().size)
+    };
+    let resized = |keys: &mut Keys| {
+        keys.cx.simulate_resize(small);
+        // As a real window does when its bounds change.
+        let window = keys.harness.window;
+        window
+            .update(&mut keys.cx, |browser, window, cx| {
+                browser.remember_window(window, cx);
+            })
+            .unwrap();
+    };
+    let settled = |keys: &mut Keys| {
+        keys.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        keys.settle();
+        size(keys)
+    };
+    keys.to("interface-larger", "tab");
+    keys.cx.update(|window, _| window.toggle_fullscreen());
+    keys.cx.simulate_resize(small);
+    keys.press("enter");
+    assert_eq!(settled(&mut keys), small, "it fills the screen");
+    resized(&mut keys);
+    keys.cx.update(|window, _| window.toggle_fullscreen());
+    assert_eq!(settled(&mut keys), least, "restored");
+    resized(&mut keys);
+    assert_eq!(settled(&mut keys), small, "made small again");
+    keys.harness.close(&mut keys.cx);
+}
+
+/// A window hidden as the interface gets larger grows once it is shown.
+#[gpui::test]
+fn a_hidden_window_gets_the_room_it_needs_once_shown(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-hidden", Page::Appearance, cx);
+    let t = &tokens().size;
+    let small = gpui::size(px(520.), px(350.));
+    let size = |keys: &mut Keys| {
+        keys.cx
+            .update(|window, _| window.window_bounds().get_bounds().size)
+    };
+    keys.to("interface-larger", "tab");
+    keys.cx.simulate_resize(small);
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    keys.press("enter");
+    assert_eq!(size(&mut keys), small, "hidden");
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    keys.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    keys.settle();
+    let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
+    assert_eq!(size(&mut keys), least, "shown");
+
+    // Shown, but made larger again before it was looked at: it grows at once, and
+    // not a second time.
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    keys.press("enter");
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    keys.press("enter");
+    keys.cx.simulate_resize(small);
+    keys.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    keys.settle();
+    assert_eq!(size(&mut keys), small, "made small by hand");
     keys.harness.close(&mut keys.cx);
 }
 

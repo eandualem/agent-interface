@@ -521,7 +521,9 @@ App, or sign in with your own account, in **Access → GitHub**.
 
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
-small or too large, such as a 4K display under WSL. **Themes.** Settings ›
+small or too large, such as a 4K display under WSL.
+A window too small for the size you choose grows, as far as the screen and your
+window manager allow. **Themes.** Settings ›
 Appearance groups themes into dark and light previews. It includes the two
 defaults, twelve popular themes (Dracula, One Dark,
 Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and

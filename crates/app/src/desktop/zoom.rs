@@ -147,19 +147,21 @@ pub fn set(percent: u32) {
     FACTOR.store((percent as f32 / 100.0).to_bits(), Ordering::Relaxed);
 }
 
-/// Apply a changed scale or window button position to every open window.
+/// Apply a changed scale or window button position to every open window. A
+/// window that is too small for a larger interface grows to its least size, a
+/// maximized or hidden one once it is restored and shown.
 pub(super) fn relayout(cx: &mut App) {
     // Each window takes the new scale and lays out again; deferred so
     // this window is no longer borrowed.
     cx.defer(|cx| {
         for window in cx.windows() {
-            let _ = window.update(cx, |_root, window, cx| {
+            let _ = window.update(cx, |root, window, cx| {
                 // Native window buttons keep their place: in the main
                 // window's controls row, else in the top strip.
                 #[cfg(target_os = "macos")]
                 {
                     let size = &super::design::tokens().size;
-                    let y = if _root.downcast::<super::Browser>().is_ok() {
+                    let y = if root.clone().downcast::<super::Browser>().is_ok() {
                         size.controls_row_y
                     } else {
                         size.window_controls_y
@@ -169,10 +171,78 @@ pub(super) fn relayout(cx: &mut App) {
                         gpui::px(y),
                     ));
                 }
-                window.bounds_changed(cx)
+                // A minimized window no longer says whether it is maximized, and
+                // one on no screen can't be asked on macOS.
+                let waits = !window.is_visible() || window.is_maximized() || window.is_fullscreen();
+                if let Ok(browser) = root.downcast::<super::Browser>() {
+                    browser.update(cx, |browser, _| browser.least_size_waits = waits);
+                }
+                if !waits {
+                    grow_to_least_size(window, cx);
+                }
+                window.bounds_changed(cx);
+                if let Err(error) = lower_least_size(window, least_size(window, cx)) {
+                    tracing::warn!(event = "least_size", %error);
+                }
             });
         }
     });
+}
+
+/// The smallest size the views are laid out for, or the screen's where that
+/// is smaller.
+fn least_size(window: &gpui::Window, cx: &App) -> Size<Pixels> {
+    let t = &super::design::tokens().size;
+    let least = size(gpui::px(t.window_min_width), gpui::px(t.window_min_height));
+    window
+        .display(cx)
+        .map_or(least, |display| least.min(&display.visible_bounds().size))
+}
+
+pub(super) fn grow_to_least_size(window: &mut gpui::Window, cx: &App) {
+    let now = window.window_bounds().get_bounds().size;
+    let room = now.max(&least_size(window, cx));
+    if room != now {
+        window.resize(room);
+    }
+}
+
+/// Let the window be made as small as the interface size of now allows: GPUI
+/// tells the system its least size only as it opens. That only ever gets
+/// smaller here. A larger one could hold an open window as it is: xfwm4 neither
+/// maximizes nor restores a window to less, and on a Mac it may not fit the
+/// next screen.
+#[cfg(target_os = "macos")]
+fn lower_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
+    let least = grow_size(least);
+    agent_interface_webview_host::lower_least_size(
+        window,
+        f64::from(least.width),
+        f64::from(least.height),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn lower_least_size(
+    window: &gpui::Window,
+    least: Size<Pixels>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use raw_window_handle::RawWindowHandle;
+    use x11rb::properties::WmSizeHints;
+    let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        return Err(HandleError::NotSupported.into());
+    };
+    let (connection, _) = x11rb::connect(None)?;
+    let id = handle.window.get();
+    let mut hints = WmSizeHints::get_normal_hints(&connection, id)?
+        .reply()?
+        .unwrap_or_default();
+    // X11 counts the display's own pixels.
+    let pixels = |extent: Pixels| (f32::from(extent) * window.scale_factor()).round() as i32;
+    let (width, height) = (pixels(least.width), pixels(least.height));
+    hints.min_size = hints.min_size.map(|(w, h)| (w.min(width), h.min(height)));
+    hints.set_normal_hints(&connection, id)?.check()?;
+    Ok(())
 }
 
 /// The platform for this machine, drawing at the interface size.
