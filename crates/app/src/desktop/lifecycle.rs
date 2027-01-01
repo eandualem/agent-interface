@@ -1808,18 +1808,18 @@ mod tests {
         }
 
         #[gpui::test]
-        fn agent_start_sends_post_and_surfaces_accepted_notice(cx: &mut TestAppContext) {
+        fn a_start_from_the_menu_says_so_until_the_agent_is_up(cx: &mut TestAppContext) {
             let (harness, mut vcx) =
                 BrowserHarness::start(Some("lc-start"), true, coder_snapshot("offline", None), cx);
             let server = harness.server.as_ref().unwrap();
-            server.route(
+            let held = server.enqueue_held(
                 "POST",
                 "/api/agents/coder/start",
                 FakeReply::ok(serde_json::json!({
                     "ok": true,
                     "session": "coder",
                     "already_existed": false,
-                    "ready": "not_waited",
+                    "ready": "ready",
                     "reason": null,
                 })),
             );
@@ -1845,19 +1845,132 @@ mod tests {
             let req = server.wait_for_request(cursor, "POST", "/api/agents/coder/start");
             assert_eq!(
                 req.json(),
-                serde_json::json!({ "resume": true, "wait": false })
+                serde_json::json!({ "resume": true, "wait": true })
             );
             assert_eq!(
                 req.header("x-agent-interface-profile-id"),
                 Some(server.profile_id())
             );
 
+            assert_eq!(said(&harness, &vcx).as_deref(), Some("Resuming coder…"));
+            held.release();
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
-            let notice = harness
+            assert_eq!(said(&harness, &vcx), None);
+            harness.close(&mut vcx);
+        }
+
+        /// Press Start new in the menu of `coder`.
+        fn start_coder(harness: &BrowserHarness, vcx: &mut VisualTestContext) {
+            harness
                 .window
-                .read_with(&vcx, |b, _| b.save_notice.clone())
+                .update(vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let start = AgentAction::Start { resume: false };
+                    browser.agent_action(&ticket, start, window, cx);
+                })
                 .unwrap();
-            assert_eq!(notice.as_deref(), Some("coder in lc-start: Starting…"));
+        }
+
+        /// Core says why only to a start that waits for its CLI.
+        #[gpui::test]
+        fn a_start_from_the_menu_says_why_the_cli_exited(cx: &mut TestAppContext) {
+            const WHY: &str = "The CLI exited with status 17.";
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-exited"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            server.route_fn("POST", "/api/agents/coder/start", |request| {
+                FakeReply::ok(if request.json()["wait"] == true {
+                    serde_json::json!({ "ok": false, "ready": "exited", "reason": WHY })
+                } else {
+                    serde_json::json!({
+                        "ok": true, "session": "coder", "already_existed": false,
+                        "ready": "not_waited"
+                    })
+                })
+            });
+            start_coder(&harness, &mut vcx);
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let why = format!("coder in lc-exited: {WHY}");
+            assert_eq!(said(&harness, &vcx), Some(why));
+            harness.close(&mut vcx);
+        }
+
+        /// A start that worked takes away its own line, late or not, and no other.
+        #[gpui::test]
+        fn a_start_that_worked_leaves_what_was_said_since(cx: &mut TestAppContext) {
+            for (label, newer) in [("lc-up", None), ("lc-up-newer", Some("Something newer."))] {
+                let snapshot = coder_snapshot("offline", None);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let up = FakeReply::ok(serde_json::json!({
+                    "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                }));
+                let held = server.enqueue_held("POST", "/api/agents/coder/start", up);
+                start_coder(&harness, &mut vcx);
+                held.wait_arrived();
+                vcx.executor()
+                    .advance_clock(std::time::Duration::from_secs(11));
+                vcx.run_until_parked();
+                let still = "Still starting coder. This can take a few minutes.";
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(still), "{label}");
+                if let Some(newer) = newer {
+                    harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            browser.save_notice = Some(newer.into());
+                        })
+                        .unwrap();
+                }
+                held.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                assert_eq!(said(&harness, &vcx).as_deref(), newer, "{label}");
+                harness.close(&mut vcx);
+            }
+        }
+
+        /// The agent runs before its start has its answer: its terminal can be opened.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_menu_opens_the_terminal_of_an_agent_that_is_still_starting(cx: &mut TestAppContext) {
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-opens"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            let up = FakeReply::ok(serde_json::json!({
+                "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+            }));
+            let held = server.enqueue_held("POST", "/api/agents/coder/start", up);
+            start_coder(&harness, &mut vcx);
+            held.wait_arrived();
+            let mut runs = Snapshot::default();
+            let listed = serde_json::json!({ "items": [{
+                "name": "coder", "state": "busy", "state_source": "push", "online": true,
+                "machine": { "id": "other-machine", "name": "laptop" },
+            }] });
+            runs.update(listed.to_string().as_bytes());
+            harness.agents.as_ref().unwrap().update(runs);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+            // Whether the menu is open, and whether it asks before it stops.
+            let menu = |vcx: &VisualTestContext| {
+                harness
+                    .window
+                    .read_with(vcx, |browser, _| {
+                        browser.agent_menu.as_ref().map(|menu| menu.confirming_stop)
+                    })
+                    .unwrap()
+            };
+            click(&mut vcx, "agent-action-stop");
+            assert_eq!(menu(&vcx), Some(false), "Stop waits for the answer");
+            click(&mut vcx, "agent-action-open");
+            assert_eq!(menu(&vcx), None, "Open terminal does not");
+            held.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
             harness.close(&mut vcx);
         }
 
@@ -1947,7 +2060,7 @@ mod tests {
                     AgentAction::Start { resume: true },
                     "/api/agents/coder/start",
                     serde_json::json!({
-                        "resume": true, "wait": false, "expected_registration_id": reg
+                        "resume": true, "wait": true, "expected_registration_id": reg
                     }),
                 ),
                 (
