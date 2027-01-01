@@ -42,18 +42,26 @@ impl Address {
         let start = line[..at].rfind(' ').map_or(0, |blank| blank + 1);
         let end = line[at..].find(' ').map_or(line.len(), |blank| at + blank);
         let word = line.get(start..end)?.to_ascii_lowercase();
-        let scheme = ["http://", "https://"]
-            .iter()
-            .filter_map(|scheme| word.find(scheme))
-            .min()?;
+        let mut schemes = word.match_indices("http").map(|(at, _)| at).filter(|at| {
+            let rest = &word[*at..];
+            rest.starts_with("http://") || rest.starts_with("https://")
+        });
+        // One in quotes stands for itself, also right behind another.
+        let quoted = |scheme: &usize| word[..*scheme].ends_with('\'');
+        let scheme = schemes
+            .clone()
+            .filter(|scheme| start + scheme <= at && quoted(scheme))
+            .last()
+            .or_else(|| schemes.next())?;
         let mut url = &line[start + scheme..end];
-        if line[..start + scheme].ends_with('\'') {
+        if quoted(&scheme) {
             url = url.split('\'').next().unwrap_or(url);
         }
         let url = without_punctuation(url);
         let taken = start + scheme..start + scheme + url.len();
-        // Letters up to the end of the last row may go on below it.
-        if !taken.contains(&at) || (end == line.len() && last + 1 == screen.rows()) {
+        // Letters up to the end of the last row may go on below it, a wide one
+        // also behind a blank.
+        if !taken.contains(&at) || (end + 1 >= line.len() && last + 1 == screen.rows()) {
             return None;
         }
         // What goes on in other letters is another address than its beginning.
@@ -109,12 +117,13 @@ fn runs_on(screen: &Screen, row: u16) -> bool {
 /// `address` without what ends the sentence or the brackets it stands in.
 fn without_punctuation(address: &str) -> &str {
     let count = |sought| address.matches(sought).count();
-    let (mut opened, mut closed) = (count('('), count(')'));
+    let (mut opened, mut closed, mut quotes) = (count('('), count(')'), count('\''));
     address.trim_end_matches(|last| {
         match last {
             ')' if closed > opened => closed -= 1,
             '(' => opened -= 1,
-            '.' | ',' | ';' | ':' | '!' | '?' | '*' | '\'' => {}
+            '\'' if quotes % 2 == 1 => quotes -= 1,
+            '.' | ',' | ';' | ':' | '!' | '?' | '*' => {}
             _ => return false,
         }
         true
@@ -209,6 +218,7 @@ mod tests {
             ("https://a.dev/O'Brien", "https://a.dev/O'Brien"),
             ("['https://a.dev/x','y']", "https://a.dev/x"),
             ("at 'https://a.dev/x'.", "https://a.dev/x"),
+            ("https://a.dev/?q='abc'.", "https://a.dev/?q='abc'"),
             ("https://a.dev/x_(y)).", "https://a.dev/x_(y)"),
             ("**http://localhost:3000/**", "http://localhost:3000/"),
         ] {
@@ -230,6 +240,14 @@ mod tests {
         assert_eq!(found, expected);
         assert_eq!(Address::at(&screen, 9, 0), None);
         assert_eq!(Address::at(&screen, 0, 40), None);
+    }
+
+    #[test]
+    fn each_of_two_quoted_addresses_opens_by_itself() {
+        let screen = screen(40, "['https://a.dev/x','https://b.dev/y']");
+        let found = [10, 30].map(|col| Address::at(&screen, 0, col).map(|found| found.url));
+        let expected = ["https://a.dev/x", "https://b.dev/y"].map(|url| Some(url.into()));
+        assert_eq!(found, expected);
     }
 
     /// Its beginning alone would be another site or page.
@@ -260,7 +278,12 @@ mod tests {
         let found = Address::at(&hidden, 0, 9).map(|found| found.url);
         assert_eq!(found.as_deref(), Some("https://a.dev"));
 
-        for last in ["https://a.dev/pull/1", "https://example.com."] {
+        // Of the last, the wide letter is below.
+        for last in [
+            "https://a.dev/pull/1",
+            "https://example.com.",
+            "https://example.co.",
+        ] {
             let cut = screen(20, &format!("\r\n\r\n\r\n{last}"));
             assert_eq!(Address::at(&cut, 3, 9), None, "{last}");
         }
