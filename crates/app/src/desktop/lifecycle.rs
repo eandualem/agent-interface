@@ -1996,9 +1996,9 @@ mod tests {
                 assert_eq!(said(&harness, &vcx).as_deref(), Some(OTHER));
 
                 let (next, last) = if other_first {
-                    (&second, &first)
+                    (second, first)
                 } else {
-                    (&first, &second)
+                    (first, second)
                 };
                 next.release();
                 harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.len() == 1);
