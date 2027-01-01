@@ -44,6 +44,8 @@ struct Answers {
     home: Option<serde_json::Value>,
     agents: (u16, serde_json::Value),
     machines: (u16, serde_json::Value),
+    /// The same once it has refused a terminal, if it is another answer then.
+    machines_after: Option<(u16, serde_json::Value)>,
     /// The code it refuses a terminal with, else it opens it.
     refusal: Option<&'static str>,
     /// How often the terminal is opened, one after the other.
@@ -56,6 +58,7 @@ impl Default for Answers {
             home: None,
             agents: (200, serde_json::json!({"items": []})),
             machines: (200, serde_json::json!({"machines": []})),
+            machines_after: None,
             refusal: None,
             opens: 1,
         }
@@ -90,6 +93,7 @@ fn opened_as(
     }
     let service = thread::spawn(move || {
         let mut asked = Vec::new();
+        let (mut machines, mut machines_after) = (answers.machines, answers.machines_after);
         loop {
             let (mut socket, _) = listener.accept().unwrap();
             // A connection that asks for nothing ends the service.
@@ -102,8 +106,9 @@ fn opened_as(
             let (status, body) = match route.as_str() {
                 "GET /api/profile" => (200, profile.to_string()),
                 "GET /api/agents" => (answers.agents.0, answers.agents.1.to_string()),
-                "GET /api/status/services" => (answers.machines.0, answers.machines.1.to_string()),
+                "GET /api/status/services" => (machines.0, machines.1.to_string()),
                 "POST /api/terminals/open" if answers.refusal.is_some() => {
+                    machines = machines_after.take().unwrap_or(machines);
                     let changed = answers.refusal == Some("registration_changed");
                     let detail = serde_json::json!({"code": answers.refusal, "message": "No."});
                     let detail = serde_json::json!({"detail": detail}).to_string();
@@ -315,7 +320,14 @@ fn only_the_home_takes_a_removal_for_a_machine_out_of_reach() {
                 ..Answers::default()
             };
             let (asked, error) = asked_to_open("worker", answers);
-            assert_eq!(asked.last().unwrap(), "POST /api/terminals/open");
+            // Away from it, whose machine the agent runs on is read then.
+            let looks = code == "machine_removed" && home != Some(json!(true));
+            let last = if looks {
+                "GET /api/agents"
+            } else {
+                "POST /api/terminals/open"
+            };
+            assert_eq!(asked.last().unwrap(), last, "home {home:?}, {code}");
             assert_eq!(error, Some(kind), "home {home:?}, {code}");
         }
     }
@@ -365,6 +377,18 @@ fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
         let error = removed("worker", agents, machines);
         assert_eq!(error, Some(io::ErrorKind::Other), "{case}");
     }
+    // What was read before the open doesn't count: the home may be another since.
+    let answers = Answers {
+        home: Some(json!(false)),
+        agents: third(),
+        machines: known(),
+        machines_after: Some((503, json!({}))),
+        refusal: Some("machine_removed"),
+        ..Answers::default()
+    };
+    let (asked, error) = asked_to_open("worker", answers);
+    assert_eq!(asked.last().unwrap(), "GET /api/status/services");
+    assert_eq!(error, Some(io::ErrorKind::Other), "machines not read");
     let run = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
     let error = removed(run, third(), known());
     assert_eq!(error, Some(io::ErrorKind::Other), "a run's view");
