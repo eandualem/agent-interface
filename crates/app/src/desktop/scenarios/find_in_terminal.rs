@@ -15,7 +15,9 @@ use super::{
 };
 use crate::{
     desktop::{
-        Browser, shortcuts,
+        Browser,
+        settings_profiles::Origin,
+        shortcuts,
         tests::{FakeCore, FakeReply},
     },
     view::find::Found,
