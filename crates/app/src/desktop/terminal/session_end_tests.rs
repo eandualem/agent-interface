@@ -496,6 +496,80 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
     harness.close(&mut vcx);
 }
 
+/// After a window could not be shown, the client shown before is kept, with its
+/// input held back. Its error is copied all the same, not what that one shows.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn an_error_over_a_client_that_is_kept_is_copied(cx: &mut TestAppContext) {
+    const WHY: &str = "The window could not be shown.";
+    let label = "kept-client";
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, "worker");
+    let core = FakeCore::start_with_tmux(label, Some(server.socket().unwrap()));
+    let (harness, mut vcx) = BrowserHarness::start_on(Some(core), false, listed(label, true), cx);
+    let attachment = Attachment {
+        remote_profile: None,
+        session: "worker".into(),
+        source_socket: None,
+    };
+    let window = harness.window;
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            layout.navigate_mut(|model| model.attach(Some(attachment)));
+            cx.notify();
+        })
+        .unwrap();
+    until(&harness, &mut vcx, "session", attached);
+    until(&harness, &mut vcx, "screen", |terminal, cx| {
+        terminal.view.as_ref().unwrap().read(cx).has_screen()
+    });
+    let pane = window
+        .read_with(&vcx, |browser, _| {
+            browser.terminals.values().next().unwrap().clone()
+        })
+        .unwrap();
+    // As `start_window` leaves it once the fallback has failed too.
+    pane.update(&mut vcx, |terminal, cx| {
+        let view = terminal.view.clone().unwrap();
+        view.update(cx, |view, _| view.suspend_input());
+        terminal.error = Some(WHY.into());
+        cx.notify();
+    });
+    draw(&harness, &mut vcx);
+    vcx.run_until_parked();
+    let said = vcx.debug_bounds("ended-message").unwrap();
+    let space = &crate::desktop::design::tokens().space;
+    let inset = gpui::point(gpui::px(space.s12 + 1.), gpui::px(space.s8 + 3.));
+    let (from, to) = (said.origin + inset, said.bottom_right() - inset);
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    vcx.simulate_mouse_move(from, None, none);
+    vcx.simulate_mouse_down(from, left, none);
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(to, left, none);
+    vcx.simulate_mouse_up(to, left, none);
+    vcx.run_until_parked();
+    let took = window
+        .update(&mut vcx, |_, window, cx| {
+            pane.read(cx).has_focus(window, cx)
+        })
+        .unwrap();
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    harness.close(&mut vcx);
+    let copied = copied.unwrap_or_default();
+    assert!(copied.contains(WHY), "{copied}");
+    assert!(!took, "the client that is kept has the keys");
+}
+
 /// By the time somebody starts such an agent from its menu, its pane tries only
 /// every half minute. It opens at its next tick, once Core says that the agent runs.
 #[gpui::test]

@@ -132,7 +132,12 @@ impl Selection {
 
     /// An unrelated earlier selection must not disable a click on row padding.
     pub(super) fn dragged(&self, event: &gpui::ClickEvent) -> bool {
-        self.row_press && self.has_selection() && matches!(event, gpui::ClickEvent::Mouse(_))
+        self.drags_row() && matches!(event, gpui::ClickEvent::Mouse(_))
+    }
+
+    /// Whether the last press was on row text and selected some of it.
+    pub(in crate::desktop) fn drags_row(&self) -> bool {
+        self.row_press && self.has_selection()
     }
 
     pub(super) fn clear(&mut self) {

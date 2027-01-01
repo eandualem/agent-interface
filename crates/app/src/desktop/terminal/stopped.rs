@@ -423,8 +423,7 @@ impl LiveTerminal {
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        if std::mem::take(&mut this.card.pressed)
-                            && this.said.borrow().has_selection()
+                        if std::mem::take(&mut this.card.pressed) && this.said.borrow().drags_row()
                         {
                             cx.emit(CardPressed);
                         }
@@ -1086,6 +1085,34 @@ mod tests {
         click_at(&mut vcx, pane.bottom_left() + point(px(6.), px(-6.)));
         let chosen = chosen(&harness, &vcx);
         harness.close(&mut vcx);
+        assert_eq!(chosen, other);
+    }
+
+    /// A press on a button, let go beside the card, does nothing: not even
+    /// with words selected before it.
+    #[gpui::test]
+    fn a_button_let_go_beside_the_card_takes_no_keys(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("button-beside", cx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+        );
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        let button = drawn(&mut vcx, "start-agent").center();
+        let card = drawn(&mut vcx, "stopped-card");
+        let beside = point(button.x, card.bottom() + px(4.));
+        vcx.simulate_mouse_move(button, None, Modifiers::none());
+        vcx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+        assert_ne!(other, worker);
         assert_eq!(chosen, other);
     }
 

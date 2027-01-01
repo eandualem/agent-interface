@@ -537,8 +537,12 @@ impl Render for Browser {
                         // click opened the card's menu, which took them.
                         if browser.choose_terminal(&target, window, cx)
                             && !terminal.read(cx).menu_open()
+                            && browser.focus_selected(window, cx)
+                            && let Some(focus) = &browser.navigation
                         {
-                            browser.focus_selected(window, cx);
+                            // A client kept after a failed switch still shows a
+                            // screen, but Copy is of the words pressed.
+                            window.focus(focus, cx);
                         }
                     },
                 )
