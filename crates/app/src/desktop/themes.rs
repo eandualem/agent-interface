@@ -620,5 +620,5 @@ pub fn problem() -> Option<String> {
         .clone()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;

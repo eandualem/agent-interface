@@ -32,7 +32,7 @@ use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
 pub(crate) mod backend;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod perf_r2;
 pub(crate) mod remote;
 use backend::Backend;
@@ -3099,7 +3099,7 @@ fn input_key(key: &Keystroke, repeat: bool) -> Option<Input> {
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
 

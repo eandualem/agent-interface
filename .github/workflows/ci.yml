@@ -217,6 +217,10 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      # No job for a pull request to develop compiles the halves themselves.
+      - name: The halves of the app's tests on macOS
+        run: python3 -B scripts/tests/test_halves.py
+
       - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
         with:
           tool: cargo-deny@0.20.2

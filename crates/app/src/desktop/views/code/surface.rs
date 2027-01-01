@@ -24,7 +24,7 @@ use super::{file::Target, saving::Saving};
 use crate::desktop::{Copy, SelectAll, design::tokens, zoom};
 
 mod back;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod bench;
 mod caret;
 mod element;
@@ -33,13 +33,13 @@ mod input;
 mod jobs;
 mod lines;
 mod next;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, not(feature = "skip-views-tests"), target_os = "macos"))]
 mod pictures;
 mod seen;
 mod select;
 mod steps;
 mod switch;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 mod typing;
 mod widths;

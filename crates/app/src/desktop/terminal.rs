@@ -7,7 +7,7 @@ mod old_server_tests;
 #[cfg(test)]
 mod profile_isolation_tests;
 mod retry;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod session_end_tests;
 mod stopped;
 mod waiting;
@@ -2472,7 +2472,7 @@ pub(crate) fn appearance_in(tokens: &design::Design) -> Appearance {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
 

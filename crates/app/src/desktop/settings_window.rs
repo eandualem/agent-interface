@@ -2401,7 +2401,7 @@ impl Render for SettingsWindow {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
     use gpui::point;

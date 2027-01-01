@@ -2527,7 +2527,7 @@ pub(in crate::desktop) fn reload_profile_for_test(profile_id: &str) {
     lock_store().reload_profile(profile_id);
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
 

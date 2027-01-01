@@ -1855,7 +1855,7 @@ impl Repositories {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use std::fs;
 

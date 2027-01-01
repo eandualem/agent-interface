@@ -2205,7 +2205,7 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
     use crate::desktop::views::{

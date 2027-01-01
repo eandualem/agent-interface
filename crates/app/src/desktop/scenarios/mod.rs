@@ -6,27 +6,48 @@
 //! home, never the person's login shell or its files. Nothing in this module
 //! reads host PATH or touches the default tmux server.
 
+#[cfg(not(feature = "skip-shell-tests"))]
 mod access;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod core_terminals;
 #[cfg(debug_assertions)]
+#[cfg(not(feature = "skip-shell-tests"))]
 mod decision_pictures;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod ended_code;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod first_open;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod handover;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod held_escape;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod input_and_resize;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod moved_agents;
-pub(in crate::desktop) mod pictures;
+#[cfg(not(feature = "skip-shell-tests"))]
+mod pictures;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod preview_browser;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod reconnecting;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod roster_redraw;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod setup_in_front;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod silent_machine;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod standalone;
+pub(in crate::desktop) mod studio;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod taken_name;
 #[cfg(debug_assertions)]
+#[cfg(not(feature = "skip-shell-tests"))]
 mod upgraded_core;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod waiting_and_profiles;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod workspace_views;
 
 use std::{

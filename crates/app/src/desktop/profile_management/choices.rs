@@ -1910,5 +1910,5 @@ fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> 
         None => !held && preparable(),
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 pub(super) mod tests;

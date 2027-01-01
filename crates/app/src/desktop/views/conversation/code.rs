@@ -494,5 +494,5 @@ fn label(place: &Place) -> String {
     format!("{name}, {old}{}", lines(first, last))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;

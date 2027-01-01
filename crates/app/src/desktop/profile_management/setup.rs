@@ -1538,5 +1538,5 @@ impl Pane {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 pub(super) mod tests;

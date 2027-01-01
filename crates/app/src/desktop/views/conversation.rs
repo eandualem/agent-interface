@@ -56,7 +56,7 @@ pub(in crate::desktop) use images::{
     sources as image_sources, still as image_still,
 };
 mod render;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 mod thread;
 mod video;

@@ -2511,7 +2511,7 @@ fn a_yes_to_no_sandbox_holds_for_one_request_after_a_refusal(cx: &mut gpui::Test
 #[cfg(target_os = "macos")]
 mod pictures {
     use super::*;
-    use crate::desktop::{onboarding::scene, scenarios::pictures::draw};
+    use crate::desktop::{onboarding::scene, scenarios::studio::draw};
 
     struct Staged(Entity<Form>);
     impl Render for Staged {

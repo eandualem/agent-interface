@@ -690,7 +690,7 @@ impl LiveTerminal {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use crate::desktop::tests::{BrowserHarness, FakeReply};
     use agent_interface_model::{Attachment, Direction};

@@ -654,7 +654,7 @@ fn row_event(name: &str, registration: Option<&str>, card: bool) -> Option<ViewE
     view.is_valid().then_some(ViewEvent::OpenBeside(view))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
     use crate::desktop::views::{

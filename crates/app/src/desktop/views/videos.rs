@@ -853,5 +853,5 @@ impl Render for Videos {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;

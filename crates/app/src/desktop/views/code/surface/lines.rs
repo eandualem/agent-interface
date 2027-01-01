@@ -788,7 +788,7 @@ pub(super) fn run(len: usize, font: &Font, colour: Rgba) -> TextRun {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use agent_interface_code_text::rows::Mode;
 

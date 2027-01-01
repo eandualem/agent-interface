@@ -52,7 +52,7 @@ mod ssh;
 mod state_row;
 mod swarm_lines;
 mod swarms;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 
 use adding::{Adding, Slot};

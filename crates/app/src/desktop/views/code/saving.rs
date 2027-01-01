@@ -36,7 +36,7 @@ mod looks;
 pub(super) mod shelf;
 mod store;
 pub(super) mod strip;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 
 /// What is typed is stored so long after the last letter.

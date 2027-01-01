@@ -33,7 +33,7 @@ use super::{
 
 mod catalog;
 mod render;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;
 
 pub(super) use catalog::folder_line;
