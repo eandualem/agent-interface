@@ -492,6 +492,11 @@ const RECONNECT: &str = "The original profile binding was refused. Reconnect to 
 /// agent's state out of date.
 const OPTIONAL_WAIT: Duration = Duration::from_secs(10);
 
+/// The swarms that have not ended. Nothing in the roster shows an ended one, and
+/// they pile up: the service leaves out those that ended before a time, so one far
+/// ahead leaves out all. A service that does not know the filter lists them too.
+const RUNNING_SWARMS: &str = "/api/swarms?ended_since=9999-12-31T23:59:59Z";
+
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
     /// Fresh connections must not reuse workers of an older connection.
@@ -688,7 +693,7 @@ impl Connection {
             Ok(response) => Ok(successful(&response).is_ok().then_some(response.body)),
         };
         let (swarms, services, presence) = std::thread::scope(|scope| {
-            let swarms = scope.spawn(|| optional("/api/swarms"));
+            let swarms = scope.spawn(|| optional(RUNNING_SWARMS));
             let services = scope.spawn(|| optional("/api/status/services"));
             let presence = match self.presence() {
                 Err(error) if error.refuses_any_request() => Err(error),

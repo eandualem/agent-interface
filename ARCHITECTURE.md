@@ -808,7 +808,8 @@ press of its own, so `desktop::held` tracks Enter, Esc, Space and Tab across
 the app. It uses the releases GPUI reports and asks the X server whether a
 key is down on release and when a window of ours gets the keys. A key that a
 web page hands on is not noted, as its release stays with the page
-(`held::from_page`): while the page stays, each repeat of it is a press. The
+(`held::from_page`): for Escape the page's own view tells presses and repeats
+apart (`held::PageEscapes`), each other key is a press. The
 guards of first run, the Terms and the profile's screens ask it, and so do Settings,
 the views and the quick view, where Escape held on closes one thing alone, and every
 `NameField` before Enter sends what is in it. An agent takes Escape as the order to
@@ -2280,7 +2281,7 @@ between blocked and waiting for a person. Each connection-owned roster worker re
 immediately and then two seconds after each completed request, or 15 seconds
 after the start of a good one while the push stream is open, or 15 seconds
 after each while no navigation window is visible. After a good
-roster it also reads, all at once, the swarms list and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
+roster it also reads, all at once, the swarms that have not ended (`GET /api/swarms?ended_since=` a time far ahead, as ended ones pile up and none is shown here) and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
 navigation panel alone, folded under their initiator; machines are a tag in the panel and groups in the Team view. Team and Access leave out the agents swarms brought, told from an agent's own record (`is_swarm_agent`: a swarm role and a `swarm:NAME` tag) and not from the swarms list, so a failed read of that list shows or hides nobody there. Access keeps their records, since a browser given to one is still taken away in its Browsers tab. A failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
 states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. With no row to show, the panel counts the agents of `LiveAgents::offline` that `known` calls offline too, and that line opens Team; a roster that was not read gives no number. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
 
@@ -3509,6 +3510,12 @@ UI thread with `html5ever`'s tokenizer from the page as it is made, skipping
 raw text and `template` contents as the page's own parser does; choosing one
 runs a fixed script of the reader's with that heading's number alone, which
 scrolls it into view and returns nothing.
+Finding text in a Document is the page's own work: `Surface::find` asks WebKit's
+`window.find`, held by a script of the reader's from before any authored code, which
+selects the next place and scrolls to it. It sees text as it is laid out, across
+markup, and answers only whether there is one, so the bar counts no places. Each
+letter and step is asked at once, the page takes them in order, and the last answer
+counts. The bar goes with the page it was opened over (`page_generation`).
 Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's
@@ -5493,7 +5500,9 @@ typed for the app. A video's page follows the same rule, by the same code. On Li
 of its own (`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. The notice, which chooses the page's
-pane, counts only while the page has the keys by a press. A window that comes
+pane, counts only while the page has the keys by a press. A key that the page hands
+on can overtake it, so it chooses the pane first too (`Browser::choose_pressed_page`).
+A window that comes
 back in front gets X's focus for itself, so its pressed page is given it again
 (`Browser::refocus_page`), as long as its pane is the chosen one and no question
 is open: the app also brings a window forward to focus something else in it.

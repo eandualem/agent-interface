@@ -138,9 +138,11 @@ fn a_roster_whose_home_goes_away_while_it_is_read_is_not_read_in_part() {
                 for _ in 0..4 {
                     let (mut stream, request) = next_request(&listener);
                     let (status, body) = match request.split(' ').nth(1).unwrap() {
-                        path if path == refused => (status, body.to_owned()),
+                        path if path.starts_with(refused) => (status, body.to_owned()),
                         "/api/agents" => (200, json!({"items": []}).to_string()),
-                        "/api/swarms" => (200, json!({"items": []}).to_string()),
+                        path if path.starts_with("/api/swarms") => {
+                            (200, json!({"items": []}).to_string())
+                        }
                         "/api/status/services" => (200, json!({"machines": []}).to_string()),
                         _ => (200, json!({"state": "dnd", "set_at": null}).to_string()),
                     };

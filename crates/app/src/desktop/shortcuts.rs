@@ -171,13 +171,7 @@ pub const COMMANDS: &[(Command, &str, &str, &str, &str)] = &[
         "Navigation",
         "cmd-k",
     ),
-    (
-        Command::Find,
-        "find",
-        "Find in terminal",
-        "Terminal",
-        "cmd-f",
-    ),
+    (Command::Find, "find", "Find text", "Navigation", "cmd-f"),
 ];
 
 /// Shipped Linux equivalents only. Saved chords keep their literal meaning.
@@ -664,9 +658,9 @@ pub fn command_for(keystroke: &gpui::Keystroke) -> Option<Command> {
         .command_for(keystroke)
 }
 
-/// The command a key press runs while a page, a quick view or Jump has the keys.
-/// Finding text is a terminal's alone: the page may have its own, and the others
-/// keep the keys.
+/// The command a key press runs while a browser view, a quick view or Jump has the
+/// keys. Finding text is for a terminal or a Document: what the browser shows may
+/// have its own, and the others keep the keys.
 pub fn command_over_page(keystroke: &gpui::Keystroke) -> Option<Command> {
     command_for(keystroke).filter(|command| *command != Command::Find)
 }
@@ -685,7 +679,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_keeps_the_key_that_finds_text_in_a_terminal() {
+    fn a_browser_view_keeps_the_key_that_finds_text() {
         let pressed = |mac| gpui::Keystroke::parse(platform_key(mac)).unwrap();
         assert_eq!(command_for(&pressed("cmd-f")), Some(Command::Find));
         assert_eq!(command_over_page(&pressed("cmd-f")), None);

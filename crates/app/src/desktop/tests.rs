@@ -219,6 +219,8 @@ struct RouteKey {
 
 impl RouteKey {
     fn new(method: &str, path: &str) -> Self {
+        // The roster asks for the running swarms only: one route answers both lists.
+        let path = path.split("?ended_since=").next().unwrap_or(path);
         Self {
             method: method.to_ascii_uppercase(),
             path: path.to_owned(),

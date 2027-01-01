@@ -59,11 +59,11 @@ fn provider(
             // The swarm, services and presence reads after each roster are
             // answered without counting, and name the same profile as every
             // request.
-            let swarms = request.starts_with("get /api/swarms ");
+            let swarms = request.starts_with("get /api/swarms?");
             let services = request.starts_with("get /api/status/services ");
             let presence = request.starts_with("get /api/presence ");
             let target = if swarms {
-                "/api/swarms"
+                "/api/swarms?ended_since=9999-12-31t23:59:59z"
             } else if services {
                 "/api/status/services"
             } else if presence {
