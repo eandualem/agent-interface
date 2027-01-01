@@ -30,33 +30,6 @@ impl Browser {
         }
     }
 
-    /// Whether a session chooser stands in `pane`, over what the pane has.
-    pub(super) fn chooser_replaces(&self, pane: &str) -> bool {
-        let chooser = self.chooser.as_ref();
-        chooser.is_some_and(|chooser| chooser.destination.pane == pane)
-    }
-
-    /// End a drag over a pane's own words and the press that began it, in every
-    /// pane: also one that is not drawn and hears nothing itself.
-    pub(super) fn let_go_of_words(&self, cx: &mut Context<Self>) {
-        for terminal in self.terminals.values() {
-            terminal.update(cx, |terminal, _| terminal.let_go_of_said());
-        }
-    }
-
-    /// Copy what a drag over a pane's own words has selected so far. The keys
-    /// go to that pane only once it is let go, and until then may be a running
-    /// terminal's, which must not hear the Ctrl-C.
-    pub(super) fn copy_dragged(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        // Every key typed comes by here.
-        matches!(key.key.as_str(), "c" | "insert")
-            && self.terminals.iter().any(|(pane, terminal)| {
-                terminal.read(cx).said_dragged()
-                    && !self.chooser_replaces(pane)
-                    && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
-            })
-    }
-
     pub(super) fn reader_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let handled = self.reader_has_keys(window, cx)
             && !self.profile_flow_here(cx)
@@ -77,19 +50,24 @@ impl Browser {
         let handled = handled
             || (!self.quick.keyed()
                 && self.reader_has_keys(window, cx)
-                && !self.profile_flow_here(cx)
-                && self
-                    .keyboard_pane()
-                    .filter(|pane| !self.chooser_replaces(&pane.id))
-                    .and_then(|pane| self.terminals.get(&pane.id))
-                    .is_some_and(|terminal| {
-                        terminal.update(cx, |terminal, cx| {
-                            terminal.copy_said(&edit_key(key).keystroke, cx)
-                        })
-                    }));
+                && self.copy_words(&edit_key(key).keystroke, cx));
         if !handled {
             cx.propagate();
         }
+    }
+
+    /// Copy what is selected of the chosen pane's own words, such as why its session
+    /// is not shown, unless something stands over them.
+    pub(super) fn copy_words(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let chooser = self.chooser.as_ref().map(|open| &open.destination.pane);
+        !self.profile_flow_here(cx)
+            && self
+                .keyboard_pane()
+                .filter(|pane| chooser != Some(&pane.id))
+                .and_then(|pane| self.terminals.get(&pane.id))
+                .is_some_and(|terminal| {
+                    terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
+                })
     }
 
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {

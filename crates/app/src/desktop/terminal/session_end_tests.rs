@@ -571,8 +571,8 @@ fn an_error_over_a_client_that_is_kept_is_copied(cx: &mut TestAppContext) {
 }
 
 /// Copy pressed while a card's words are dragged over does not reach the program
-/// in the terminal beside it, which has the keys until the drag is let go. On a
-/// Mac Command-C interrupts nothing.
+/// in the terminal beside it, which had the keys until the press. On a Mac
+/// Command-C interrupts nothing.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 #[cfg_attr(
@@ -630,15 +630,18 @@ fn copy_in_a_drag_over_a_card_does_not_interrupt_the_terminal_beside_it(cx: &mut
         .read_with(&vcx, |browser, _| browser.terminals[&live].clone())
         .unwrap();
     // As a shortcut for the pane beside chooses it.
-    window
-        .update(&mut vcx, |browser, window, cx| {
-            let layout = browser.layout.as_mut().unwrap();
-            layout.navigate_mut(|model| model.choose_pane(&live));
-            browser.focus_selected(window, cx);
-            cx.notify();
-        })
-        .unwrap();
-    vcx.run_until_parked();
+    let choose_live = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                let layout = browser.layout.as_mut().unwrap();
+                layout.navigate_mut(|model| model.choose_pane(&live));
+                browser.focus_selected(window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+    };
+    choose_live(&mut vcx);
     let keyed = |vcx: &mut gpui::VisualTestContext| {
         window
             .update(vcx, |_, window, cx| terminal.read(cx).has_focus(window, cx))
@@ -654,9 +657,10 @@ fn copy_in_a_drag_over_a_card_does_not_interrupt_the_terminal_beside_it(cx: &mut
     vcx.run_until_parked();
     vcx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
     vcx.run_until_parked();
-    assert!(keyed(&mut vcx), "it keeps them during the drag");
     vcx.simulate_keystrokes("ctrl-c");
     let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+    choose_live(&mut vcx);
     vcx.simulate_keystrokes("s t i l l");
     let deadline = Instant::now() + Duration::from_secs(5);
     let shown = loop {

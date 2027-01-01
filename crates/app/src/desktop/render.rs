@@ -39,7 +39,6 @@ impl Render for Browser {
                     // One that is down now may have been pressed in another window.
                     browser.escape_in_terminal = false;
                     if !window.is_window_active() {
-                        browser.let_go_of_words(cx);
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
                             cx.notify();
@@ -115,8 +114,6 @@ impl Render for Browser {
         // app's own part: the page pressed before gives the keyboard back. A GPUI
         // focus handle does not move AppKit's first responder or X's focus.
         let press_in_app = cx.listener(|browser, _: &gpui::MouseDownEvent, _, cx| {
-            // Before the card pressed hears of it: an older press is over.
-            browser.let_go_of_words(cx);
             for (view, _) in browser.views.values() {
                 view.read(cx).focus_native();
             }
@@ -540,11 +537,22 @@ impl Render for Browser {
                         // click opened the card's menu, which took them.
                         if browser.choose_terminal(&target, window, cx)
                             && !terminal.read(cx).menu_open()
-                            && browser.focus_selected(window, cx)
+                        {
+                            browser.focus_selected(window, cx);
+                        }
+                    },
+                )
+                .detach();
+                cx.subscribe_in(
+                    &terminal,
+                    window,
+                    |browser, terminal, _: &terminal::WordsPressed, window, cx| {
+                        let target = terminal.read(cx).target.clone();
+                        // To the panel, so that Copy is of the words: a client
+                        // kept after a failed switch would take the keys itself.
+                        if browser.choose_terminal(&target, window, cx)
                             && let Some(focus) = &browser.navigation
                         {
-                            // A client kept after a failed switch still shows a
-                            // screen, but Copy is of the words pressed.
                             window.focus(focus, cx);
                         }
                     },
@@ -1283,11 +1291,6 @@ impl Render for Browser {
                     }
                 },
             ))
-            .capture_action(cx.listener(|browser, _: &Copy, _, cx| {
-                if browser.copy_dragged(&super::launch::edit_key("c").keystroke, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_action(
                 cx.listener(|browser, _: &Copy, window, cx| browser.reader_edit("c", window, cx)),
             )
@@ -1318,12 +1321,6 @@ impl Render for Browser {
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
-                    if shortcuts::command_for(&event.keystroke).is_none()
-                        && browser.copy_dragged(&event.keystroke, cx)
-                    {
-                        cx.stop_propagation();
-                        return;
-                    }
                     // A Start press can outlive the notice and its watch.
                     // On X11 a repeat may include a synthetic key release.
                     if browser.service_press.as_ref() == Some(&event.keystroke.key) {
@@ -1663,18 +1660,13 @@ impl Render for Browser {
                         cx.stop_propagation();
                         return;
                     }
-                    // What is selected of a pane's own words, such as why its
-                    // session is not shown.
+                    // A command given to these keys goes first.
                     if command.is_none()
                         && browser
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
-                        && !browser.profile_flow_here(cx)
-                        && let Some(pane) = browser.keyboard_pane().map(|leaf| leaf.id.clone())
-                        && !browser.chooser_replaces(&pane)
-                        && let Some(terminal) = browser.terminals.get(&pane)
-                        && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
+                        && browser.copy_words(key, cx)
                     {
                         cx.stop_propagation();
                         return;
@@ -1764,14 +1756,6 @@ impl Render for Browser {
                         }
                         window.on_mouse_event(
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
-                                // A pane covered or replaced meanwhile hears
-                                // nothing of it. A card in sight had it first.
-                                // macOS calls it a right one with Control held.
-                                if phase.capture()
-                                    && let Some(browser) = pages.upgrade()
-                                {
-                                    browser.update(cx, |browser, cx| browser.let_go_of_words(cx));
-                                }
                                 if phase.bubble() {
                                     pane_drag_end(event, window, cx);
                                 }

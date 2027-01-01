@@ -525,6 +525,9 @@ pub(super) struct Detach;
 /// The stopped card was clicked. It covers the pane from the pointer, so the
 /// pane does not see the click itself.
 pub(super) struct CardPressed;
+
+/// The pane's own words were pressed, as on the card or in an error.
+pub(super) struct WordsPressed;
 /// The pane was asked to start its agent or to open again: its terminal
 /// takes the keys once it connects.
 pub(super) struct Starting;
@@ -539,6 +542,7 @@ pub(super) struct Connected;
 impl gpui::EventEmitter<RefreshProfile> for LiveTerminal {}
 impl gpui::EventEmitter<Detach> for LiveTerminal {}
 impl gpui::EventEmitter<CardPressed> for LiveTerminal {}
+impl gpui::EventEmitter<WordsPressed> for LiveTerminal {}
 impl gpui::EventEmitter<Starting> for LiveTerminal {}
 impl gpui::EventEmitter<SignInEnded> for LiveTerminal {}
 impl gpui::EventEmitter<OpenTerminal> for LiveTerminal {}
@@ -878,8 +882,6 @@ impl LiveTerminal {
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
         self.windows_task = None;
-        // Out of sight it hears no release, and a drag would never end.
-        self.let_go_of_said();
         if let Some(view) = &self.view {
             view.update(cx, |view, cx| view.hide(cx));
         }
@@ -1968,16 +1970,17 @@ impl LiveTerminal {
         key.key == "c" && said.key(key, cx)
     }
 
-    /// End a drag over the pane's own words whose release may go unheard, and
-    /// the press on the card that began it.
-    pub(super) fn let_go_of_said(&mut self) {
-        self.said.borrow_mut().let_go();
-        self.card.let_go();
-    }
-
-    /// Whether a drag over the pane's own words goes on.
-    pub(super) fn said_dragged(&self) -> bool {
-        self.said.borrow().dragging()
+    /// Words of the pane's own, to be selected. A press on them chooses their pane, as
+    /// one on a terminal does, and not once it is let go: what a drag selects is then
+    /// what Copy reads, and no program beside it hears the keys.
+    fn words(&self, text: &str, cx: &Context<Self>) -> gpui::Div {
+        div()
+            .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    cx.emit(WordsPressed);
+                }
+            }))
+            .child(selection::text(self, text, cx))
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -2099,9 +2102,8 @@ impl LiveTerminal {
             }
         }
         let speaks = ended.is_some() || card.is_some();
-        let words = |text: &str, color: gpui::Rgba| {
-            line(selection::text(self, text, cx).into_any_element(), color)
-        };
+        let words =
+            |text: &str, color: gpui::Rgba| line(self.words(text, cx).into_any_element(), color);
         div()
             .debug_selector(|| "live-terminal".into())
             .size_full()
@@ -2184,14 +2186,6 @@ impl LiveTerminal {
                             said[usize::from(quiet)].into()
                         })
                         .min_h_0()
-                        // A press on its words gives its pane the keys, for Copy.
-                        .capture_any_mouse_down(cx.listener(
-                            |_, event: &gpui::MouseDownEvent, _, cx| {
-                                if event.button == gpui::MouseButton::Left {
-                                    cx.emit(CardPressed);
-                                }
-                            },
-                        ))
                         .scrolls_y()
                         // A remote failure is said whole, even after a restart.
                         .children(

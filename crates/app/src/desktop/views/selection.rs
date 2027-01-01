@@ -132,22 +132,7 @@ impl Selection {
 
     /// An unrelated earlier selection must not disable a click on row padding.
     pub(super) fn dragged(&self, event: &gpui::ClickEvent) -> bool {
-        self.drags_row() && matches!(event, gpui::ClickEvent::Mouse(_))
-    }
-
-    /// Whether a drag that has selected text still goes on.
-    pub(in crate::desktop) fn dragging(&self) -> bool {
-        self.dragging && self.has_selection()
-    }
-
-    /// End a drag whose release may go unheard; what it selected stays.
-    pub(in crate::desktop) fn let_go(&mut self) {
-        self.dragging = false;
-    }
-
-    /// Whether the last press was on row text and selected some of it.
-    pub(in crate::desktop) fn drags_row(&self) -> bool {
-        self.row_press && self.has_selection()
+        self.row_press && self.has_selection() && matches!(event, gpui::ClickEvent::Mouse(_))
     }
 
     pub(super) fn clear(&mut self) {
@@ -543,7 +528,7 @@ pub(super) fn dressed<V: Selectable, E: IntoElement>(
 }
 
 /// Let a click on the text reach the row. The row ignores drags.
-pub(in crate::desktop) fn row_text<V: Selectable>(
+pub(super) fn row_text<V: Selectable>(
     view: &V,
     text: &str,
     cx: &Context<V>,

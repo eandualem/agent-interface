@@ -7,14 +7,10 @@ use crate::desktop::{
     components::{self as ui, Scrolling as _},
     design::{self, colors, tokens},
     pane_cards::{cli_mark, runtime_name},
-    shortcuts,
-    views::{self, selection},
+    views,
 };
 use agent_interface_roster::{lifecycle::Outcome, profiles::setup::start::Tools};
-use gpui::{
-    AnyElement, Context, FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    SharedString, Task, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, FocusHandle, SharedString, Task, Window, div, prelude::*, px};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How much of the last output shows behind the card.
@@ -79,8 +75,6 @@ pub(super) struct Card {
     /// When a press outside closed the menu, so that press, reaching
     /// Start new, does not open it again.
     dismissed: Option<((), Instant)>,
-    /// A press on the card not let go yet. It hears the keys meanwhile.
-    pressed: Option<gpui::Subscription>,
 }
 
 /// The Start new menu: the agent's own CLI, then the others its machine
@@ -92,11 +86,6 @@ struct Menu {
 }
 
 impl Card {
-    /// Forget a press that is not let go yet.
-    pub(super) fn let_go(&mut self) {
-        self.pressed = None;
-    }
-
     /// A launch asked for now.
     pub(super) fn ask(&mut self, launch: Launch) {
         self.launch = Some(launch);
@@ -346,29 +335,6 @@ impl LiveTerminal {
         self.launch(Launch::Fresh { cli, runtime }, shown, cx);
     }
 
-    /// A press on the card, which a drag over its words counts from. A key other than
-    /// Copy ends it: a shortcut may choose another pane or open Settings, and the
-    /// release must not take the keys back.
-    fn press_card(&mut self, cx: &mut Context<Self>) {
-        let pane = cx.weak_entity();
-        self.card.pressed = Some(cx.intercept_keystrokes(move |event, _, cx| {
-            let key = &event.keystroke;
-            let copy = key.key == "c" && key.modifiers == Modifiers::secondary_key()
-                || crate::view::copies(key);
-            if !copy || shortcuts::command_for(key).is_some() {
-                let _ = pane.update(cx, |pane, _| pane.let_go_of_said());
-            }
-        }));
-    }
-
-    /// The button was let go after a drag over the card's words: on the card, where
-    /// words keep some presses to themselves, or beside it, neither is a click.
-    fn drag_released(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.card.pressed.take().is_some() && self.said.borrow().drags_row() {
-            cx.emit(CardPressed);
-        }
-    }
-
     /// The card over a stopped agent's last output, when the pane shows one.
     /// `agent` is the stopped agent the pane may start now.
     pub(super) fn stopped_card(
@@ -438,15 +404,6 @@ impl LiveTerminal {
                 // Once the click is done: choosing the pane may lay the panes
                 // out again, away from the pointer.
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(CardPressed)))
-                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    if event.button == MouseButton::Left {
-                        this.press_card(cx);
-                    }
-                }))
-                // With Control held macOS reports the release as a right one.
-                .capture_any_mouse_up(cx.listener(Self::drag_released))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drag_released))
-                .on_mouse_up_out(MouseButton::Right, cx.listener(Self::drag_released))
                 .w_full()
                 .max_w(px(t.size.over_width))
                 .min_h(px(least))
@@ -476,7 +433,7 @@ impl LiveTerminal {
                 .child(if counts {
                     label.into_any_element()
                 } else {
-                    selection::row_text(self, &label, cx).into_any_element()
+                    self.words(&label, cx).into_any_element()
                 }),
         )
         .children(unanswered.then(|| {
@@ -487,8 +444,7 @@ impl LiveTerminal {
                 .mb(px(t.space.s2))
                 .line_height(gpui::relative(1.5))
                 .text_color(c.text_2)
-                .child(selection::row_text(
-                    self,
+                .child(self.words(
                     "No answer from the agent's machine yet. This can take a few minutes.",
                     cx,
                 ))
@@ -502,7 +458,7 @@ impl LiveTerminal {
                 .mb(px(t.space.s2))
                 .line_height(gpui::relative(1.5))
                 .text_color(c.text_2)
-                .child(selection::row_text(self, &reason, cx))
+                .child(self.words(&reason, cx))
         }))
         .children(buttons)
         // A notice leaves less room for the card in a short split.
@@ -1080,14 +1036,13 @@ mod tests {
         assert_eq!(chosen, worker);
     }
 
-    /// Copy pressed before the drag is let go takes what it has selected, and is
-    /// not heard by the pane that still has the keys.
+    /// The press chooses the card's pane, so Copy before the drag is let go takes what
+    /// it has selected so far.
     #[gpui::test]
     fn the_reason_is_copied_while_it_is_dragged_over(cx: &mut TestAppContext) {
         let (harness, mut vcx, worker) = refused("copy-reason-held", cx);
         split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
-        assert_ne!(other, worker);
+        assert_ne!(chosen(&harness, &vcx), worker);
         let said = drawn(&mut vcx, "terminal-launch-result");
         let from = said.origin + point(px(1.), px(3.));
         let to = said.bottom_right() - point(px(1.), px(3.));
@@ -1107,50 +1062,13 @@ mod tests {
         vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
         vcx.dispatch_action(crate::desktop::Copy);
         let by_menu = vcx.read_from_clipboard().and_then(|item| item.text());
-        let still = chosen(&harness, &vcx);
+        let chosen = chosen(&harness, &vcx);
         vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         harness.close(&mut vcx);
         assert_eq!(copied.as_deref(), Some(WHY));
         assert_eq!(by_menu.as_deref(), Some(WHY));
-        assert_eq!(still, other);
-    }
-
-    /// A window left during a drag may never hear the release. Back in it, Copy
-    /// is again of the pane that has the keys.
-    #[gpui::test]
-    fn a_window_left_in_a_drag_ends_it(cx: &mut TestAppContext) {
-        let (harness, mut vcx, _) = refused("left-in-drag", cx);
-        split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
-        vcx.update(|window, _| window.activate_window());
-        let said = drawn(&mut vcx, "terminal-launch-result");
-        let card = drawn(&mut vcx, "stopped-card");
-        let under = point(said.right() - px(1.), card.bottom() + px(4.));
-        let from = said.origin + point(px(1.), px(3.));
-        let to = said.bottom_right() - point(px(1.), px(3.));
-        vcx.simulate_mouse_move(from, None, Modifiers::none());
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        vcx.deactivate_window();
-        vcx.run_until_parked();
-        vcx.update(|window, _| window.activate_window());
-        vcx.run_until_parked();
-        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
-        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-c"
-        } else {
-            "ctrl-c"
-        });
-        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
-        vcx.simulate_mouse_up(under, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        let chosen = chosen(&harness, &vcx);
-        harness.close(&mut vcx);
-        assert_eq!(copied.as_deref(), Some("before"));
-        assert_eq!(chosen, other, "the release chose the card's pane");
+        assert_eq!(chosen, worker);
     }
 
     /// A chooser opened over the card during the drag takes its place, and has
@@ -1202,87 +1120,6 @@ mod tests {
         harness.close(&mut vcx);
         assert_eq!(copied.as_deref(), Some("before"));
         assert_eq!(from_panel.as_deref(), Some("before"));
-    }
-
-    /// Nor does a press on the card whose release was never heard choose its pane at
-    /// that of a later drag, which began beside it while the chooser stood there.
-    #[gpui::test]
-    fn a_press_lost_under_a_chooser_is_over(cx: &mut TestAppContext) {
-        let (harness, mut vcx, worker) = refused("chooser-press", cx);
-        split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
-        until_saved(&harness, &mut vcx);
-        let said = drawn(&mut vcx, "terminal-launch-result");
-        let from = said.origin + point(px(1.), px(3.));
-        let to = said.bottom_right() - point(px(1.), px(3.));
-        let pane = harness
-            .window
-            .read_with(&vcx, |browser, _| browser.pane_bounds.borrow()[&other])
-            .unwrap();
-        let beside = pane.bottom_left() + point(px(6.), px(-6.));
-        vcx.simulate_mouse_move(from, None, Modifiers::none());
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        harness
-            .window
-            .update(&mut vcx, |browser, window, cx| {
-                browser.open_attach(&worker, window, cx);
-            })
-            .unwrap();
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        assert!(vcx.debug_bounds("stopped-card").is_none());
-        vcx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
-        harness
-            .window
-            .update(&mut vcx, |browser, _, cx| {
-                browser.chooser = None;
-                cx.notify();
-            })
-            .unwrap();
-        drawn(&mut vcx, "stopped-card");
-        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        let chosen = chosen(&harness, &vcx);
-        harness.close(&mut vcx);
-        assert_eq!(chosen, other);
-    }
-
-    /// A card that goes out of sight while it is dragged over, as by a shortcut,
-    /// leaves Copy to what is seen.
-    #[gpui::test]
-    fn a_card_hidden_in_a_drag_is_copied_no_more(cx: &mut TestAppContext) {
-        let (harness, mut vcx, _) = refused("hidden-in-drag", cx);
-        let said = drawn(&mut vcx, "terminal-launch-result");
-        let from = said.origin + point(px(1.), px(3.));
-        let to = said.bottom_right() - point(px(1.), px(3.));
-        vcx.simulate_mouse_move(from, None, Modifiers::none());
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        harness
-            .window
-            .update(&mut vcx, |browser, _, cx| {
-                let layout = browser.layout.as_mut().unwrap();
-                layout.navigate_mut(|model| model.add_tab(None, "/work".into(), true));
-                cx.notify();
-            })
-            .unwrap();
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
-        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-c"
-        } else {
-            "ctrl-c"
-        });
-        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
-        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        harness.close(&mut vcx);
-        assert_eq!(copied.as_deref(), Some("before"));
     }
 
     /// A drag with Shift held chooses the card's pane as another does.
@@ -1369,45 +1206,22 @@ mod tests {
         vcx.run_until_parked();
         assert_eq!(chosen(&harness, &vcx), worker);
         let said = drawn(&mut vcx, "terminal-launch-result");
-        let card = drawn(&mut vcx, "stopped-card");
         let from = said.origin + point(px(1.), px(3.));
-        let beside = point(said.right() - px(1.), card.bottom() + px(4.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
         vcx.simulate_mouse_move(from, None, Modifiers::none());
         vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         vcx.refresh().unwrap();
-        vcx.simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         vcx.simulate_keystrokes(&next);
         vcx.run_until_parked();
         let by_key = chosen(&harness, &vcx);
-        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         let chosen = chosen(&harness, &vcx);
         harness.close(&mut vcx);
         assert_eq!(by_key, other);
         assert_eq!(chosen, other);
-    }
-
-    /// A key typed while a button of the card is held changes nothing of its click,
-    /// which starts the agent and chooses its pane.
-    #[gpui::test]
-    fn a_key_typed_while_resume_is_held_changes_nothing(cx: &mut TestAppContext) {
-        let (harness, mut vcx, worker) = stopped("typed-in-press", cx);
-        split(&harness, &mut vcx);
-        assert_ne!(chosen(&harness, &vcx), worker);
-        let at = drawn(&mut vcx, "resume-agent").center();
-        vcx.simulate_mouse_move(at, None, Modifiers::none());
-        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_keystrokes("x");
-        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        let (chosen, waits) = (chosen(&harness, &vcx), waits(&harness, &vcx));
-        started(&harness);
-        harness.close(&mut vcx);
-        assert_eq!(chosen, worker);
-        assert_eq!(waits, Some(worker));
     }
 
     /// Settings opened by its shortcut during the drag keeps the keys it took.
@@ -1453,135 +1267,6 @@ mod tests {
         harness.close(&mut vcx);
         assert!(!panel_has_keys, "the release took the keys from Settings");
         assert_eq!(still, other);
-    }
-
-    /// On a Mac a button let go with Control held is called the right one. The drag
-    /// ends with it all the same, on the card and beside it.
-    #[gpui::test]
-    fn a_drag_let_go_as_a_right_click_chooses_its_pane(cx: &mut TestAppContext) {
-        let (harness, mut vcx, worker) = refused("control-release", cx);
-        let mut ended = Vec::new();
-        for on_the_card in [true, false] {
-            split(&harness, &mut vcx);
-            assert_ne!(chosen(&harness, &vcx), worker);
-            let said = drawn(&mut vcx, "terminal-launch-result");
-            let card = drawn(&mut vcx, "stopped-card");
-            let from = said.origin + point(px(1.), px(3.));
-            let to = if on_the_card {
-                said.bottom_right() - point(px(1.), px(3.))
-            } else {
-                point(said.right() - px(1.), card.bottom() + px(4.))
-            };
-            vcx.simulate_mouse_move(from, None, Modifiers::none());
-            vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-            vcx.run_until_parked();
-            vcx.refresh().unwrap();
-            vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::control());
-            vcx.simulate_mouse_up(to, MouseButton::Right, Modifiers::control());
-            vcx.run_until_parked();
-            let dragged = harness
-                .window
-                .read_with(&vcx, |browser, cx| {
-                    browser.terminals[&worker].read(cx).said_dragged()
-                })
-                .unwrap();
-            ended.push((chosen(&harness, &vcx) == worker, dragged));
-        }
-        harness.close(&mut vcx);
-        assert_eq!(ended, [(true, false), (true, false)]);
-    }
-
-    /// A new press ends a drag whose release was never heard, with no move of the
-    /// pointer between the two.
-    #[gpui::test]
-    fn a_new_press_ends_a_drag_over_a_card(cx: &mut TestAppContext) {
-        let (harness, mut vcx, _) = refused("press-after-loss", cx);
-        split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
-        let said = drawn(&mut vcx, "terminal-launch-result");
-        let from = said.origin + point(px(1.), px(3.));
-        let pane = harness
-            .window
-            .read_with(&vcx, |browser, _| browser.pane_bounds.borrow()[&other])
-            .unwrap();
-        let beside = pane.bottom_left() + point(px(6.), px(-6.));
-        vcx.simulate_mouse_move(from, None, Modifiers::none());
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
-        vcx.simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
-        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
-        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-c"
-        } else {
-            "ctrl-c"
-        });
-        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
-        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
-        harness.close(&mut vcx);
-        assert_eq!(copied.as_deref(), Some("before"));
-    }
-
-    /// A press on the card whose release was never heard chooses nothing at a
-    /// later drag from another pane that is let go under the card.
-    #[gpui::test]
-    fn a_lost_release_takes_no_keys_from_a_later_drag(cx: &mut TestAppContext) {
-        let (harness, mut vcx, worker) = refused("lost-release", cx);
-        split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
-        assert_ne!(other, worker);
-        let said = drawn(&mut vcx, "terminal-launch-result");
-        let card = drawn(&mut vcx, "stopped-card");
-        let under = point(said.right() - px(1.), card.bottom() + px(4.));
-        let from = said.origin + point(px(1.), px(3.));
-        let to = said.bottom_right() - point(px(1.), px(3.));
-        vcx.simulate_mouse_move(from, None, Modifiers::none());
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        let pane = harness
-            .window
-            .read_with(&vcx, |browser, _| browser.pane_bounds.borrow()[&other])
-            .unwrap();
-        let beside = pane.bottom_left() + point(px(6.), px(-6.));
-        vcx.simulate_mouse_move(beside, None, Modifiers::none());
-        vcx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        vcx.simulate_mouse_move(under, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_up(under, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        let chosen = chosen(&harness, &vcx);
-        harness.close(&mut vcx);
-        assert_eq!(chosen, other);
-    }
-
-    /// A press on a button, let go beside the card, does nothing: not even
-    /// with words selected before it.
-    #[gpui::test]
-    fn a_button_let_go_beside_the_card_takes_no_keys(cx: &mut TestAppContext) {
-        let (harness, mut vcx, worker) = refused("button-beside", cx);
-        let said = drawn(&mut vcx, "terminal-launch-result");
-        let copied = drag_and_copy(
-            &mut vcx,
-            said.origin + point(px(1.), px(3.)),
-            said.bottom_right() - point(px(1.), px(3.)),
-        );
-        split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
-        let button = drawn(&mut vcx, "start-agent").center();
-        let card = drawn(&mut vcx, "stopped-card");
-        let beside = point(button.x, card.bottom() + px(4.));
-        vcx.simulate_mouse_move(button, None, Modifiers::none());
-        vcx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        let chosen = chosen(&harness, &vcx);
-        harness.close(&mut vcx);
-        assert_eq!(copied.as_deref(), Some(WHY));
-        assert_ne!(other, worker);
-        assert_eq!(chosen, other);
     }
 
     /// Without a time the card's first words stand still, and are copied too.
