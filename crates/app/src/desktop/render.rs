@@ -1766,8 +1766,8 @@ impl Render for Browser {
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                 // A pane covered or replaced meanwhile hears
                                 // nothing of it. A card in sight had it first.
+                                // macOS calls it a right one with Control held.
                                 if phase.capture()
-                                    && event.button == gpui::MouseButton::Left
                                     && let Some(browser) = pages.upgrade()
                                 {
                                     browser.update(cx, |browser, cx| {
