@@ -473,7 +473,8 @@ fn side(
         return div().into_any_element();
     };
     let sources = [source];
-    let mut page = page(&sources, 0, String::new(), false);
+    // Only its text and frame are used.
+    let mut page = page(&sources, 0, String::new(), div(), false);
     if open.bound.is_some() {
         page.text = super::skills::text(open);
     }
@@ -561,7 +562,9 @@ fn side(
     super::reader::side(
         pane,
         super::reader::Side {
-            name: source.name.to_string(),
+            // After the foot, which is made before the text: a drag from the
+            // name into the text leaves the foot out.
+            name: reader::name(&source.name, pane, cx),
             actions,
             given,
             lead: None,
@@ -617,7 +620,8 @@ pub(super) fn body(
             .or_else(|| at.map(|at| all[at]));
         if let Some(source) = listed {
             let sources = [source];
-            let mut displayed = page(&sources, 0, "Policies".into(), false);
+            let name = reader::name(&source.name, pane, cx);
+            let mut displayed = page(&sources, 0, "Policies".into(), name, false);
             displayed.at = at.filter(|at| *at < policies);
             displayed.count = policies;
             if open.bound.is_some() {
@@ -924,6 +928,7 @@ pub(super) fn page<'a>(
     sources: &[&'a Source],
     at: usize,
     back: String,
+    name: Div,
     one_agent: bool,
 ) -> reader::Page<'a> {
     let (t, c) = (tokens(), colors());
@@ -954,7 +959,7 @@ pub(super) fn page<'a>(
     );
     reader::Page {
         back,
-        name: source.name.to_string(),
+        name,
         at: Some(at),
         count: sources.len(),
         card,

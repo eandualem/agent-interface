@@ -31,8 +31,9 @@ pub(super) enum Text<'a> {
 pub(super) struct Page<'a> {
     /// Where the back button returns to, such as "Skills".
     pub back: String,
-    /// The document's name, beside the back button.
-    pub name: String,
+    /// The document's [`name`], beside the back button: made before the
+    /// rest of the page, as text is copied in the order it is made.
+    pub name: Div,
     /// Its place in the list that opened it, and that list's length.
     pub at: Option<usize>,
     pub count: usize,
@@ -175,7 +176,7 @@ pub(super) fn render(
                         },
                     )),
                 )
-                .child(name(&page.name, pane, cx)),
+                .child(page.name),
         )
         .child(controls);
     let content: AnyElement = match page.text {
@@ -239,7 +240,7 @@ pub(super) fn render(
 
 /// A document's name over or beside it, on one line that ends in an
 /// ellipsis where it does not fit.
-fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
+pub(super) fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
     let (t, c) = (tokens(), colors());
     let line = div()
         .min_w_0()
@@ -253,7 +254,8 @@ fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
 
 /// The document open beside a quick view's list.
 pub(super) struct Side<'a> {
-    pub name: String,
+    /// Its [`name`], made before the rest, as a [`Page`]'s.
+    pub name: Div,
     /// What can be done with it, before Copy, such as Edit.
     pub actions: Option<Div>,
     /// Whom it reaches: a word, then pills.
@@ -445,7 +447,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .gap_x(px(t.space.s12))
         .gap_y(px(t.space.s6))
         .min_h(px(t.size.row))
-        .child(name(&side.name, pane, cx))
+        .child(side.name)
         .child(controls);
     let content: AnyElement = match side.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)

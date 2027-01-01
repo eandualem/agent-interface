@@ -485,6 +485,7 @@ fn side(
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (folder, &String::new(), None),
     };
+    let name = reader::name(name, pane, cx);
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
     let said = |words: &str| selection::text(pane, words, cx);
     let loaded = div()
@@ -545,7 +546,7 @@ fn side(
     super::reader::side(
         pane,
         super::reader::Side {
-            name: name.clone(),
+            name,
             actions: None,
             given,
             lead: lead(pane, description, error, cx),
@@ -631,7 +632,8 @@ fn runtime_split(
             .map(|field| super::reader::search(field, "Find a skill", cx)),
     );
     let list = super::reader::list_column("skill-rows", top, rows);
-    let notices = {
+    // Made where they stand, after what is said of the skill.
+    let notices = || {
         let c = colors();
         runtime_notices(library, runtime, &|note| {
             ui::text(div().text_color(c.muted), &t.text.status)
@@ -640,6 +642,7 @@ fn runtime_split(
     };
     let side = match chosen {
         Some((_, (origin, cli, name), description)) => {
+            let name = reader::name(name, pane, cx);
             let given = div()
                 .flex()
                 .flex_wrap()
@@ -649,11 +652,11 @@ fn runtime_split(
                 .child(runtime_source(*origin));
             let lead = lead(pane, description, None, cx)
                 .unwrap_or_else(lead_column)
-                .children(notices);
+                .children(notices());
             super::reader::side(
                 pane,
                 super::reader::Side {
-                    name: name.clone(),
+                    name,
                     actions: None,
                     given,
                     lead: Some(lead),
@@ -674,7 +677,7 @@ fn runtime_split(
             .px(px(t.space.s28))
             .pt(px(t.space.s18))
             .pb(px(t.space.s28))
-            .child(lead_column().children(notices))
+            .child(lead_column().children(notices()))
             .into_any_element(),
     };
     div()
@@ -792,12 +795,13 @@ fn runtime_column(
     pane: &ViewPane,
     library: &SkillLibrary,
     runtime: &RuntimeLibrary,
+    cx: &Context<ViewPane>,
 ) -> (Div, usize) {
     let query = pane.query.trim().to_lowercase();
     let mut column = div()
         .child(ui::group_title("Runtime skills", ""))
         .children(runtime_notices(library, runtime, &|note| {
-            ui::group_note(note.to_owned())
+            ui::group_note(selection::text(pane, note, cx))
         }));
     let mut shown = 0;
     for ((origin, cli), skills) in &runtime.groups {
@@ -865,8 +869,11 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     let mut column = div();
     let mut shown = 0;
     let mut sections = sections(pane, library);
-    // Left out below. Selectable text made for them would be copied unseen.
-    if !pane.query.trim().is_empty() && sections.iter().all(|section| section.groups.is_empty()) {
+    // A search that finds none of them leaves all of this out. It is not
+    // made either: selectable text would be copied unseen.
+    let none =
+        !pane.query.trim().is_empty() && sections.iter().all(|section| section.groups.is_empty());
+    if none {
         sections.clear();
     }
     for section in sections {
@@ -932,24 +939,23 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             column = column.child(card);
         }
     }
-    if library.runtime.is_none() {
-        column = column.child(ui::group_title(
+    if library.runtime.is_none() && !none {
+        let note = "Come with each CLI's plugins; Agent Interface Core does not list them.";
+        column = column.child(ui::group_heading(
             "Plugin skills",
-            "Come with each CLI's plugins; Agent Interface Core does not list them.",
+            Some(selection::text(pane, note, cx)),
         ));
-    }
-    if library.runtime.is_none() && library.previewed < library.agents.len() {
-        column = column.child(ui::group_note(format!(
-            "Repository and user-level skills from {} of {} agents' previews (at most {PREVIEW_LIMIT}).",
-            library.previewed,
-            library.agents.len()
-        )));
-    }
-    if shown == 0 && !pane.query.trim().is_empty() {
-        column = div();
+        if library.previewed < library.agents.len() {
+            let coverage = format!(
+                "Repository and user-level skills from {} of {} agents' previews (at most {PREVIEW_LIMIT}).",
+                library.previewed,
+                library.agents.len()
+            );
+            column = column.child(ui::group_note(selection::text(pane, &coverage, cx)));
+        }
     }
     if let Some(runtime) = &library.runtime {
-        let (entries, count) = runtime_column(pane, library, runtime);
+        let (entries, count) = runtime_column(pane, library, runtime, cx);
         column = column.child(entries);
         shown += count;
     }
@@ -976,6 +982,7 @@ fn detail(
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (&String::new(), &String::new(), None),
     };
+    let title = reader::name(name, pane, cx);
     let facts = div()
         .flex()
         .flex_wrap()
@@ -1016,7 +1023,7 @@ fn detail(
         header,
         reader::Page {
             back: "Skills".into(),
-            name: name.clone(),
+            name: title,
             at,
             count: targets.len(),
             card,
@@ -1055,6 +1062,18 @@ mod tests {
     use agent_interface_model::{View, ViewKind};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    /// What Select All and Copy take from the view as it was last drawn.
+    fn copy_all(harness: &mut BoundViewHarness) -> String {
+        let before = gpui::ClipboardItem::new_string("before".into());
+        harness.visual.write_to_clipboard(before);
+        for key in ["secondary-a", "secondary-c"] {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            harness.update(|pane, window, cx| pane.key(&key, window, cx));
+        }
+        let item = harness.visual.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
@@ -1107,6 +1126,7 @@ mod tests {
                 "{selector}"
             );
         }
+        let beside = copy_all(&mut harness);
         harness.update(|pane, _, cx| {
             pane.query = "architecture".into();
             cx.notify();
@@ -1140,7 +1160,18 @@ mod tests {
                 .is_some()
         );
         assert!(harness.read(|pane, _| !pane.split_shown() && pane.targets().len() == 2));
+        let column = copy_all(&mut harness);
         harness.finish();
+        let notices = "Skills sampled from 1 of 2 agents’ previews (at most 32).\n\n\
+            remote plugin skills could not be listed while the machine is offline";
+        assert_eq!(
+            [beside, column],
+            [
+                format!("cli-help\n\nclaude\n\nExplain built-in CLI workflows.\n\n{notices}"),
+                format!("None found.\n\n{notices}"),
+            ],
+            "copied in the order it stands: side by side, then in one column"
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -1286,7 +1317,26 @@ mod tests {
             }),
             Some(content.to_owned())
         );
+        let mut copied = Vec::new();
+        for (width, split) in [(1400., true), (480., false)] {
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(width), px(900.)));
+            harness.draw();
+            harness.draw();
+            assert_eq!(harness.read(|pane, _| pane.split_shown()), split);
+            copied.push(copy_all(&mut harness));
+        }
         harness.finish();
+        let rest = "Audit Rust crates for safety.\n\nRust Audit\n\nCheck unsafe blocks.";
+        assert_eq!(
+            copied,
+            [
+                format!("rust-audit\n\nEvery agent\n\n{rest}"),
+                format!("rust-audit\n\n{rest}"),
+            ],
+            "copied in the order it stands: side by side, then in one column"
+        );
     }
 
     /// In both layouts, and nothing that is not on the page comes along.
@@ -1299,7 +1349,12 @@ mod tests {
                 core.route(
                     "GET",
                     "/api/agents",
-                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }, { "name": "other" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/other",
+                    FakeReply::refused(404, "not_found", "No preview"),
                 );
                 core.route(
                     "GET",
@@ -1336,14 +1391,7 @@ mod tests {
                     cx.notify();
                 });
                 harness.draw();
-                let before = gpui::ClipboardItem::new_string("before".into());
-                harness.visual.write_to_clipboard(before);
-                for key in ["secondary-a", "secondary-c"] {
-                    let key = gpui::Keystroke::parse(key).unwrap();
-                    harness.update(|pane, window, cx| pane.key(&key, window, cx));
-                }
-                let item = harness.visual.read_from_clipboard();
-                copied.push(item.and_then(|item| item.text()).unwrap_or_default());
+                copied.push(copy_all(&mut harness));
             }
         }
         harness.finish();
@@ -1352,7 +1400,9 @@ mod tests {
             [
                 "None found.",
                 "Nothing by that name.",
-                "None found.\n\nNone found.\n\nNone found.",
+                "None found.\n\nNone found.\n\nNone found.\n\n\
+                 Come with each CLI's plugins; Agent Interface Core does not list them.\n\n\
+                 Repository and user-level skills from 1 of 2 agents' previews (at most 32).",
                 "Nothing by that name.",
             ],
             "side by side, then in one column: no skills, then none by that name"
