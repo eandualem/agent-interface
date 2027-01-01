@@ -1672,6 +1672,7 @@ impl Render for Browser {
                             .is_some_and(|focus| focus.is_focused(window))
                         && !browser.profile_flow_here(cx)
                         && let Some(pane) = browser.keyboard_pane().map(|leaf| leaf.id.clone())
+                        && !browser.chooser_replaces(&pane)
                         && let Some(terminal) = browser.terminals.get(&pane)
                         && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
                     {
@@ -1764,14 +1765,18 @@ impl Render for Browser {
                         window.on_mouse_event(
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                 // A pane covered or replaced meanwhile hears
-                                // nothing of it.
+                                // nothing of it. A card in sight had it first.
                                 if phase.capture()
                                     && event.button == gpui::MouseButton::Left
                                     && let Some(browser) = pages.upgrade()
                                 {
-                                    for terminal in browser.read(cx).terminals.values() {
-                                        terminal.read(cx).release_said();
-                                    }
+                                    browser.update(cx, |browser, cx| {
+                                        for terminal in browser.terminals.values() {
+                                            terminal.update(cx, |terminal, _| {
+                                                terminal.let_go_of_said()
+                                            });
+                                        }
+                                    });
                                 }
                                 if phase.bubble() {
                                     pane_drag_end(event, window, cx);

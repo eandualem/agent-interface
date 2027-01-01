@@ -1971,13 +1971,8 @@ impl LiveTerminal {
     /// End a drag over the pane's own words whose release may go unheard, and
     /// the press on the card that began it.
     pub(super) fn let_go_of_said(&mut self) {
-        self.release_said();
-        self.card.let_go();
-    }
-
-    /// The button was let go somewhere in the window.
-    pub(super) fn release_said(&self) {
         self.said.borrow_mut().let_go();
+        self.card.let_go();
     }
 
     /// Whether a drag over the pane's own words goes on.

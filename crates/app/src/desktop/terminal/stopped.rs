@@ -982,6 +982,20 @@ mod tests {
         vcx.run_until_parked();
     }
 
+    /// Wait for the layout: no chooser opens while it is saved.
+    fn until_saved(harness: &BrowserHarness, vcx: &mut VisualTestContext) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while harness
+            .window
+            .read_with(vcx, |browser, _| browser.saving)
+            .unwrap()
+        {
+            assert!(Instant::now() < deadline, "the layout is not saved");
+            std::thread::sleep(Duration::from_millis(5));
+            vcx.run_until_parked();
+        }
+    }
+
     /// Drag from one place to another and press Copy. What the clipboard holds
     /// then, which was "before".
     fn drag_and_copy(
@@ -1125,17 +1139,7 @@ mod tests {
     #[gpui::test]
     fn a_chooser_in_place_of_a_card_dragged_over_has_copy(cx: &mut TestAppContext) {
         let (harness, mut vcx, worker) = refused("chooser-in-drag", cx);
-        // No chooser opens while the layout is saved.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while harness
-            .window
-            .read_with(&vcx, |browser, _| browser.saving)
-            .unwrap()
-        {
-            assert!(Instant::now() < deadline, "the layout is not saved");
-            std::thread::sleep(Duration::from_millis(5));
-            vcx.run_until_parked();
-        }
+        until_saved(&harness, &mut vcx);
         let said = drawn(&mut vcx, "terminal-launch-result");
         let from = said.origin + point(px(1.), px(3.));
         let to = said.bottom_right() - point(px(1.), px(3.));
@@ -1161,8 +1165,71 @@ mod tests {
             "ctrl-c"
         });
         let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        // With the keys in the panel the chooser stays, and the card behind it.
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                window.focus(browser.navigation.as_ref().unwrap(), cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let from_panel = vcx.read_from_clipboard().and_then(|item| item.text());
         harness.close(&mut vcx);
         assert_eq!(copied.as_deref(), Some("before"));
+        assert_eq!(from_panel.as_deref(), Some("before"));
+    }
+
+    /// Nor does the press that began on the card choose its pane at the release of a
+    /// later drag, which began beside it while the chooser stood there.
+    #[gpui::test]
+    fn a_press_let_go_over_a_chooser_is_over(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("chooser-press", cx);
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        until_saved(&harness, &mut vcx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        let pane = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.pane_bounds.borrow()[&other])
+            .unwrap();
+        let beside = pane.bottom_left() + point(px(6.), px(-6.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_attach(&worker, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("stopped-card").is_none());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.chooser = None;
+                cx.notify();
+            })
+            .unwrap();
+        drawn(&mut vcx, "stopped-card");
+        vcx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(chosen, other);
     }
 
     /// A card that goes out of sight while it is dragged over, as by a shortcut,

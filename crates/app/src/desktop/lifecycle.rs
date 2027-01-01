@@ -30,12 +30,19 @@ impl Browser {
         }
     }
 
+    /// Whether a session chooser stands in `pane`, over what the pane has.
+    pub(super) fn chooser_replaces(&self, pane: &str) -> bool {
+        let chooser = self.chooser.as_ref();
+        chooser.is_some_and(|chooser| chooser.destination.pane == pane)
+    }
+
     /// Copy what a drag over a pane's own words has selected so far. The keys
     /// go to that pane only once it is let go, and until then may be a running
     /// terminal's, which must not hear the Ctrl-C.
     pub(super) fn copy_dragged(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        self.terminals.values().any(|terminal| {
+        self.terminals.iter().any(|(pane, terminal)| {
             terminal.read(cx).said_dragged()
+                && !self.chooser_replaces(pane)
                 && terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
         })
     }
@@ -63,6 +70,7 @@ impl Browser {
                 && !self.profile_flow_here(cx)
                 && self
                     .keyboard_pane()
+                    .filter(|pane| !self.chooser_replaces(&pane.id))
                     .and_then(|pane| self.terminals.get(&pane.id))
                     .is_some_and(|terminal| {
                         terminal.update(cx, |terminal, cx| {
