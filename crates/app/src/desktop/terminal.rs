@@ -2114,6 +2114,9 @@ impl LiveTerminal {
                 view.update(cx, |view, cx| view.set_appearance(&current, cx));
                 self.applied_appearance = Some(appearance_key);
             }
+            let over = super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
+            let height = if over { t.size.pane_header } else { 0.0 };
+            view.read(cx).header_over(gpui::px(height));
         }
         let line = |text: gpui::AnyElement, color: gpui::Rgba| {
             ui::text(
@@ -2410,8 +2413,12 @@ impl LiveTerminal {
                     .view
                     .as_ref()
                     .and_then(|view| view.read(cx).message_line());
+                let cover = self.view.as_ref().map(|view| view.read(cx).cover());
                 el.child(
                     div()
+                        .when_some(cover, |el, cover| {
+                            el.on_children_prepainted(move |drawn, _, _| cover(&drawn))
+                        })
                         .absolute()
                         .left_0()
                         .right_0()

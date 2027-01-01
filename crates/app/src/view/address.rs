@@ -8,7 +8,7 @@ use super::{Grid, hit_pane, selection_point};
 use crate::agent_browser::web_address;
 use agent_interface_term::{Attributes, Screen};
 use agent_interface_tmux::control::PaneId;
-use gpui::{Pixels, Point, Window};
+use gpui::{Pixels, Point, Window, px};
 use std::ops::Range;
 
 /// An address on a screen: what it opens, and the columns it takes in its rows.
@@ -48,8 +48,8 @@ impl Address {
             .min()?;
         let url = without_punctuation(&line[start + scheme..end]);
         let taken = start + scheme..start + scheme + url.len();
-        // At the end of the last row, more of it may be below.
-        if !taken.contains(&at) || (taken.end == line.len() && last + 1 == screen.rows()) {
+        // Letters up to the end of the last row may go on below it.
+        if !taken.contains(&at) || (end == line.len() && last + 1 == screen.rows()) {
             return None;
         }
         let url = web_address(url)?.to_owned();
@@ -140,24 +140,26 @@ impl Grid {
         Some((pane, row, col))
     }
 
-    /// Whether all of `address` can be read: an ended session's screen is cut at
-    /// the right, one under a card at the top, and a notice covers the foot.
+    /// Whether the terminal shows all of `address`: an ended session's screen is
+    /// cut at the right, one under a card at the top, and a header, a notice or
+    /// that card covers rows. What a person opens over a pane is their own.
     fn in_sight(&self, pane: PaneId, address: &Address) -> bool {
         let pane = self.layout.iter().find(|layout| layout.id == pane);
         let (Some(bounds), Some(pane)) = (self.bounds, pane) else {
             return false;
         };
+        let head = bounds.top() + self.lifted + self.header;
         let foot = self
-            .notice_top
+            .covered_from
             .map_or(bounds.bottom(), |top| top.min(bounds.bottom()));
-        // Sizes are rounded, so a cell counts as seen with half of it.
-        let half = (self.cell.width * 0.5, self.cell.height * 0.5);
+        // Only for what scaling a cell rounds.
+        let little = px(0.5);
         address.cells.iter().all(|(row, cols)| {
             let right = bounds.left() + self.cell.width * f32::from(pane.left + cols.end);
             let top = bounds.top() + self.cell.height * f32::from(pane.top + row);
-            right <= bounds.right() + half.0
-                && top + half.1 >= bounds.top() + self.lifted
-                && top + half.1 <= foot
+            right <= bounds.right() + little
+                && top + little >= head
+                && top + self.cell.height <= foot + little
         })
     }
 }
@@ -216,8 +218,10 @@ mod tests {
         let found = Address::at(&hidden, 0, 9).map(|found| found.url);
         assert_eq!(found.as_deref(), Some("https://a.dev"));
 
-        let cut = screen(20, "\r\n\r\n\r\nhttps://a.dev/pull/1");
-        assert_eq!(Address::at(&cut, 3, 9), None);
+        for last in ["https://a.dev/pull/1", "https://example.com."] {
+            let cut = screen(20, &format!("\r\n\r\n\r\n{last}"));
+            assert_eq!(Address::at(&cut, 3, 9), None, "{last}");
+        }
     }
 
     /// Wrapped by the terminal, and as tmux gives the same rows back: each

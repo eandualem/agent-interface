@@ -540,8 +540,10 @@ struct Grid {
     lifted: Pixels,
     /// The address drawn underlined, which a click would open.
     pointed: Option<(PaneId, Address)>,
-    /// Where the notice drawn over the foot begins.
-    notice_top: Option<Pixels>,
+    /// Where the notice or the card drawn over the foot begins.
+    covered_from: Option<Pixels>,
+    /// See [`TerminalView::header_over`].
+    header: Pixels,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -697,7 +699,8 @@ impl TerminalView {
                 text_rows: None,
                 lifted: px(0.),
                 pointed: None,
-                notice_top: None,
+                covered_from: None,
+                header: px(0.),
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -1646,6 +1649,18 @@ impl TerminalView {
         }
     }
 
+    /// How much of the top a header covers while the pointer is in the pane.
+    pub(crate) fn header_over(&self, height: Pixels) {
+        self.grid.borrow_mut().header = height;
+    }
+
+    /// To be told in each frame, as it is laid out, of all that is drawn over
+    /// the foot of the terminal.
+    pub(crate) fn cover(&self) -> impl Fn(&[Bounds<Pixels>]) + use<> {
+        let grid = Rc::clone(&self.grid);
+        move |drawn| grid.borrow_mut().covered_from = drawn.iter().map(|drawn| drawn.top()).min()
+    }
+
     /// Draw anew when another address, or none, is to be underlined.
     pub(crate) fn follow_address(&self, window: &Window, cx: &mut Context<Self>) {
         let grid = self.grid.borrow();
@@ -1931,8 +1946,8 @@ impl Render for TerminalView {
         let panes = self.panes.clone();
         // When the pane keeps room for a card it draws the notice with it.
         let has_card = self.grid.borrow().clear_foot > px(0.);
-        self.grid.borrow_mut().notice_top = None;
-        let noticed_grid = Rc::clone(&self.grid);
+        self.grid.borrow_mut().covered_from = None;
+        let cover = self.cover();
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
@@ -2203,12 +2218,12 @@ impl Render for TerminalView {
             )
             .when(!has_card, |el| {
                 el.when_some(self.message_line(), |el, line| {
-                    el.child(line.absolute().bottom_0().left_0().on_children_prepainted(
-                        move |words, _, _| {
-                            noticed_grid.borrow_mut().notice_top =
-                                words.iter().map(|words| words.top()).min();
-                        },
-                    ))
+                    el.child(
+                        line.absolute()
+                            .bottom_0()
+                            .left_0()
+                            .on_children_prepainted(move |words, _, _| cover(&words)),
+                    )
                 })
             })
     }
@@ -2823,17 +2838,21 @@ impl Grid {
             }
             let pointed = self.pointed.as_ref().filter(|(id, _)| *id == pane.id);
             for (row, cols) in pointed.iter().flat_map(|(_, address)| &address.cells) {
-                let foot = point(
-                    self.cell.width * f32::from(cols.start),
-                    self.cell.height * f32::from(row + 1) - px(1.),
-                );
-                let width = self.cell.width * f32::from(cols.end - cols.start);
-                let line = UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(self.appearance.foreground.into()),
-                    wavy: false,
-                };
-                window.paint_underline(origin + foot, width, &line);
+                for col in cols.clone() {
+                    let Some((_, cell)) = screen.cell(*row, col) else {
+                        continue;
+                    };
+                    let selected =
+                        selection.is_some_and(|selection| selection.contains(screen, *row, col));
+                    let at_cursor = cursor.visible && (cursor.row, cursor.col) == (*row, col);
+                    let foot = point(
+                        self.cell.width * f32::from(col),
+                        self.cell.height * f32::from(row + 1) - px(1.),
+                    );
+                    if let Some(line) = style.address_line(cell.style, selected, at_cursor) {
+                        window.paint_underline(origin + foot, self.cell.width, &line);
+                    }
+                }
             }
         }
     }
@@ -3023,6 +3042,15 @@ impl PaintStyle<'_> {
                 .line
                 .paint(origin, self.cell.height, TextAlign::Left, None, window, cx);
         }
+    }
+
+    /// The line under a cell of an address, which reads on the cell's ground.
+    fn address_line(&self, style: Style, selected: bool, cursor: bool) -> Option<UnderlineStyle> {
+        let lined = Style {
+            underline: Underline::Single,
+            ..style
+        };
+        self.text_run(lined, "a", selected, cursor).underline
     }
 
     /// Returns the text style of a cell that shows `text`, with its length
@@ -4976,6 +5004,25 @@ mod tests {
             });
             vcx.simulate_click(top, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
+        }
+
+        #[test]
+        fn the_line_under_an_address_shows_on_reversed_colours() {
+            let appearance = test_appearance();
+            let font = gpui::font("Menlo");
+            let style = PaintStyle {
+                appearance: &appearance,
+                cell: size(px(8.), px(16.)),
+                batch_ascii: true,
+                font: &font,
+            };
+            let reversed = Style {
+                attributes: Attributes::INVERSE,
+                ..Style::default()
+            };
+            let ground = style.background(reversed);
+            let line = style.address_line(reversed, false, false).unwrap();
+            assert!(ground.is_some() && line.color != ground);
         }
 
         /// Only while the key is held, and only the address under the pointer.

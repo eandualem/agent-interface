@@ -217,8 +217,8 @@ Discarding old history, recovering the terminal or switching screen buffers clea
 Hold Command (Control on Linux) over a web address to underline it, and click
 to open it in your browser. This also works in programs that take the mouse. An
 address that fills its row opens with the rest of it in the next one; if a
-program broke it elsewhere, only the underlined part opens. One that is not
-wholly in sight is not underlined and does not open.
+program broke it elsewhere, only the underlined part opens. One that is cut
+off at the pane's edge is not underlined and does not open.
 For programs with mouse reporting enabled, hold Shift to select text locally.
 Ordinary clicks, drags, requested pointer motion and wheel gestures reach the
 program. Each drag stays with its original pane; only one held-button gesture is
