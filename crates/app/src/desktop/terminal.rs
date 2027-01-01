@@ -2113,8 +2113,9 @@ impl Render for LiveTerminal {
                 el.child(
                     div()
                         .id("ended-message")
-                        .when(quiet, |el| {
-                            el.debug_selector(|| "ended-without-alarm".into())
+                        .debug_selector(move || {
+                            let said = ["ended-message", "ended-without-alarm"];
+                            said[usize::from(quiet)].into()
                         })
                         .min_h_0()
                         .scrolls_y()

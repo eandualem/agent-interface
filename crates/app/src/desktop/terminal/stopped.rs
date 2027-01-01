@@ -860,7 +860,6 @@ mod tests {
     /// it failed when Core answers that it did.
     #[gpui::test]
     fn a_start_without_an_answer_says_that_it_waits(cx: &mut TestAppContext) {
-        const WHY: &str = "The agent's machine did not prepare the launch.";
         let (harness, mut vcx, worker) = stopped("slow-start", cx);
         let server = harness.server.as_ref().unwrap();
         let answer = server.enqueue_held(
@@ -896,6 +895,143 @@ mod tests {
         let said = terminal.read_with(&vcx, |terminal, _| terminal.launch_result.clone());
         harness.close(&mut vcx);
         assert_eq!(said.map(|result| result.message()).as_deref(), Some(WHY));
+    }
+
+    const WHY: &str = "The agent's machine did not prepare the launch.";
+
+    /// A pane whose start Core refused, saying `WHY`.
+    fn refused(
+        name: &'static str,
+        cx: &mut TestAppContext,
+    ) -> (BrowserHarness, VisualTestContext, String) {
+        let (harness, mut vcx, worker) = stopped(name, cx);
+        let answer = harness.server.as_ref().unwrap().enqueue_held(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::ok(serde_json::json!({
+                "ok": false,
+                "session": "worker",
+                "already_existed": false,
+                "ready": "not_waited",
+                "reason": WHY,
+            })),
+        );
+        click(&mut vcx, "start-agent");
+        answer.wait_arrived();
+        answer.release();
+        drawn(&mut vcx, "terminal-launch-result");
+        (harness, vcx, worker)
+    }
+
+    /// Drag from one place to another and press Copy. What the clipboard holds
+    /// then, which was "before".
+    fn drag_and_copy(
+        vcx: &mut VisualTestContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    ) -> Option<String> {
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        vcx.run_until_parked();
+        vcx.read_from_clipboard()?.text()
+    }
+
+    /// Why an agent did not start can be selected on its card and copied.
+    #[gpui::test]
+    fn the_reason_on_a_card_is_copied(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = refused("copy-reason", cx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+        );
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+    }
+
+    /// A drag that ends beside the card has the keys go to its pane too.
+    #[gpui::test]
+    fn the_reason_is_copied_after_a_drag_that_leaves_the_card(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("copy-reason-beside", cx);
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|model| model.split(Direction::Right, "/work".into(), false));
+                cx.notify();
+            })
+            .unwrap();
+        assert_ne!(chosen(&harness, &vcx), worker);
+        vcx.run_until_parked();
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let card = drawn(&mut vcx, "stopped-card");
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            point(said.right() - px(1.), card.bottom() + px(4.)),
+        );
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(chosen, worker);
+    }
+
+    /// So can the error under a pane whose session could not open.
+    #[gpui::test]
+    fn why_a_pane_could_not_open_is_copied(cx: &mut TestAppContext) {
+        const REFUSED: &str = "Not allowed to open worker";
+        let snapshot = Snapshot {
+            states: [("worker".to_owned(), "idle".to_owned())].into(),
+            observed_at: Some(Instant::now()),
+            ..Default::default()
+        };
+        let (harness, mut vcx) = BrowserHarness::start(Some("copy-open"), false, snapshot, cx);
+        let server = harness.server.as_ref().unwrap();
+        server.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::json(
+                403,
+                serde_json::json!({ "detail": { "code": "forbidden", "message": REFUSED } }),
+            ),
+        );
+        let profile = server.profile_id().to_owned();
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                    model.attach(Some(Attachment {
+                        remote_profile: Some(profile),
+                        session: "worker".into(),
+                        source_socket: None,
+                    }))
+                });
+                cx.notify();
+            })
+            .unwrap();
+        let said = drawn(&mut vcx, "ended-message");
+        let space = &crate::desktop::design::tokens().space;
+        let inset = point(px(space.s12 + 1.), px(space.s8 + 3.));
+        let copied = drag_and_copy(&mut vcx, said.origin + inset, said.bottom_right() - inset);
+        harness.close(&mut vcx);
+        let copied = copied.unwrap_or_default();
+        assert!(copied.contains(REFUSED), "{copied}");
     }
 
     /// The count of a start goes on after a wake that came before its second,
