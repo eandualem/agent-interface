@@ -36,10 +36,19 @@ pub(super) struct Bar {
     field: Entity<NameField>,
     /// The file it was opened over. It goes with that file.
     target: Target,
-    /// What the last search came to, and in which version of the text.
-    found: Option<(u64, Found)>,
+    found: Option<Last>,
     search: Option<Task<()>>,
     _events: Subscription,
+}
+
+/// What the last search came to.
+struct Last {
+    /// Of the text it was made in.
+    version: u64,
+    found: Found,
+    /// The place shown, as it was found. More is selected where that is only a part of a
+    /// character.
+    place: Option<Range<usize>>,
 }
 
 /// What a search came to: how many places there are, and the one that the step leads to
@@ -230,7 +239,16 @@ impl Code {
     fn asked(&mut self, touched: usize, cx: &mut Context<Self>) -> Option<Asked> {
         let surface = self.sought_in(cx)?.read(cx);
         if surface.touched() == touched {
-            return Some(surface.asked());
+            let mut asked = surface.asked();
+            let last = self.find.as_ref()?.found.as_ref();
+            let last = last.filter(|last| last.version == asked.text.version());
+            if let Some(place) = last.and_then(|last| last.place.clone())
+                && asked.text.whole_characters(place.clone()) == asked.from
+            {
+                // Another one can begin in what was selected beside it.
+                asked.from = place;
+            }
+            return Some(asked);
         }
         // What is counted can be of another text than the one in the bar.
         self.find.as_mut()?.found = None;
@@ -249,14 +267,20 @@ impl Code {
         };
         let Seen { places, shown } = seen;
         let (number, place) = shown.map_or((0, None), |(number, place)| (number, Some(place)));
-        let is_shown = surface.update(cx, |surface, cx| surface.show_found(version, place, cx));
+        let is_shown = surface.update(cx, |surface, cx| {
+            surface.show_found(version, place.clone(), cx)
+        });
         if let Some(bar) = self.find.as_mut().filter(|_| is_shown) {
             let found = Found {
                 places,
                 shown: number,
                 covered: false,
             };
-            bar.found = Some((version, found));
+            bar.found = Some(Last {
+                version,
+                found,
+                place,
+            });
             cx.notify();
         }
         is_shown
@@ -265,8 +289,8 @@ impl Code {
     /// What the last search came to, unless the text has changed since.
     fn counted(&self, cx: &App) -> Option<Found> {
         let [text, _] = self.sought_in(cx)?.read(cx).texts();
-        let (of, found) = self.find.as_ref()?.found?;
-        (of == text.version()).then_some(found)
+        let last = self.find.as_ref()?.found.as_ref()?;
+        (last.version == text.version()).then_some(last.found)
     }
 
     /// The bar in its row.

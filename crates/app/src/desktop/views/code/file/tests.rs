@@ -416,6 +416,28 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_first_base_leaves_who_has_found_something_where_they_are(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let [text, base] = [100, 200].map(|changed| lines("a", move |line| line == changed));
+    let begin = Begin::Change(GoTo::First);
+    let reader = open(&file, "a", commit("one"), begin, cx);
+    tell(&reader, [Answer::Text(text.clone().into())], cx);
+    wait(150, cx);
+    let before = surface(&file, cx);
+    let place = text.line(1);
+    before.update(cx, |surface, cx| {
+        assert!(surface.show_found(text.version(), Some(place.clone()), cx));
+    });
+    cx.run_until_parked();
+
+    tell(&reader, [Answer::Base(Some(base))], cx);
+    let after = surface(&file, cx);
+    assert_ne!(after, before, "the same view");
+    assert_eq!(position(&file, cx), 0);
+    after.read_with(cx, |surface, _| assert_eq!(surface.asked().from, place));
+}
+
+#[gpui::test]
 fn a_new_base_leaves_selected_what_was_out_of_its_fold(cx: &mut TestAppContext) {
     let (_, file, cx) = pane(cx);
     let [text, base, next] =

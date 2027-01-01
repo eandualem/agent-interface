@@ -99,6 +99,34 @@ fn in_a_broken_line_a_search_starts_at_the_screen_line_read(cx: &mut TestAppCont
     });
 }
 
+/// Another view of the same text can take the place of one before that has drawn what was
+/// found, and is asked to stand like it more than once.
+#[gpui::test]
+fn another_view_goes_to_what_was_just_found_and_forgets_what_was_not(cx: &mut TestAppContext) {
+    let text = Text::new(&(0..1000).map(|n| format!("line {n}\n")).collect::<String>());
+    let open = || compared(text.clone(), text.clone(), Mode::Whole);
+    let (surface, cx) = shown(open(), cx);
+    surface.update(cx, |surface, cx| {
+        assert!(surface.show_found(text.version(), Some(text.line(700)), cx));
+        let mut next = Surface::new(open(), cx);
+        next.stand_beside(surface);
+        next.go_to_line(surface.first_line(), cx);
+        *surface = next;
+    });
+    cx.run_until_parked();
+    assert_eq!(selected(&surface, cx)[1], "line 700");
+    assert!(is_line_in_sight(&surface, cx));
+
+    surface.update(cx, |surface, cx| {
+        let mut next = Surface::new(open(), cx);
+        next.stand_beside(surface);
+        assert_eq!(next.asked().from, text.line(700));
+        assert!(surface.show_found(text.version(), None, cx));
+        next.stand_beside(surface);
+        assert!(next.asked().from.is_empty());
+    });
+}
+
 #[gpui::test]
 fn a_letter_is_found_with_its_accent(cx: &mut TestAppContext) {
     let text = Text::new("cafe\u{301} noir\n");

@@ -764,9 +764,11 @@ impl File {
         }
         // Asked every time, as the reader may scroll while it waits.
         let has_marks = self.shown.as_ref().is_some_and(|view| view.base.is_some());
+        let is_used = shown.is_some_and(|view| view.surface.read(cx).is_used());
         let begin = match (self.begin, self.line(cx)) {
-            // The text was there before anybody knew its changes.
-            (Begin::Change(_), Some(_)) if !has_marks => self.begin,
+            // The text was there before anybody knew its changes, and nobody has done
+            // anything in it.
+            (Begin::Change(_), Some(_)) if !has_marks && !is_used => self.begin,
             (_, Some(line)) => Begin::Line(line),
             (begin, None) => begin,
         };

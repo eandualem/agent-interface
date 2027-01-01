@@ -107,6 +107,28 @@ fn open(
     settle(window, visual, cx);
 }
 
+/// An agent writes the file `a`, and the pane sees it.
+fn write(
+    top: &Path,
+    text: &str,
+    window: &WindowHandle<Code>,
+    visual: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) {
+    fs::write(top.join("a"), text).unwrap();
+    window
+        .update(visual, |code, _, cx| {
+            let common = code.open.as_ref().unwrap().common.clone();
+            code.repos.update(cx, |repos, _| {
+                let state = repos.repos.get_mut(&common).unwrap();
+                state.worktree_read_at.clear();
+            });
+            code.wake(cx);
+        })
+        .unwrap();
+    settle(window, visual, cx);
+}
+
 /// Press the key that finds text, and type.
 fn find(sought: &str, window: &WindowHandle<Code>, visual: &mut VisualTestContext) {
     let is_open = window.update(visual, |code, window, cx| code.open_find(window, cx));
@@ -166,18 +188,8 @@ fn text_is_found_in_the_open_file_place_by_place(cx: &mut TestAppContext) {
     }
 
     // An agent puts another one in above it.
-    fs::write(top.join("a"), "line 70\n".to_owned() + &lines(10)).unwrap();
-    window
-        .update(&mut visual, |code, _, cx| {
-            let common = code.open.as_ref().unwrap().common.clone();
-            code.repos.update(cx, |repos, _| {
-                let state = repos.repos.get_mut(&common).unwrap();
-                state.worktree_read_at.clear();
-            });
-            code.wake(cx);
-        })
-        .unwrap();
-    settle(&window, &mut visual, cx);
+    let text = "line 70\n".to_owned() + &lines(10);
+    write(&top, &text, &window, &mut visual, cx);
     assert_eq!(found(&window, &visual), None, "counted before that");
     visual.simulate_keystrokes("enter");
     test_core::draw_window(&mut visual);
@@ -252,5 +264,23 @@ fn a_late_answer_takes_nobody_from_where_they_went(cx: &mut TestAppContext) {
     });
     assert_eq!(selected.unwrap(), Some((1, 100)));
     assert_eq!(found(&window, &visual), None);
+    test_core::close_window(&mut visual, window);
+}
+
+/// Each place is an accent and the letter after it, and is shown with the whole of the
+/// two letters that it reaches into.
+#[gpui::test]
+fn no_place_is_passed_over_that_shares_a_letter_with_the_one_before(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("find-accents");
+    let (window, mut visual) = pane(&top, cx);
+    let text = "a\u{301}".repeat(4) + "\n";
+    write(&top, &text, &window, &mut visual, cx);
+    find("\u{301}a", &window, &mut visual);
+    for number in [1, 2, 3, 1] {
+        assert_eq!(found(&window, &visual), Some((number, 3, 1)));
+        visual.simulate_keystrokes("enter");
+        test_core::draw_window(&mut visual);
+    }
     test_core::close_window(&mut visual, window);
 }

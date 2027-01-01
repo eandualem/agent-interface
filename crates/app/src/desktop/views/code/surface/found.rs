@@ -26,6 +26,11 @@ impl Surface {
         self.touched
     }
 
+    /// Whether the person has done something in the text, or something was found there.
+    pub(in super::super) fn is_used(&self) -> bool {
+        self.touched > 0 || !self.open.selection().bytes().is_empty()
+    }
+
     /// What a search would be asked from now.
     pub(in super::super) fn asked(&self) -> Asked {
         let (selected, cursor) = (self.open.selection().bytes(), self.caret_part());
@@ -94,12 +99,18 @@ impl Surface {
     }
 
     /// Have selected what is selected in the view of the same text that this one is to
-    /// replace, and not in a fold if it is in none there.
+    /// replace, and not in a fold if it is in none there. What that is still to scroll to
+    /// this one scrolls to. Asked again, as more can happen there until it is replaced.
     pub(super) fn select_as(&mut self, before: &Self) {
         self.touched = before.touched;
         let selection = before.open.selection();
         let is_same = self.open.text().version() == before.open.text().version();
-        if !is_same || self.stays() || selection.bytes().is_empty() {
+        if !is_same || self.stays() {
+            return;
+        }
+        self.follow = before.follow;
+        let is_nothing = |selection: Selection| selection.bytes().is_empty();
+        if is_nothing(selection) && is_nothing(self.open.selection()) {
             return;
         }
         self.open.select(self.heights(), selection);
