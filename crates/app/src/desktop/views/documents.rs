@@ -2143,7 +2143,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     super::reader_bar::frame(pane, reader, page, cx)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
 
     use super::*;

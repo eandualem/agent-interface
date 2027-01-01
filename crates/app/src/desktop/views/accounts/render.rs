@@ -18,7 +18,7 @@ use gpui::{
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
+        #[cfg(all(test, not(feature = "skip-views-tests")))]
         if self.geometry.is_some() {
             // A new map per render. An older frame cannot populate this one.
             self.geometry = Some(Default::default());
@@ -885,7 +885,7 @@ impl Pane {
                 .into_any_element();
         }
         let page = div().id("accounts-list");
-        #[cfg(test)]
+        #[cfg(all(test, not(feature = "skip-views-tests")))]
         let page = self.measure(page, format!("{}-list", snapshot.machine));
         let side = if self.narrow { t.space.s8 } else { t.space.s20 };
         let mut page = page
@@ -1083,7 +1083,7 @@ impl Pane {
             .filter(|renaming| renaming.account == account.id)
             .map(|renaming| renaming.field.clone());
         let name = div().id(SharedString::from(format!("account-name-{}", account.id)));
-        #[cfg(test)]
+        #[cfg(all(test, not(feature = "skip-views-tests")))]
         let name = self.measure(
             name,
             format!("{}-{}-{}-name", self.chosen, pool.runtime, account.id),
@@ -1188,7 +1188,7 @@ impl Pane {
             }
         };
         let head = div().id(SharedString::from(format!("account-{}", account.id)));
-        #[cfg(test)]
+        #[cfg(all(test, not(feature = "skip-views-tests")))]
         let head = {
             let selector = format!("account-row-{}", account.id);
             self.measure(
@@ -1218,7 +1218,7 @@ impl Pane {
             // No meters: each line's figures and its reset under the name,
             // each with the tooltip it has when wide.
             let status = div().id(SharedString::from(format!("account-status-{}", account.id)));
-            #[cfg(test)]
+            #[cfg(all(test, not(feature = "skip-views-tests")))]
             let status = self.measure(
                 status,
                 format!("{}-{}-{}-status", self.chosen, pool.runtime, account.id),

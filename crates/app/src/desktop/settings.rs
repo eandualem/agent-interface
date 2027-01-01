@@ -1384,7 +1384,7 @@ fn replace_keeping_with(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
 

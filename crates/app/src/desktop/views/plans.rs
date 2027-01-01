@@ -1346,10 +1346,10 @@ pub(super) fn body(
 
 mod changes;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod idle;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
     use crate::desktop::{

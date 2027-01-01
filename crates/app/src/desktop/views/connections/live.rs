@@ -2010,7 +2010,7 @@ pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
             .is_some_and(|reason| reason.code == api::DisconnectCode::RelayForgot)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
 

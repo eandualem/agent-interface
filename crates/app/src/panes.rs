@@ -2320,7 +2320,7 @@ fn joining(state: &State, changed: &[PaneId]) -> Option<Vec<PaneId>> {
     (!absent.is_empty()).then_some(absent)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};

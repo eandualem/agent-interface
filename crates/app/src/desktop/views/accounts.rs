@@ -28,7 +28,7 @@ mod first;
 mod render;
 mod sign_in;
 mod switching;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 mod words;
 pub(in crate::desktop) use first::{FirstSignIn, SignInEnded};
@@ -332,7 +332,7 @@ pub(in crate::desktop) struct Pane {
     pinning: Option<Pinning>,
     /// Whether the active tab needs a stacked layout at the last measured width.
     narrow: bool,
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "skip-views-tests")))]
     geometry: Option<tests::Geometry>,
     /// Whether the selected account's row is open.
     opened: bool,
@@ -406,7 +406,7 @@ impl Pane {
             pinning: None,
             showing: None,
             narrow: false,
-            #[cfg(test)]
+            #[cfg(all(test, not(feature = "skip-views-tests")))]
             geometry: None,
             opened: false,
             _poll: None,

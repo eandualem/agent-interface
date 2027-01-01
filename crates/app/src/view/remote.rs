@@ -753,5 +753,5 @@ impl Backend for Remote {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;

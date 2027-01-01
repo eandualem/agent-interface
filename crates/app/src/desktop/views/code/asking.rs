@@ -438,5 +438,5 @@ impl Code {
 }
 
 // `debug_bounds` is recorded only with debug assertions.
-#[cfg(all(test, debug_assertions))]
+#[cfg(all(test, not(feature = "skip-views-tests"), debug_assertions))]
 mod tests;

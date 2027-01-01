@@ -17,6 +17,14 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+# For CI on macOS only, where two jobs compile half of this crate's tests each
+# (.github/workflows/ci-test.yml). Each leaves large test modules out and
+# changes nothing else: skip-views-tests those under src/desktop/views,
+# skip-shell-tests the others. scripts/tests/test_halves.py checks where they stand.
+[features]
+skip-views-tests = []
+skip-shell-tests = []
+
 [dependencies]
 libc.workspace = true
 memchr.workspace = true

@@ -1564,7 +1564,7 @@ fn return_unplaced_drag(layout: &mut WindowLayout, drag: &super::pane_drag::Drag
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
     use agent_interface_store::Store;

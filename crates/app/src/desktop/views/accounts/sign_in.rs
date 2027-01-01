@@ -34,7 +34,7 @@ use gpui::{
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 mod plan;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 
 /// How often a sign-in under way is read again.

@@ -437,5 +437,5 @@ fn question(cx: &mut Context<Onboarding>) -> impl IntoElement + use<> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;

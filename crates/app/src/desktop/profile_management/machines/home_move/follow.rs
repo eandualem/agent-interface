@@ -713,5 +713,5 @@ fn just_ended(ended: &HomeMove, now: f64) -> bool {
     at.is_some_and(|at| (now - at).abs() < JUST_ENDED)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;
