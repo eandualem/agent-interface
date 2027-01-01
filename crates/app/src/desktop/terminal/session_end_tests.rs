@@ -1034,7 +1034,9 @@ fn a_start_that_worked_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_late_open_keeps_why_the_cli_exited(cx: &mut TestAppContext) {
     use agent_interface_roster::lifecycle::Outcome;
-    for remote in [true, false] {
+    type Refusal = fn(String) -> Outcome;
+    let refusals: [Refusal; 2] = [Outcome::Refused, Outcome::RegistrationChanged];
+    for (remote, refusal) in [true, false].into_iter().zip(refusals) {
         let worker = Worker::stopped(remote, cx);
         let pane = &worker.pane;
         // An earlier start was refused, and the pane is being opened as this one is
@@ -1049,7 +1051,7 @@ fn a_late_open_keeps_why_the_cli_exited(cx: &mut TestAppContext) {
         worker.listed(false, cx);
         pane.terminal.update(cx, |terminal, cx| {
             assert!(terminal.connecting, "remote: {remote}, it does not open");
-            let why = Outcome::Refused(EXITED.into());
+            let why = refusal(EXITED.into());
             terminal.take_launch_answer("worker".into(), why, cx);
         });
         pane.wait("late open", NO_TICK, cx, attached);

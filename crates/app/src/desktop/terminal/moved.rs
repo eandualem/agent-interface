@@ -434,9 +434,12 @@ impl LiveTerminal {
         }
         self.running = running;
         self.awaited = running;
-        if running && self.remote_restarting {
+        // A pane behind another tab hears here first that what was started is up.
+        let came_up = running && self.launching && !self.came_up;
+        self.came_up |= came_up;
+        if running && (self.remote_restarting || came_up) {
             // The card of a start stands over the last end until the pane is open.
-            if !self.launching {
+            if !self.launching && !self.launch_worked() {
                 self.error = None;
                 self.error_is_end = false;
             }

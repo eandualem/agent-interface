@@ -177,10 +177,7 @@ impl LiveTerminal {
     pub(super) fn forget_ended_launch(&mut self) {
         if let (Some(now), Some((at, before))) = (self.card.since, self.card.asked)
             && now > before.unwrap_or(at)
-            && matches!(
-                self.launch_result,
-                Some(Outcome::Accepted(_) | Outcome::AlreadyRunning)
-            )
+            && self.launch_worked()
         {
             self.launch_result = None;
             self.launch_result_agent = None;
@@ -191,28 +188,17 @@ impl LiveTerminal {
     /// `agent` is the stopped agent the pane may start now.
     fn over(&self, ended: &Ended, agent: Option<&str>) -> Option<Over> {
         let launch = self.card.launch.clone();
-        // A pane that stopped trying to open, or goes on although the service
-        // failed several times, says why. One refused is awaited again once the
-        // roster is read, and still not tried.
-        let tries = self.connecting || (self.awaited && self.remote_retry);
-        let opening = tries && !self.failures.said();
-        // Core may answer long after the roster lists the agent running.
-        if self.launching && (self.agent.is_some() || opening) {
+        let (started, opening) = (self.launch_worked(), self.opening());
+        // Core may answer long after the roster lists the agent running, or before.
+        if (self.launching && self.agent.is_some()) || ((self.launching || started) && opening) {
             return launch.map(Over::Starting);
         }
-        let started = matches!(
-            self.launch_result,
-            Some(Outcome::Accepted(_) | Outcome::AlreadyRunning)
-        );
         // A remote agent the roster lists running, whose pane failed to open.
         let reopens = agent.is_none() && self.target.remote_bound() && ended.error.is_some();
         match (&self.launch_result, launch) {
-            (_, Some(_))
-                if started
-                    && self.agent.is_some()
-                    && self.target.remote().is_some()
-                    && !opening =>
-            {
+            // Its remote pane stopped trying to open, or the service failed at it
+            // several times: say why.
+            (_, Some(_)) if started && self.agent.is_some() && self.target.remote().is_some() => {
                 self.error.clone().map(Over::Unopened)
             }
             // Once the roster lists it running, the pane's own end says what

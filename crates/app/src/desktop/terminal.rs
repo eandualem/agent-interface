@@ -638,24 +638,23 @@ impl LiveTerminal {
             if agent.is_some() {
                 self.awaited = false;
             }
-            use agent_interface_roster::lifecycle::Outcome;
-            let keep_refusal = matches!(
-                self.launch_result,
-                Some(Outcome::Refused(_) | Outcome::RegistrationChanged(_))
-            ) && self
-                .launch_result_agent
-                .as_deref()
-                .is_some_and(|for_agent| match agent.as_deref() {
-                    Some(name) => name == for_agent,
-                    None => self
-                        .target
-                        .leaf
-                        .attachment
-                        .as_ref()
-                        .is_some_and(|a| a.session == for_agent),
-                });
+            let keep_refusal = self.launch_refused()
+                && self
+                    .launch_result_agent
+                    .as_deref()
+                    .is_some_and(|for_agent| match agent.as_deref() {
+                        Some(name) => name == for_agent,
+                        None => self
+                            .target
+                            .leaf
+                            .attachment
+                            .as_ref()
+                            .is_some_and(|a| a.session == for_agent),
+                    });
             self.agent = agent;
-            if !keep_refusal {
+            // What works is news until its pane is open.
+            let opens = self.agent.is_none() && self.launch_worked() && self.opening();
+            if !keep_refusal && !opens {
                 self.launch_result = None;
                 self.launch_result_agent = None;
             }
@@ -885,7 +884,11 @@ impl LiveTerminal {
         // yet. One that has is open, opens, or says why not, and its CLI may have
         // exited since.
         let news = refused || !self.came_up;
-        if news && (self.agent.is_none() || self.agent.as_ref() == Some(&agent)) {
+        if !news && self.agent.is_none() && self.opening() {
+            // The card stays until then.
+            self.launch_result = Some(Outcome::AlreadyRunning);
+            self.launch_result_agent = Some(agent);
+        } else if news && (self.agent.is_none() || self.agent.as_ref() == Some(&agent)) {
             self.awaited = self.target.remote().is_some()
                 && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
             if self.awaited {
@@ -903,13 +906,38 @@ impl LiveTerminal {
         cx.notify();
     }
 
+    /// Whether Core refused the last start asked for here, or said that it failed.
+    fn launch_refused(&self) -> bool {
+        use agent_interface_roster::lifecycle::Outcome;
+        matches!(
+            self.launch_result,
+            Some(Outcome::Refused(_) | Outcome::RegistrationChanged(_))
+        )
+    }
+
+    /// Whether Core said that the last start asked for here worked.
+    fn launch_worked(&self) -> bool {
+        use agent_interface_roster::lifecycle::Outcome;
+        matches!(
+            self.launch_result,
+            Some(Outcome::Accepted(_) | Outcome::AlreadyRunning)
+        )
+    }
+
+    /// Whether the pane is being opened, or is tried again by itself. One that the
+    /// service failed at several times says why instead. So does one that was refused,
+    /// which a later roster makes awaited again without another try.
+    fn opening(&self) -> bool {
+        let tries = self.connecting || (self.awaited && self.remote_retry);
+        tries && !self.failures.said()
+    }
+
     /// An open succeeded, so what its agent's last start came to is over. `answered`
     /// is whether the open began after the answer: a refusal that came during the
     /// open is of the CLI whose session this is, which has exited since.
     fn launch_opened(&mut self, answered: bool) {
-        use agent_interface_roster::lifecycle::Outcome;
         self.came_up |= self.launching;
-        if answered || !matches!(self.launch_result, Some(Outcome::Refused(_))) {
+        if answered || !self.launch_refused() {
             self.launch_result = None;
             self.launch_result_agent = None;
         }
@@ -2997,8 +3025,21 @@ mod tests {
     /// say what is wrong, also once the roster is read again.
     #[gpui::test]
     fn a_pane_that_cannot_open_says_so_before_its_start_is_answered(cx: &mut gpui::TestAppContext) {
+        cannot_open("refused-early", false, cx);
+    }
+
+    /// Behind another tab the pane hears of the roster first, and only once it is drawn
+    /// that its agent is no longer stopped.
+    #[gpui::test]
+    fn a_pane_refused_behind_another_tab_is_not_opened_again_as_it_shows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cannot_open("refused-hidden", true, cx);
+    }
+
+    fn cannot_open(label: &str, hidden: bool, cx: &mut gpui::TestAppContext) {
         use crate::desktop::tests::FakeReply;
-        let (core, terminal, vcx) = stopped_worker("refused-early", cx);
+        let (core, terminal, vcx) = stopped_worker(label, cx);
         let refused = FakeReply::refused(403, "forbidden", "Not allowed to open worker");
         core.route("POST", OPEN, refused);
         // The pane opens as it is made, and again once its agent runs.
@@ -3023,8 +3064,19 @@ mod tests {
             terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
         });
         held.wait_arrived();
-        terminal.update(vcx, |terminal, cx| terminal.set_agent(None, None, cx));
+        let agents = running_elsewhere(&core);
+        terminal.update(vcx, |terminal, cx| {
+            if hidden {
+                terminal.set_restart(Some(("worker".into(), agents)), cx);
+            } else {
+                terminal.set_agent(None, None, cx);
+            }
+        });
         opened(vcx, 2);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_agent(None, None, cx);
+            assert!(!terminal.connecting, "it opens again by itself");
+        });
 
         let agents = running_elsewhere(&core);
         terminal.update(vcx, |terminal, cx| {
@@ -3055,8 +3107,17 @@ mod tests {
     /// pane of an agent whose session had ended.
     #[gpui::test]
     fn the_card_says_that_it_starts_until_its_pane_is_open(cx: &mut gpui::TestAppContext) {
+        card_stays("card-stays", false, cx);
+    }
+
+    #[gpui::test]
+    fn the_card_of_an_answered_start_stays_until_its_pane_is_open(cx: &mut gpui::TestAppContext) {
+        card_stays("card-stays-answered", true, cx);
+    }
+
+    fn card_stays(label: &str, answer_first: bool, cx: &mut gpui::TestAppContext) {
         use crate::desktop::tests::FakeReply;
-        let (core, terminal, vcx) = stopped_worker("card-stays", cx);
+        let (core, terminal, vcx) = stopped_worker(label, cx);
         let missing = FakeReply::refused(404, "not_found", "No session of worker.");
         core.route("POST", OPEN, missing);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -3065,21 +3126,44 @@ mod tests {
             vcx.run_until_parked();
             std::thread::sleep(Duration::from_millis(5));
         }
-        let held = core.enqueue_held("POST", START, FakeReply::ok(exited()));
+        let started = serde_json::json!({
+            "ok": true, "session": "worker", "already_existed": false, "ready": "ready"
+        });
+        let mut held = Some(core.enqueue_held("POST", START, FakeReply::ok(started)));
         terminal.update(vcx, |terminal, cx| {
             terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
         });
-        held.wait_arrived();
+        held.as_ref().unwrap().wait_arrived();
+        let mut answer = |vcx: &mut gpui::VisualTestContext| {
+            held.take().unwrap().release();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while terminal.read_with(vcx, |terminal, _| terminal.launching || terminal.connecting) {
+                assert!(Instant::now() < deadline, "no answer");
+                vcx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let starts = |vcx: &mut gpui::VisualTestContext| {
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("stopped-card").is_some());
+            assert!(vcx.debug_bounds("resume-agent").is_none());
+            assert!(vcx.debug_bounds("reopen-remote").is_none());
+        };
+        if answer_first {
+            answer(vcx);
+            starts(vcx);
+        }
         let agents = running_elsewhere(&core);
         terminal.update(vcx, |terminal, cx| {
             terminal.set_agent(None, None, cx);
             terminal.set_restart(Some(("worker".into(), agents)), cx);
             assert!(terminal.awaited && terminal.connecting, "it does not open");
         });
-        vcx.refresh().unwrap();
-        assert!(vcx.debug_bounds("stopped-card").is_some());
-        assert!(vcx.debug_bounds("resume-agent").is_none());
-        held.release();
+        starts(vcx);
+        if !answer_first {
+            answer(vcx);
+            starts(vcx);
+        }
     }
 
     /// An open that Core refused may end between the press and its release. The start
