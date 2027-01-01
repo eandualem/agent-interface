@@ -245,13 +245,24 @@ mod view_tests {
     /// A card on a running agent, read and drawn.
     #[cfg(debug_assertions)]
     fn open_running_card(label: &str, cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+        open_card(label, inspect_builder(), "idle", cx)
+    }
+
+    /// The same where the card reads `agent` and the roster lists it in `state`.
+    #[cfg(debug_assertions)]
+    fn open_card(
+        label: &str,
+        agent: Value,
+        state: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> BoundViewHarness {
         let mut harness = BoundViewHarness::open(
             label,
             bound_agent_view(),
             |core| {
                 let inspect = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
-                core.route("GET", &inspect, FakeReply::ok(inspect_builder()));
-                core.route("GET", "/api/agents", roster_builder("idle"));
+                core.route("GET", &inspect, FakeReply::ok(agent));
+                core.route("GET", "/api/agents", roster_builder(state));
             },
             cx,
         );
@@ -285,6 +296,8 @@ mod view_tests {
         harness.finish();
     }
 
+    #[cfg(debug_assertions)]
+    mod line;
     #[cfg(debug_assertions)]
     mod start;
 
