@@ -4946,9 +4946,10 @@ mod tests {
             vcx.simulate_mouse_up(on, MouseButton::Left, held);
             assert_eq!(vcx.opened_url(), None, "let go as another button");
 
+            // The program may hear of the pointer, not of the click.
+            vcx.simulate_mouse_move(on, None, held);
             wait_answered(&view, vcx);
             let before = session.sent.lock().unwrap().len();
-            vcx.simulate_mouse_move(on, None, held);
             vcx.simulate_click(on, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://example.com/a"));
             wait_answered(&view, vcx);
