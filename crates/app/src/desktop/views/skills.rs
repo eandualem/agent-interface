@@ -376,7 +376,7 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         }
     }
     if shown == 0 {
-        rows = rows.child(nothing(pane));
+        rows = rows.child(nothing(pane, cx));
     }
     // The first skill is open until another is chosen.
     if pane.open.is_none()
@@ -414,7 +414,7 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
 
 /// What an empty list says: that the search found nothing, or that there
 /// is nothing.
-fn nothing(pane: &ViewPane) -> Div {
+fn nothing(pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -423,11 +423,15 @@ fn nothing(pane: &ViewPane) -> Div {
             .text_color(c.muted),
         &t.text.row,
     )
-    .child(if pane.query.trim().is_empty() {
-        "None found."
-    } else {
-        "Nothing by that name."
-    })
+    .child(selection::text(
+        pane,
+        if pane.query.trim().is_empty() {
+            "None found."
+        } else {
+            "Nothing by that name."
+        },
+        cx,
+    ))
 }
 
 /// The column a skill's description and what is said of it stand in, no
@@ -619,7 +623,7 @@ fn runtime_split(
         );
     }
     if shown.is_empty() {
-        rows = rows.child(nothing(pane));
+        rows = rows.child(nothing(pane, cx));
     }
     let top = div().children(
         pane.search
@@ -822,7 +826,7 @@ fn index_page(
     header: Div,
     mut column: Div,
     shown: usize,
-    cx: &gpui::App,
+    cx: &Context<ViewPane>,
 ) -> AnyElement {
     let t = tokens();
     let search = div()
@@ -839,7 +843,8 @@ fn index_page(
                 .child(super::connections::hinted(&field, "Find a skill", cx))
         }));
     if shown == 0 && !pane.query.trim().is_empty() {
-        column = column.child(ui::group_note("Nothing by that name."));
+        let words = selection::text(pane, "Nothing by that name.", cx);
+        column = column.child(ui::group_note(words));
     }
     div()
         .size_full()
@@ -859,7 +864,12 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .children(super::additions::button(pane, Kind::Skill, cx));
     let mut column = div();
     let mut shown = 0;
-    for section in sections(pane, library) {
+    let mut sections = sections(pane, library);
+    // Left out below. Selectable text made for them would be copied unseen.
+    if !pane.query.trim().is_empty() && sections.iter().all(|section| section.groups.is_empty()) {
+        sections.clear();
+    }
+    for section in sections {
         // Where the section's skills are kept is under the pointer.
         let title = ui::group_title(section.title, "").id(SharedString::from(format!(
             "skills-section-{}",
@@ -872,7 +882,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             None => title.into_any_element(),
         });
         if section.groups.is_empty() {
-            column = column.child(ui::group_note("None found."));
+            column = column.child(ui::group_note(selection::text(pane, "None found.", cx)));
         }
         for (at, group) in section.groups.into_iter().enumerate() {
             // Skills shared with every agent are headed so.
@@ -1277,6 +1287,76 @@ mod tests {
             Some(content.to_owned())
         );
         harness.finish();
+    }
+
+    /// In both layouts, and nothing that is not on the page comes along.
+    #[gpui::test]
+    fn what_an_empty_list_says_can_be_copied(cx: &mut gpui::TestAppContext) {
+        let mut harness = BoundViewHarness::open(
+            "skills-empty",
+            View::of(ViewKind::Skills),
+            |core| {
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(json!({ "total": 0, "items": [] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/builder",
+                    FakeReply::ok(json!({
+                        "tags": [],
+                        "skills": [],
+                        "repository": [],
+                        "user_directories": [],
+                        "user": [],
+                        "notices": []
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        let mut copied = Vec::new();
+        for (width, split) in [(1400., true), (480., false)] {
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(width), px(900.)));
+            harness.draw();
+            harness.draw();
+            assert_eq!(harness.read(|pane, _| pane.split_shown()), split);
+            for query in ["", "absent"] {
+                harness.update(|pane, _, cx| {
+                    pane.query = query.into();
+                    cx.notify();
+                });
+                harness.draw();
+                let before = gpui::ClipboardItem::new_string("before".into());
+                harness.visual.write_to_clipboard(before);
+                for key in ["secondary-a", "secondary-c"] {
+                    let key = gpui::Keystroke::parse(key).unwrap();
+                    harness.update(|pane, window, cx| pane.key(&key, window, cx));
+                }
+                let item = harness.visual.read_from_clipboard();
+                copied.push(item.and_then(|item| item.text()).unwrap_or_default());
+            }
+        }
+        harness.finish();
+        assert_eq!(
+            copied,
+            [
+                "None found.",
+                "Nothing by that name.",
+                "None found.\n\nNone found.\n\nNone found.",
+                "Nothing by that name.",
+            ],
+            "side by side, then in one column: no skills, then none by that name"
+        );
     }
 
     #[gpui::test]
