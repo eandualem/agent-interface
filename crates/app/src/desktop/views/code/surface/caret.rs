@@ -29,9 +29,15 @@ pub(super) struct Caret {
     /// What an input method has put in and may still change, in bytes. Only until
     /// something else is done to the text or the cursor, or has the keyboard.
     marked: Option<Range<usize>>,
-    /// It is to be in sight in the next frame.
-    moved: bool,
     _leaves: Subscription,
+}
+
+/// What a frame scrolls to, no further than it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Follow {
+    Caret,
+    /// What is selected from the cursor on, also where nobody types.
+    Selected,
 }
 
 impl Surface {
@@ -55,14 +61,13 @@ impl Surface {
         });
         self.caret = Some(Caret {
             marked: None,
-            moved: false,
             _leaves: leaves,
         });
         cx.notify();
     }
 
     pub(in super::super) fn drop_caret(&mut self, cx: &mut Context<Self>) {
-        self.caret = None;
+        (self.caret, self.follow) = (None, None);
         cx.notify();
     }
 
@@ -118,19 +123,16 @@ impl Surface {
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         (self.wanted, self.switched) = (None, None);
         self.leave_put_back();
-        if let Some(caret) = &mut self.caret {
-            caret.moved = true;
-        }
+        self.follow = self.has_caret().then_some(Follow::Caret);
         cx.notify();
     }
 
-    /// Scroll to the caret if it was moved since the last frame, no further than it
-    /// takes. Sideways this is only known here, as it needs the shaped text.
+    /// Scroll to the caret if it was moved since the last frame, or to what was
+    /// selected. Sideways this is only known here, as it needs the shaped text.
     pub(super) fn follow_caret(&mut self, lines: &mut Lines, window: &Window) {
-        let moved = self.caret.as_mut().map(|caret| &mut caret.moved);
-        if !moved.is_some_and(std::mem::take) {
+        let Some(follow) = self.follow.take() else {
             return;
-        }
+        };
         let (before, heights) = (*self.open.place(), self.heights());
         self.open.show_cursor(heights);
         if before != *self.open.place() {
@@ -139,7 +141,7 @@ impl Surface {
         if self.wrap.is_some() {
             return;
         }
-        let (text, head) = (self.open.text(), self.open.selection().head);
+        let (text, Selection { anchor, head }) = (self.open.text(), self.open.selection());
         let line = text.line_of(head);
         let Range { start, end } = text.line(line);
         let stretch = Stretch {
@@ -150,12 +152,19 @@ impl Surface {
             end,
         };
         let x = lines.x_of(&self.open, stretch, head - start, window);
+        let right = match follow {
+            Follow::Caret => x,
+            Follow::Selected => {
+                let last = anchor.min(end).max(head);
+                lines.x_of(&self.open, stretch, last - start, window)
+            }
+        };
         let shown = width(self.last.text.size.width);
         let spare = (SPARE as f64 * width(lines.advance)).min(shown / 3.0);
         // In a line that has just become the longest this can be further than the
         // last frame could go. The end of the line is known once this one is drawn.
         let across = self.across.min(self.last.across);
-        self.across = across.max(x + spare - shown).min((x - spare).max(0.0));
+        self.across = across.max(right + spare - shown).min((x - spare).max(0.0));
     }
 }
 

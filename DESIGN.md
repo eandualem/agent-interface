@@ -1132,6 +1132,9 @@ opened from, then the one it makes. Other workspaces show as they are.
 - In an open Document it opens the same bar (`find_bar.rs`), in a row of its own above
   the page, as a place in the first lines can't be scrolled out from under it. It says
   only **Not found**, and Enter goes down the page.
+- In a file open in Code it is in such a row too (`views/code/find.rs`). It counts the
+  places as in a terminal, and Enter goes down the file. A fold that hides the place
+  opens.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

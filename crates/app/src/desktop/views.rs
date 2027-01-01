@@ -1312,14 +1312,20 @@ impl ViewPane {
         self.documents.surface.borrow().placing.tip
     }
 
-    /// Open the bar that finds text in the Document shown. Whether one is.
+    /// Open the bar that finds text in the Document or the file of Code shown. Whether
+    /// one is.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code) {
+            return code.update(cx, |code, cx| code.open_find(window, cx));
+        }
         documents::find::open(self, window, cx)
     }
 
     /// Whether what is typed goes into that bar.
     pub fn finds(&self, window: &Window, cx: &gpui::App) -> bool {
+        let code = self.code.as_ref().filter(|_| self.shown == Shown::Code);
         documents::find::has_keys(self, window, cx)
+            || code.is_some_and(|code| code.read(cx).finds(window, cx))
     }
 
     pub fn focus_native(&self) {

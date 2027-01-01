@@ -1,0 +1,194 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+use agent_interface_code::place;
+use gpui::{TestAppContext, VisualTestContext, WindowHandle, px, size};
+
+use super::*;
+use crate::desktop::views::{
+    code::{test_support::*, *},
+    test_core,
+};
+
+/// A hundred lines, one of them changed.
+fn lines(changed: usize) -> String {
+    let line = |n| match n == changed {
+        true => "changed\n".to_owned(),
+        false => format!("line {n}\n"),
+    };
+    (0..100).map(line).collect()
+}
+
+/// A pane with a repository open in which the files `a` and `b` have changed.
+fn pane(top: &Path, cx: &mut TestAppContext) -> (WindowHandle<Code>, VisualTestContext) {
+    cx.executor().allow_parking();
+    init_repo(top, "initial");
+    for name in ["a", "b"] {
+        fs::write(top.join(name), lines(100)).unwrap();
+    }
+    fixtures::git(top, &["add", "-A"]);
+    fixtures::git(top, &["commit", "-qm", "files"]);
+    for name in ["a", "b"] {
+        fs::write(top.join(name), lines(10)).unwrap();
+    }
+    let top = top.canonicalize().unwrap();
+    let common = place::find(&top).unwrap().common;
+    let (repos, _) = new_test_repos("p-find", BTreeMap::new(), cx);
+    wait_for(cx, &repos, |repos| repos.known_loaded);
+    repos.update(cx, |repos, cx| {
+        repos.pane_shown(1, vec![top.clone()], Some(Vec::new()), cx);
+    });
+    wait_for(cx, &repos, |repos| !repos.scanning && repos.scanned_once);
+    let (window, mut visual) = test_core::open_window(cx, |window, cx| {
+        let mut code = Code::new(repos, Rc::new(Cell::new(true)), window, cx);
+        code.set_shown(true, cx);
+        code.open_worktree(common, top, cx);
+        code
+    });
+    visual.simulate_resize(size(px(1000.0), px(320.0)));
+    settle(&window, &mut visual, cx);
+    open(&window, "a", &mut visual, cx);
+    (window, visual)
+}
+
+/// Wait until everything asked for is read and drawn.
+fn settle(window: &WindowHandle<Code>, visual: &mut VisualTestContext, cx: &mut TestAppContext) {
+    wait_code_cx(cx, window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        let has_tree = open.tree.is_some() && !open.watched.tree_turn.is_behind();
+        open.is_idle() && has_tree && code.file.read(cx).is_idle()
+    });
+    test_core::draw_window(visual);
+}
+
+fn open(
+    window: &WindowHandle<Code>,
+    path: &str,
+    visual: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) {
+    let path = path.to_owned();
+    window
+        .update(visual, |code, _, cx| code.select_file(path, cx))
+        .unwrap();
+    settle(window, visual, cx);
+}
+
+/// Press the key that finds text, and type.
+fn find(sought: &str, window: &WindowHandle<Code>, visual: &mut VisualTestContext) {
+    let is_open = window.update(visual, |code, window, cx| code.open_find(window, cx));
+    assert!(is_open.unwrap());
+    test_core::draw_window(visual);
+    visual.simulate_input(sought);
+    test_core::draw_window(visual);
+}
+
+/// Whether the bar, the file and the view around it have the keys.
+fn keys(window: &WindowHandle<Code>, visual: &mut VisualTestContext) -> [bool; 3] {
+    let keys = window.update(visual, |code, window, cx| {
+        let is_around = code.focus.is_focused(window);
+        [
+            code.finds(window, cx),
+            code.is_in_file(window, cx),
+            is_around,
+        ]
+    });
+    keys.unwrap()
+}
+
+/// Which place is shown, of how many, and the line that is selected, counted from 1.
+fn found(window: &WindowHandle<Code>, visual: &VisualTestContext) -> Option<(usize, usize, usize)> {
+    let found = window.read_with(visual, |code, cx| {
+        let found = code.counted(cx)?;
+        let surface = code.file.read(cx).surface()?.read(cx);
+        let line = surface.selected_lines().map_or(0, |lines| lines.first);
+        Some((found.shown, found.places, line))
+    });
+    found.unwrap()
+}
+
+#[gpui::test]
+fn text_is_found_in_the_open_file_place_by_place(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("find-repo");
+    let (window, mut visual) = pane(&top, cx);
+
+    find("LINE 7", &window, &mut visual);
+    assert_eq!(keys(&window, &mut visual), [true, false, false]);
+    assert_eq!(found(&window, &visual), Some((1, 11, 8)));
+    for (key, place) in [
+        ("enter", (2, 11, 71)),
+        ("down", (3, 11, 72)),
+        ("up", (2, 11, 71)),
+        ("shift-enter", (1, 11, 8)),
+        ("up", (11, 11, 80)),
+        ("enter", (1, 11, 8)),
+        ("0", (1, 1, 71)),
+        ("x", (0, 0, 0)),
+        ("backspace", (1, 1, 71)),
+    ] {
+        visual.simulate_keystrokes(key);
+        test_core::draw_window(&mut visual);
+        assert_eq!(found(&window, &visual), Some(place), "{key}");
+    }
+
+    // An agent puts another one in above it.
+    fs::write(top.join("a"), "line 70\n".to_owned() + &lines(10)).unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            let common = code.open.as_ref().unwrap().common.clone();
+            code.repos.update(cx, |repos, _| {
+                let state = repos.repos.get_mut(&common).unwrap();
+                state.worktree_read_at.clear();
+            });
+            code.wake(cx);
+        })
+        .unwrap();
+    settle(&window, &mut visual, cx);
+    assert_eq!(found(&window, &visual), None, "counted before that");
+    visual.simulate_keystrokes("enter");
+    test_core::draw_window(&mut visual);
+    assert_eq!(found(&window, &visual), Some((1, 2, 1)));
+
+    visual.simulate_keystrokes("escape");
+    test_core::draw_window(&mut visual);
+    assert_eq!(keys(&window, &mut visual), [false, true, false]);
+    let selected = window.read_with(&visual, |code, cx| {
+        let surface = code.file.read(cx).surface().unwrap().read(cx);
+        (code.find.is_none(), surface.selected_lines().is_some())
+    });
+    assert_eq!(selected.unwrap(), (true, true), "the place stays selected");
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn the_bar_goes_with_its_file_and_before_the_repository(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane(&dir.path().join("find-goes"), cx);
+    let is_there = |visual: &VisualTestContext| {
+        let is_there = window.read_with(visual, |code, _| (code.find.is_some(), code.is_open()));
+        is_there.unwrap()
+    };
+
+    find("line", &window, &mut visual);
+    open(&window, "b", &mut visual, cx);
+    assert_eq!(is_there(&visual), (false, true));
+    assert_eq!(keys(&window, &mut visual), [false, true, false]);
+
+    find("line", &window, &mut visual);
+    window
+        .update(&mut visual, |code, window, cx| code.focus_file(window, cx))
+        .unwrap();
+    visual.simulate_keystrokes("escape");
+    test_core::draw_window(&mut visual);
+    assert_eq!(is_there(&visual), (false, true));
+    assert_eq!(keys(&window, &mut visual), [false, true, false]);
+
+    find("line", &window, &mut visual);
+    window
+        .update(&mut visual, |code, _, cx| code.back(cx))
+        .unwrap();
+    test_core::draw_window(&mut visual);
+    assert_eq!(is_there(&visual), (false, false));
+    assert_eq!(keys(&window, &mut visual), [false, false, true]);
+    test_core::close_window(&mut visual, window);
+}

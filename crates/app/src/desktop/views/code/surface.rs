@@ -29,6 +29,7 @@ mod bench;
 mod caret;
 mod element;
 mod fold;
+mod found;
 mod input;
 mod jobs;
 mod lines;
@@ -117,6 +118,8 @@ pub(super) struct Surface {
     removed: Option<Range<usize>>,
     /// `None` for a reader.
     caret: Option<caret::Caret>,
+    /// What the next frame has to have in sight.
+    follow: Option<caret::Follow>,
     drag: Option<select::Drag>,
     /// The file after this one.
     next: Option<Next>,
@@ -175,6 +178,7 @@ impl Surface {
             last: Frame::default(),
             removed: None,
             caret: None,
+            follow: None,
             drag: None,
             next: None,
             past_edge: None,
