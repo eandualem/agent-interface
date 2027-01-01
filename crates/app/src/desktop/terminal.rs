@@ -951,7 +951,7 @@ impl LiveTerminal {
     /// machine after its first failure.
     fn opening(&self) -> bool {
         let tries = self.connecting || (self.remote_retry && self.maintenance().reconnect);
-        self.awaited && tries && !self.failures.said()
+        self.awaited && tries && !self.failures.said() && !self.another_is_listed()
     }
 
     /// An open succeeded, so what its agent's last start came to is over. `answered`
@@ -1377,6 +1377,12 @@ impl LiveTerminal {
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
+        if self.another_is_listed() {
+            // The person goes on to that one. What was started here is not its.
+            self.came_up = true;
+        } else {
+            self.awaited |= self.launching || self.launch_worked();
+        }
         self.choose_listed(cx);
         // An earlier refusal is not this open's answer.
         if matches!(
@@ -3147,6 +3153,32 @@ mod tests {
         opened(vcx, 2);
     }
 
+    /// Open again is a new try for the agent that was started, and the card says so.
+    #[gpui::test]
+    fn open_again_shows_that_a_started_agents_pane_opens(cx: &mut gpui::TestAppContext) {
+        use agent_interface_roster::lifecycle::Outcome;
+        let (core, terminal, vcx) = stopped_worker("open-again-card", cx);
+        let refused = crate::desktop::tests::FakeReply::refused(403, "forbidden", "Not allowed");
+        core.route("POST", OPEN, refused);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launching = true;
+            terminal.card.ask(Launch::Resume);
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminal.read_with(vcx, |terminal, _| terminal.connecting) {
+            assert!(Instant::now() < deadline, "the open did not end");
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        terminal.update(vcx, |terminal, cx| {
+            assert!(!terminal.opening());
+            terminal.reopen_remote(cx);
+            assert!(terminal.connecting);
+            assert!(terminal.opening(), "the old failure stays");
+        });
+    }
+
     /// The card stays until the terminal is there, also where a fresh roster opens the
     /// pane of an agent whose session had ended.
     #[gpui::test]
@@ -3383,6 +3415,12 @@ mod tests {
                 // A roster from before can list its own. Core is asked for that one.
                 lists(terminal, &core, "starting", OWN, cx);
                 assert!(terminal.connecting, "it does not open its own");
+                // The name changes hands before that one is open.
+                assert!(terminal.opening());
+                lists(terminal, &core, "unknown", ANOTHER, cx);
+                assert!(!terminal.opening(), "the card hides the other one");
+                terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+                assert_eq!(terminal.launch_result, None, "the card comes back");
             });
             vcx.run_until_parked();
             let asked = core.wait_for_request(since, "POST", OPEN);
