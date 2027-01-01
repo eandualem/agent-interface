@@ -134,6 +134,7 @@ impl Code {
             find_bar::focus_again(&bar.field, window, cx);
         } else {
             let field = find_bar::field(window, cx);
+            field.update(cx, |field, _| field.keep_tabs());
             let events = cx.subscribe_in(
                 &field,
                 window,

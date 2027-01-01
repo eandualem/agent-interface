@@ -185,6 +185,20 @@ fn a_cursor_in_a_fold_is_not_in_sight(cx: &mut TestAppContext) {
     });
 }
 
+/// Also below the last line, and out of sight: the next letter goes there.
+#[gpui::test]
+fn who_types_looks_from_the_caret_on(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    surface.update_in(cx, |surface, window, cx| {
+        surface.bring_caret(window, cx);
+        let end = surface.open.text().end();
+        surface.open.select(HEIGHTS, Selection::at(end));
+        assert_eq!(surface.asked().from, end..end);
+        surface.drop_caret(cx);
+        assert_eq!(surface.asked().from, 0..0);
+    });
+}
+
 /// It begins at the foot of the view, and goes on below it.
 #[gpui::test]
 fn a_place_over_two_screen_lines_is_in_sight_whole(cx: &mut TestAppContext) {

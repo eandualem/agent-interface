@@ -3573,8 +3573,8 @@ The rows you look at in the files column stay where they are when files come and
 go above them; at the very top of the column you see new ones come in.
 
 Command-F (Control-Shift-F on Linux) finds text in the open file, with what you have not
-saved. It starts at what is selected, else at the caret or the first line you see, and
-capitals make no difference. Enter or Down goes to the next place and Shift-Enter or Up
+saved. It starts at what is selected, else at the caret while you type in the file, or at
+the first line you see. Capitals make no difference. Enter or Down goes to the next place and Shift-Enter or Up
 to the one before, past the end on at the top. Under **Changed** hidden lines open where
 the text stands in them; lines that were taken out are not searched. Escape closes the
 bar and leaves the place selected.

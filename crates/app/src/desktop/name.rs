@@ -62,6 +62,8 @@ pub(super) struct Text {
     pub(super) feedback: bool,
     /// A chat message: Enter sends and Shift+Enter starts a new line.
     chat: bool,
+    /// A tab that is pasted stays, though there is only one line.
+    tabs: bool,
 }
 
 /// What Enter does in a field.
@@ -164,7 +166,9 @@ impl Text {
         let inserted: String = text
             .chars()
             .filter(|ch| {
-                ((!ch.is_control()) || (self.feedback && matches!(ch, '\n' | '\t')))
+                ((!ch.is_control())
+                    || (self.feedback && matches!(ch, '\n' | '\t'))
+                    || (self.tabs && *ch == '\t'))
                     && (!self.search
                         || *ch == ' '
                         || !matches!(
@@ -362,6 +366,11 @@ impl NameField {
         let mut field = Self::filter(window, cx);
         field.bare = true;
         field
+    }
+
+    /// Keep a tab that is pasted, for words that are looked for in code.
+    pub fn keep_tabs(&mut self) {
+        self.text.tabs = true;
     }
 
     /// Select the whole text, so typing replaces it.
@@ -712,7 +721,8 @@ impl NameField {
             strikethrough: None,
         };
         let line = window.text_system().shape_line(
-            self.text.value.clone().into(),
+            // A tab has no sign of its own, and is as long as a space.
+            self.text.value.replace('\t', " ").into(),
             style.font_size.to_pixels(window.rem_size()),
             &[run],
             None,

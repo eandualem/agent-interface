@@ -242,6 +242,22 @@ fn the_bar_goes_with_its_file_and_before_the_repository(cx: &mut TestAppContext)
     test_core::close_window(&mut visual, window);
 }
 
+#[gpui::test]
+fn a_tab_that_was_copied_is_looked_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("find-tabs");
+    let (window, mut visual) = pane(&top, cx);
+    let text = "namevalue\nname value\nname\tvalue\n";
+    write(&top, text, &window, &mut visual, cx);
+    find("", &window, &mut visual);
+    let copied = gpui::ClipboardItem::new_string("name\tvalue\n".to_owned());
+    visual.update(|_, cx| cx.write_to_clipboard(copied));
+    visual.simulate_keystrokes("secondary-v");
+    test_core::draw_window(&mut visual);
+    assert_eq!(found(&window, &visual), Some((1, 1, 3)));
+    test_core::close_window(&mut visual, window);
+}
+
 /// What the person does in the text counts, and not what a search finds afterwards.
 #[gpui::test]
 fn a_late_answer_takes_nobody_from_where_they_went(cx: &mut TestAppContext) {

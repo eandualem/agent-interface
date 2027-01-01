@@ -15,8 +15,8 @@ use super::{Surface, Wanted};
 /// What a search is asked from.
 pub(in super::super) struct Asked {
     pub(in super::super) text: Text,
-    /// What is selected. Where nothing is: the cursor if that is in sight, else where
-    /// the view starts.
+    /// What is selected. Where nothing is: the caret. Without one, the place of the last
+    /// click if that is in sight, else where the view starts.
     pub(in super::super) from: Range<usize>,
 }
 
@@ -52,7 +52,7 @@ impl Surface {
         let (selected, cursor) = (self.open.selection().bytes(), self.caret_part());
         let is_cursor = |line: &Shown| line.part == cursor && !matches!(line.on, Row::Fold(_));
         let is_in_sight = || self.sight().lines.iter().any(is_cursor);
-        let from = if !selected.is_empty() || is_in_sight() {
+        let from = if !selected.is_empty() || self.has_caret() || is_in_sight() {
             selected
         } else {
             let (line, byte) = self.first_place();
