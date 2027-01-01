@@ -1677,29 +1677,6 @@ fn folder_name(path: &std::path::Path) -> Option<String> {
         .replace([' ', '.'], "-");
     (!name.is_empty()).then_some(name)
 }
-/// A text field of the Add agent form, in Tab order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
-    Name,
-    /// Where it works on another machine.
-    Place,
-    Repository,
-}
-/// Where Tab goes from `at`: through the name, the place on another machine
-/// and the repository, each when it is shown, back to the name. From no
-/// field, or one no longer shown, the name.
-fn next_field(at: Option<Field>, place: bool, repository: bool) -> Field {
-    let shown: Vec<Field> = [
-        Some(Field::Name),
-        place.then_some(Field::Place),
-        repository.then_some(Field::Repository),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    at.and_then(|at| shown.iter().position(|field| *field == at))
-        .map_or(Field::Name, |at| shown[(at + 1) % shown.len()])
-}
 /// The machines a person chooses from, this one (`local`) first, then in the
 /// service's order: none unless there is another, and this one is listed.
 fn machine_choices(mut machines: Vec<ProfileMachine>, local: &str) -> Vec<ProfileMachine> {

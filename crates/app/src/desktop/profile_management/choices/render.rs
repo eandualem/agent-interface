@@ -195,7 +195,7 @@ impl Render for Form {
             _ => "Start agent".to_owned(),
         };
         body.track_focus(&self.focus)
-            .capture_key_down(cx.listener(|form, event: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|form, event: &gpui::KeyDownEvent, _, cx| {
                 if form.name.read(cx).composing()
                     || form.brief.read(cx).composing()
                     || form.repository.read(cx).composing()
@@ -212,23 +212,6 @@ impl Render for Form {
                     "enter" if keys.modifiers.platform || keys.modifiers.control => {
                         let ticket = form.ticket.0.clone();
                         form.submit(&ticket, cx);
-                        cx.stop_propagation();
-                    }
-                    "tab" if matches!(form.state, State::Ready { .. }) => {
-                        let focus = |field: &Entity<NameField>| field.read(cx).focus.clone();
-                        let fields = [
-                            (Field::Name, focus(&form.name)),
-                            (Field::Place, focus(&form.place)),
-                            (Field::Repository, focus(&form.repository)),
-                        ];
-                        let at = fields
-                            .iter()
-                            .find(|(_, handle)| handle.is_focused(window))
-                            .map(|(field, _)| *field);
-                        let next = next_field(at, form.machine.is_some(), form.more);
-                        if let Some((_, handle)) = fields.iter().find(|(field, _)| *field == next) {
-                            window.focus(handle, cx);
-                        }
                         cx.stop_propagation();
                     }
                     _ => (),
@@ -249,6 +232,7 @@ impl Render for Form {
                         ui::text(
                             div()
                                 .id("setup-choice-back")
+                                .map(ui::stop_quiet)
                                 .cursor_pointer()
                                 .text_color(c.muted)
                                 .hover(|el| el.text_color(colors().text)),
@@ -514,6 +498,7 @@ impl Form {
                     false,
                     None,
                 )
+                .map(ui::stop_quiet)
                 .on_click(cx.listener(move |form, _, _, cx| {
                     if form.finished || !form.ticket.accepts(&expected) {
                         return;
@@ -565,6 +550,7 @@ impl Form {
         let (t, c) = (tokens(), colors());
         div()
             .id("setup-more")
+            .map(ui::stop_quiet)
             .flex()
             .items_center()
             .gap(px(t.space.s6))
@@ -600,7 +586,6 @@ impl Form {
                     label,
                     selected,
                 )
-                .when(edit, ui::stop_quiet)
                 .on_click(cx.listener(move |form, _, _, cx| {
                     if form.finished
                         || !form.ticket.accepts(&expected)
@@ -1191,7 +1176,6 @@ impl Form {
                         "Coordinating agent",
                         !self.custom_brief,
                     )
-                    .when(self.first, ui::stop_quiet)
                     .on_click(cx.listener(|form, _, _, cx| {
                         form.custom_brief = false;
                         form.change();
@@ -1199,13 +1183,13 @@ impl Form {
                     })),
                 )
                 .child(
-                    ui::segment("brief-own", "My own", self.custom_brief)
-                        .when(self.first, ui::stop_quiet)
-                        .on_click(cx.listener(|form, _, _, cx| {
+                    ui::segment("brief-own", "My own", self.custom_brief).on_click(cx.listener(
+                        |form, _, _, cx| {
                             form.custom_brief = true;
                             form.change();
                             cx.notify();
-                        })),
+                        },
+                    )),
                 )
                 .into_any_element(),
         ));
@@ -1230,18 +1214,16 @@ impl Form {
                 .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .child(
-                    ui::switch("Greeting", self.greeting)
-                        .when(self.first, ui::stop_quiet)
-                        .on_click(cx.listener(move |form, _, _, cx| {
-                            if form.finished || !form.ticket.accepts(&expected) {
-                                return;
-                            }
-                            form.greeting = !form.greeting;
-                            form.change();
-                            cx.notify();
-                        })),
-                )
+                .child(ui::switch("Greeting", self.greeting).on_click(cx.listener(
+                    move |form, _, _, cx| {
+                        if form.finished || !form.ticket.accepts(&expected) {
+                            return;
+                        }
+                        form.greeting = !form.greeting;
+                        form.change();
+                        cx.notify();
+                    },
+                )))
                 .child(quiet("The orchestrator says hello first"))
                 .into_any_element(),
         ));
@@ -1255,16 +1237,16 @@ impl Form {
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(
-                    ui::switch("Orchestrator", self.orchestrator)
-                        .when(self.first, ui::stop_quiet)
-                        .on_click(cx.listener(move |form, _, _, cx| {
+                    ui::switch("Orchestrator", self.orchestrator).on_click(cx.listener(
+                        move |form, _, _, cx| {
                             if form.finished || !form.ticket.accepts(&expected) {
                                 return;
                             }
                             form.orchestrator = !form.orchestrator;
                             form.change();
                             cx.notify();
-                        })),
+                        },
+                    )),
                 )
                 .child(quiet(
                     "It speaks for the profile and may reach beyond its own repository",

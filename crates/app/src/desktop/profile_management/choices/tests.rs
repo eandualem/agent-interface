@@ -398,7 +398,7 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
         ("Can't be used yet", true, false, None)
     );
 
-    // Auto-filled name refills only when untouched; Tab cycling skips hidden Place; may_start gates start.
+    // Auto-filled name refills only when untouched; may_start gates start.
     assert_eq!(refilled("", None, Some("auto".into())), Some("auto".into()));
     assert_eq!(refilled("auto", Some("auto"), None), Some(String::new()));
     assert_eq!(refilled("typed", Some("auto"), Some("new".into())), None);
@@ -407,18 +407,6 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     let named = |path: &str| folder_name(std::path::Path::new(path));
     assert_eq!(named("/work/Next.js").as_deref(), Some("next-js"));
     assert_eq!(place_name("org/next.js").as_deref(), Some("next-js"));
-
-    assert_eq!(next_field(Some(Field::Name), true, true), Field::Place);
-    assert_eq!(
-        next_field(Some(Field::Place), true, true),
-        Field::Repository
-    );
-    assert_eq!(next_field(Some(Field::Repository), true, true), Field::Name);
-    assert_eq!(
-        next_field(Some(Field::Name), false, true),
-        Field::Repository
-    );
-    assert_eq!(next_field(Some(Field::Place), false, true), Field::Name);
 
     assert!(may_start(Some(true), true, || false));
     assert!(!may_start(Some(false), false, || true));

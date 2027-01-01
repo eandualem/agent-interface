@@ -111,6 +111,12 @@ pub struct SettingsWindow {
     /// Where the page is scrolled to. Profiles has it too, for a page that another
     /// takes the place of.
     scroll: gpui::ScrollHandle,
+    /// What Tab reaches, on every page.
+    stops: ui::Stops,
+    /// Where the list of pages is scrolled to.
+    pages_scroll: gpui::ScrollHandle,
+    /// What had the keys as Settings was last drawn.
+    had_keys: Option<gpui::WeakFocusHandle>,
     /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
     /// Built when Pro is first chosen, so other pages never ask Agent Interface Core.
@@ -123,6 +129,8 @@ pub struct SettingsWindow {
     /// Only themes whose colours can be previewed.
     themes: Vec<Preview>,
     import_open: bool,
+    /// Import's menu, which Tab stays in while it is open.
+    import_menu: gpui::FocusHandle,
     import_dismissed: Option<((), std::time::Instant)>,
     /// The colour theme chosen in VS Code on this machine, if it is found.
     vscode: Option<themes::vscode::Chosen>,
@@ -474,6 +482,7 @@ pub(super) fn layer(
     let room = (height - top - inset).max(0.0);
     let editing = view.read(cx).fills();
     let drawn = view.read(cx).drawn.clone();
+    let stops = view.read(cx).stops.clone();
     // A document page under the card has the card cut out of it where it
     // was last drawn: drawn elsewhere, draw again on the next frame (a
     // refresh while drawing is dropped) to cut it where it is now.
@@ -526,7 +535,7 @@ pub(super) fn layer(
                 .border_color(if t.light { c.line_strong } else { c.line })
                 .shadow(ui::popover_shadow())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(design::Lifted(view.into_any_element()))
+                .child(design::Lifted(stops.around(view).into_any_element()))
                 .child(measure),
         )
         .into_any_element()
@@ -560,6 +569,7 @@ impl SettingsWindow {
                 cx.stop_propagation();
             }
         });
+        let stops = ui::Stops::default();
         SettingsWindow {
             drawn: Default::default(),
             origin,
@@ -567,12 +577,16 @@ impl SettingsWindow {
             profiles: None,
             pro: None,
             error: None,
-            scroll: gpui::ScrollHandle::new(),
+            scroll: stops.scroll.clone(),
+            stops,
+            pages_scroll: gpui::ScrollHandle::new(),
+            had_keys: None,
             focus: cx.focus_handle(),
             recording: None,
             refusal: None,
             themes: theme_list(),
             import_open: false,
+            import_menu: cx.focus_handle(),
             import_dismissed: None,
             vscode: None,
             theme_note: None,
@@ -687,6 +701,26 @@ impl SettingsWindow {
         })
         .detach();
         cx.refresh_windows();
+    }
+
+    /// Tab and Shift+Tab go through the list of pages and the page, or through an
+    /// open menu alone. The theme's text takes Tab itself, and Shift+Tab leaves it.
+    fn tab(&self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let writes = !event.keystroke.modifiers.shift
+            && self
+                .editing
+                .as_ref()
+                .is_some_and(|editing| editing.editor.read(cx).focus.is_focused(window));
+        if writes {
+            return;
+        }
+        let screen = match self.import_open {
+            true => &self.import_menu,
+            false => &self.focus,
+        };
+        if self.stops.drops_press(event, window) || self.stops.key(event, screen, window, cx) {
+            cx.stop_propagation();
+        }
     }
 
     /// While a shortcut is recording, the next key press becomes its chord.
@@ -1064,6 +1098,7 @@ impl SettingsWindow {
             .cursor_pointer()
             .hover(|el| el.bg(ui::wash(true)))
             .child(ui::icon(icon, t.size.icon, colors().text))
+            .map(ui::stop_quiet)
     }
 
     /// A choice among a few, as a segmented control.
@@ -1114,6 +1149,7 @@ impl SettingsWindow {
                 &t.text.status,
             )
             .child(label)
+            .map(ui::stop_quiet)
             .on_click(move |_, _, cx| cx.open_url(url))
         };
         let library = ui::group_card()
@@ -1390,6 +1426,7 @@ impl SettingsWindow {
                 .top(px(t.size.icon_button + t.space.s4))
                 .right_0()
                 .id("theme-import-menu")
+                .track_focus(&self.import_menu)
                 .occlude()
                 .on_mouse_down_out(cx.listener(|view, _, _, cx| {
                     view.import_open = false;
@@ -1522,6 +1559,7 @@ impl SettingsWindow {
                     let name = entry.name.clone();
                     move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into()
                 })
+                .map(ui::stop_quiet)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.theme_note = None;
                     view.change(|settings| settings.theme = theme.clone(), cx)
@@ -1890,6 +1928,7 @@ impl SettingsWindow {
                                 &t.text.status,
                             )
                             .child("Reset")
+                            .map(ui::stop_quiet)
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     let mut bindings = shortcuts::current();
@@ -1941,11 +1980,11 @@ impl SettingsWindow {
                                 recording,
                                 false,
                             ))
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                            .map(ui::stop_quiet)
+                            .on_click(cx.listener(move |view, _, _, cx| {
                                 view.recording =
                                     (view.recording != Some(command)).then_some(command);
                                 view.refusal = None;
-                                window.focus(&view.focus, cx);
                                 cx.notify();
                             })),
                     );
@@ -2093,6 +2132,14 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let rail = compact(window);
+        // What takes the keys by itself comes into view too, as a field that opens.
+        let keys = window.focused(cx).map(|focus| focus.downgrade());
+        if keys != self.had_keys {
+            self.had_keys = keys;
+            if window.last_input_was_keyboard() {
+                self.stops.focus_moved(window, cx);
+            }
+        }
         // A short window scrolls the pages under the title rather than
         // hide the last.
         let mut pages = div()
@@ -2100,6 +2147,7 @@ impl Render for SettingsWindow {
             .flex_1()
             .min_h_0()
             .scrolls_y()
+            .track_scroll(&self.pages_scroll)
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
@@ -2107,7 +2155,7 @@ impl Render for SettingsWindow {
         for page in Page::ALL {
             let chosen = self.page == page;
             let name = page.name();
-            pages = pages.child(
+            let row = |cx: &mut Context<Self>| {
                 ui::nav_row(SharedString::from(name), chosen)
                     .debug_selector(move || format!("settings-page-{name}"))
                     .text_color(if chosen { c.text } else { c.text_2 })
@@ -2123,11 +2171,13 @@ impl Render for SettingsWindow {
                             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name)).into())
                     })
                     .when(!rail, |row| row.child(name))
+                    .map(ui::stop_quiet)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.select_page(page, cx);
                         cx.notify();
-                    })),
-            );
+                    }))
+            };
+            pages = pages.child(self.stops.scrolled_by(&self.pages_scroll).draw(cx, row));
         }
         let editing = self.fills();
         if editing {
@@ -2167,6 +2217,13 @@ impl Render for SettingsWindow {
                 div().flex().flex_col().child(pro)
             }
         };
+        // Nothing scrolls the header.
+        let close = self.stops.scrolled_by(&Default::default()).draw(cx, |cx| {
+            ui::icon_button("settings-close", "x")
+                .debug_selector(|| "settings-close".into())
+                .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
+                .on_click(ui::fresh_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))))
+        });
         let header = div()
             .border_b(px(t.size.hairline))
             .border_color(ui::rule())
@@ -2187,12 +2244,7 @@ impl Render for SettingsWindow {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.page.name()),
             )
-            .child(
-                ui::icon_button("settings-close", "x")
-                    .debug_selector(|| "settings-close".into())
-                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
-                    .on_click(ui::fresh_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss)))),
-            );
+            .child(close);
         let body = div()
             .id("settings-page")
             .debug_selector(|| "settings-page-body".into())
@@ -2230,6 +2282,9 @@ impl Render for SettingsWindow {
                 .size_full()
                 .flex()
                 .track_focus(&self.focus)
+                .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                    view.tab(event, window, cx)
+                }))
                 // Pages that go back on Esc take it first; it never closes
                 // Settings over something under way.
                 .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
@@ -2304,6 +2359,7 @@ mod tests {
     use super::*;
     use gpui::point;
 
+    mod by_tab;
     #[cfg(debug_assertions)]
     mod save_chord;
     mod title_bar;

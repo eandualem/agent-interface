@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::super::design::{Colors, colors, tokens};
-use super::{icon, keycap, mix, over, text, wash};
+use super::{icon, keycap, mix, over, stop_quiet, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -115,7 +115,7 @@ pub fn view_header_led(
 /// A back button: a chevron and where it returns to.
 pub fn back_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    text(
+    let button = text(
         div()
             .id(id.into())
             .flex()
@@ -133,7 +133,8 @@ pub fn back_button(id: impl Into<SharedString>, label: impl Into<SharedString>) 
         &t.text.status,
     )
     .child(icon("chevron-left", t.size.icon - 1.0, c.text_2))
-    .child(label_text(label))
+    .child(label_text(label));
+    stop_quiet(button)
 }
 
 /// A control's one-line label, ellipsized when its control is given less
@@ -394,7 +395,7 @@ pub fn group_row(
     trailing: impl IntoElement,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    text(
+    let row = text(
         div()
             .id(id.into())
             .flex()
@@ -440,7 +441,8 @@ pub fn group_row(
         .child(div().flex_1())
         .child(trailing),
     )
-    .child(icon("chevron-right", t.size.icon - 2.0, c.faint))
+    .child(icon("chevron-right", t.size.icon - 2.0, c.faint));
+    stop_quiet(row)
 }
 
 /// A quiet line inside a grouped list, for what a section does not list.
@@ -760,7 +762,7 @@ pub fn choice_pill(
     on: bool,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    text(
+    let pill = text(
         div()
             .id(id.into())
             .flex()
@@ -782,7 +784,8 @@ pub fn choice_pill(
     // Registered when on too, so GPUI keeps tracking the hover: a choice
     // turned off while unhovered would otherwise keep a stale hover colour.
     .hover(|el| el.text_color(colors().text))
-    .child(label.into())
+    .child(label.into());
+    stop_quiet(pill)
 }
 
 /// One choice in a segmented control.
@@ -802,7 +805,7 @@ pub fn segment_if(
     on: bool,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    text(
+    let segment = text(
         div()
             .id(id.into())
             .flex()
@@ -823,13 +826,14 @@ pub fn segment_if(
     .when(!on, |el| el.text_color(c.muted))
     // As in `choice_pill`: always registered, so the hover stays tracked.
     .hover(move |el| if on || !ready { el } else { el.bg(wash(false)) })
-    .child(label.into())
+    .child(label.into());
+    if ready { stop_quiet(segment) } else { segment }
 }
 
 /// An on and off switch: the accent track with the knob at the end when on.
 pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    div()
+    let switch = div()
         .id(id.into())
         .flex_shrink_0()
         .w(px(t.size.slot + t.space.s4))
@@ -840,7 +844,8 @@ pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         .cursor_pointer()
         .when(on, |el| el.justify_end().bg(c.accent))
         .when(!on, |el| el.bg(c.line_strong))
-        .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()))
+        .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()));
+    stop_quiet(switch)
 }
 
 /// A bar split into coloured parts by their shares of the whole.
