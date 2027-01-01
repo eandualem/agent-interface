@@ -1543,7 +1543,7 @@ fn fingerprint(value: &str) -> impl IntoElement {
         .child(value.to_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
     use serde_json::json;

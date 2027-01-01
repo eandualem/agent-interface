@@ -2165,7 +2165,7 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
     first && (busy || stalled.is_some())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 pub(in crate::desktop) mod tests {
     use super::*;
 

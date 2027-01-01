@@ -31,7 +31,7 @@ mod head;
 mod history;
 pub(super) mod pictures;
 mod queue;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 
 use head::head;

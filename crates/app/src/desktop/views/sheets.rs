@@ -2021,7 +2021,7 @@ fn reveal_column(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
     #[test]

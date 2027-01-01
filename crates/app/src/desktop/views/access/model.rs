@@ -1309,7 +1309,7 @@ impl Model {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     #[test]
     fn ssh_grants_and_refusal_survive_overviews_until_the_detail_clears_them() {

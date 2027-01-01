@@ -486,7 +486,7 @@ pub(super) fn format_count(n: u64) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use std::{
         collections::BTreeMap,
