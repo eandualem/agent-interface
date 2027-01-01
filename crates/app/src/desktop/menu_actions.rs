@@ -380,6 +380,7 @@ impl Browser {
             let still = slow_start::still_starting(&name, resume);
             waits.extend(pending.clone());
             waits.push(still.clone());
+            self.said_start = Some(key.clone());
             let origin = origin.clone();
             Some(slow_start::when_slow(cx, move |browser: &mut Self, cx| {
                 // Something else may be said by now, or in another workspace the
@@ -457,12 +458,14 @@ impl Browser {
                     // The person may have moved on, or asked something of another
                     // agent: the result replaces whatever is said by now.
                     browser.save_notice = Some(format!("{agent}: {message}"));
-                } else if browser
-                    .save_notice
-                    .as_ref()
-                    .is_some_and(|said| waits.contains(said))
+                } else if browser.said_start.as_ref() == Some(&key)
+                    && browser
+                        .save_notice
+                        .as_ref()
+                        .is_some_and(|said| waits.contains(said))
                 {
-                    // It is up, which its row shows.
+                    // Its row shows how it is. Another profile's agent of the name
+                    // has the same line.
                     browser.save_notice = None;
                 }
                 cx.notify();

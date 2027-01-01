@@ -6199,8 +6199,8 @@ remain unavailable.
 
 Team, Plans and agent cards send Start and Resume with `wait: true` so Core
 can report why the CLI exited before coming online. An offline
-roster entry alone cannot explain a launch failure. The navigation panel menu
-and terminal pane keep `wait: false`.
+roster entry alone cannot explain a launch failure. The navigation panel's agent
+menu does the same. A terminal pane keeps `wait: false`.
 
 Core can take minutes to answer a start, stop, restart or removal. Each one
 runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
@@ -6247,9 +6247,9 @@ The navigation panel's agent menu allows one start, stop or restart at a time
 per profile ID and agent name in a window. The menu and its press handler
 check the same key across fresh connections. A menu opened while the key is
 pending only opens the terminal and closes with the answer, since what it shows
-is from before. A start asks Core to wait for the CLI, as in Team, since only then
-does Core say why one exited early; once the agent is ready, its line goes unless
-something else is said by then. Any other answer names the agent and its
+is from before. Once Core has taken a start, at the CLI's prompt, at a question or
+when its own wait ends, the start's line goes, unless another line stands there by
+then (`Browser::said_start`). Any other answer names the agent and its
 profile: by then the status row can speak of another. Opening another library
 clears the pending actions. A late reply checks `library_generation` before
 releasing the key or showing a notice, since the new library can use the same
