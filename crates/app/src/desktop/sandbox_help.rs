@@ -67,13 +67,15 @@ enum Next {
     Restart,
 }
 
-/// What a command is for. Both can show at once, so each keeps its own Copied.
+/// What a copied text is for. All can show at once, so each keeps its own Copied.
 #[derive(Clone, Copy)]
 enum For {
     /// What this computer lacks, or its service, for the sandbox.
     Sandbox,
     /// A tool the service doesn't find.
     Tool,
+    /// Nothing to run: what Core says, for the person to pass on.
+    Words,
 }
 
 /// What the page that shows the help hears from it.
@@ -120,6 +122,8 @@ pub(super) struct SandboxHelp {
     copied: Option<SharedString>,
     /// The one [`For::Tool`].
     tool_copied: Option<SharedString>,
+    /// The one [`For::Words`].
+    words_copied: Option<SharedString>,
     /// The page stands left, so its sentence and buttons do too, not centred.
     pub(super) left: bool,
 }
@@ -146,6 +150,7 @@ impl SandboxHelp {
             help: None,
             copied: None,
             tool_copied: None,
+            words_copied: None,
             left: false,
         }
     }
@@ -273,6 +278,7 @@ impl SandboxHelp {
         let asked = self.asked;
         self.working = Some(Working::Checking);
         self.copied = None;
+        self.words_copied = None;
         let client = self.client.clone();
         let check = cx
             .background_executor()
@@ -397,7 +403,7 @@ impl SandboxHelp {
     /// and says whether its button goes on `without` a sandbox.
     pub fn help(&self, without: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
         Some(shown(match self.step()? {
-            Step::Unserved => self.not_served(),
+            Step::Unserved => self.not_served(cx),
             Step::Missing => self.missing(without, cx),
             Step::Restart => self.restart_due(cx),
             Step::Unexplained => {
@@ -408,7 +414,7 @@ impl SandboxHelp {
                 .flex()
                 .flex_col()
                 .child(self.restart_asks(cx))
-                .child(self.steps()),
+                .child(self.steps(cx)),
         }))
     }
 
@@ -442,9 +448,10 @@ impl SandboxHelp {
     pub fn refused(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
         let words = reason.clone();
         let why = (!reason.trim().is_empty()).then(|| {
+            let shown = div().debug_selector(move || words).child(reason.clone());
             panel()
                 .debug_selector(|| "sandbox-refusal".into())
-                .child(div().debug_selector(move || words).child(reason))
+                .child(self.words("sandbox-refusal-copy".into(), shown, reason.into(), cx))
         });
         let column = div().flex().flex_col();
         shown(if self.step() == Some(Step::Tools) {
@@ -453,7 +460,7 @@ impl SandboxHelp {
                 .child(self.restart_asks(cx))
                 .child(sentence(said, self.left))
                 .children(why)
-                .child(self.steps())
+                .child(self.steps(cx))
         } else {
             let column = column.child(sentence(said, self.left)).children(why);
             if self.tool_unusable {
@@ -472,7 +479,7 @@ impl SandboxHelp {
 
     /// That the service runs without this profile, and its reason, which Core
     /// writes for a person.
-    fn not_served(&self) -> gpui::Div {
+    fn not_served(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .flex()
             .flex_col()
@@ -480,7 +487,10 @@ impl SandboxHelp {
             .child(
                 panel()
                     .debug_selector(|| "profile-unserved".into())
-                    .children(self.unserved.clone()),
+                    .children(self.unserved.clone().map(|reason| {
+                        let shown = div().child(reason.clone());
+                        self.words("profile-unserved-copy".into(), shown, reason.into(), cx)
+                    })),
             )
     }
 
@@ -510,10 +520,17 @@ impl SandboxHelp {
                     .flex_col()
                     .gap(px(t.space.s10))
                     .children(check.missing.iter().enumerate().map(|(at, missing)| {
-                        div()
+                        let shown = div()
                             .debug_selector(move || format!("sandbox-missing-{at}"))
                             .child(div().text_color(c.text).child(missing.title.clone()))
-                            .child(missing.why.clone())
+                            .child(missing.why.clone());
+                        // Else the command is what there is to copy.
+                        if check.command.is_some() {
+                            return shown;
+                        }
+                        let words = format!("{}\n{}", missing.title, missing.why);
+                        let id = format!("sandbox-missing-copy-{at}");
+                        self.words(id, shown, words.into(), cx)
                     }))
                     .children(check.command.clone().map(|command| {
                         let id = "sandbox-copy".into();
@@ -537,12 +554,14 @@ impl SandboxHelp {
     }
 
     /// What Core says to do about each tool, whole.
-    fn steps(&self) -> gpui::Div {
-        let steps = self.tools.iter().map(|tool| {
+    fn steps(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let steps = self.tools.iter().enumerate().map(|(at, tool)| {
             let words = tool.message.clone();
-            div()
+            let shown = div()
                 .debug_selector(move || words)
-                .child(tool.message.clone())
+                .child(tool.message.clone());
+            let id = format!("sandbox-step-copy-{at}");
+            self.words(id, shown, tool.message.clone().into(), cx)
         });
         panel()
             .flex()
@@ -615,8 +634,12 @@ impl SandboxHelp {
         let opened = self.help.map(|help| match help {
             Help::Details => panel()
                 .debug_selector(|| "sandbox-reason".into())
-                .font_family(t.font.mono.clone())
-                .child(reason),
+                .child(self.words(
+                    "sandbox-reason-copy".into(),
+                    div().font_family(t.font.mono.clone()).child(reason.clone()),
+                    reason.into(),
+                    cx,
+                )),
             Help::Fix => self.fix(cx),
         });
         div()
@@ -749,11 +772,6 @@ impl SandboxHelp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let copied = match what {
-            For::Sandbox => &self.copied,
-            For::Tool => &self.tool_copied,
-        };
-        let copied = copied.as_ref() == Some(&command);
         div()
             .flex()
             .items_center()
@@ -766,12 +784,44 @@ impl SandboxHelp {
                         .child(command.replace(" && ", "\n&& ")),
                 ),
             )
-            .child(
-                ui::text_action(id.clone(), if copied { "Copied" } else { "Copy" })
-                    .debug_selector(move || id)
-                    .on_click(cx.listener(move |sandbox, _, _, cx| {
-                        sandbox.copy_for(what, command.clone(), cx)
-                    })),
+            .child(self.copies(what, id, command, cx))
+    }
+
+    /// What Core says, as `shown`, with the Copy that passes on `words`. A form
+    /// has the keys here, so a selection would have none to copy it with.
+    fn words(
+        &self,
+        id: String,
+        shown: gpui::Div,
+        words: SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(tokens().space.s8))
+            .child(shown.flex_1().min_w_0())
+            .child(self.copies(For::Words, id, words, cx))
+    }
+
+    /// The Copy beside `text`.
+    fn copies(
+        &self,
+        what: For,
+        id: String,
+        text: SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let copied = match what {
+            For::Sandbox => &self.copied,
+            For::Tool => &self.tool_copied,
+            For::Words => &self.words_copied,
+        };
+        let copied = copied.as_ref() == Some(&text);
+        ui::text_action(id.clone(), if copied { "Copied" } else { "Copy" })
+            .debug_selector(move || id)
+            .on_click(
+                cx.listener(move |sandbox, _, _, cx| sandbox.copy_for(what, text.clone(), cx)),
             )
     }
 
@@ -780,11 +830,12 @@ impl SandboxHelp {
         self.copy_for(For::Sandbox, command, cx);
     }
 
-    fn copy_for(&mut self, what: For, command: SharedString, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
+    fn copy_for(&mut self, what: For, text: SharedString, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
         match what {
-            For::Sandbox => self.copied = Some(command),
-            For::Tool => self.tool_copied = Some(command),
+            For::Sandbox => self.copied = Some(text),
+            For::Tool => self.tool_copied = Some(text),
+            For::Words => self.words_copied = Some(text),
         }
         cx.notify();
     }
