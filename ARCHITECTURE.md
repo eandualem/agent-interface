@@ -3504,6 +3504,12 @@ UI thread with `html5ever`'s tokenizer from the page as it is made, skipping
 raw text and `template` contents as the page's own parser does; choosing one
 runs a fixed script of the reader's with that heading's number alone, which
 scrolls it into view and returns nothing.
+Finding text in a Document is the page's own work: `Surface::find` asks WebKit's
+`window.find`, held by a script of the reader's from before any authored code, which
+selects the next place and scrolls to it. It sees text as it is laid out, across
+markup, and answers only whether there is one, so the bar counts no places. Each
+letter and step is asked at once, the page takes them in order, and the last answer
+counts. The bar goes with the page it was opened over (`page_generation`).
 Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's

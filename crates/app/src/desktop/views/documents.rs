@@ -1,5 +1,6 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
+pub(super) mod find;
 mod media;
 mod more;
 mod outline;
@@ -101,6 +102,8 @@ pub(super) struct State {
     /// When a press outside closed the Headings menu, so that press does not
     /// open it again on its button.
     outline_dismissed: Option<((), Instant)>,
+    /// The bar that finds text in the page, once it was opened over one.
+    find: Option<find::Bar>,
     /// The document whose history could not be read on this visit, by ID:
     /// its bar keeps the older and newer arrows until it is opened again or
     /// read again.
@@ -1023,11 +1026,20 @@ async fn apply_one_figure(
     .unwrap_or(ApplyOutcome::Stop)
 }
 
-/// Whether the pane shows its loaded Document, with no menu, video or Chat over
-/// it, and nobody writes in the Chat beside it, which a video puts away.
+/// Whether the pane shows its loaded Document, with no video in its place.
+fn in_front(pane: &ViewPane, cx: &gpui::App) -> bool {
+    let loaded = pane.documents.loaded.as_ref().map(|metadata| metadata.id);
+    pane.visible.get()
+        && pane.shown == super::Shown::Records
+        && loaded.is_some()
+        && selected(pane).map(|metadata| metadata.id) == loaded
+        && pane.videos_shown(cx).is_none()
+}
+
+/// Whether the Document is [in front](in_front) with no menu or Chat over it, and
+/// nobody writes in the Chat beside it, which a video puts away.
 fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
     let documents = &pane.documents;
-    let loaded = documents.loaded.as_ref().map(|metadata| metadata.id);
     let menu = documents.menu_open()
         || pane.menu_open(cx)
         || pane.share.as_ref().is_some_and(|s| s.read(cx).is_open());
@@ -1037,13 +1049,7 @@ fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
         let chat = chat.read(cx);
         chat.panel_is_open() && (chat.covers() || chat.has_focus(window, cx))
     });
-    pane.visible.get()
-        && pane.shown == super::Shown::Records
-        && loaded.is_some()
-        && selected(pane).map(|metadata| metadata.id) == loaded
-        && !menu
-        && !chat
-        && pane.videos_shown(cx).is_none()
+    in_front(pane, cx) && !menu && !chat
 }
 
 /// Open the video the page of `generation` asks for with `word` in its place.
@@ -1945,7 +1951,7 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
+pub(super) fn reader(pane: &ViewPane, window: &Window, cx: &mut Context<ViewPane>) -> AnyElement {
     // Drop any rectangle left by a menu or covering chat drawn while no page
     // canvas ran (still loading, error, or too large), before this frame's
     // prepaint.
@@ -2092,13 +2098,18 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         };
         fallback(message.into(), c.muted)
     };
-    let content = div().size_full().flex().flex_col().child(
-        div()
-            .debug_selector(|| "document-page-body".into())
-            .flex_1()
-            .min_h_0()
-            .child(body),
-    );
+    let content = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .children(find::row(pane, window, cx))
+        .child(
+            div()
+                .debug_selector(|| "document-page-body".into())
+                .flex_1()
+                .min_h_0()
+                .child(body),
+        );
     let measure = pane
         .conversation
         .as_ref()
@@ -3131,6 +3142,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3162,6 +3174,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3174,6 +3187,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3324,6 +3338,107 @@ mod tests {
             harness.draw();
 
             assert!(harness.read(|pane, _| pane.documents.loaded.is_none()));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn text_is_found_in_the_page_shown(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-find",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    core.route_document(41, &doc);
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({ "items": [] })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, window, cx| {
+                assert!(!pane.open_find(window, cx), "a list has no page");
+                pane.documents.surface.borrow_mut().figure_calls = Some(RefCell::default());
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| pane.documents.page().is_some());
+            harness.draw();
+            assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+            harness.draw();
+            let bar = harness.visual.debug_bounds("find-in-document").unwrap();
+            let page = harness.visual.debug_bounds("document-page-body").unwrap();
+            assert!(bar.bottom() <= page.origin.y, "{bar:?} over {page:?}");
+
+            // What the page is asked, by its last words, and its answers.
+            let asked = |harness: &BoundViewHarness| {
+                harness.read(|pane, _| {
+                    let surface = pane.documents.surface.borrow();
+                    surface.figure_calls.as_ref().unwrap().take()
+                })
+            };
+            let found = |harness: &BoundViewHarness| {
+                harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found())
+            };
+            harness.visual.simulate_input("qu\"");
+            harness.visual.run_until_parked();
+            let mut calls = asked(&harness);
+            let (last, answer) = calls.pop().unwrap();
+            assert!(last.ends_with(r#"("qu\"",false,true)"#), "{last}");
+            // An answer for less than what stands there by now says nothing.
+            for (_, early) in calls {
+                let _ = early.send("false".into());
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), None);
+            answer.send("true".into()).unwrap();
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), Some(true));
+            for (key, step) in [
+                ("enter", "false,false)"),
+                ("shift-enter", "true,false)"),
+                ("up", "true,false)"),
+                ("down", "false,false)"),
+            ] {
+                harness.visual.simulate_keystrokes(key);
+                harness.visual.run_until_parked();
+                let (last, answer) = asked(&harness).pop().unwrap();
+                assert!(last.ends_with(step), "{key}: {last}");
+                answer.send("false".into()).unwrap();
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), Some(false));
+
+            // The reader's Escape closes the bar before the Document.
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+            harness.draw();
+            assert!(harness.visual.debug_bounds("find-in-document").is_none());
+            assert!(harness.read(|pane, _| selected(pane).is_some()));
+
+            // It goes with the page it was opened over.
+            assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+            harness.update(|pane, _, cx| {
+                pane.documents.surface.borrow_mut().clear();
+                cx.notify();
+            });
+            harness.draw();
+            assert!(harness.visual.debug_bounds("find-in-document").is_none());
             harness.finish();
         }
 

@@ -19,6 +19,7 @@ pub(in crate::desktop) use super::web_placing::{dispatch::window_shown, window_o
 pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
 #[cfg(target_os = "linux")]
 use crate::desktop::held;
+use crate::view::find::Step;
 
 /// One replacement or insertion applied to a Document's original HTML bytes
 /// when assembling a WebView reply.
@@ -375,8 +376,12 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
+    /// The scripts asked of the page, each with its answer to give: a test's page
+    /// has no view.
     #[cfg(test)]
-    pub figure_calls: Option<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<String>>>>,
+    #[allow(clippy::type_complexity)]
+    pub figure_calls:
+        Option<std::cell::RefCell<Vec<(String, futures::channel::oneshot::Sender<String>)>>>,
     /// Its view and where that stands.
     pub placing: Placing,
     /// The page zoom, including any difference between GPUI and GTK display scale.
@@ -423,7 +428,7 @@ impl Surface {
             #[cfg(test)]
             if let Some(calls) = &self.figure_calls {
                 let (send, receive) = futures::channel::oneshot::channel();
-                calls.borrow_mut().push(send);
+                calls.borrow_mut().push((script.to_owned(), send));
                 return Some(receive);
             }
             let view = self.placing.view()?;
@@ -444,6 +449,21 @@ impl Surface {
             let _ = (expected_generation, script);
             None
         }
+    }
+
+    /// Have the page show a place where `text` stands, selected, and answer whether
+    /// there is one. Nothing is asked of a page that is not shown.
+    pub fn find(
+        &self,
+        text: &str,
+        step: Step,
+    ) -> Option<futures::channel::oneshot::Receiver<String>> {
+        let (back, here) = (step == Step::Above, step == Step::Here);
+        let text = crate::code_figures::js_string(text);
+        self.eval_figure_with_callback(
+            self.page_generation,
+            &format!("window.{FIND_NAME}({text},{back},{here})"),
+        )
     }
 
     /// Scroll the page to its heading `index`, counted among its `h1` to
@@ -680,6 +700,10 @@ impl Surface {
         theme: &std::rc::Rc<str>,
         on_notice: impl Fn(Notice) + 'static,
     ) -> Result<Option<u64>, (u64, String)> {
+        #[cfg(test)]
+        if self.figure_calls.is_some() {
+            return Ok(None);
+        }
         // A page keeps the policy it was served with: for another, it is
         // made again.
         if self.policy != Some(policy) {
@@ -804,6 +828,7 @@ impl Surface {
                         }
                     })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                let builder = builder.with_initialization_script(find_script());
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
                 let builder = if let Some(script) = reader {
@@ -1085,6 +1110,26 @@ fn show_what_is_drawn(native: &webkit2gtk::WebView) {
     });
 }
 
+/// What the page's own code can't take away: it may well have a function named `find`.
+const FIND_NAME: &str = "__agentInterfaceFind";
+
+/// Runs at a page's start. WebKit's own search selects what it finds and scrolls
+/// there, past the page's end on at its beginning. Its words are compared as a
+/// reader sees them, whatever marks up their letters; capitals make no difference.
+/// A search for what is typed stays at the place shown while that still fits.
+fn find_script() -> String {
+    format!(
+        "{{
+  const find = window.find.bind(window), selected = document.getSelection.bind(document);
+  Object.defineProperty(window, '{FIND_NAME}', {{ value: (text, back, here) => {{
+    const selection = selected();
+    if (here && selection.rangeCount) selection.collapseToStart();
+    return text !== '' && find(text, false, back, true);
+  }} }});
+}}"
+    )
+}
+
 /// Runs at a page's start, before any listener of its own. WebKit closes an
 /// open dialog or popover on Escape but calls the key unused, so
 /// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
@@ -1263,7 +1308,7 @@ pub(super) fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystro
     });
     (fixed
         || crate::desktop::shortcuts::numbered(&key).is_some()
-        || crate::desktop::shortcuts::command_over_page(&key).is_some())
+        || crate::desktop::shortcuts::command_for(&key).is_some())
     .then_some(key)
 }
 

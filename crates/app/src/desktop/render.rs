@@ -1468,6 +1468,14 @@ impl Render for Browser {
                             // it keeps them, and the view stays open.
                             browser.quick_lets_go(window, cx);
                         } else {
+                            if shortcuts::command_for(key) == Some(shortcuts::Command::Find)
+                                && browser.quick.shown().is_some_and(|quick| {
+                                    quick.update(cx, |view, cx| view.open_find(window, cx))
+                                })
+                            {
+                                cx.stop_propagation();
+                                return;
+                            }
                             if navigating
                                 && shortcuts::command_over_page(key).is_none()
                                 && !(super::held::is_held(event) && escape)
@@ -1618,22 +1626,25 @@ impl Render for Browser {
                         }
                         Some(shortcuts::Command::Find) => {
                             let pane = browser.keyboard_pane().map(|leaf| leaf.id.clone());
-                            // Only in a terminal that is drawn.
+                            // Only in what is drawn.
                             let chosen_for = browser
                                 .chooser
                                 .as_ref()
                                 .map(|chooser| &chooser.destination.pane);
-                            let terminal = pane
-                                .filter(|pane| {
-                                    !browser.profile_flow_here(cx)
-                                        && chosen_for != Some(pane)
-                                        && !browser.views.contains_key(pane)
-                                })
-                                .and_then(|pane| browser.terminals.get(&pane).cloned());
-                            if let Some(terminal) = &terminal {
+                            let pane = pane.filter(|pane| {
+                                !browser.profile_flow_here(cx) && chosen_for != Some(pane)
+                            });
+                            let view = pane.as_ref().and_then(|pane| browser.views.get(pane));
+                            if let Some(view) = view.map(|(view, _)| view.clone()) {
+                                view.update(cx, |view, cx| view.open_find(window, cx))
+                            } else if let Some(terminal) =
+                                pane.and_then(|pane| browser.terminals.get(&pane).cloned())
+                            {
                                 terminal.update(cx, |terminal, cx| terminal.open_find(window, cx));
+                                true
+                            } else {
+                                false
                             }
-                            terminal.is_some()
                         }
                         _ => false,
                     };
@@ -2060,11 +2071,12 @@ impl Browser {
             .any(|terminal| terminal.read(cx).has_focus(window, cx))
     }
 
-    /// Whether what is typed goes into a terminal's find bar.
+    /// Whether what is typed goes into a find bar.
     fn find_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.terminals
-            .values()
-            .any(|terminal| terminal.read(cx).finds(window, cx))
+        let mut terminals = self.terminals.values();
+        let mut views = self.views.values();
+        terminals.any(|terminal| terminal.read(cx).finds(window, cx))
+            || views.any(|(view, _)| view.read(cx).finds(window, cx))
     }
 
     /// Put the keyboard where it belongs once something moved it: in an
