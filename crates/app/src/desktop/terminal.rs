@@ -2191,12 +2191,20 @@ impl LiveTerminal {
                         .children(
                             if remote {
                                 let silence = doubt.silence.filter(|_| quiet);
-                                silence.or_else(|| self.error.clone())
+                                let counts = doubt.counts && silence.is_some();
+                                let said = silence.or_else(|| self.error.clone());
+                                said.map(|said| (said, counts))
                             } else {
-                                ended.error
+                                ended.error.map(|error| (error, false))
                             }
-                            .map(|error| {
-                                words(&error, if quiet { c.muted } else { c.attention_text })
+                            .map(|(error, counts)| {
+                                let color = if quiet { c.muted } else { c.attention_text };
+                                // Each step of the time would end a selection.
+                                if counts {
+                                    line(error.into_any_element(), color)
+                                } else {
+                                    words(&error, color)
+                                }
                             }),
                         )
                         // A shell that no tmux here can open runs all the same.

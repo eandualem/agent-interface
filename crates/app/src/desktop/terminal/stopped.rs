@@ -1227,9 +1227,9 @@ mod tests {
     /// Settings opened by its shortcut during the drag keeps the keys it took.
     #[gpui::test]
     fn settings_opened_in_a_drag_keeps_the_keys(cx: &mut TestAppContext) {
-        let (harness, mut vcx, _) = refused("settings-in-drag", cx);
+        let (harness, mut vcx, worker) = refused("settings-in-drag", cx);
         split(&harness, &mut vcx);
-        let other = chosen(&harness, &vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
         let said = drawn(&mut vcx, "terminal-launch-result");
         let from = said.origin + point(px(1.), px(3.));
         let to = said.bottom_right() - point(px(1.), px(3.));
@@ -1256,7 +1256,7 @@ mod tests {
         vcx.refresh().unwrap();
         vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
-        let still = chosen(&harness, &vcx);
+        let chosen = chosen(&harness, &vcx);
         let panel_has_keys = harness
             .window
             .update(&mut vcx, |browser, window, _| {
@@ -1266,7 +1266,7 @@ mod tests {
             .unwrap();
         harness.close(&mut vcx);
         assert!(!panel_has_keys, "the release took the keys from Settings");
-        assert_eq!(still, other);
+        assert_eq!(chosen, worker);
     }
 
     /// Without a time the card's first words stand still, and are copied too.
