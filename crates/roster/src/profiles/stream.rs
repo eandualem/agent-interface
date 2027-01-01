@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{Connection, Error, presence::Presence, runs::Run};
-use crate::{Background, HeldQueue, Waiting, lenient, lenient_object, transport::local};
+use crate::{Background, HeldQueue, Waiting, lenient, lenient_object, object, transport::local};
 
 /// The service writes a comment every 15 seconds while nothing else happens,
 /// so three missed ones mean a broken stream.
@@ -272,7 +272,7 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     }
     #[derive(Deserialize)]
     struct RunChanged {
-        // An array would decode as a run too.
+        // An array would decode as a run too, and as what holds it.
         #[serde(deserialize_with = "lenient_object")]
         run: Option<Run>,
     }
@@ -299,8 +299,9 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         // Whether a run in a state this app doesn't know has ended, only the
         // list of the active ones says. An ID that no read would take is not
         // kept for the next start either.
-        b"run.changed" => serde_json::from_slice::<RunChanged>(data)
+        b"run.changed" => std::str::from_utf8(data)
             .ok()
+            .and_then(object::<RunChanged>)
             .and_then(|changed| changed.run)
             .filter(|run| run.is_active() || run.has_ended())
             .filter(|run| crate::is_lower_hex(&run.run_id, 32))
@@ -390,7 +391,10 @@ mod tests {
         assert_eq!(run("paused"), Change::Read);
         // An array is not a run, though one would decode from it.
         let positional = br#"{"run":["0193a1b2c3d47e5f8a9b0c1d2e3f4a61",null,"builder","build","cargo build","finished"]}"#;
-        for data in [&b"{}"[..], positional] {
+        let whole: serde_json::Value =
+            serde_json::from_str(include_str!("runs/fixtures/run-changed.json")).unwrap();
+        let held = serde_json::json!([whole["run"]]).to_string();
+        for data in [&b"{}"[..], positional, held.as_bytes()] {
             assert_eq!(change(b"run.changed", data), Some(Change::Read));
         }
     }

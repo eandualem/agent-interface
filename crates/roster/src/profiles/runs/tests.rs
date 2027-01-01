@@ -569,6 +569,8 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
     assert_eq!(book.runs().active()[0].state, "running");
     book.age_at(None, later);
     assert!(!book.runs().stale, "its age counts from the frame");
+    // A list that holds it again has more to say than a lookup that is still due.
+    book.recalled.push(REVIEW.into());
     // Nor does a frame from before a stop take back that it was asked for.
     let mut asked = run(REVIEW, "running");
     asked.stop_requested_at = Some("2026-11-10T10:16:00Z".into());

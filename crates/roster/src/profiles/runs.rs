@@ -468,7 +468,9 @@ impl Book {
     pub fn apply(&mut self, run: Run, came: Instant) {
         let id = &run.run_id;
         if run.is_active() {
-            if self.recalled.contains(id)
+            // One that the last list holds goes on, whatever is still to read back.
+            let listed = self.runs.active.iter().any(|held| &held.run_id == id);
+            if (!listed && self.recalled.contains(id))
                 || self.runs.finished.iter().any(|kept| &kept.run_id == id)
             {
                 return;
