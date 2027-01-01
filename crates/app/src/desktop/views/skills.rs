@@ -1063,18 +1063,6 @@ mod tests {
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
-    /// What Select All and Copy take from the view as it was last drawn.
-    fn copy_all(harness: &mut BoundViewHarness) -> String {
-        let before = gpui::ClipboardItem::new_string("before".into());
-        harness.visual.write_to_clipboard(before);
-        for key in ["secondary-a", "secondary-c"] {
-            let key = gpui::Keystroke::parse(key).unwrap();
-            harness.update(|pane, window, cx| pane.key(&key, window, cx));
-        }
-        let item = harness.visual.read_from_clipboard();
-        item.and_then(|item| item.text()).unwrap_or_default()
-    }
-
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn runtime_skills_shelf_is_searchable_and_read_only_in_both_layouts(
@@ -1126,7 +1114,7 @@ mod tests {
                 "{selector}"
             );
         }
-        let beside = copy_all(&mut harness);
+        let beside = harness.copy_all();
         harness.update(|pane, _, cx| {
             pane.query = "architecture".into();
             cx.notify();
@@ -1160,7 +1148,7 @@ mod tests {
                 .is_some()
         );
         assert!(harness.read(|pane, _| !pane.split_shown() && pane.targets().len() == 2));
-        let column = copy_all(&mut harness);
+        let column = harness.copy_all();
         harness.finish();
         let notices = "Skills sampled from 1 of 2 agents’ previews (at most 32).\n\n\
             remote plugin skills could not be listed while the machine is offline";
@@ -1325,7 +1313,7 @@ mod tests {
             harness.draw();
             harness.draw();
             assert_eq!(harness.read(|pane, _| pane.split_shown()), split);
-            copied.push(copy_all(&mut harness));
+            copied.push(harness.copy_all());
         }
         harness.finish();
         let rest = "Audit Rust crates for safety.\n\nRust Audit\n\nCheck unsafe blocks.";
@@ -1391,7 +1379,7 @@ mod tests {
                     cx.notify();
                 });
                 harness.draw();
-                copied.push(copy_all(&mut harness));
+                copied.push(harness.copy_all());
             }
         }
         harness.finish();

@@ -1110,6 +1110,59 @@ mod tests {
         harness.finish();
     }
 
+    /// The place its policies take is marked between its own words, and is
+    /// copied there.
+    #[gpui::test]
+    fn a_brief_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+        let mut harness = BoundViewHarness::open(
+            "policies-brief",
+            View::of(ViewKind::Policies),
+            |core| {
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(json!({ "sources": [{
+                        "name": "base",
+                        "kind": "base",
+                        "path": null,
+                        "scope": "base",
+                        "applied": true,
+                        "text": "Before them.\n\n{shared_policy}\n\nAfter them.\n",
+                        "size": { "bytes": 43, "tokens": 11 }
+                    }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/policies",
+                    FakeReply::ok(json!({
+                        "items": [{ "name": "main-policy", "scopes": ["role:main"] }]
+                    })),
+                );
+                core.route(
+                    "GET",
+                    "/api/amendments",
+                    FakeReply::ok(json!({ "items": [] })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
+        harness.update(|pane, _, cx| pane.open(Target::Policy("{base}".into()), cx));
+        let copied = harness.copy_both();
+        harness.finish();
+        let brief = "base\n\nBefore them.\n\nAn agent's policies go here\n\nAfter them.";
+        assert_eq!(
+            copied,
+            [format!("{brief}\n\nabout 11 tokens"), brief.to_owned()],
+            "side by side, then in one column"
+        );
+    }
+
     #[gpui::test]
     fn deleting_first_custom_policy_strips_it_and_emptied_category_before_refresh(
         cx: &mut gpui::TestAppContext,

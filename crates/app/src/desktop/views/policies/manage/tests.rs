@@ -371,3 +371,69 @@ fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpu
     h.wait_until(|pane, _| current(pane, "6", DEFAULT));
     h.finish();
 }
+
+/// In every mode: its name, when an earlier version was written, its text,
+/// and what closes it last; in one column that stands above the text.
+#[gpui::test]
+fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    h.core.route(
+        "GET",
+        &format!("{}/versions?limit=25", path()),
+        FakeReply::ok(json!({"items":[
+            {"revision_id":"4","label":"v4","changed_by":"owner","created_at":"2026-11-10T12:05:00Z"}
+        ],"has_more":false})),
+    );
+    let read = h.copy_both();
+    h.update(|pane, _, cx| pane.policy_versions(None, None, cx));
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::History(history)) if history.page.is_some())
+    });
+    let versions = h.copy_both();
+    h.update(|pane, _, cx| pane.policy_versions(None, Some("4".into()), cx));
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::History(history)) if history.selected.is_some())
+    });
+    let version = h.copy_both();
+    h.update(|pane, window, cx| pane.leave_policy_mode(window, cx));
+    edit(&mut h);
+    let edited = h.copy_both();
+    let policy = revision(&h.core, "5", DRAFT);
+    h.core.route("PUT", &path(), FakeReply::ok(policy));
+    click(&mut h, "policy-save");
+    h.wait_until(|pane, _| current(pane, "5", DRAFT));
+    h.update(|pane, _, cx| pane.ask_removal(true, cx));
+    let asked = h.copy_both();
+    h.finish();
+
+    let at = written("2026-11-10T12:05:00Z");
+    let notice = "Reviewers only. Changes apply to independent reviews requested after you save, \
+        and to reviewer sessions started after you save.";
+    let question = "Replace this policy's text with Agent Interface Core's default? Earlier \
+        versions stay readable.";
+    let (text, draft) = (
+        "Reviews\n\nCheck the change.",
+        "Reviews\n\nCheck the change and its tests.",
+    );
+    let same = |words: String| [words.clone(), words];
+    assert_eq!(
+        [read, versions, version, edited, asked],
+        [
+            [
+                format!("role-reviewer\n\n{text}\n\nbuilt in\n\n{notice}"),
+                format!("role-reviewer\n\n{notice}\n\n{text}"),
+            ],
+            same(format!("role-reviewer\n\n{at}\n\nowner")),
+            same(format!("role-reviewer\n\n{at}\n\n{text}")),
+            same(format!("role-reviewer\n\n{notice}")),
+            [
+                format!("role-reviewer\n\n{draft}\n\n{notice}\n\n{question}"),
+                format!("role-reviewer\n\n{notice}\n\n{question}\n\n{draft}"),
+            ],
+        ],
+        "read, its versions, one of them, edited, its removal asked: \
+         side by side, then in one column"
+    );
+}
