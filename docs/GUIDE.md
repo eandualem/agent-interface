@@ -175,7 +175,9 @@ restores the selected pane, and Command-B focuses the sidebar. Navigation focuse
 an already connected destination; if it is still connecting, click it when ready.
 Command-V pastes clipboard text or copied file paths (Control-Shift-V on Linux),
 using bracketed paste when the pane requests it. Drag files onto a terminal to
-insert their full paths; spaces and quotes in names are preserved. A drop on a
+insert their full paths; spaces and quotes in names are preserved. If a path
+to insert has a line break or another character that can't be pasted, nothing is
+inserted and the terminal says so: rename the file or folder and try again. A drop on a
 terminal's edge or on the line between its panes goes to the pane you were
 typing in. On macOS,
 you can also drag the floating screenshot thumbnail into a terminal. Temporary
