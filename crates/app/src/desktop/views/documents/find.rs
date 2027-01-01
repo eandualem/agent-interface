@@ -20,8 +20,9 @@ pub(super) struct Bar {
     generation: u64,
     /// Whether the text stands in the page, once the page has answered.
     found: Option<bool>,
-    /// What the page was asked last. None if it was hidden then.
     search: Option<Task<()>>,
+    /// What a hidden page could not be asked.
+    missed: Option<Step>,
     _events: Subscription,
 }
 
@@ -78,6 +79,7 @@ pub(in crate::desktop::views) fn open(
             generation: pane.documents.surface.borrow().page_generation(),
             found: None,
             search: None,
+            missed: None,
             _events: events,
         });
     }
@@ -113,10 +115,10 @@ pub(super) fn page_loaded(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     }
 }
 
-/// The page is in sight again. What was typed while it was hidden was asked of nobody.
+/// The page is in sight again.
 pub(super) fn page_shown(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    if bar(pane).is_some_and(|bar| bar.search.is_none()) {
-        page_loaded(pane, cx);
+    if let Some(step) = bar(pane).and_then(|bar| bar.missed) {
+        find(pane, step, cx);
     }
 }
 
@@ -149,7 +151,12 @@ fn find(pane: &mut ViewPane, step: Step, cx: &mut Context<ViewPane>) {
     let Some(bar) = &mut pane.documents.find else {
         return;
     };
-    if text.is_empty() {
+    // Another text is looked for from here, whatever step came after it.
+    let here = bar.missed == Some(Step::Here);
+    bar.missed = answer
+        .is_none()
+        .then_some(if here { Step::Here } else { step });
+    if answer.is_none() {
         bar.found = None;
         cx.notify();
     }

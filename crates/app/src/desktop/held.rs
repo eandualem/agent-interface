@@ -286,9 +286,10 @@ mod x11 {
 
     impl PageEscapes {
         /// WebKit tells its view of a press again once the page has left it unused: that
-        /// is no other press.
+        /// is no other press. Told again is only what lies minutes back: two presses can be
+        /// weeks apart, too far for [`later`].
         pub fn press(&mut self, at: u32) {
-            if self.last.is_none_or(|last| later(at, last)) {
+            if self.last.is_none_or(|last| last.wrapping_sub(at) > 600_000) {
                 self.last = Some(at);
                 if !self.mark.press() {
                     self.presses.push(at);
@@ -401,6 +402,10 @@ mod tests {
         escapes.press(90_300);
         escapes.press(90_200);
         assert!(!escapes.was_held(90_200) && !escapes.was_held(90_300));
+        // A month later.
+        escapes.let_go(90_300);
+        escapes.press(2_600_000_000);
+        assert!(!escapes.was_held(2_600_000_000));
     }
 
     #[test]

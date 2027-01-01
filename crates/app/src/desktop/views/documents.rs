@@ -2726,6 +2726,8 @@ mod tests {
         harness.visual.simulate_input("s");
         harness.visual.run_until_parked();
         assert!(!finds(&asked(&harness)), "asked while hidden");
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, None, "the answer was of another text");
         harness.update(|pane, _, _| pane.occlude_web(false));
         for (expected, case) in [(true, "typed while hidden"), (false, "asked already")] {
             harness.update(|pane, _, cx| {
@@ -2740,6 +2742,24 @@ mod tests {
         }
         let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
         assert_eq!(found, None, "nothing is looked for");
+
+        // A step to the next place is made up for too.
+        let shown = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(false);
+                let generation = pane.documents.surface.borrow().page_generation();
+                page_shown(pane, generation, cx);
+            });
+            asked(harness).pop().map(|(call, _)| call)
+        };
+        shown(&mut harness);
+        harness.visual.simulate_input("boats");
+        harness.visual.run_until_parked();
+        asked(&harness);
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        harness.visual.simulate_keystrokes("enter");
+        let call = shown(&mut harness).expect("asked again");
+        assert!(call.ends_with(r#"Find("boats",false,false)"#), "{call}");
         harness.finish();
     }
 
