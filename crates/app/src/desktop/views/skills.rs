@@ -1056,6 +1056,18 @@ mod tests {
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
+    /// What Select All and Copy take from the view as it was last drawn.
+    fn copy_all(harness: &mut BoundViewHarness) -> String {
+        let before = gpui::ClipboardItem::new_string("before".into());
+        harness.visual.write_to_clipboard(before);
+        for key in ["secondary-a", "secondary-c"] {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            harness.update(|pane, window, cx| pane.key(&key, window, cx));
+        }
+        let item = harness.visual.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn runtime_skills_shelf_is_searchable_and_read_only_in_both_layouts(
@@ -1107,6 +1119,7 @@ mod tests {
                 "{selector}"
             );
         }
+        let beside = copy_all(&mut harness);
         harness.update(|pane, _, cx| {
             pane.query = "architecture".into();
             cx.notify();
@@ -1140,7 +1153,18 @@ mod tests {
                 .is_some()
         );
         assert!(harness.read(|pane, _| !pane.split_shown() && pane.targets().len() == 2));
+        let column = copy_all(&mut harness);
         harness.finish();
+        let notices = "Skills sampled from 1 of 2 agents’ previews (at most 32).\n\n\
+            remote plugin skills could not be listed while the machine is offline";
+        assert_eq!(
+            [beside, column],
+            [
+                format!("cli-help\n\nclaude\n\nExplain built-in CLI workflows.\n\n{notices}"),
+                format!("None found.\n\n{notices}"),
+            ],
+            "copied in the order it stands: side by side, then in one column"
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -1286,7 +1310,26 @@ mod tests {
             }),
             Some(content.to_owned())
         );
+        let mut copied = Vec::new();
+        for (width, split) in [(1400., true), (480., false)] {
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(width), px(900.)));
+            harness.draw();
+            harness.draw();
+            assert_eq!(harness.read(|pane, _| pane.split_shown()), split);
+            copied.push(copy_all(&mut harness));
+        }
         harness.finish();
+        let rest = "Audit Rust crates for safety.\n\nRust Audit\n\nCheck unsafe blocks.";
+        assert_eq!(
+            copied,
+            [
+                format!("rust-audit\n\nEvery agent\n\n{rest}"),
+                format!("rust-audit\n\n{rest}"),
+            ],
+            "copied in the order it stands: side by side, then in one column"
+        );
     }
 
     /// In both layouts, and nothing that is not on the page comes along.
@@ -1299,7 +1342,12 @@ mod tests {
                 core.route(
                     "GET",
                     "/api/agents",
-                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }, { "name": "other" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/other",
+                    FakeReply::refused(404, "not_found", "No preview"),
                 );
                 core.route(
                     "GET",
@@ -1336,14 +1384,7 @@ mod tests {
                     cx.notify();
                 });
                 harness.draw();
-                let before = gpui::ClipboardItem::new_string("before".into());
-                harness.visual.write_to_clipboard(before);
-                for key in ["secondary-a", "secondary-c"] {
-                    let key = gpui::Keystroke::parse(key).unwrap();
-                    harness.update(|pane, window, cx| pane.key(&key, window, cx));
-                }
-                let item = harness.visual.read_from_clipboard();
-                copied.push(item.and_then(|item| item.text()).unwrap_or_default());
+                copied.push(copy_all(&mut harness));
             }
         }
         harness.finish();
@@ -1352,7 +1393,9 @@ mod tests {
             [
                 "None found.",
                 "Nothing by that name.",
-                "None found.\n\nNone found.\n\nNone found.",
+                "None found.\n\nNone found.\n\nNone found.\n\n\
+                 Come with each CLI's plugins; Agent Interface Core does not list them.\n\n\
+                 Repository and user-level skills from 1 of 2 agents' previews (at most 32).",
                 "Nothing by that name.",
             ],
             "side by side, then in one column: no skills, then none by that name"
