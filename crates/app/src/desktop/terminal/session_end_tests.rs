@@ -912,8 +912,17 @@ impl Worker {
         }
     }
 
-    /// The roster lists it stopped, or running.
+    /// The roster lists it stopped, or running, as the next frame finds it.
     fn listed(&self, stopped: bool, cx: &mut TestAppContext) {
+        let agent = stopped.then(|| "worker".to_owned());
+        self.pane
+            .terminal
+            .update(cx, |terminal, cx| terminal.set_agent(agent, None, cx));
+        self.heard(stopped, cx);
+    }
+
+    /// The roster lists it so while its pane is behind another tab.
+    fn heard(&self, stopped: bool, cx: &mut TestAppContext) {
         let profile = self.pane.core.connection().identity().clone();
         let machine = match &self.server {
             Some(_) => profile.installation_id.clone(),
@@ -928,10 +937,7 @@ impl Worker {
         let mut snapshot = Snapshot::default();
         snapshot.update(listed.to_string().as_bytes());
         let agents = crate::desktop::agent_status::LiveAgents::for_identity(profile, snapshot);
-        let agent = stopped.then(|| "worker".to_owned());
-        // As each frame does.
         self.pane.terminal.update(cx, |terminal, cx| {
-            terminal.set_agent(agent, None, cx);
             terminal.set_restart(Some(("worker".into(), agents)), cx);
         });
     }
@@ -1042,6 +1048,25 @@ fn a_start_that_worked_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
             .terminal
             .read_with(cx, |terminal, _| terminal.connecting || terminal.awaited);
         assert!(!tries, "{case}: opens an ended session");
+    }
+}
+
+/// Behind another tab, a pane is not told that its agent stopped again, only the roster
+/// is. What Core said of the start is over with that.
+#[gpui::test]
+fn a_start_behind_another_tab_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(started(), cx);
+        worker.heard(false, cx);
+        worker.pane.terminal.update(cx, |terminal, cx| {
+            assert!(terminal.connecting, "remote: {remote}, it does not open");
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+        });
+        assert!(worker.said(cx).is_some(), "remote: {remote}");
+        worker.heard(true, cx);
+        assert_eq!(worker.said(cx), None, "remote: {remote}");
     }
 }
 

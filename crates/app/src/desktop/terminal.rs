@@ -639,7 +639,11 @@ impl LiveTerminal {
             if agent.is_some() {
                 self.awaited = false;
             }
-            let keep_refusal = self.launch_refused()
+            use agent_interface_roster::lifecycle::Outcome;
+            // Nobody knows what became of a start until the roster lists the agent
+            // running. That it is not listed stopped can be for want of a roster.
+            let unknown = !self.came_up && self.launch_result == Some(Outcome::Unknown);
+            let keep_refusal = (self.launch_refused() || unknown)
                 && self
                     .launch_result_agent
                     .as_deref()
@@ -921,9 +925,11 @@ impl LiveTerminal {
 
     /// Whether the pane is being opened, or is tried again by itself. One that the
     /// service failed at several times says why instead. So does one that was refused,
-    /// which a later roster makes awaited again without another try.
+    /// which a later roster makes awaited again without another try, and one whose name
+    /// is another agent's by now.
     fn opening(&self) -> bool {
-        let tries = self.connecting || (self.awaited && self.remote_retry);
+        let again = self.awaited && self.remote_retry && self.maintenance().reconnect;
+        let tries = self.connecting || again;
         tries && !self.failures.said()
     }
 
@@ -3180,23 +3186,76 @@ mod tests {
     #[gpui::test]
     fn a_roster_that_does_not_know_leaves_a_start_unconfirmed(cx: &mut gpui::TestAppContext) {
         use crate::desktop::tests::FakeReply;
-        let (core, terminal, vcx) = stopped_worker("start-unconfirmed", cx);
-        let held = core.enqueue_held("POST", START, FakeReply::raw(500, ""));
+        for (remote, answer_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("remote: {remote}, answered before it is seen: {answer_first}");
+            let (core, terminal, vcx) = stopped_worker("start-unconfirmed", cx);
+            if !remote {
+                terminal.update(vcx, |terminal, _| {
+                    let attachment = terminal.target.leaf.attachment.as_mut();
+                    attachment.unwrap().remote_profile = None;
+                });
+            }
+            let held = core.enqueue_held("POST", START, FakeReply::raw(500, ""));
+            terminal.update(vcx, |terminal, cx| {
+                terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+                terminal.set_agent(None, None, cx);
+                if !answer_first {
+                    terminal.set_agent(Some("worker".into()), None, cx);
+                }
+            });
+            held.release();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while terminal.read_with(vcx, |terminal, _| terminal.launching || terminal.connecting) {
+                assert!(Instant::now() < deadline, "{case}, no answer");
+                vcx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if answer_first {
+                terminal.update(vcx, |terminal, cx| {
+                    terminal.set_agent(Some("worker".into()), None, cx);
+                });
+            }
+            let result = terminal.read_with(vcx, |terminal, _| terminal.launch_result.clone());
+            let unknown = agent_interface_roster::lifecycle::Outcome::Unknown;
+            assert_eq!(result, Some(unknown), "{case}");
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+            assert!(vcx.debug_bounds("resume-agent").is_some());
+        }
+    }
+
+    /// Another agent can have the name by the time the roster lists it running. The pane
+    /// then tries no more, so the card gives way to what it says of the name.
+    #[gpui::test]
+    fn the_card_of_a_start_goes_once_its_name_is_anothers(cx: &mut gpui::TestAppContext) {
+        use agent_interface_roster::lifecycle::Outcome;
+        let (core, terminal, vcx) = stopped_worker("start-name-gone", cx);
+        let missing = crate::desktop::tests::FakeReply::refused(404, "not_found", "No session.");
+        core.route("POST", OPEN, missing);
         terminal.update(vcx, |terminal, cx| {
-            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
-            terminal.set_agent(None, None, cx);
-            terminal.set_agent(Some("worker".into()), None, cx);
+            terminal.registration = Some("019a7b201f007a528b136c4d2e9f0a99".into());
+            terminal.launching = true;
+            terminal.card.ask(Launch::Resume);
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
         });
-        held.release();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while terminal.read_with(vcx, |terminal, _| terminal.launching) {
-            assert!(Instant::now() < deadline, "no answer");
+        while !terminal.read_with(vcx, |terminal, _| {
+            !terminal.connecting && terminal.awaited && terminal.remote_retry
+        }) {
+            assert!(Instant::now() < deadline, "the open did not end");
             vcx.run_until_parked();
             std::thread::sleep(Duration::from_millis(5));
         }
-        let result = terminal.read_with(vcx, |terminal, _| terminal.launch_result.clone());
-        let unknown = agent_interface_roster::lifecycle::Outcome::Unknown;
-        assert_eq!(result, Some(unknown));
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("stopped-card").is_some());
+        let agents = running_elsewhere(&core);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_agent(None, None, cx);
+            terminal.set_restart(Some(("worker".into(), agents)), cx);
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("stopped-card").is_none());
+        assert!(vcx.debug_bounds("reopen-remote").is_some());
     }
 
     /// An open that Core refused may end between the press and its release. The start

@@ -429,15 +429,23 @@ impl LiveTerminal {
             && self.placed_here(agents, name) != Some(false)
             && self.is_own(agents, name)
             && !self.blocks_an_open();
+        // What was started here is up. Core answers the start only once the CLI is at
+        // its prompt, and the pane does not wait for that.
+        let came_up = running && self.launching && !self.came_up;
+        self.came_up |= running;
+        // From then on the roster says what became of the start, but for why it failed:
+        // that it worked is news while the agent runs, that nobody knows is none.
+        let worked = running && self.launch_worked();
+        if self.came_up && !worked && !self.launch_refused() && self.launch_result.is_some() {
+            self.launch_result = None;
+            self.launch_result_agent = None;
+            self.redraw(cx);
+        }
         if running == self.running {
             return;
         }
         self.running = running;
         self.awaited = running;
-        // What was started here is up. Core answers the start only once the CLI is at
-        // its prompt, and the pane does not wait for that.
-        let came_up = running && self.launching && !self.came_up;
-        self.came_up |= came_up;
         if running && (self.remote_restarting || came_up) {
             // The card of a start stands over the last end until the pane is open.
             if !self.launching && !self.launch_worked() {
