@@ -373,11 +373,27 @@ impl File {
     pub(super) fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.begin = Begin::Line(line);
         if let Some(view) = self.shown.as_ref().filter(|view| self.is_open(view)) {
-            view.surface.update(cx, |surface, cx| {
-                surface.leave_found();
-                surface.go_to_line(line, cx);
-            });
+            view.surface
+                .update(cx, |surface, cx| surface.go_to_line(line, cx));
         }
+    }
+
+    /// The reader looks for something in the text on screen, and is led nowhere by what
+    /// was asked for before.
+    pub(super) fn stay_here(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.line(cx) else {
+            return;
+        };
+        (self.begin, self.pointed) = (Begin::Line(line), None);
+        for view in [&self.shown, &self.coming].into_iter().flatten() {
+            view.surface.update(cx, |surface, _| surface.stay_here());
+        }
+    }
+
+    /// Whether the reader is still to be led to a change or a line.
+    #[cfg(test)]
+    pub(super) fn leads_away(&self) -> bool {
+        self.pointed.is_some() || matches!(self.begin, Begin::Change(_))
     }
 
     /// Begin at a change in the file that was just opened.
@@ -766,11 +782,9 @@ impl File {
         }
         // Asked every time, as the reader may scroll while it waits.
         let has_marks = self.shown.as_ref().is_some_and(|view| view.base.is_some());
-        let is_used = shown.is_some_and(|view| view.surface.read(cx).is_used());
         let begin = match (self.begin, self.line(cx)) {
-            // The text was there before anybody knew its changes, and nobody has done
-            // anything in it.
-            (Begin::Change(_), Some(_)) if !has_marks && !is_used => self.begin,
+            // The text was there before anybody knew its changes.
+            (Begin::Change(_), Some(_)) if !has_marks => self.begin,
             (_, Some(line)) => Begin::Line(line),
             (begin, None) => begin,
         };

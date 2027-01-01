@@ -122,8 +122,6 @@ pub(super) struct Surface {
     /// What is selected was found, and each frame has it in sight and in no fold until
     /// the person scrolls or does something else.
     found: bool,
-    /// Something was looked for.
-    searched: bool,
     /// See [`Surface::touched`].
     touched: usize,
     drag: Option<select::Drag>,
@@ -185,7 +183,6 @@ impl Surface {
             removed: None,
             caret: None,
             found: false,
-            searched: false,
             touched: 0,
             drag: None,
             next: None,

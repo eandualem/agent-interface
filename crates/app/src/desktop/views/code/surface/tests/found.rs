@@ -153,6 +153,63 @@ fn another_view_goes_to_what_was_just_found_and_forgets_what_was_not(cx: &mut Te
     });
 }
 
+/// A comparison can still run that was to lead to a change.
+#[gpui::test]
+fn who_looks_for_something_is_not_led_to_a_change(cx: &mut TestAppContext) {
+    let lines: String = (0..300).map(|n| format!("line {n}\n")).collect();
+    let base = lines.replace("line 200\n", "other\n");
+    let text = Text::new(&lines);
+    let (surface, cx) = shown(compared(text.clone(), text.clone(), Mode::Whole), cx);
+    surface.update(cx, |surface, cx| {
+        surface.rebase(Text::new(&base), Some(Mode::Changed), Some(GoTo::Last), cx);
+        surface.stay_here();
+        assert!(surface.show_found(text.version(), None, cx));
+    });
+    cx.run_until_parked();
+    surface.read_with(cx, |surface, _| {
+        assert_eq!((surface.mode(), surface.first_line()), (Mode::Changed, 0));
+    });
+}
+
+#[gpui::test]
+fn a_cursor_in_a_fold_is_not_in_sight(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Changed), cx);
+    surface.update(cx, |surface, _| {
+        let at = surface.open.text().start_of(35);
+        surface.open.select(HEIGHTS, Selection::at(at));
+        let part = surface.caret_part();
+        let sight = surface.sight();
+        let fold = sight.lines.iter().find(|line| line.part == part).unwrap();
+        assert!(matches!(fold.on, Row::Fold(_)));
+        assert_eq!(surface.asked().from, 0..0);
+    });
+}
+
+/// It begins at the foot of the view, and goes on below it.
+#[gpui::test]
+fn a_place_over_two_screen_lines_is_in_sight_whole(cx: &mut TestAppContext) {
+    let text = Text::new(&"word ".repeat(5000));
+    let (surface, cx) = broken::shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    let end = surface.update(cx, |surface, cx| {
+        let (sight, view) = (surface.sight(), surface.heights().view);
+        let mut whole = sight.lines.iter().rev();
+        let last = whole.find(|line| line.bottom() <= view).unwrap();
+        let end = last.part.bytes.end + 7;
+        let version = surface.open.text().version();
+        assert!(surface.show_found(version, Some(end - 14..end), cx));
+        end
+    });
+    cx.run_until_parked();
+    surface.read_with(cx, |surface, _| {
+        let (sight, view) = (surface.sight(), surface.heights().view);
+        for byte in [end - 14, end - 1] {
+            let mut lines = sight.lines.iter();
+            let line = lines.find(|line| line.part.bytes.contains(&byte)).unwrap();
+            assert!(line.top >= 0.0 && line.bottom() <= view, "{byte}");
+        }
+    });
+}
+
 #[gpui::test]
 fn a_letter_is_found_with_its_accent(cx: &mut TestAppContext) {
     let text = Text::new("cafe\u{301} noir\n");

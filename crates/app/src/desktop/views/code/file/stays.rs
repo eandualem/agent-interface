@@ -113,8 +113,8 @@ impl File {
         };
         let [typed, _] = surface.texts();
         let change = match self.begin {
-            Begin::Change(change) if !surface.is_used() => Some(change),
-            _ => None,
+            Begin::Change(change) => Some(change),
+            Begin::Line(_) => None,
         };
         (Some(self.mode_of(&typed, Some(base))), change)
     }

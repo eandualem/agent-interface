@@ -135,7 +135,11 @@ impl Surface {
             return;
         }
         let (before, heights) = (*self.open.place(), self.heights());
-        self.open.show_cursor(heights);
+        if is_found {
+            self.open.show_selected(heights);
+        } else {
+            self.open.show_cursor(heights);
+        }
         if before != *self.open.place() {
             self.stepped = None;
         }

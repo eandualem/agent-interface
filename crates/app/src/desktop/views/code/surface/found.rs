@@ -3,15 +3,14 @@
 
 use std::ops::Range;
 
-#[cfg(test)]
-use agent_interface_code_text::rows::Row;
 use agent_interface_code_text::{
-    rows::Mode,
+    rows::{Mode, Row},
     text::{Selection, Text},
+    walk::sight::Shown,
 };
 use gpui::Context;
 
-use super::Surface;
+use super::{Surface, Wanted};
 
 /// What a search is asked from.
 pub(in super::super) struct Asked {
@@ -22,32 +21,37 @@ pub(in super::super) struct Asked {
 }
 
 impl Surface {
-    /// How often the person has put the cursor somewhere or typed. A search that they
-    /// asked for before that is over.
+    /// How often the person has put the cursor somewhere, typed or gone to a change. A
+    /// search that they asked for before that is over.
     pub(in super::super) fn touched(&self) -> usize {
         self.touched
     }
 
-    /// The person puts the cursor somewhere or types.
-    pub(super) fn touch(&mut self) {
+    /// The person does one of these.
+    pub(in super::super) fn touch(&mut self) {
         self.touched += 1;
         self.leave_found();
     }
 
     /// The person goes elsewhere, so what was found need not stay in sight.
-    pub(in super::super) fn leave_found(&mut self) {
+    pub(super) fn leave_found(&mut self) {
         self.found = false;
     }
 
-    /// Whether the person has done something in the text, or looked for something.
-    pub(in super::super) fn is_used(&self) -> bool {
-        self.touched > 0 || self.searched
+    /// The person looks for something from here on. What was asked for before, and still
+    /// waits for the changes to be known, does not lead them away any more.
+    pub(in super::super) fn stay_here(&mut self) {
+        let leads_away =
+            |wanted: &mut Wanted| matches!(wanted, Wanted::Change(_) | Wanted::Pointed { .. });
+        self.wanted.take_if(leads_away);
+        self.jobs.lead_nowhere();
     }
 
     /// What a search would be asked from now.
     pub(in super::super) fn asked(&self) -> Asked {
         let (selected, cursor) = (self.open.selection().bytes(), self.caret_part());
-        let is_in_sight = || self.sight().lines.iter().any(|line| line.part == cursor);
+        let is_cursor = |line: &Shown| line.part == cursor && !matches!(line.on, Row::Fold(_));
+        let is_in_sight = || self.sight().lines.iter().any(is_cursor);
         let from = if !selected.is_empty() || is_in_sight() {
             selected
         } else {
@@ -75,7 +79,7 @@ impl Surface {
         }
         cx.notify();
         (self.drag, self.removed) = (None, None);
-        (self.found, self.searched) = (place.is_some(), true);
+        self.found = place.is_some();
         let Some(place) = place else {
             let start = self.open.selection().bytes().start;
             self.open.select(self.heights(), Selection::at(start));
@@ -108,7 +112,7 @@ impl Surface {
     /// Have selected what is selected in the view of the same text that this one is to
     /// replace. Asked again, as more can happen there until it is replaced.
     pub(super) fn select_as(&mut self, before: &Self) {
-        (self.touched, self.searched) = (before.touched, before.searched);
+        self.touched = before.touched;
         let is_same = self.open.text().version() == before.open.text().version();
         if !is_same || self.stays() {
             return;

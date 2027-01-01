@@ -36,6 +36,7 @@ impl Surface {
         if !self.can_step() {
             return;
         }
+        self.touch();
         // A step that still waits for the next frame comes first.
         self.go_to_wanted();
         // Not the change the reader is said to be at: that can be the first
@@ -64,6 +65,7 @@ impl Surface {
         if !self.can_step() {
             return;
         }
+        self.touch();
         self.go_to_wanted();
         let (rows, sight) = (self.open.rows(), self.sight());
         let starts_above = |row| {
@@ -97,7 +99,6 @@ impl Surface {
     /// before it. A file without changes stays where it is.
     pub(in super::super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
         self.beside = None;
-        self.leave_found();
         self.go_to(Wanted::Change(change), cx);
     }
 
@@ -116,7 +117,6 @@ impl Surface {
     /// for another base that the text is still to be compared with.
     pub(in super::super) fn point_at(&mut self, line: usize, is_old: bool, cx: &mut Context<Self>) {
         self.beside = None;
-        self.leave_found();
         self.go_to(Wanted::Pointed { line, is_old }, cx);
     }
 
@@ -260,7 +260,6 @@ impl Surface {
             self.open.scroll_to(heights, row, 0, PUT_AT * heights.view);
         }
         self.stepped = Some(Stepped::To(change));
-        self.leave_found();
         // Also where nothing had to be scrolled.
         self.switched = None;
     }

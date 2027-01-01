@@ -247,26 +247,62 @@ fn the_bar_goes_with_its_file_and_before_the_repository(cx: &mut TestAppContext)
 fn a_late_answer_takes_nobody_from_where_they_went(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (window, mut visual) = pane(&dir.path().join("find-late"), cx);
+    let leads_away = |begin: Option<surface::GoTo>, visual: &mut VisualTestContext| {
+        let leads_away = window.update(visual, |code, _, cx| {
+            code.file.update(cx, |file, _| {
+                if let Some(change) = begin {
+                    file.begin_at(change);
+                }
+                file.leads_away()
+            })
+        });
+        leads_away.unwrap()
+    };
+    assert!(leads_away(Some(surface::GoTo::First), &mut visual));
     find("line 7", &window, &mut visual);
+    assert!(
+        !leads_away(None, &mut visual),
+        "they look for something by now"
+    );
     assert_eq!(found(&window, &visual), Some((1, 11, 8)));
-    window
-        .update(&mut visual, |code, _, cx| {
-            code.look_for(Step::Below, cx);
-            code.look_for(Step::Below, cx);
-            let surface = code.file.read(cx).surface().unwrap().clone();
-            let all = gpui::Keystroke::parse("secondary-a").unwrap();
-            assert!(surface.update(cx, |surface, cx| surface.key(&all, cx)));
-        })
-        .unwrap();
+    visual.simulate_keystrokes("enter");
     test_core::draw_window(&mut visual);
-    let selected = window.read_with(&visual, |code, cx| {
-        let surface = code.file.read(cx).surface().unwrap().read(cx);
-        surface
-            .selected_lines()
-            .map(|lines| (lines.first, lines.last))
-    });
-    assert_eq!(selected.unwrap(), Some((1, 100)));
-    assert_eq!(found(&window, &visual), None);
+    assert_eq!(found(&window, &visual), Some((2, 11, 71)));
+    let acts: [(fn(&mut Code, &mut Context<Code>), (usize, usize)); 2] = [
+        (
+            |code, cx| {
+                let back = file::Step::Previous;
+                code.file.update(cx, |file, cx| file.step(back, cx));
+            },
+            (71, 71),
+        ),
+        (
+            |code, cx| {
+                let surface = code.file.read(cx).surface().unwrap().clone();
+                let all = gpui::Keystroke::parse("secondary-a").unwrap();
+                assert!(surface.update(cx, |surface, cx| surface.key(&all, cx)));
+            },
+            (1, 100),
+        ),
+    ];
+    for (act, lines) in acts {
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.look_for(Step::Below, cx);
+                code.look_for(Step::Below, cx);
+                act(code, cx);
+            })
+            .unwrap();
+        test_core::draw_window(&mut visual);
+        let selected = window.read_with(&visual, |code, cx| {
+            let surface = code.file.read(cx).surface().unwrap().read(cx);
+            surface
+                .selected_lines()
+                .map(|lines| (lines.first, lines.last))
+        });
+        assert_eq!(selected.unwrap(), Some(lines));
+        assert_eq!(found(&window, &visual), None);
+    }
     test_core::close_window(&mut visual, window);
 }
 

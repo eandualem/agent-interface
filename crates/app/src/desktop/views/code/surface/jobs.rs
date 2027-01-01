@@ -64,6 +64,13 @@ impl Jobs {
         }
     }
 
+    /// Nobody is to be led to a change any more once that is compared.
+    pub(super) fn lead_nowhere(&mut self) {
+        if let Some(rebasing) = &mut self.rebasing {
+            rebasing.go_to = None;
+        }
+    }
+
     /// Whether another base waits until the text is compared with it.
     pub(super) fn is_rebasing(&self) -> bool {
         self.rebasing.is_some()

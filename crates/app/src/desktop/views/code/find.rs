@@ -17,7 +17,7 @@ use gpui::{App, Context, Entity, Focusable as _, Subscription, Task, Window};
 
 use super::{
     Code,
-    file::Target,
+    file::{File, Target},
     open::CancelOnDrop,
     surface::{Asked, Surface},
 };
@@ -209,6 +209,7 @@ impl Code {
             bar.found = None;
             return cx.notify();
         }
+        self.file.update(cx, File::stay_here);
         bar.search = Some(cx.spawn(async move |code, cx| {
             if let Some(before) = before {
                 before.await;
