@@ -47,7 +47,9 @@ impl Out {
         self.start
     }
 
-    fn begin(&mut self, asked: Asked, runs: bool) -> bool {
+    /// Note that `asked` is sent, unless it has to wait. `runs` is whether the agent is
+    /// known to run now.
+    pub fn begin(&mut self, asked: Asked, runs: bool) -> bool {
         let waits = match asked {
             Asked::Stop => self.holds_question(),
             Asked::Start | Asked::Restart => self.any(),
@@ -62,7 +64,8 @@ impl Out {
         true
     }
 
-    fn end(&mut self, asked: Asked) {
+    /// Core has answered `asked`.
+    pub fn end(&mut self, asked: Asked) {
         match asked {
             Asked::Start => self.start = false,
             Asked::Stop | Asked::Restart => self.other = false,
@@ -103,13 +106,12 @@ impl<K: Eq + Hash> InFlight<K> {
         self.0.len()
     }
 
-    /// Note that `asked` is sent, unless it has to wait. `runs` is whether the agent is
-    /// known to run now.
+    /// As [`Out::begin`].
     pub fn begin(&mut self, agent: K, asked: Asked, runs: bool) -> bool {
         self.0.entry(agent).or_default().begin(asked, runs)
     }
 
-    /// Core has answered `asked`.
+    /// As [`Out::end`].
     pub fn end<Q: Eq + Hash + ?Sized>(&mut self, agent: &Q, asked: Asked)
     where
         K: Borrow<Q>,
