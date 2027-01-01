@@ -602,10 +602,17 @@ impl Management {
                 .as_ref()
                 .is_some_and(|(setup, _)| !setup.read(cx).finished())
     }
-    /// Leave the page, unless a change it sent is still to be answered.
-    /// The menu at the profile's name, while it is open.
+    /// Whether the menu at the profile's name can be opened: what it has leads to
+    /// another page, and Add agent's form or a start holds this one.
+    fn has_menu(&self) -> bool {
+        !self.busy
+            && self.choices.is_none()
+            && self.setup.is_none()
+            && matches!(self.page, Page::Detail(_))
+    }
+    /// That menu, while it is open.
     pub(super) fn open_menu(&self) -> Option<&gpui::FocusHandle> {
-        let shown = self.more && !self.busy && matches!(self.page, Page::Detail(_));
+        let shown = self.more && self.has_menu();
         shown.then_some(&self.menu)
     }
     /// Close that menu, its button having the keys again.
@@ -614,6 +621,7 @@ impl Management {
         window.focus(self.more_button.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();
     }
+    /// Leave the page, unless a change it sent is still to be answered.
     fn back(&mut self, cx: &mut Context<Self>) {
         if self.saving(cx) {
             return;
@@ -714,6 +722,7 @@ impl Management {
             return;
         };
         self.ticket.begin();
+        self.more = false;
         let form =
             cx.new(|cx| choices::Form::new(client, directory, profile, "Cancel", window, cx));
         form.update(cx, |form, cx| form.begin_sandbox(cx));
@@ -1658,14 +1667,20 @@ impl Render for Management {
                                         .map(|words| meta(words.into())),
                                 ),
                         )
-                        .child(ui::icon_button("management-more", "ellipsis").on_click(
-                            cx.listener(|pane, _, _, cx| {
-                                pane.more = !pane.more;
-                                cx.notify();
-                            }),
-                        )),
+                        .child({
+                            let ready = self.has_menu();
+                            ui::icon_button_if(ready, "management-more", "ellipsis").when(
+                                ready,
+                                |button| {
+                                    button.on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.more = !pane.more;
+                                        cx.notify();
+                                    }))
+                                },
+                            )
+                        }),
                 );
-                if self.more && !self.busy {
+                if self.open_menu().is_some() {
                     let mut menu = ui::menu();
                     if self.controller.is_some() {
                         menu = menu.child(
@@ -1970,18 +1985,14 @@ impl Render for Management {
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                let menu = pane.open_menu().is_some();
-                if pane.choices.is_some() && !menu {
+                if event.keystroke.key != "escape" || pane.choices.is_some() {
                     return;
                 }
                 cx.stop_propagation();
                 if crate::desktop::held::is_held(event) {
                     return;
                 }
-                if menu {
+                if pane.open_menu().is_some() {
                     return pane.close_menu(window, cx);
                 }
                 // Escape closes an open folder or secret field, focused or

@@ -333,7 +333,6 @@ fn tab_goes_through_a_profiles_page_and_its_form(cx: &mut TestAppContext) {
         "Profiles",
         "settings-close",
         "management-back",
-        "management-more",
         "new-agent-setup",
         "a field",
         "setup-folder",
@@ -393,7 +392,7 @@ fn escape_closes_a_profiles_menu_before_its_page(cx: &mut TestAppContext) {
     let met = settings.around(|_, _| ());
     assert!(!met.iter().any(|on| on == "saved-setup"), "{met:?}");
 
-    // Also from beside the page, and before Add agent's form.
+    // Also from beside the page.
     let menu = |settings: &InSettings| {
         let page = &settings.page;
         page.read_with(&settings.cx, |page, _| page.open_menu().is_some())
@@ -407,14 +406,23 @@ fn escape_closes_a_profiles_menu_before_its_page(cx: &mut TestAppContext) {
     });
     settings.press("escape");
     assert!(!menu(&settings));
-    settings.to("new-agent-setup");
-    settings.press("enter");
+
+    // Add agent's form holds the page: the menu closes for it, and has no button.
+    settings.page.update(&mut settings.cx, |page, cx| {
+        page.more = true;
+        cx.notify();
+    });
+    settings
+        .page
+        .update_in(&mut settings.cx, |page, window, cx| {
+            let ticket = page.ticket.0.clone();
+            page.choices(&ticket, window, cx);
+        });
+    settings.settle();
     settings.form();
-    settings.to("management-more");
-    settings.press("enter");
-    settings.press("escape");
     assert!(!menu(&settings));
-    settings.form();
+    let met = settings.around(|_, _| ());
+    assert!(!met.iter().any(|on| on == "management-more"), "{met:?}");
     settings.close();
 }
 
