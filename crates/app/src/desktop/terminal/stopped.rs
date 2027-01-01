@@ -79,7 +79,12 @@ pub(super) struct Card {
     /// Start new, does not open it again.
     dismissed: Option<((), Instant)>,
     /// A press on the card not let go yet.
-    pressed: bool,
+    pressed: Option<Press>,
+}
+
+/// A press on the card, and what had the keys then.
+struct Press {
+    keys: Option<FocusHandle>,
 }
 
 /// The Start new menu: the agent's own CLI, then the others its machine
@@ -93,7 +98,14 @@ struct Menu {
 impl Card {
     /// Forget a press that is not let go yet.
     pub(super) fn let_go(&mut self) {
-        self.pressed = false;
+        self.pressed = None;
+    }
+
+    /// The press is let go. Whether it still counts: not once something took the
+    /// keys meanwhile, as Settings opened over the card.
+    fn released(&mut self, window: &Window, cx: &gpui::App) -> bool {
+        let press = self.pressed.take();
+        press.is_some_and(|press| press.keys == window.focused(cx))
     }
 
     /// A launch asked for now.
@@ -346,8 +358,8 @@ impl LiveTerminal {
     }
 
     /// The button was let go beside the card: a drag over its words chooses its pane.
-    fn released_beside(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.card.pressed) && self.said.borrow().drags_row() {
+    fn released_beside(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.card.released(window, cx) && self.said.borrow().drags_row() {
             cx.emit(CardPressed);
         }
     }
@@ -421,12 +433,15 @@ impl LiveTerminal {
                 // Chosen once the press is let go: choosing the pane may lay the
                 // panes out again, away from the pointer. Words keep some
                 // presses to themselves, which then are no click of the card.
-                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    this.card.pressed = event.button == MouseButton::Left;
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let left = event.button == MouseButton::Left;
+                    this.card.pressed = left.then(|| Press {
+                        keys: window.focused(cx),
+                    });
                 }))
                 // With Control held macOS reports the release as a right one.
-                .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
-                    if std::mem::take(&mut this.card.pressed) {
+                .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
+                    if this.card.released(window, cx) {
                         cx.emit(CardPressed);
                     }
                 }))
@@ -1282,6 +1297,45 @@ mod tests {
         harness.close(&mut vcx);
         assert_eq!(chosen, worker);
         assert_eq!(copied.as_deref(), Some(WHY));
+    }
+
+    /// Settings opened by its shortcut during the drag keeps the keys it took.
+    #[gpui::test]
+    fn settings_opened_in_a_drag_keeps_the_keys(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = refused("settings-in-drag", cx);
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let origin = crate::desktop::settings_profiles::Origin::capture(cx);
+                browser.open_settings(origin, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let still = chosen(&harness, &vcx);
+        let panel_has_keys = harness
+            .window
+            .update(&mut vcx, |browser, window, _| {
+                assert!(browser.settings.is_some());
+                browser.navigation.as_ref().unwrap().is_focused(window)
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+        assert!(!panel_has_keys, "the release took the keys from Settings");
+        assert_eq!(still, other);
     }
 
     /// On a Mac a button let go with Control held is called the right one. The drag
