@@ -237,24 +237,46 @@ fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
     keys.harness.close(&mut keys.cx);
 }
 
-/// What has the keys stays in sight as the page is laid out anew around it, as a
-/// larger interface does to a window: it has less room, and fewer themes in a row.
+/// The button that makes the interface larger stays in sight, as the page around it
+/// changes, and keeps the keys at the last size. A window that is only resized doesn't
+/// scroll its page.
 #[gpui::test]
-fn what_has_the_keys_stays_in_sight_in_a_smaller_window(cx: &mut gpui::TestAppContext) {
-    let mut keys = Keys::open("settings-tab-smaller", Page::Appearance, cx);
-    keys.cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+fn the_interface_size_keeps_its_button_in_sight_and_the_keys(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-size", Page::Appearance, cx);
+    keys.cx.simulate_resize(gpui::size(px(760.), px(420.)));
     keys.to("interface-larger", "tab");
-    for (width, height) in [(1000., 700.), (760., 520.), (480., 400.), (360., 340.)] {
-        keys.cx.simulate_resize(gpui::size(px(width), px(height)));
-        keys.settle();
-        assert_eq!(keys.on().as_deref(), Some("interface-larger"));
+    let in_sight = |keys: &mut Keys| {
         let page = keys.cx.debug_bounds("settings-page-body").unwrap();
         let button = keys.cx.debug_bounds("interface-larger").unwrap();
+        page.contains(&button.center())
+    };
+    assert!(in_sight(&mut keys));
+    let to_the_top = |keys: &mut Keys| {
+        keys.settings.update(&mut keys.cx, |settings, cx| {
+            settings.scroll.set_offset(gpui::Point::default());
+            cx.notify();
+        });
+        keys.settle();
+    };
+    to_the_top(&mut keys);
+    keys.cx.simulate_resize(gpui::size(px(740.), px(400.)));
+    keys.settle();
+    assert!(!in_sight(&mut keys), "a resize scrolls nothing");
+
+    let largest = *crate::desktop::zoom::SIZES.last().unwrap();
+    while Settings::current().interface_size < largest {
+        to_the_top(&mut keys);
+        keys.press("enter");
         assert!(
-            page.contains(&button.center()),
-            "{button:?} in {page:?} at {width} by {height}"
+            in_sight(&mut keys),
+            "{}%",
+            Settings::current().interface_size
         );
+        assert_eq!(keys.on().as_deref(), Some("interface-larger"));
     }
+    keys.press("enter");
+    assert_eq!(Settings::current().interface_size, largest);
+    assert_eq!(keys.on().as_deref(), Some("interface-larger"));
     keys.harness.close(&mut keys.cx);
 }
 

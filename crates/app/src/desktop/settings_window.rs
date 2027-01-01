@@ -119,8 +119,8 @@ pub struct SettingsWindow {
     pages_scroll: gpui::ScrollHandle,
     /// The last Tab pressed moved the keys, so held on it writes nothing.
     tab_moved: bool,
-    /// What had the keys as Settings was last drawn, and the window's size then.
-    had_keys: Option<(Option<gpui::WeakFocusHandle>, gpui::Size<gpui::Pixels>)>,
+    /// What had the keys as Settings was last drawn, and the interface size then.
+    had_keys: Option<(Option<gpui::WeakFocusHandle>, u32)>,
     /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
     /// Built when Pro is first chosen, so other pages never ask Agent Interface Core.
@@ -1095,16 +1095,10 @@ impl SettingsWindow {
     fn stepper(
         id: &'static str,
         value: String,
-        less: Option<gpui::AnyElement>,
-        more: Option<gpui::AnyElement>,
+        less: impl IntoElement,
+        more: impl IntoElement,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
-        let blank = || {
-            div()
-                .size(px(t.size.chip + t.space.s4))
-                .flex_shrink_0()
-                .into_any_element()
-        };
         div()
             .id(id)
             .flex()
@@ -1112,7 +1106,7 @@ impl SettingsWindow {
             .items_center()
             .rounded(px(t.radius.icon_button))
             .bg(ui::rule())
-            .child(less.unwrap_or_else(blank))
+            .child(less)
             .child(
                 ui::text(
                     div()
@@ -1125,11 +1119,12 @@ impl SettingsWindow {
                 )
                 .child(value),
             )
-            .child(more.unwrap_or_else(blank))
+            .child(more)
     }
 
-    /// One step of a [`Self::stepper`].
-    fn step(id: &'static str, icon: &'static str) -> gpui::Stateful<gpui::Div> {
+    /// One step of a [`Self::stepper`]. At the end of the sizes it is not `ready`,
+    /// but still keeps the keys it has, so that they don't get lost.
+    fn step(id: &'static str, icon: &'static str, ready: bool) -> gpui::Stateful<gpui::Div> {
         let t = tokens();
         div()
             .id(id)
@@ -1140,8 +1135,10 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .rounded(px(t.radius.icon_button))
-            .cursor_pointer()
-            .hover(|el| el.bg(ui::wash(true)))
+            .when(!ready, |el| el.opacity(0.4))
+            .when(ready, |el| {
+                el.cursor_pointer().hover(|el| el.bg(ui::wash(true)))
+            })
             .child(ui::icon(icon, t.size.icon, colors().text))
             .map(ui::stop_quiet)
     }
@@ -1630,21 +1627,17 @@ impl SettingsWindow {
             .iter()
             .position(|&percent| percent == current.interface_size);
         let resize = |id: &'static str, icon: &'static str, next: Option<u32>| {
-            next.map(|next| {
-                Self::step(id, icon)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.change(|settings| settings.interface_size = next, cx)
-                    }))
-                    .into_any_element()
+            Self::step(id, icon, next.is_some()).when_some(next, |step, next| {
+                step.on_click(cx.listener(move |view, _, _, cx| {
+                    view.change(|settings| settings.interface_size = next, cx)
+                }))
             })
         };
         let text_size = |id: &'static str, icon: &'static str, next: u32, allowed: bool| {
-            allowed.then(|| {
-                Self::step(id, icon)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.change(|settings| settings.font_size = next as f32, cx)
-                    }))
-                    .into_any_element()
+            Self::step(id, icon, allowed).when(allowed, |step| {
+                step.on_click(cx.listener(move |view, _, _, cx| {
+                    view.change(|settings| settings.font_size = next as f32, cx)
+                }))
             })
         };
         let width = f32::from(window.viewport_size().width);
@@ -2193,10 +2186,10 @@ impl Render for SettingsWindow {
         let rail = compact(window);
         self.narrow = rail;
         // What takes the keys by itself comes into view too, as a field that opens.
-        // So does what has them where the page is laid out anew: a larger interface,
-        // chosen by keys, makes the rows above its button longer.
+        // So does the button that made the interface larger: the rows above it get
+        // longer and the page shorter.
         let focus = window.focused(cx).map(|focus| focus.downgrade());
-        let keys = Some((focus, window.viewport_size()));
+        let keys = Some((focus, Settings::current().interface_size));
         if keys != self.had_keys {
             self.had_keys = keys;
             if window.last_input_was_keyboard() {
