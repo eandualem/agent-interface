@@ -8,7 +8,9 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{Connection, Error, presence::Presence, runs::Run};
-use crate::{Background, HeldQueue, Waiting, lenient, lenient_object, object, transport::local};
+use crate::{
+    Background, HeldQueue, Waiting, lenient, lenient_object, object, transport::local, within_depth,
+};
 
 /// The service writes a comment every 15 seconds while nothing else happens,
 /// so three missed ones mean a broken stream.
@@ -272,7 +274,7 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     }
     #[derive(Deserialize)]
     struct RunChanged {
-        // An array would decode as a run too, and as what holds it.
+        // An array would decode as a run too.
         #[serde(deserialize_with = "lenient_object")]
         run: Option<Run>,
     }
@@ -290,18 +292,14 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     Some(match kind {
         b"hello" | b"resync" => Change::Read,
         b"agent.place" | b"agent.access" => Change::PlaceOrAccess,
-        b"agent.restart" => {
-            serde_json::from_slice::<Restarted>(data).map_or(Change::Read, |step| Change::Restart {
-                id: step.id,
-                under_way: step.status == "pending",
-            })
-        }
+        b"agent.restart" => whole::<Restarted>(data).map_or(Change::Read, |step| Change::Restart {
+            id: step.id,
+            under_way: step.status == "pending",
+        }),
         // Whether a run in a state this app doesn't know has ended, only the
         // list of the active ones says. An ID that no read would take is not
         // kept for the next start either.
-        b"run.changed" => std::str::from_utf8(data)
-            .ok()
-            .and_then(object::<RunChanged>)
+        b"run.changed" => whole::<RunChanged>(data)
             .and_then(|changed| changed.run)
             .filter(|run| run.is_active() || run.has_ended())
             .filter(|run| crate::is_lower_hex(&run.run_id, 32))
@@ -332,6 +330,14 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         }
         _ => return None,
     })
+}
+
+/// `data` as an answer of the API is read: an object, and not nested too deep.
+fn whole<T: serde::de::DeserializeOwned>(data: &[u8]) -> Option<T> {
+    if !within_depth(data) {
+        return None;
+    }
+    std::str::from_utf8(data).ok().and_then(object)
 }
 
 /// A present `current_issue`: `null` is no issue, and a value that is not an
@@ -394,7 +400,12 @@ mod tests {
         let whole: serde_json::Value =
             serde_json::from_str(include_str!("runs/fixtures/run-changed.json")).unwrap();
         let held = serde_json::json!([whole["run"]]).to_string();
-        for data in [&b"{}"[..], positional, held.as_bytes()] {
+        // Nor is one nested deeper than the API's answers may be.
+        let mut deep = whole.clone();
+        deep["run"]["progress"] =
+            (0..129).fold(serde_json::json!(0), |inner, _| serde_json::json!([inner]));
+        let deep = deep.to_string();
+        for data in [&b"{}"[..], positional, held.as_bytes(), deep.as_bytes()] {
             assert_eq!(change(b"run.changed", data), Some(Change::Read));
         }
     }
@@ -434,7 +445,9 @@ mod tests {
         );
         let failed = include_str!("runs/fixtures/stream-agent-restart-failed.json");
         assert_eq!(steps(failed), [(14, true), (14, false)]);
-        assert_eq!(change(b"agent.restart", b"{}"), Some(Change::Read));
+        for data in [&b"{}"[..], br#"[7,"pending"]"#] {
+            assert_eq!(change(b"agent.restart", data), Some(Change::Read));
+        }
     }
 
     #[test]
