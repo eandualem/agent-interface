@@ -679,6 +679,80 @@ mod view_tests {
         harness.finish();
     }
 
+    /// What its reader says of a skill and of a policy before their text.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn what_an_agent_is_given_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+        let mut view = bound_agent_view();
+        view.section = Some(AgentSection::Skills);
+        let mut harness = BoundViewHarness::open_skills(
+            view,
+            true,
+            |core, _| {
+                core.route(
+                    "GET",
+                    &format!("/api/agents/builder/inspect?expected_registration_id={REG}"),
+                    FakeReply::ok(inspect_builder()),
+                );
+                core.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(instructions_fixture()),
+                );
+            },
+            cx,
+        );
+        let card = harness.read(|pane, _| pane.bound_agent.clone().unwrap());
+        let folder = "/work/project/.agents/skills/release-notes";
+        let copied = [
+            (AgentSection::Skills, ViewTarget::Skill(folder.into())),
+            (
+                AgentSection::Policies,
+                ViewTarget::Policy("review-practice".into()),
+            ),
+            (
+                AgentSection::Policies,
+                ViewTarget::Policy("{amendment:gemini-tools}".into()),
+            ),
+        ]
+        .map(|(section, target)| {
+            harness.update(|pane, _, cx| {
+                pane.close(cx);
+                card.update(cx, |card, cx| card.set_section(section, cx));
+            });
+            harness.wait_until(|_, cx| {
+                card.read(cx).snapshot.as_ref().is_some_and(|agent| {
+                    if section == AgentSection::Skills {
+                        matches!(agent.skills, Some(Ok(_)))
+                    } else {
+                        matches!(agent.brief, Some(Ok(_)))
+                    }
+                })
+            });
+            harness.update(|_, _, cx| card.update(cx, |card, cx| card.open_row(target, cx)));
+            harness.wait_until(|pane, _| pane.open.as_ref().is_some_and(|o| o.text.is_some()));
+            harness.draw();
+            harness.copy_all()
+        });
+        harness.finish();
+        assert_eq!(
+            copied,
+            [
+                format!(
+                    "release-notes\n\nWrite the release notes.\n\nrepository\n\n{folder}\n\n\
+                     This skill has no provider snapshot available."
+                ),
+                "review-practice\n\nrole main\n\ntag web\n\napplied at the next start\n\nabout 10 tokens\n\n\
+                 Review every change before it merges."
+                    .into(),
+                "gemini-tools\n\nmodel gemini-example\n\nnot applied\n\n\
+                 Not applied to this agent, so its text is not part of this brief."
+                    .into(),
+            ],
+            "a skill, a policy, an amendment for another model"
+        );
+    }
+
     #[gpui::test]
     fn bound_agent_card_opens_policy_in_pane_reader(cx: &mut gpui::TestAppContext) {
         let inspect_path = format!("/api/agents/builder/inspect?expected_registration_id={REG}");

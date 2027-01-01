@@ -269,17 +269,20 @@ pub(super) fn shelf_of(pane: &ViewPane, library: &SkillLibrary, path: &str) -> O
 }
 
 /// A store skill's delivery as pills: `all`, its tags, and how many agents it
-/// names directly.
-fn delivery(tags: &[String]) -> Div {
+/// names directly. `said` makes their words.
+fn delivery<E: IntoElement>(tags: &[String], said: impl Fn(&str) -> E) -> Div {
     let t = tokens();
     let direct = tags.iter().filter(|tag| tag.starts_with("agent:")).count();
     let mut pills = div().flex().flex_wrap().gap(px(t.space.s4));
     for tag in tags.iter().filter(|tag| !tag.starts_with("agent:")) {
         let tone = if tag == "all" { Tone::Plain } else { Tone::Tag };
-        pills = pills.child(ui::tag(tag.clone(), tone));
+        pills = pills.child(ui::tag_with(said(tag), tone));
     }
     if direct > 0 {
-        pills = pills.child(ui::tag(format!("+{direct} direct"), Tone::Quiet));
+        pills = pills.child(ui::tag_with(
+            said(&format!("+{direct} direct")),
+            Tone::Quiet,
+        ));
     }
     pills
 }
@@ -488,6 +491,10 @@ fn side(
     let name = reader::name(name, pane, cx);
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
     let said = |words: &str| selection::text(pane, words, cx);
+    let counted = |words: &str, agents: usize| {
+        let label = said(words);
+        ui::reach_pill(label, Some(said(&agents.to_string()).into_any_element()))
+    };
     let loaded = div()
         .flex()
         .flex_wrap()
@@ -519,7 +526,7 @@ fn side(
                         ui::reach_pill(said("Every agent"), None)
                     } else {
                         let count = carriers.get(tag.as_str()).copied().unwrap_or(0);
-                        ui::reach_pill(said(tag), Some(count.to_string()))
+                        counted(tag, count)
                     }
                 }))
                 .children(
@@ -527,13 +534,13 @@ fn side(
                         .into_iter()
                         .map(|tag| ui::reach_pill(said(tag), None)),
                 )
-                .when(direct > 0, |el| {
-                    el.child(ui::reach_pill(said("by name"), Some(direct.to_string())))
-                })
+                .when(direct > 0, |el| el.child(counted("by name", direct)))
                 .when(skill.tags.is_empty(), |el| {
                     el.child(ui::reach_pill(said("no one"), None))
                 })
-                .when(reach, |el| el.child(reaches(skill, library.agents.len())))
+                .when(reach, |el| {
+                    el.child(said(&reaches(skill, library.agents.len())))
+                })
         }
         (None, Some((_, place))) if library.repositories.contains(place) => loaded
             .child("every agent working in")
@@ -982,7 +989,10 @@ fn detail(
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (&String::new(), &String::new(), None),
     };
+    // Made in the order they stand, as text is copied in the order it is made.
     let title = reader::name(name, pane, cx);
+    let lead = lead(pane, description, error, cx);
+    let said = |words: &str| selection::text(pane, words, cx);
     let facts = div()
         .flex()
         .flex_wrap()
@@ -998,25 +1008,25 @@ fn detail(
                     .items_center()
                     .gap(px(t.space.s6))
                     .child("tags")
-                    .child(delivery(&skill.tags)),
+                    .child(delivery(&skill.tags, said)),
             )
-            .child(reaches(skill, library.agents.len())),
+            .child(said(&reaches(skill, library.agents.len()))),
         (None, Some((_, place))) if library.repositories.contains(place) => {
-            facts.child(format!("every agent working in {}", place.label))
+            facts.child(said(&format!("every agent working in {}", place.label)))
         }
-        (None, Some((_, place))) => facts.child(format!("every {} agent", place.label)),
+        (None, Some((_, place))) => facts.child(said(&format!("every {} agent", place.label))),
         (None, None) => facts,
     }
     // A skill kept without a folder has only its name.
     .when(folder != name, |el| {
-        el.child(mono(folder.clone()).text_color(c.muted))
+        el.child(ui::mono_with(said(folder)).text_color(c.muted))
     });
     // What it is for leads, as beside the list, over what reaches it.
     let card = div()
         .flex()
         .flex_col()
         .gap(px(t.space.s16))
-        .children(lead(pane, description, error, cx))
+        .children(lead)
         .child(ui::info_card().child(facts));
     reader::render(
         pane,
@@ -1235,6 +1245,25 @@ mod tests {
             move |core| {
                 core.route(
                     "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{
+                        "name": "builder", "tags": ["web"]
+                    }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/builder",
+                    FakeReply::ok(json!({
+                        "tags": [],
+                        "skills": [],
+                        "repository": [],
+                        "user_directories": [],
+                        "user": [],
+                        "notices": []
+                    })),
+                );
+                core.route(
+                    "GET",
                     "/api/skills",
                     // As the service answers: no folders, so no paths.
                     FakeReply::ok(json!({
@@ -1250,7 +1279,7 @@ mod tests {
                             "name": "rust-audit",
                             "description": "Audit Rust crates for safety.",
                             "artifact_id": skill_id,
-                            "tags": ["all"],
+                            "tags": ["web", "agent:builder"],
                             "error": null,
                             "reaches": ["builder"]
                         }]
@@ -1282,7 +1311,10 @@ mod tests {
             let Some(Data::Skills(library)) = &pane.data else {
                 panic!("expected skills library");
             };
-            targets(pane, library)[1].clone()
+            targets(pane, library)
+                .into_iter()
+                .find(|target| *target == Target::Skill("rust-audit".into()))
+                .expect("rust-audit listed")
         });
 
         let since = harness.core.requests().len();
@@ -1316,14 +1348,67 @@ mod tests {
             copied.push(harness.copy_all());
         }
         harness.finish();
-        let rest = "Audit Rust crates for safety.\n\nRust Audit\n\nCheck unsafe blocks.";
+        let purpose = "Audit Rust crates for safety.";
+        let text = "Rust Audit\n\nCheck unsafe blocks.";
         assert_eq!(
             copied,
             [
-                format!("rust-audit\n\nEvery agent\n\n{rest}"),
-                format!("rust-audit\n\n{rest}"),
+                format!(
+                    "rust-audit\n\nweb\n\n1\n\nby name\n\n1\n\nreaches every agent\n\n\
+                     {purpose}\n\n{text}"
+                ),
+                format!(
+                    "rust-audit\n\n{purpose}\n\nweb\n\n+1 direct\n\nreaches every agent\n\n{text}"
+                ),
             ],
             "copied in the order it stands: side by side, then in one column"
+        );
+    }
+
+    /// Whom a skill kept in a folder reaches, and that folder in one column.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_skill_in_a_folder_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+        let repository = "/work/project/.agents/skills/release-notes";
+        let user = "/work/person/.claude/skills/personal-notes";
+        let mut harness = BoundViewHarness::open_skills(
+            View::of(ViewKind::Skills),
+            true,
+            |core, preview| {
+                preview["user"][0]["path"] = json!(user);
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({"items":[{"name":"builder","runtime":"claude"}]})),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        let copied = [repository, user].map(|folder| {
+            harness.update(|pane, _, cx| pane.open(Target::Skill(folder.into()), cx));
+            harness.wait_until(|pane, _| pane.open.as_ref().is_some_and(|o| o.text.is_some()));
+            harness.copy_both()
+        });
+        harness.finish();
+        let text = "This skill has no provider snapshot available.";
+        let (notes, keep) = ("Write the release notes.", "Keep notes.");
+        assert_eq!(
+            copied,
+            [
+                [
+                    format!("release-notes\n\n/work/project\n\n{notes}\n\n{text}"),
+                    format!(
+                        "release-notes\n\n{notes}\n\nevery agent working in /work/project\n\n\
+                         {repository}\n\n{text}"
+                    ),
+                ],
+                [
+                    format!("personal-notes\n\nclaude\n\n{keep}\n\n{text}"),
+                    format!("personal-notes\n\n{keep}\n\nevery claude agent\n\n{user}\n\n{text}"),
+                ],
+            ],
+            "a repository's, then a person's own: side by side, then in one column"
         );
     }
 
