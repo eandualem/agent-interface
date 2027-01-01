@@ -64,13 +64,14 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
     let words = |text: &str, cx: &mut Context<ViewPane>| {
         (!text.trim().is_empty()).then(|| markdown::render(&markdown::document(text), pane, cx))
     };
+    // Made in the order they stand, as text is copied in the order it is made.
     let before = words(frame.before, cx);
-    let after = words(frame.after, cx);
     let place = ui::callout(
         ui::Callout::Follows,
         None,
         selection::text(pane, frame.place, cx),
     );
+    let after = words(frame.after, cx);
     div()
         .w_full()
         .flex()
@@ -252,6 +253,10 @@ pub(super) fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
     ui::text(line, &t.text.group_title).child(selection::text(pane, name, cx))
 }
 
+/// What closes the document beside a quick view's list, made only once its
+/// text is, as text is copied in the order it is made.
+pub(super) type Foot<'a> = Box<dyn FnOnce(&mut Context<ViewPane>) -> Option<Div> + 'a>;
+
 /// The document open beside a quick view's list.
 pub(super) struct Side<'a> {
     /// Its [`name`], made before the rest, as a [`Page`]'s.
@@ -265,7 +270,7 @@ pub(super) struct Side<'a> {
     pub text: Text<'a>,
     pub frame: Option<Frame<'a>>,
     /// What closes it, such as Delete for a policy of the owner's own.
-    pub foot: Option<Div>,
+    pub foot: Option<Foot<'a>>,
 }
 
 /// A quick view's list `width` wide, with its rule, beside `side`.
@@ -472,6 +477,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                 .into_any_element(),
         },
     };
+    let foot = side.foot.and_then(|foot| foot(cx));
     // Prose stops where it reads well; what fills the side, such as an
     // editor, takes all of it.
     let content = if fills {
@@ -523,7 +529,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .pb(px(t.space.s28))
         .children(side.lead.map(|lead| div().mb(px(t.space.s18)).child(lead)))
         .child(content)
-        .children(side.foot.map(|foot| {
+        .children(foot.map(|foot| {
             ui::text(
                 div()
                     .mt(px(t.space.s24))

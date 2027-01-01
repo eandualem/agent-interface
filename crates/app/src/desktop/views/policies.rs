@@ -472,6 +472,9 @@ fn side(
     let Some(source) = listed else {
         return div().into_any_element();
     };
+    // Its name, when it was written, its text, then its foot: made in the
+    // order they stand, as text is copied in the order it is made.
+    let name = reader::name(&source.name, pane, cx);
     let sources = [source];
     // Only its text and frame are used.
     let mut page = page(&sources, 0, String::new(), div(), false);
@@ -531,26 +534,6 @@ fn side(
             )),
     };
     let mode = open.policy_mode.as_ref();
-    let (actions, text, foot) = match mode {
-        Some(mode) => (
-            Some(manage::controls(pane, mode, cx)),
-            reader::Text::Shown(manage::content(pane, mode, cx)),
-            None,
-        ),
-        None => {
-            let facts = facts(source);
-            let rest = foot(pane, source, open, cx);
-            let foot = (facts.is_some() || rest.is_some()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s8))
-                    .children(facts.map(|facts| selection::text(pane, &facts, cx)))
-                    .children(rest)
-            });
-            (actions(source, open, cx), page.text, foot)
-        }
-    };
     // An earlier version says when it was written.
     let given = given.children(mode.and_then(manage::stamp).map(|stamp| {
         div()
@@ -559,12 +542,32 @@ fn side(
             .justify_end()
             .child(selection::text(pane, &stamp, cx))
     }));
+    let (actions, text, foot): (_, _, Option<reader::Foot<'_>>) = match mode {
+        Some(mode) => (
+            Some(manage::controls(pane, mode, cx)),
+            reader::Text::Shown(manage::content(pane, mode, cx)),
+            None,
+        ),
+        None => {
+            let foot = move |cx: &mut Context<ViewPane>| {
+                let facts = facts(source).map(|facts| selection::text(pane, &facts, cx));
+                let rest = foot(pane, source, open, cx);
+                (facts.is_some() || rest.is_some()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s8))
+                        .children(facts)
+                        .children(rest)
+                })
+            };
+            (actions(source, open, cx), page.text, Some(Box::new(foot)))
+        }
+    };
     super::reader::side(
         pane,
         super::reader::Side {
-            // After the foot, which is made before the text: a drag from the
-            // name into the text leaves the foot out.
-            name: reader::name(&source.name, pane, cx),
+            name,
             actions,
             given,
             lead: None,
