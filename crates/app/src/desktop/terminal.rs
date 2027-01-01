@@ -3338,6 +3338,10 @@ mod tests {
     /// open of it between the press and its release. Where another one has the name, nothing
     /// is opened for it, and no card says that it starts.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
     fn a_start_is_not_taken_for_another_agents(cx: &mut gpui::TestAppContext) {
         use agent_interface_roster::lifecycle::Outcome;
         const OWN: &str = "019a7b201f007a528b136c4d2e9f0a99";
@@ -3367,15 +3371,21 @@ mod tests {
                 }
                 lists(terminal, &core, "starting", ANOTHER, cx);
                 assert!(!terminal.connecting, "the roster opens the other one");
+            });
+            if answered {
+                continue;
+            }
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("stopped-card").is_none());
+            assert!(vcx.debug_bounds("reopen-remote").is_some());
+            terminal.update(vcx, |terminal, cx| {
                 // A roster from before can list its own. Core is asked for that one.
                 lists(terminal, &core, "starting", OWN, cx);
                 assert!(terminal.connecting, "it does not open its own");
             });
-            if !answered {
-                vcx.run_until_parked();
-                let asked = core.wait_for_request(since, "POST", OPEN);
-                assert_eq!(asked.json()["expected_registration_id"], OWN);
-            }
+            vcx.run_until_parked();
+            let asked = core.wait_for_request(since, "POST", OPEN);
+            assert_eq!(asked.json()["expected_registration_id"], OWN);
         }
     }
 
