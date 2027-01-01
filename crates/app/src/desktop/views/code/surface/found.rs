@@ -79,7 +79,9 @@ impl Surface {
         }
         cx.notify();
         (self.drag, self.removed) = (None, None);
-        self.found = place.is_some().then_some(self.across);
+        // No further than the last frame went: where all lines fit, that is their start.
+        let across = self.across.min(self.last.across);
+        self.found = place.is_some().then_some(across);
         let Some(place) = place else {
             let start = self.open.selection().bytes().start;
             self.open.select(self.heights(), Selection::at(start));

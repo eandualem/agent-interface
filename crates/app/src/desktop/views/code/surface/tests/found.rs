@@ -79,6 +79,23 @@ fn a_pane_that_is_narrow_for_a_moment_leaves_the_view_where_it_was(cx: &mut Test
     assert_eq!(drawn_at(&surface, cx), 0.0);
 }
 
+/// The reader had scrolled before the pane had room for all of each line.
+#[gpui::test]
+fn what_is_found_where_all_lines_fit_brings_back_no_scrolling(cx: &mut TestAppContext) {
+    let text = Text::new(&format!("{}needle{}\n", "x".repeat(30), "y".repeat(64)));
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    wheel(100.0, 0.0, cx);
+    cx.run_until_parked();
+    assert!(drawn_at(&surface, cx) > 0.0);
+    cx.simulate_resize(size(px(1600.0), px(400.0)));
+    cx.run_until_parked();
+    assert_eq!(drawn_at(&surface, cx), 0.0);
+    find("needle", &surface, cx);
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    assert_eq!(drawn_at(&surface, cx), 0.0);
+}
+
 #[gpui::test]
 fn a_search_starts_at_what_is_selected_else_where_the_reader_is(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
