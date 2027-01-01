@@ -265,7 +265,8 @@ fn a_larger_interface_gives_its_window_room(cx: &mut gpui::TestAppContext) {
 }
 
 /// A window that fills the screen keeps its size, and grows once it is restored to a
-/// size that is too small. Only then: a tiling window manager may make it small again.
+/// size that is too small, though it may say only after the resize that it left full
+/// screen. It grows once: a tiling window manager may make it small again.
 #[gpui::test]
 fn a_restored_window_gets_the_room_it_needs(cx: &mut gpui::TestAppContext) {
     let mut keys = Keys::open("settings-tab-restored", Page::Appearance, cx);
@@ -276,24 +277,32 @@ fn a_restored_window_gets_the_room_it_needs(cx: &mut gpui::TestAppContext) {
         keys.cx
             .update(|window, _| window.window_bounds().get_bounds().size)
     };
-    // As a real window does once its size has settled.
-    let settled = |keys: &mut Keys| {
+    let resized = |keys: &mut Keys| {
         keys.cx.simulate_resize(small);
-        keys.harness
-            .window
+        // As a real window does when its bounds change.
+        let window = keys.harness.window;
+        window
             .update(&mut keys.cx, |browser, window, cx| {
-                browser.save_window(window, cx);
+                browser.remember_window(window, cx);
             })
             .unwrap();
+    };
+    let settled = |keys: &mut Keys| {
+        keys.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        keys.settle();
         size(keys)
     };
     keys.to("interface-larger", "tab");
     keys.cx.update(|window, _| window.toggle_fullscreen());
     keys.cx.simulate_resize(small);
     keys.press("enter");
-    assert_eq!(size(&mut keys), small, "it fills the screen");
+    assert_eq!(settled(&mut keys), small, "it fills the screen");
+    resized(&mut keys);
     keys.cx.update(|window, _| window.toggle_fullscreen());
     assert_eq!(settled(&mut keys), least, "restored");
+    resized(&mut keys);
     assert_eq!(settled(&mut keys), small, "made small again");
     keys.harness.close(&mut keys.cx);
 }

@@ -3545,9 +3545,9 @@ build-time advisory exception are described below.
   `WM_NORMAL_HINTS` through `x11rb`), since GPUI sets it only as a window
   opens, and a window smaller than that grows to it, at most to the screen's
   size. A maximized or hidden window grows only once it is restored and shown.
-  On X11 it also gets its minimum size only then, since xfwm4 restores none to
-  less than that; on macOS at once, since there any window as large as the
-  screen counts as maximized. A tiling window manager may refuse both.
+  On X11 the minimum size only ever gets smaller, since xfwm4 neither maximizes
+  nor restores a window to less than it: there an open window can still be made
+  too small by hand. A tiling window manager may refuse both.
   On Linux the app draws through X11 only, so a Wayland desktop shows it under
   XWayland. There, unless `GPUI_X11_SCALE_FACTOR` or `Xft.dpi` (looked up as
   GPUI does, through `x11rb`'s resource database) sets a scale, or the host is
@@ -3555,9 +3555,8 @@ build-time advisory exception are described below.
   compositor's: `GDK_SCALE`, else 1. The first window measures GPUI's scale,
   keeps the correction for every window, and resizes itself to the size it
   asked for; its first placement still uses GPUI's scale. The minimum size that
-  GPUI sets on X11 leaves the display's scale out, until the interface size
-  changes. The interface size setting shows the person's own size, never the
-  correction.
+  GPUI sets on X11 leaves the display's scale out. The interface size setting
+  shows the person's own size, never the correction.
   The macOS artifact web view sits outside GPUI and is positioned and zoomed
   separately, and rounds its own bottom corners where they meet a pane card's.
 - **GPUI test support:** the app's dev-dependency on `gpui` turns on its

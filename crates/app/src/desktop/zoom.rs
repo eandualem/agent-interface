@@ -149,8 +149,7 @@ pub fn set(percent: u32) {
 
 /// Apply a changed scale or window button position to every open window. A
 /// window that is too small for a larger interface grows to its least size, a
-/// maximized or hidden one once it is restored and shown. Until then it keeps
-/// the least size it has on X11, as xfwm4 restores no window to less than that.
+/// maximized or hidden one once it is restored and shown.
 pub(super) fn relayout(cx: &mut App) {
     // Each window takes the new scale and lays out again; deferred so
     // this window is no longer borrowed.
@@ -173,17 +172,14 @@ pub(super) fn relayout(cx: &mut App) {
                     ));
                 }
                 // A minimized window no longer says whether it is maximized.
-                let waits = window.is_maximized() || window.is_fullscreen() || !window.is_visible();
-                if !waits {
+                if !window.is_maximized() && !window.is_fullscreen() && window.is_visible() {
                     grow_to_least_size(window, cx);
                 } else if let Ok(browser) = root.downcast::<super::Browser>() {
                     browser.update(cx, |browser, _| browser.least_size_waits = true);
                 }
                 window.bounds_changed(cx);
-                // On macOS any window as large as the screen counts as
-                // maximized: one held to that size could never be made smaller.
-                if !waits || cfg!(target_os = "macos") {
-                    tell_least_size(window, cx);
+                if let Err(error) = tell_least_size(window, least_size(window, cx)) {
+                    tracing::warn!(event = "least_size", %error);
                 }
             });
         }
@@ -210,14 +206,8 @@ pub(super) fn grow_to_least_size(window: &mut gpui::Window, cx: &App) {
 
 /// Give the system the window's least size at the interface size of now. GPUI
 /// tells it only as the window opens.
-pub(super) fn tell_least_size(window: &gpui::Window, cx: &App) {
-    if let Err(error) = set_least_size(window, least_size(window, cx)) {
-        tracing::warn!(event = "least_size", %error);
-    }
-}
-
 #[cfg(target_os = "macos")]
-fn set_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
+fn tell_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
     let least = grow_size(least);
     agent_interface_webview_host::set_least_size(
         window,
@@ -226,8 +216,10 @@ fn set_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), Hand
     )
 }
 
+/// As on macOS, but only ever smaller: xfwm4 neither maximizes nor restores a
+/// window to less than its least size, so a larger one could hold it as it is.
 #[cfg(target_os = "linux")]
-fn set_least_size(
+fn tell_least_size(
     window: &gpui::Window,
     least: Size<Pixels>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -243,7 +235,8 @@ fn set_least_size(
         .unwrap_or_default();
     // X11 counts the display's own pixels.
     let pixels = |extent: Pixels| (f32::from(extent) * window.scale_factor()).round() as i32;
-    hints.min_size = Some((pixels(least.width), pixels(least.height)));
+    let (width, height) = (pixels(least.width), pixels(least.height));
+    hints.min_size = hints.min_size.map(|(w, h)| (w.min(width), h.min(height)));
     hints.set_normal_hints(&connection, id)?.check()?;
     Ok(())
 }

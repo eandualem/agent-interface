@@ -434,8 +434,10 @@ impl Browser {
     /// launch, once it has stopped changing. A maximized window keeps the
     /// size it had before, which it opens at when restored.
     pub(super) fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        // A minimized window no longer says whether it is maximized.
-        if window.is_fullscreen() || !window.is_visible() {
+        // A minimized window no longer says whether it is maximized. One that
+        // leaves full screen may say so only after the resize: if it waits for
+        // its least size, it is looked at once settled.
+        if window.is_fullscreen() && !self.least_size_waits || !window.is_visible() {
             return;
         }
         // A window manager such as Mutter ignores a request to maximize a
@@ -468,14 +470,13 @@ impl Browser {
         }
     }
 
-    pub(super) fn save_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    fn save_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if window.is_fullscreen() || !window.is_visible() {
             return;
         }
         let maximized = window.is_maximized();
         if !maximized && std::mem::take(&mut self.least_size_waits) {
             zoom::grow_to_least_size(window, cx);
-            zoom::tell_least_size(window, cx);
         }
         // The size before the interface size scales it, with the
         // shadow a window drawing its own frame leaves around it, as

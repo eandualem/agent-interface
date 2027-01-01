@@ -817,7 +817,7 @@ struct Browser {
     /// The window opens maximized, as it was left, once it is on screen.
     maximize_when_shown: bool,
     /// The interface size changed while the window filled the screen or was
-    /// hidden: it gets its least size once it is restored and shown.
+    /// hidden: it grows to its least size once it is restored and shown.
     least_size_waits: bool,
     /// This window's last unmaximized size, saved with it when maximized.
     unmaximized_size: Option<(u32, u32)>,
