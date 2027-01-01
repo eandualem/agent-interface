@@ -1966,13 +1966,12 @@ replaces it. A run told of from then until the list is there is taken in after i
 as the roster does with its changes. When the source ends, its stream ends first, so
 the worker still keeps every run that was told of. It begins no read then, though the
 stream asks for one as it ends. The opening
-`hello`, `agent.place`, `agent.restart` (each step of an agent's own restart),
+`hello`, `agent.place`, `agent.access`, `agent.restart` (each step of an agent's own restart),
 `resync`, a run in a state this app doesn't know or without a valid ID, and a change
 for a registration the roster doesn't hold or can't be read each ask the roster
-worker for a read.
-So does `agent.access`, unless the last list already holds that revision for that agent:
-Core repeats the event at each step of a restart. What changed without a new
-revision, such as the mode a session runs in, comes with the next read.
+worker for a read. An `agent.access` at a revision the list already holds asks too: the
+revision counts the record's edits, and Core repeats the event when a launch changes what
+the list makes of it, such as the mode a session runs in.
 Such a read begins five seconds after the end of the last one at the earliest
 (`APART`), so that many changes together, or a stream that breaks again and
 again, don't fill a slow line with whole lists. What a person does
@@ -1983,7 +1982,7 @@ machine opens again only after a newer list. So a step of a restart is read at o
 until a list holds that restart, and its end always. While the last list holds any,
 the stream's opening and its end, `resync` and a frame that can't be read
 (`Change::Read`) are read at once too, since the restart may have ended unheard. A new
-place or access record never is. A restart that begins and ends between two reads, while the stream is
+place or access never is. A restart that begins and ends between two reads, while the stream is
 down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.

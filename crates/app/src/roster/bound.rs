@@ -521,12 +521,6 @@ fn watch(
                     };
                     let (should_wake, should_refresh) = {
                         let mut shown = lock(&state);
-                        // Core says it again at each step of a restart.
-                        if let Change::Access { agent, revision } = &change
-                            && shown.lists_access(agent, *revision)
-                        {
-                            return;
-                        }
                         // A failed read's stale roster waits for a good one.
                         if shown.update.error.is_none() && shown.update.snapshot.apply(&change) {
                             // An older service doesn't push the issue an agent
@@ -586,18 +580,6 @@ impl Shown {
             .filter_map(|details| details.restart.as_ref())
             .map(|restart| restart.id)
             .collect()
-    }
-
-    /// Whether the last list holds the access record of `agent` at `revision`.
-    /// An older one in the frame may be that of a new agent of this name.
-    fn lists_access(&self, agent: &str, revision: u64) -> bool {
-        let listing = self.update.listing.as_ref();
-        let views = listing.and_then(|listing| listing.views.as_ref().ok());
-        let access = views.and_then(|views| views.access.as_ref().ok());
-        access.is_some_and(|access| {
-            (access.agents.iter())
-                .any(|held| held.name == agent && held.access.revision == revision)
-        })
     }
 
     /// Mark `update` pending and return whether the caller should wake the UI

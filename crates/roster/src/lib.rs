@@ -557,10 +557,9 @@ impl Snapshot {
                 }
             }
             Change::Read
-            | Change::Place
+            | Change::PlaceOrAccess
             | Change::Restart { .. }
             | Change::Run(_)
-            | Change::Access { .. }
             | Change::Presence(_)
             | Change::Browser { .. }
             | Change::PreviewBrowser { .. } => {}

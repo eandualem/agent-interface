@@ -558,8 +558,8 @@ struct Served {
     runs: Mutex<Vec<serde_json::Value>>,
 }
 
-/// A service whose agent `worker` has access revision 3, which hands over its push
-/// stream and tells of each list read.
+/// A service with the agent `worker`, which hands over its push stream and tells of
+/// each list read.
 fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Served>) {
     let served = Arc::new(Served::default());
     let answers = Arc::clone(&served);
@@ -597,9 +597,7 @@ fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Serv
                     if let Some(hold) = hold {
                         let _ = hold.recv();
                     }
-                    let worker = json!({
-                        "name": "worker", "state": "busy", "superior": null, "access_revision": 3
-                    });
+                    let worker = json!({"name": "worker", "state": "busy", "superior": null});
                     (200, json!({ "items": [worker] }).to_string())
                 }
                 "/api/runs" => {
@@ -644,22 +642,18 @@ fn shown(
     }
 }
 
-/// What each frame asks of the polling worker. An access record the list has asks
-/// nothing.
+/// What each frame asks of the polling worker.
 #[test]
 fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
     let (seen, asked) = mpsc::channel();
     let (_directory, profile, _) = streaming(seen);
     let connection = profile.connect().unwrap();
-    let (snapshot, views) = connection.roster_with_views().unwrap();
+    let (snapshot, _) = connection.roster_with_views().unwrap();
     let state = Arc::new(Mutex::new(Shown {
         update: BoundRosterUpdate {
             identity: connection.identity().clone(),
             snapshot,
-            listing: Some(Listing {
-                seq: 1,
-                views: Ok(Arc::new(views)),
-            }),
+            listing: None,
             error: None,
             away: None,
             runs: Runs::default(),
@@ -678,20 +672,19 @@ fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
     let next = || came.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(matches!(next(), Ask::Missed), "the stream opened");
 
-    let access = |revision: u64| json!({"agent": "worker", "revision": revision});
     let step = |status: &str| json!({"id": 7, "status": status});
-    push(&stream, "agent.access", access(3));
     push(&stream, "run.changed", json!({"run": run(1, "finished")}));
-    assert!(matches!(next(), Ask::Runs), "the access record is listed");
+    assert!(matches!(next(), Ask::Runs));
     assert_eq!(lock(&state).told.len(), 1);
-    push(&stream, "agent.access", access(4));
-    assert!(matches!(next(), Ask::ReadSoon), "a newer access record");
     push(&stream, "agent.restart", step("pending"));
     assert!(matches!(next(), Ask::Restarting(7)));
     push(&stream, "agent.restart", step("failed"));
     assert!(matches!(next(), Ask::Read), "the restart has ended");
-    push(&stream, "agent.place", json!({"agent": "worker"}));
-    assert!(matches!(next(), Ask::ReadSoon), "a new place");
+    // The same revision again: what a launch makes of the record changed.
+    for kind in ["agent.place", "agent.access", "agent.access"] {
+        push(&stream, kind, json!({"agent": "worker", "revision": 3}));
+        assert!(matches!(next(), Ask::ReadSoon), "{kind}");
+    }
     push(&stream, "resync", json!({}));
     assert!(matches!(next(), Ask::Missed), "events were missed");
     drop(stream);

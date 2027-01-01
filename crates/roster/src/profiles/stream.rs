@@ -22,9 +22,10 @@ pub enum Change {
     /// Read the roster again: the stream opened, events were missed, or a
     /// change could not be read.
     Read,
-    /// An agent's place in the team changed, from `agent.place`. Only the list
-    /// tells the places.
-    Place,
+    /// An agent's place in the team changed, from `agent.place`, or its access
+    /// record or what a launch makes of that, from `agent.access`. Only the list
+    /// tells how: an access record's revision counts its edits alone.
+    PlaceOrAccess,
     /// A step of an agent's own restart, from `agent.restart`. Only the list and
     /// an inspection tell whose it is and how it went.
     Restart {
@@ -35,14 +36,6 @@ pub enum Change {
     },
     /// A run as it is now, queued, running or ended, from `run.changed`.
     Run(Box<Run>),
-    /// An agent's access record changed, or may have taken effect, from
-    /// `agent.access`.
-    Access {
-        /// The agent's name.
-        agent: String,
-        /// The record's revision now.
-        revision: u64,
-    },
     /// An agent's new state, from `agent.state`.
     State {
         /// The agent's name.
@@ -97,8 +90,8 @@ pub enum Change {
 impl Connection {
     /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, a run, a step of an agent's own restart, a new place,
-    /// the owner's presence, or [`Change::Read`] when the stream opens or the service says
+    /// apply to an agent, a run, a step of an agent's own restart, a new place or
+    /// access, the owner's presence, or [`Change::Read`] when the stream opens or the service says
     /// events were missed. A service that doesn't know a kind ignores it.
     /// No cursor is kept: a stream that is opened again starts with a read.
     ///
@@ -288,11 +281,6 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         id: u64,
         status: String,
     }
-    #[derive(Deserialize)]
-    struct AccessChanged {
-        agent: String,
-        revision: u64,
-    }
     let browser = |of: fn(String, crate::AgentBrowserLink) -> Change| {
         serde_json::from_slice::<BrowserChanged>(data)
             .ok()
@@ -301,7 +289,7 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     };
     Some(match kind {
         b"hello" | b"resync" => Change::Read,
-        b"agent.place" => Change::Place,
+        b"agent.place" | b"agent.access" => Change::PlaceOrAccess,
         b"agent.restart" => {
             serde_json::from_slice::<Restarted>(data).map_or(Change::Read, |step| Change::Restart {
                 id: step.id,
@@ -317,14 +305,6 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             .filter(|run| run.is_active() || run.has_ended())
             .filter(|run| crate::is_lower_hex(&run.run_id, 32))
             .map_or(Change::Read, |run| Change::Run(Box::new(run))),
-        b"agent.access" => {
-            serde_json::from_slice::<AccessChanged>(data).map_or(Change::Read, |changed| {
-                Change::Access {
-                    agent: changed.agent,
-                    revision: changed.revision,
-                }
-            })
-        }
         b"agent.state" => {
             serde_json::from_slice::<State>(data).map_or(Change::Read, |state| Change::State {
                 agent: state.agent,
@@ -379,16 +359,12 @@ mod tests {
     }
 
     #[test]
-    fn a_placement_asks_for_a_new_roster_and_access_says_its_revision() {
-        let data = r#"{"agent":"worker","revision":2}"#;
-        let access = Change::Access {
-            agent: "worker".into(),
-            revision: 2,
-        };
-        assert_eq!(change(b"agent.place", data.as_bytes()), Some(Change::Place));
-        assert_eq!(change(b"agent.access", data.as_bytes()), Some(access));
-        let without = br#"{"agent":"worker"}"#;
-        assert_eq!(change(b"agent.access", without), Some(Change::Read));
+    fn a_new_place_and_a_changed_access_are_left_to_the_list() {
+        for kind in ["agent.place", "agent.access"] {
+            let data = br#"{"agent":"worker","revision":2}"#;
+            let asks = Some(Change::PlaceOrAccess);
+            assert_eq!(change(kind.as_bytes(), data), asks, "{kind}");
+        }
     }
 
     /// A run whose end this app can't tell, or that can't be read, is left to
