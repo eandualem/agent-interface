@@ -988,6 +988,31 @@ fn a_cli_that_exits_in_its_open_pane_says_why(cx: &mut TestAppContext) {
     }
 }
 
+/// The whole session can come and go before Core says that the start worked, and the
+/// roster need not say since when the agent is stopped. The card is then of a stopped
+/// agent, not of one that starts.
+#[gpui::test]
+fn a_start_that_worked_is_over_once_its_agent_stopped(cx: &mut TestAppContext) {
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let held = worker.start(started(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        worker.exits();
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        worker.listed(true, cx);
+        held.release();
+        pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+        assert_eq!(worker.said(cx), None, "remote: {remote}");
+        let tries = pane
+            .terminal
+            .read_with(cx, |terminal, _| terminal.connecting || terminal.awaited);
+        assert!(!tries, "remote: {remote}, opens an ended session");
+    }
+}
+
 /// An open can end with the session of a CLI that Core has just said to have exited.
 /// The reason stays until an open that begins later succeeds.
 #[gpui::test]
@@ -995,10 +1020,17 @@ fn a_late_open_keeps_why_the_cli_exited(cx: &mut TestAppContext) {
     use agent_interface_roster::lifecycle::Outcome;
     for remote in [true, false] {
         let worker = Worker::stopped(remote, cx);
+        let pane = &worker.pane;
+        // An earlier start was refused, and the pane is being opened as this one is
+        // asked for.
+        pane.terminal.update(cx, |terminal, cx| {
+            let earlier = Outcome::Refused("An earlier reason.".into());
+            terminal.take_launch_answer("worker".into(), earlier, cx);
+            terminal.start(cx);
+        });
         let _held = worker.start(exited(), cx);
         worker.runs();
         worker.listed(false, cx);
-        let pane = &worker.pane;
         pane.terminal.update(cx, |terminal, cx| {
             assert!(terminal.connecting, "remote: {remote}, it does not open");
             let why = Outcome::Refused(EXITED.into());

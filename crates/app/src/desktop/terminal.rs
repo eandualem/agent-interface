@@ -458,6 +458,9 @@ pub(super) struct LiveTerminal {
     protect_size: bool,
     default_size: Option<(u16, u16)>,
     launching: bool,
+    /// Whether the roster has listed its agent as no longer stopped since the last
+    /// start asked for here.
+    came_up: bool,
     launch_result: Option<agent_interface_roster::lifecycle::Outcome>,
     launch_result_agent: Option<String>,
     /// The card over a stopped agent's last output.
@@ -659,9 +662,12 @@ impl LiveTerminal {
             self.retry = Retry::default();
             // What was started here is up. Core answers the start only once the CLI
             // is at its prompt, and the pane does not wait for that.
-            if self.launching && self.agent.is_none() && !self.holds_session() {
-                self.awaited = self.target.remote().is_some();
-                self.start(cx);
+            if self.launching && self.agent.is_none() {
+                self.came_up = true;
+                if !self.holds_session() {
+                    self.awaited = self.target.remote().is_some();
+                    self.start(cx);
+                }
             }
             self.sync_reconnect_task(cx);
             self.redraw(cx);
@@ -821,7 +827,11 @@ impl LiveTerminal {
             return;
         };
         cx.emit(Starting);
+        // An open under way is not of what this starts. Each one from here on is.
+        self.task = None;
+        self.connecting = false;
         self.launching = true;
+        self.came_up = false;
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
@@ -878,6 +888,11 @@ impl LiveTerminal {
                 result,
                 Outcome::Refused(_) | Outcome::RegistrationChanged(_)
             );
+            // It came up and has stopped again. Only why it did is still news.
+            if self.came_up && self.agent.is_some() && !refused {
+                cx.notify();
+                return;
+            }
             self.awaited = self.target.remote().is_some()
                 && closed
                 && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
@@ -1109,6 +1124,7 @@ impl LiveTerminal {
             protect_size: false,
             default_size: None,
             launching: false,
+            came_up: false,
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
@@ -1947,6 +1963,7 @@ impl LiveTerminal {
             protect_size: false,
             default_size: None,
             launching: false,
+            came_up: false,
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
@@ -2943,6 +2960,21 @@ mod tests {
         serde_json::json!({ "ok": false, "ready": "exited", "reason": EXITED })
     }
 
+    /// A roster that lists `worker` running on another machine.
+    fn running_elsewhere(
+        core: &crate::desktop::tests::FakeCore,
+    ) -> crate::desktop::agent_status::LiveAgents {
+        let mut running = agent_interface_roster::Snapshot::default();
+        let listed = serde_json::json!({ "items": [{
+            "name": "worker", "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "runtime": "codex", "state": "starting", "online": true,
+            "machine": { "id": "other-machine", "name": "laptop" }
+        }] });
+        running.update(listed.to_string().as_bytes());
+        let profile = core.connection().identity().clone();
+        crate::desktop::agent_status::LiveAgents::for_identity(profile, running)
+    }
+
     /// Core says why only to a start that waits for its CLI.
     #[gpui::test]
     fn a_start_from_the_pane_says_why_the_cli_exited(cx: &mut gpui::TestAppContext) {
@@ -2978,7 +3010,7 @@ mod tests {
     /// say what is wrong, also once the roster is read again.
     #[gpui::test]
     fn a_pane_that_cannot_open_says_so_before_its_start_is_answered(cx: &mut gpui::TestAppContext) {
-        use crate::desktop::{agent_status::LiveAgents, tests::FakeReply};
+        use crate::desktop::tests::FakeReply;
         let (core, terminal, vcx) = stopped_worker("refused-early", cx);
         let refused = FakeReply::refused(403, "forbidden", "Not allowed to open worker");
         core.route("POST", OPEN, refused);
@@ -3007,14 +3039,7 @@ mod tests {
         terminal.update(vcx, |terminal, cx| terminal.set_agent(None, None, cx));
         opened(vcx, 2);
 
-        let mut running = agent_interface_roster::Snapshot::default();
-        let listed = serde_json::json!({ "items": [{
-            "name": "worker", "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
-            "runtime": "codex", "state": "starting", "online": true,
-            "machine": { "id": "other-machine", "name": "laptop" }
-        }] });
-        running.update(listed.to_string().as_bytes());
-        let agents = LiveAgents::for_identity(core.connection().identity().clone(), running);
+        let agents = running_elsewhere(&core);
         terminal.update(vcx, |terminal, cx| {
             terminal.set_restart(Some(("worker".into(), agents)), cx);
             assert!(terminal.awaited, "the roster does not list it running");
@@ -3028,6 +3053,37 @@ mod tests {
             assert_eq!(vcx.debug_bounds("stopped-card").is_some(), connecting);
             assert_eq!(vcx.debug_bounds("reopen-remote").is_some(), !connecting);
         }
+        held.release();
+    }
+
+    /// The card stays until the terminal is there, also where a fresh roster opens the
+    /// pane of an agent whose session had ended.
+    #[gpui::test]
+    fn the_card_says_that_it_starts_until_its_pane_is_open(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::tests::FakeReply;
+        let (core, terminal, vcx) = stopped_worker("card-stays", cx);
+        let missing = FakeReply::refused(404, "not_found", "No session of worker.");
+        core.route("POST", OPEN, missing);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !terminal.read_with(vcx, |terminal, _| terminal.remote_restarting) {
+            assert!(Instant::now() < deadline, "the first open did not end");
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let held = core.enqueue_held("POST", START, FakeReply::ok(exited()));
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+        });
+        held.wait_arrived();
+        let agents = running_elsewhere(&core);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_agent(None, None, cx);
+            terminal.set_restart(Some(("worker".into(), agents)), cx);
+            assert!(terminal.awaited && terminal.connecting, "it does not open");
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("stopped-card").is_some());
+        assert!(vcx.debug_bounds("resume-agent").is_none());
         held.release();
     }
 

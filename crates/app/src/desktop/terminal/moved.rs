@@ -435,8 +435,11 @@ impl LiveTerminal {
         self.running = running;
         self.awaited = running;
         if running && self.remote_restarting {
-            self.error = None;
-            self.error_is_end = false;
+            // The card of a start stands over the last end until the pane is open.
+            if !self.launching {
+                self.error = None;
+                self.error_is_end = false;
+            }
             self.retry = Retry::default();
             self.start(cx);
             self.redraw(cx);
