@@ -47,8 +47,11 @@ impl Keys {
         }
     }
 
+    /// Press `key` and let it go: a focused button acts on that.
     fn press(&mut self, key: &str) {
         self.cx.simulate_keystrokes(key);
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
         self.settle();
     }
 
