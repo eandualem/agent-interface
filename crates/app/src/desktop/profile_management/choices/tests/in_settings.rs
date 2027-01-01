@@ -380,10 +380,41 @@ fn escape_closes_a_profiles_menu_before_its_page(cx: &mut TestAppContext) {
     settings.to("management-more");
     settings.press("enter");
     settings.to("saved-setup");
+    for _ in 0..3 {
+        settings.press("tab");
+        let on = settings.on();
+        assert!(
+            ["management-history", "saved-setup"].contains(&&*on),
+            "{on}"
+        );
+    }
     settings.press("escape");
     assert_eq!(settings.on(), "management-more");
     let met = settings.around(|_, _| ());
     assert!(!met.iter().any(|on| on == "saved-setup"), "{met:?}");
+
+    // Also from beside the page, and before Add agent's form.
+    let menu = |settings: &InSettings| {
+        let page = &settings.page;
+        page.read_with(&settings.cx, |page, _| page.open_menu().is_some())
+    };
+    settings.to("management-more");
+    settings.press("enter");
+    assert!(menu(&settings));
+    let pages = settings.settings.clone();
+    pages.update_in(&mut settings.cx, |pages, window, cx| {
+        window.focus(&pages.focus_for_test(), cx);
+    });
+    settings.press("escape");
+    assert!(!menu(&settings));
+    settings.to("new-agent-setup");
+    settings.press("enter");
+    settings.form();
+    settings.to("management-more");
+    settings.press("enter");
+    settings.press("escape");
+    assert!(!menu(&settings));
+    settings.form();
     settings.close();
 }
 

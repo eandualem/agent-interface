@@ -790,10 +790,10 @@ These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
 Settings is drawn in it whole (`Stops::around`, an element): its pages are views
 of their own, which GPUI builds while it lays the element out, and no page is
-handed anything. What a page shows is a stop if a shared maker made it, or if it
-goes through `stop_quiet`, `stop_field` or `field_focus`. Elsewhere in the app the
-same makers give no stop. A stop is known by its element ID alone, so an ID
-stands once on a page. Settings hears Tab before its pages do (`SettingsWindow::tab`).
+handed anything. A button is a stop if a shared maker made it or if it goes through
+`stop_quiet`, and a field if it tracks `field_focus`; `stop_field` on its frame only
+brings it into view. Elsewhere in the app the same makers give no stop. A button's
+stop is known by its element ID alone, so a button's ID stands once on a page. Settings hears Tab before its pages do (`SettingsWindow::tab`).
 GPUI walks the stops of the whole window, so Tab passes over what lies under
 first run, and it scrolls nothing, so the stop reached scrolls itself into view.
 It presses a focused button as the key is let go, if it went down there, and a

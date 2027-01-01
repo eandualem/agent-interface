@@ -729,13 +729,14 @@ impl Section {
                                 .text_color(c.text)
                                 .child("Run OpenCode without a sandbox"),
                         )
-                        .child(
-                            ui::switch("machine-opencode-unconfined", on).when(can, |el| {
+                        .child(ui::switch_if(can, "machine-opencode-unconfined", on).when(
+                            can,
+                            |el| {
                                 el.on_click(cx.listener(move |section, _, _, cx| {
                                     section.set_opencode_unconfined(!on, cx)
                                 }))
-                            }),
-                        ),
+                            },
+                        )),
                 )
                 .child(row().child(meta(OPENCODE_UNCONFINED.into())));
         }

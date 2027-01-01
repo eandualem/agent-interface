@@ -359,6 +359,8 @@ pub(super) struct Management {
     error: Option<controller::Error>,
     /// The ⋯ menu is open.
     more: bool,
+    /// That menu, which Tab stays in while it is open.
+    menu: gpui::FocusHandle,
     /// The button that opens it, which has the keys again once Escape closes it.
     more_button: Option<gpui::FocusHandle>,
     pub focus: FocusHandle,
@@ -398,6 +400,7 @@ impl Management {
             busy: true,
             error: None,
             more: false,
+            menu: cx.focus_handle(),
             more_button: None,
             focus: cx.focus_handle(),
         };
@@ -600,6 +603,17 @@ impl Management {
                 .is_some_and(|(setup, _)| !setup.read(cx).finished())
     }
     /// Leave the page, unless a change it sent is still to be answered.
+    /// The menu at the profile's name, while it is open.
+    pub(super) fn open_menu(&self) -> Option<&gpui::FocusHandle> {
+        let shown = self.more && !self.busy && matches!(self.page, Page::Detail(_));
+        shown.then_some(&self.menu)
+    }
+    /// Close that menu, its button having the keys again.
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.more = false;
+        window.focus(self.more_button.as_ref().unwrap_or(&self.focus), cx);
+        cx.notify();
+    }
     fn back(&mut self, cx: &mut Context<Self>) {
         if self.saving(cx) {
             return;
@@ -1671,7 +1685,13 @@ impl Render for Management {
                                 })),
                         );
                     }
-                    body = body.child(div().flex().justify_end().child(menu));
+                    body = body.child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .track_focus(&self.menu)
+                            .child(menu),
+                    );
                 }
                 if let Some(section) = &self.machines {
                     body = body.child(section.clone());
@@ -1950,19 +1970,19 @@ impl Render for Management {
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" || pane.choices.is_some() {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                let menu = pane.open_menu().is_some();
+                if pane.choices.is_some() && !menu {
                     return;
                 }
                 cx.stop_propagation();
                 if crate::desktop::held::is_held(event) {
                     return;
                 }
-                if pane.more && !pane.busy && matches!(pane.page, Page::Detail(_)) {
-                    pane.more = false;
-                    let button = pane.more_button.as_ref().unwrap_or(&pane.focus);
-                    window.focus(button, cx);
-                    cx.notify();
-                    return;
+                if menu {
+                    return pane.close_menu(window, cx);
                 }
                 // Escape closes an open folder or secret field, focused or
                 // not, before it leaves the page; the page then takes focus

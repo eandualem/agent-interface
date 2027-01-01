@@ -631,6 +631,11 @@ impl SettingsWindow {
         Self::build(super::settings_profiles::Origin::capture(cx), window, cx)
     }
 
+    #[cfg(test)]
+    pub(super) fn focus_for_test(&self) -> gpui::FocusHandle {
+        self.focus.clone()
+    }
+
     /// The button that has the keys, by its ID. A field has none.
     #[cfg(test)]
     pub(super) fn button_with_keys(&self, window: &Window) -> Option<String> {
@@ -712,6 +717,18 @@ impl SettingsWindow {
         cx.refresh_windows();
     }
 
+    /// The profile's page that shows, while its menu is open.
+    fn profile_menu(
+        &self,
+        cx: &App,
+    ) -> Option<gpui::Entity<super::profile_management::Management>> {
+        let shown = self
+            .profiles
+            .as_ref()
+            .filter(|_| self.page == Page::Profiles);
+        shown?.read(cx).with_open_menu(cx)
+    }
+
     /// Tab and Shift+Tab go through the list of pages and the page, or through an
     /// open menu alone. The theme's text takes Tab itself, and Shift+Tab leaves it.
     fn tab(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -732,9 +749,12 @@ impl SettingsWindow {
         if event.keystroke.key == "tab" {
             self.tab_moved = true;
         }
-        let screen = match self.import_open {
-            true => &self.import_menu,
-            false => &self.focus,
+        let profile = self.profile_menu(cx);
+        let menu = profile.and_then(|pane| pane.read(cx).open_menu().cloned());
+        let screen = match &menu {
+            _ if self.import_open => &self.import_menu,
+            Some(menu) => menu,
+            None => &self.focus,
         };
         if self.stops.drops_press(event, window) || self.stops.key(event, screen, window, cx) {
             cx.stop_propagation();
@@ -2322,6 +2342,8 @@ impl Render for SettingsWindow {
                             cx.stop_active_drag(window);
                         } else if view.import_open {
                             view.close_import(window, cx);
+                        } else if let Some(pane) = view.profile_menu(cx) {
+                            pane.update(cx, |pane, cx| pane.close_menu(window, cx));
                         } else if !view.under_way(cx) {
                             cx.emit(Dismiss);
                         }

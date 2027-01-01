@@ -832,6 +832,11 @@ pub fn segment_if(
 
 /// An on and off switch: the accent track with the knob at the end when on.
 pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    switch_if(true, id, on)
+}
+
+/// A [`switch`] that Tab reaches only while it is `ready` to be pressed.
+pub fn switch_if(ready: bool, id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let switch = div()
         .id(id.into())
@@ -846,7 +851,10 @@ pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         .when(!on, |el| el.bg(c.line_strong))
         .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()));
     // The ring's own colour is the accent, which fills the track when on.
-    stop(switch, if on { c.on_accent } else { c.focus })
+    match ready {
+        true => stop(switch, if on { c.on_accent } else { c.focus }),
+        false => switch,
+    }
 }
 
 /// A bar split into coloured parts by their shares of the whole.
