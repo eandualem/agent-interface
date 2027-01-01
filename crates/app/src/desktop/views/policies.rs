@@ -473,8 +473,8 @@ fn side(
         return div().into_any_element();
     };
     let sources = [source];
-    let name = reader::name(&source.name, pane, cx);
-    let mut page = page(&sources, 0, String::new(), name, false);
+    // Only its text and frame are used.
+    let mut page = page(&sources, 0, String::new(), div(), false);
     if open.bound.is_some() {
         page.text = super::skills::text(open);
     }
@@ -562,7 +562,9 @@ fn side(
     super::reader::side(
         pane,
         super::reader::Side {
-            name: page.name,
+            // After the foot, which is made before the text: a drag from the
+            // name into the text leaves the foot out.
+            name: reader::name(&source.name, pane, cx),
             actions,
             given,
             lead: None,
