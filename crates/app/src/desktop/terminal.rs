@@ -878,6 +878,8 @@ impl LiveTerminal {
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
         self.windows_task = None;
+        // Out of sight it hears no release, and a drag would never end.
+        self.said.borrow_mut().clear();
         if let Some(view) = &self.view {
             view.update(cx, |view, cx| view.hide(cx));
         }

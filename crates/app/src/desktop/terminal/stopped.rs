@@ -1067,12 +1067,52 @@ mod tests {
             "ctrl-c"
         });
         let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        // Copy of the Edit menu, and Command-C where it is bound to it.
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.dispatch_action(crate::desktop::Copy);
+        let by_menu = vcx.read_from_clipboard().and_then(|item| item.text());
         let still = chosen(&harness, &vcx);
         vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         harness.close(&mut vcx);
         assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(by_menu.as_deref(), Some(WHY));
         assert_eq!(still, other);
+    }
+
+    /// A card that goes out of sight while it is dragged over, as by a shortcut,
+    /// leaves Copy to what is seen.
+    #[gpui::test]
+    fn a_card_hidden_in_a_drag_is_copied_no_more(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = refused("hidden-in-drag", cx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                let layout = browser.layout.as_mut().unwrap();
+                layout.navigate_mut(|model| model.add_tab(None, "/work".into(), true));
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some("before"));
     }
 
     /// A drag with Shift held chooses the card's pane as another does.

@@ -570,6 +570,104 @@ fn an_error_over_a_client_that_is_kept_is_copied(cx: &mut TestAppContext) {
     assert!(!took, "the client that is kept has the keys");
 }
 
+/// Copy pressed while a card's words are dragged over does not reach the program
+/// in the terminal beside it, which has the keys until the drag is let go. On a
+/// Mac Command-C interrupts nothing.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn copy_in_a_drag_over_a_card_does_not_interrupt_the_terminal_beside_it(cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    // Control-C ends `cat`, and its session with it.
+    session_on(&server, "live");
+    let core = FakeCore::start_with_tmux("drag-beside", Some(server.socket().unwrap()));
+    let profile = core.profile_id().to_owned();
+    let states = [("live", "idle"), ("worker", "offline")];
+    let snapshot = Snapshot {
+        states: states
+            .map(|(name, state)| (name.into(), state.into()))
+            .into(),
+        observed_at: Some(Instant::now()),
+        ..Default::default()
+    };
+    let (harness, mut vcx) = BrowserHarness::start_on(Some(core), false, snapshot, cx);
+    let window = harness.window;
+    let attach = |vcx: &mut gpui::VisualTestContext, beside: bool, profile, session: &str| {
+        let attachment = Attachment {
+            remote_profile: profile,
+            session: session.into(),
+            source_socket: None,
+        };
+        let change = |browser: &mut crate::desktop::Browser,
+                      _: &mut Window,
+                      cx: &mut Context<crate::desktop::Browser>| {
+            let layout = browser.layout.as_mut().unwrap();
+            if beside {
+                let right = agent_interface_model::Direction::Right;
+                layout.navigate_mut(|model| model.split(right, "/work".into(), false));
+            }
+            layout.navigate_mut(|model| model.attach(Some(attachment)));
+            cx.notify();
+            browser.selected_pane_id().unwrap()
+        };
+        window.update(vcx, change).unwrap()
+    };
+    let live = attach(&mut vcx, false, None, "live");
+    until(&harness, &mut vcx, "session", |terminal, cx| {
+        attached(terminal, cx) && terminal.view.as_ref().unwrap().read(cx).has_screen()
+    });
+    attach(&mut vcx, true, Some(profile), "worker");
+    until(&harness, &mut vcx, "card", |terminal, _| {
+        terminal.target.remote().is_some() && !terminal.connecting && terminal.error.is_some()
+    });
+    draw(&harness, &mut vcx);
+    vcx.run_until_parked();
+    let none = gpui::Modifiers::none();
+    let (beside, terminal) = window
+        .read_with(&vcx, |browser, _| {
+            let bounds = browser.pane_bounds.borrow()[&live];
+            (bounds.center(), browser.terminals[&live].clone())
+        })
+        .unwrap();
+    vcx.simulate_click(beside, none);
+    vcx.run_until_parked();
+    let keyed = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |_, window, cx| terminal.read(cx).has_focus(window, cx))
+            .unwrap()
+    };
+    assert!(keyed(&mut vcx), "the live terminal has the keys");
+    let card = vcx.debug_bounds("stopped-card").unwrap();
+    let from = gpui::point(card.left() + gpui::px(16.), card.top() + gpui::px(16.));
+    let to = card.bottom_right() - gpui::point(gpui::px(4.), gpui::px(3.));
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    vcx.simulate_mouse_move(from, None, none);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+    vcx.run_until_parked();
+    assert!(keyed(&mut vcx), "it keeps them during the drag");
+    vcx.simulate_keystrokes("ctrl-c");
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    vcx.simulate_keystrokes("s t i l l");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let shown = loop {
+        vcx.run_until_parked();
+        let screen = server.run(&["capture-pane", "-p", "-t", "=live:"]);
+        let screen = screen.unwrap_or_else(|error| format!("gone: {error}"));
+        if screen.contains("still") || Instant::now() > deadline {
+            break screen;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    harness.close(&mut vcx);
+    assert_eq!(copied.as_deref(), Some("Not running"));
+    assert!(shown.contains("still"), "cat was interrupted: {shown}");
+}
+
 /// By the time somebody starts such an agent from its menu, its pane tries only
 /// every half minute. It opens at its next tick, once Core says that the agent runs.
 #[gpui::test]

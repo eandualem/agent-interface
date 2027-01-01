@@ -145,7 +145,7 @@ impl Selection {
         self.row_press && self.has_selection()
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(in crate::desktop) fn clear(&mut self) {
         self.invalidated |= self.anchor.is_some() || self.cursor.is_some();
         self.anchor = None;
         self.cursor = None;
