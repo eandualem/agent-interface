@@ -735,7 +735,15 @@ impl NameField {
         let caret = line.x_for_index(self.text.cursor);
         let caret_width = px(super::design::tokens().size.caret);
         let width = (bounds.size.width - caret_width * 2.0).max(caret_width);
-        self.scroll = self.scroll.min(caret).max(caret - width).max(px(0.));
+        // No room is left behind the text while some of it is out of sight before it, as
+        // after a moment in which the field was narrow.
+        let furthest = line.width - width;
+        self.scroll = self
+            .scroll
+            .min(caret)
+            .max(caret - width)
+            .min(furthest)
+            .max(px(0.));
         let origin = point(bounds.left() - self.scroll, bounds.top());
         let range = self.text.selection();
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
@@ -1465,6 +1473,37 @@ mod tests {
             ))],
         };
         assert!(!holds_images(&mixed_paths));
+    }
+
+    #[gpui::test]
+    fn a_line_scrolls_back_as_soon_as_there_is_room(cx: &mut gpui::TestAppContext) {
+        let (holder, vcx) = cx.add_window_view(|window, cx| Holder {
+            field: cx.new(|cx| NameField::search(window, cx)),
+            width: px(600.),
+            room: None,
+        });
+        let field = holder.read_with(vcx, |holder, _| holder.field.clone());
+        let scrolled = |width: f32, vcx: &mut gpui::VisualTestContext| {
+            holder.update(vcx, |holder, cx| {
+                holder.width = px(width);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            field.read_with(vcx, |field, _| field.scroll)
+        };
+        field.update(vcx, |field, cx| field.set_value("words to look for", cx));
+        assert_eq!(scrolled(600., vcx), px(0.));
+        let narrow = scrolled(60., vcx);
+        assert!(narrow > px(0.), "the caret is not scrolled to");
+        // Some of the text is still out of sight, and no more than has to be.
+        let wider = scrolled(90., vcx);
+        assert!(
+            px(0.) < wider && wider < narrow,
+            "{wider:?} after {narrow:?}"
+        );
+        assert_eq!(scrolled(600., vcx), px(0.), "the text has room");
     }
 
     #[gpui::test]

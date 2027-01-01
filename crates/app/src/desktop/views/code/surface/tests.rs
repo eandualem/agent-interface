@@ -979,6 +979,20 @@ fn a_step_back_from_within_a_change_goes_to_its_start(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_step_shows_the_start_of_the_lines(cx: &mut TestAppContext) {
+    let (long, lines) = ("x".repeat(500) + "\n", "use one;\n".repeat(50));
+    let base = Text::new(&format!("{long}{lines}{lines}{lines}"));
+    let text = Text::new(&format!("{long}{lines}call();\n{lines}call();\n{lines}"));
+    let (surface, cx) = shown(compared(base, text, Mode::Whole), cx);
+    for name in ["f7", "f7", "shift-f7"] {
+        wheel(1e6, 0.0, cx);
+        assert!(drawn_at(&surface, cx) > 0.0);
+        key(name, &surface, cx);
+        assert_eq!(drawn_at(&surface, cx), 0.0, "{name}");
+    }
+}
+
+#[gpui::test]
 fn scrolling_away_and_back_ends_a_step(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(300, Mode::Changed), cx);
     let events = told(&surface, cx);

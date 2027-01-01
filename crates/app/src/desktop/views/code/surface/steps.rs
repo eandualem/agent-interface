@@ -252,13 +252,15 @@ impl Surface {
         (self.stepped, self.switched) = (None, None);
     }
 
-    /// Put the start of a change where it is read.
+    /// Put the start of a change where it is read, and its lines from their start: short
+    /// ones would be out of sight where the view was scrolled sideways.
     fn put(&mut self, number: usize) {
         let (rows, heights) = (self.open.rows(), self.heights());
         let change = rows.changes()[number].clone();
         if let Some(row) = rows.row_of_change(number) {
             self.open.scroll_to(heights, row, 0, PUT_AT * heights.view);
         }
+        self.across = 0.0;
         self.stepped = Some(Stepped::To(change));
         // Also where nothing had to be scrolled.
         self.switched = None;
