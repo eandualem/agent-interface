@@ -1114,7 +1114,7 @@ mod tests {
     }
 
     /// The place its policies take is marked between its own words, and is
-    /// copied there.
+    /// copied there; where it is kept and how long it is, in both layouts.
     #[gpui::test]
     fn a_brief_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
         let mut harness = BoundViewHarness::open(
@@ -1132,7 +1132,7 @@ mod tests {
                     FakeReply::ok(json!({ "sources": [{
                         "name": "base",
                         "kind": "base",
-                        "path": null,
+                        "path": "/work/templates/base.md",
                         "scope": "base",
                         "applied": true,
                         "text": "Before them.\n\n{shared_policy}\n\nAfter them.\n",
@@ -1155,13 +1155,17 @@ mod tests {
             cx,
         );
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
-        harness.update(|pane, _, cx| pane.open(Target::Policy("{base}".into()), cx));
+        let path = "/work/templates/base.md";
+        harness.update(|pane, _, cx| pane.open(Target::Policy(path.into()), cx));
         let copied = harness.copy_both();
         harness.finish();
-        let brief = "base\n\nBefore them.\n\nAn agent's policies go here\n\nAfter them.";
+        let brief = "Before them.\n\nAn agent's policies go here\n\nAfter them.";
         assert_eq!(
             copied,
-            [format!("{brief}\n\nabout 11 tokens"), brief.to_owned()],
+            [
+                format!("base\n\n{brief}\n\n{path} · about 11 tokens"),
+                format!("base\n\n{path}\n\nabout 11 tokens\n\n{brief}"),
+            ],
             "side by side, then in one column"
         );
     }

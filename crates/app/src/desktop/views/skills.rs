@@ -1316,14 +1316,62 @@ mod tests {
             copied.push(harness.copy_all());
         }
         harness.finish();
-        let rest = "Audit Rust crates for safety.\n\nRust Audit\n\nCheck unsafe blocks.";
+        let purpose = "Audit Rust crates for safety.";
+        let text = "Rust Audit\n\nCheck unsafe blocks.";
         assert_eq!(
             copied,
             [
-                format!("rust-audit\n\nEvery agent\n\n{rest}"),
-                format!("rust-audit\n\n{rest}"),
+                format!("rust-audit\n\nEvery agent\n\n{purpose}\n\n{text}"),
+                format!("rust-audit\n\n{purpose}\n\nreaches 1 agent\n\n{text}"),
             ],
             "copied in the order it stands: side by side, then in one column"
+        );
+    }
+
+    /// Whom a skill kept in a folder reaches, and that folder in one column.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_skill_in_a_folder_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+        let repository = "/work/project/.agents/skills/release-notes";
+        let user = "/work/person/.claude/skills/personal-notes";
+        let mut harness = BoundViewHarness::open_skills(
+            View::of(ViewKind::Skills),
+            true,
+            |core, preview| {
+                preview["user"][0]["path"] = json!(user);
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({"items":[{"name":"builder","runtime":"claude"}]})),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        let copied = [repository, user].map(|folder| {
+            harness.update(|pane, _, cx| pane.open(Target::Skill(folder.into()), cx));
+            harness.wait_until(|pane, _| pane.open.as_ref().is_some_and(|o| o.text.is_some()));
+            harness.copy_both()
+        });
+        harness.finish();
+        let text = "This skill has no provider snapshot available.";
+        let (notes, keep) = ("Write the release notes.", "Keep notes.");
+        assert_eq!(
+            copied,
+            [
+                [
+                    format!("release-notes\n\n/work/project\n\n{notes}\n\n{text}"),
+                    format!(
+                        "release-notes\n\n{notes}\n\nevery agent working in /work/project\n\n\
+                         {repository}\n\n{text}"
+                    ),
+                ],
+                [
+                    format!("personal-notes\n\nclaude\n\n{keep}\n\n{text}"),
+                    format!("personal-notes\n\n{keep}\n\nevery claude agent\n\n{user}\n\n{text}"),
+                ],
+            ],
+            "a repository's, then a person's own: side by side, then in one column"
         );
     }
 
