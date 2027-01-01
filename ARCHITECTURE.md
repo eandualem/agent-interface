@@ -803,7 +803,8 @@ press of its own, so `desktop::held` tracks Enter, Esc, Space and Tab across
 the app. It uses the releases GPUI reports and asks the X server whether a
 key is down on release and when a window of ours gets the keys. A key that a
 web page hands on is not noted, as its release stays with the page
-(`held::from_page`): while the page stays, each repeat of it is a press. The
+(`held::from_page`): for Escape the page's own view tells presses and repeats
+apart (`held::PageEscapes`), each other key is a press. The
 guards of first run, the Terms and the profile's screens ask it, and so do Settings,
 the views and the quick view, where Escape held on closes one thing alone, and every
 `NameField` before Enter sends what is in it. An agent takes Escape as the order to
@@ -3528,6 +3529,12 @@ UI thread with `html5ever`'s tokenizer from the page as it is made, skipping
 raw text and `template` contents as the page's own parser does; choosing one
 runs a fixed script of the reader's with that heading's number alone, which
 scrolls it into view and returns nothing.
+Finding text in a Document is the page's own work: `Surface::find` asks WebKit's
+`window.find`, held by a script of the reader's from before any authored code, which
+selects the next place and scrolls to it. It sees text as it is laid out, across
+markup, and answers only whether there is one, so the bar counts no places. Each
+letter and step is asked at once, the page takes them in order, and the last answer
+counts. The bar goes with the page it was opened over (`page_generation`).
 Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's
@@ -5512,7 +5519,9 @@ typed for the app. A video's page follows the same rule, by the same code. On Li
 of its own (`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. The notice, which chooses the page's
-pane, counts only while the page has the keys by a press. A window that comes
+pane, counts only while the page has the keys by a press. A key that the page hands
+on can overtake it, so it chooses the pane first too (`Browser::choose_pressed_page`).
+A window that comes
 back in front gets X's focus for itself, so its pressed page is given it again
 (`Browser::refocus_page`), as long as its pane is the chosen one and no question
 is open: the app also brings a window forward to focus something else in it.

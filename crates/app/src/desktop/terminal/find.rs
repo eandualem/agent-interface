@@ -4,18 +4,14 @@
 use super::LiveTerminal;
 use crate::{
     desktop::{
-        GiveKeysBack, components as ui,
-        design::{colors, tokens, with_lifted},
-        held,
+        GiveKeysBack,
+        design::tokens,
+        find_bar::{self, FindBar},
         name::{NameEvent, NameField},
-        views::peer_rows::hinted,
     },
     view::find::{Found, Step},
 };
-use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, Task,
-    Window, div, prelude::*, px,
-};
+use gpui::{Context, Entity, FocusHandle, Subscription, Task, Window, div, prelude::*, px};
 
 pub(super) struct Bar {
     field: Entity<NameField>,
@@ -33,19 +29,10 @@ impl LiveTerminal {
             return;
         }
         if let Some(bar) = &self.find {
-            bar.field.update(cx, |field, cx| {
-                field.select_all(cx);
-                window.focus(&field.focus, cx);
-            });
+            find_bar::focus_again(&bar.field, window, cx);
             return;
         }
-        // Not a search field, which drops the blanks of other kinds that copied
-        // output can have.
-        let field = cx.new(|cx| {
-            NameField::new("", window, cx)
-                .without_cancel_on_blur()
-                .without_frame()
-        });
+        let field = find_bar::field(window, cx);
         let events = cx.subscribe_in(
             &field,
             window,
@@ -136,20 +123,17 @@ impl LiveTerminal {
     ) -> Option<(gpui::Div, bool)> {
         let bar = self.find.as_ref()?;
         let t = tokens();
-        let focused = self.finds(window, cx);
         let said = bar.found.map(|found| match found.places {
             0 => "Not found".to_owned(),
             places => format!("{} of {places}", found.shown),
         });
-        let several = bar.found.is_some_and(|found| found.places > 1);
-        let step =
-            |id: &'static str, icon, label: &'static str, step: Step, cx: &mut Context<Self>| {
-                ui::icon_button_if(several, id, icon)
-                    .debug_selector(move || id.into())
-                    .aria_label(label)
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
-                    .on_click(cx.listener(move |terminal, _, _, cx| terminal.find(step, cx)))
-            };
+        let look = FindBar {
+            id: "find-in-terminal",
+            hint: "Find in terminal",
+            shift_enter: Step::Below,
+            said,
+            several: bar.found.is_some_and(|found| found.places > 1),
+        };
         let covered = bar.found.is_some_and(|found| found.covered);
         Some((
             div()
@@ -158,69 +142,7 @@ impl LiveTerminal {
                 .px(px(t.space.s12))
                 .flex()
                 .justify_end()
-                .child(with_lifted(|| {
-                    ui::menu()
-                        .id("find-in-terminal")
-                        .debug_selector(|| "find-in-terminal".into())
-                        .occlude()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(t.space.s4))
-                        .w(px(t.size.popover_min_width * 2.0))
-                        .min_w_0()
-                        // Wherever it is pressed, the field has the keys. Only this
-                        // button chooses the pane too.
-                        .on_any_mouse_down(cx.listener(
-                            |terminal, event: &MouseDownEvent, window, cx| {
-                                if event.button == MouseButton::Left
-                                    && let Some(bar) = &terminal.find
-                                {
-                                    window.focus(&bar.field.read(cx).focus.clone(), cx);
-                                }
-                                cx.stop_propagation();
-                            },
-                        ))
-                        .on_key_down(cx.listener(|terminal, event: &KeyDownEvent, _, cx| {
-                            let composing = |bar: &Bar| bar.field.read(cx).composing();
-                            if held::is_held(event) || terminal.find.as_ref().is_some_and(composing)
-                            {
-                                return;
-                            }
-                            let key = &event.keystroke;
-                            let step = match key.key.as_str() {
-                                "up" => Step::Above,
-                                "down" => Step::Below,
-                                "enter" if key.modifiers.shift => Step::Below,
-                                _ => return,
-                            };
-                            terminal.find(step, cx);
-                            cx.stop_propagation();
-                        }))
-                        .child(
-                            ui::field_frame(focused)
-                                .flex_1()
-                                .min_w_0()
-                                .child(ui::icon("search", t.size.icon, colors().muted))
-                                .child(hinted(&bar.field, "Find in terminal", cx))
-                                .children(said.map(|said| div().flex_shrink_0().child(said))),
-                        )
-                        .child(step(
-                            "find-above",
-                            "chevron-up",
-                            "Previous",
-                            Step::Above,
-                            cx,
-                        ))
-                        .child(step("find-below", "chevron-down", "Next", Step::Below, cx))
-                        .child(
-                            ui::icon_button("find-close", "x")
-                                .debug_selector(|| "find-close".into())
-                                .aria_label("Close")
-                                .on_click(cx.listener(|terminal, _, window, cx| {
-                                    terminal.close_find(window, cx);
-                                })),
-                        )
-                })),
+                .child(look.draw(&bar.field, window, cx, Self::find, Self::close_find)),
             covered,
         ))
     }

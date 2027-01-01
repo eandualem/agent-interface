@@ -1129,6 +1129,9 @@ opened from, then the one it makes. Other workspaces show as they are.
   terminal's own selection and stays when Escape closes it. Where it can't be
   scrolled out from under the bar, the bar moves to the foot. A pane header that shows
   on hover stays away while the bar is open.
+- In an open Document it opens the same bar (`find_bar.rs`), in a row of its own above
+  the page, as a place in the first lines can't be scrolled out from under it. It says
+  only **Not found**, and Enter goes down the page.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

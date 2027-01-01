@@ -1236,6 +1236,19 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
+    /// A page stands here that answers what it is asked as a test says.
+    #[cfg(test)]
+    pub(super) fn stand_in_page_for_test(&self) {
+        self.documents.surface.borrow_mut().figure_calls = Some(Default::default());
+    }
+
+    /// The page is gone, as after its process ended.
+    #[cfg(test)]
+    pub(super) fn lose_page_for_test(&self, cx: &mut Context<Self>) {
+        self.documents.surface.borrow_mut().clear();
+        cx.notify();
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn focus_page_for_test(&self) {
         self.documents
@@ -1297,6 +1310,16 @@ impl ViewPane {
     #[cfg(test)]
     pub(super) fn tip_for_test(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.documents.surface.borrow().placing.tip
+    }
+
+    /// Open the bar that finds text in the Document shown. Whether one is.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        documents::find::open(self, window, cx)
+    }
+
+    /// Whether what is typed goes into that bar.
+    pub fn finds(&self, window: &Window, cx: &gpui::App) -> bool {
+        documents::find::has_keys(self, window, cx)
     }
 
     pub fn focus_native(&self) {
@@ -3407,6 +3430,9 @@ impl ViewPane {
                 _ => {}
             }
         }
+        if key.key == "escape" && documents::find::escape(self, window, cx) {
+            return true;
+        }
         if self.reports.open.is_some() && key.key == "escape" {
             self.close_record(window, cx);
             return true;
@@ -3880,7 +3906,7 @@ impl ViewPane {
         let body = loop {
             self.selection.borrow_mut().begin();
             let body = if documents::selected(self).is_some() {
-                documents::reader(self, cx)
+                documents::reader(self, window, cx)
             } else {
                 match &data {
                     None if self.view.kind == ViewKind::Reports
