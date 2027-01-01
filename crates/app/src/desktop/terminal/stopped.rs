@@ -11,8 +11,8 @@ use crate::desktop::{
 };
 use agent_interface_roster::{lifecycle::Outcome, profiles::setup::start::Tools};
 use gpui::{
-    AnyElement, Context, FocusHandle, MouseButton, MouseDownEvent, SharedString, Task, Window, div,
-    prelude::*, px,
+    AnyElement, Context, FocusHandle, MouseButton, MouseDownEvent, MouseUpEvent, SharedString,
+    Task, Window, div, prelude::*, px,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -390,7 +390,10 @@ impl LiveTerminal {
             (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
         };
         let unanswered = self.launching && waited >= WAITS;
-        let counts = matches!(over, Over::Stopped(_) | Over::Starting(_));
+        let counts = match over {
+            Over::Stopped(_) => self.card.since.is_some(),
+            _ => starting,
+        };
         let reason = match over {
             Over::Stopped(reason) => reason,
             Over::Refused { reason, .. } | Over::Unopened(reason) => Some(reason),
@@ -403,18 +406,26 @@ impl LiveTerminal {
                 .id("stopped-card")
                 .debug_selector(|| "stopped-card".into())
                 .occlude()
-                // Once the click is done: choosing the pane may lay the panes
-                // out again, away from the pointer.
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(CardPressed)))
-                // A drag over its words may end beside it, which is no click.
+                // Chosen once the press is let go: choosing the pane may lay the
+                // panes out again, away from the pointer. Words keep some
+                // presses to themselves, which then are no click of the card.
                 .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
                     this.card.pressed = event.button == MouseButton::Left;
                 }))
-                .capture_any_mouse_up(cx.listener(|this, _, _, _| this.card.pressed = false))
+                // One whose release was never heard ends with the next.
+                .on_mouse_down_out(cx.listener(|this, _, _, _| this.card.pressed = false))
+                .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    if event.button == MouseButton::Left && std::mem::take(&mut this.card.pressed) {
+                        cx.emit(CardPressed);
+                    }
+                }))
+                // A drag over the words may end beside the card.
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        if std::mem::take(&mut this.card.pressed) {
+                        if std::mem::take(&mut this.card.pressed)
+                            && this.said.borrow().has_selection()
+                        {
                             cx.emit(CardPressed);
                         }
                     }),
@@ -951,6 +962,22 @@ mod tests {
         (harness, vcx, worker)
     }
 
+    /// Choose a new pane beside the card's.
+    fn split(harness: &BrowserHarness, vcx: &mut VisualTestContext) {
+        harness
+            .window
+            .update(vcx, |browser, _, cx| {
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|model| model.split(Direction::Right, "/work".into(), false));
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+    }
+
     /// Drag from one place to another and press Copy. What the clipboard holds
     /// then, which was "before".
     fn drag_and_copy(
@@ -958,13 +985,22 @@ mod tests {
         from: Point<Pixels>,
         to: Point<Pixels>,
     ) -> Option<String> {
+        drag_with(vcx, from, to, Modifiers::none())
+    }
+
+    fn drag_with(
+        vcx: &mut VisualTestContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        held: Modifiers,
+    ) -> Option<String> {
         vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
-        vcx.simulate_mouse_move(from, None, Modifiers::none());
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(from, None, held);
+        vcx.simulate_mouse_down(from, MouseButton::Left, held);
         vcx.run_until_parked();
         vcx.refresh().unwrap();
-        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(to, MouseButton::Left, held);
+        vcx.simulate_mouse_up(to, MouseButton::Left, held);
         vcx.run_until_parked();
         vcx.refresh().unwrap();
         vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -994,19 +1030,8 @@ mod tests {
     #[gpui::test]
     fn the_reason_is_copied_after_a_drag_that_leaves_the_card(cx: &mut TestAppContext) {
         let (harness, mut vcx, worker) = refused("copy-reason-beside", cx);
-        harness
-            .window
-            .update(&mut vcx, |browser, _, cx| {
-                browser
-                    .layout
-                    .as_mut()
-                    .unwrap()
-                    .navigate_mut(|model| model.split(Direction::Right, "/work".into(), false));
-                cx.notify();
-            })
-            .unwrap();
+        split(&harness, &mut vcx);
         assert_ne!(chosen(&harness, &vcx), worker);
-        vcx.run_until_parked();
         let said = drawn(&mut vcx, "terminal-launch-result");
         let card = drawn(&mut vcx, "stopped-card");
         let copied = drag_and_copy(
@@ -1018,6 +1043,64 @@ mod tests {
         harness.close(&mut vcx);
         assert_eq!(copied.as_deref(), Some(WHY));
         assert_eq!(chosen, worker);
+    }
+
+    /// A drag with Shift held chooses the card's pane as another does.
+    #[gpui::test]
+    fn the_reason_is_copied_after_a_drag_with_shift(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("copy-reason-shift", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let copied = drag_with(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+            Modifiers::shift(),
+        );
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(chosen, worker);
+        assert_eq!(copied.as_deref(), Some(WHY));
+    }
+
+    /// A press on the card whose release was never heard chooses nothing at a
+    /// later click on another pane.
+    #[gpui::test]
+    fn a_lost_release_takes_no_keys_from_a_later_click(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("lost-release", cx);
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        assert_ne!(other, worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let pane = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.pane_bounds.borrow()[&other])
+            .unwrap();
+        click_at(&mut vcx, pane.bottom_left() + point(px(6.), px(-6.)));
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(chosen, other);
+    }
+
+    /// Without a time the card's first words stand still, and are copied too.
+    #[gpui::test]
+    fn not_running_is_copied(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = stopped("copy-label", cx);
+        let card = drawn(&mut vcx, "stopped-card");
+        let copied = drag_and_copy(
+            &mut vcx,
+            point(card.left() + px(16.), card.center().y),
+            point(card.right() - px(4.), card.bottom() - px(3.)),
+        );
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some("Not running"));
     }
 
     /// So can the error under a pane whose session could not open.
