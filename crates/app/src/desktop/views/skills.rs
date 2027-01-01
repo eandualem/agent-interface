@@ -495,12 +495,15 @@ fn side(
         let label = said(words);
         ui::reach_pill(label, Some(said(&agents.to_string()).into_any_element()))
     };
-    let loaded = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(t.space.s6))
-        .child("Loaded by");
+    // Made only where it stands, as text is copied once it is made.
+    let loaded = || {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(t.space.s6))
+            .child(said("Loaded by"))
+    };
     let given = match (store, local) {
         (Some(skill), _) => {
             let direct = skill
@@ -520,7 +523,7 @@ fn side(
             // beside more than one, or a scoped word that has no count.
             let pills = tags.len() + scoped.len() + usize::from(direct > 0);
             let reach = !every && (pills > 1 || !scoped.is_empty());
-            loaded
+            loaded()
                 .children(tags.into_iter().map(|tag| {
                     if tag == "all" {
                         ui::reach_pill(said("Every agent"), None)
@@ -542,11 +545,11 @@ fn side(
                     el.child(said(&reaches(skill, library.agents.len())))
                 })
         }
-        (None, Some((_, place))) if library.repositories.contains(place) => loaded
-            .child("every agent working in")
+        (None, Some((_, place))) if library.repositories.contains(place) => loaded()
+            .child(said("every agent working in"))
             .child(ui::reach_pill(said(&place.label), None)),
-        (None, Some((_, place))) => loaded
-            .child("every agent on")
+        (None, Some((_, place))) => loaded()
+            .child(said("every agent on"))
             .child(ui::reach_pill(said(&place.label), None)),
         (None, None) => div(),
     };
@@ -656,7 +659,7 @@ fn runtime_split(
                 .items_center()
                 .gap(px(t.space.s6))
                 .child(ui::reach_pill(selection::text(pane, cli, cx), None))
-                .child(runtime_source(*origin));
+                .child(selection::text(pane, runtime_source(*origin), cx));
             let lead = lead(pane, description, None, cx)
                 .unwrap_or_else(lead_column)
                 .children(notices());
@@ -1007,7 +1010,7 @@ fn detail(
                     .flex()
                     .items_center()
                     .gap(px(t.space.s6))
-                    .child("tags")
+                    .child(said("tags"))
                     .child(delivery(&skill.tags, said)),
             )
             .child(said(&reaches(skill, library.agents.len()))),

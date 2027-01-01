@@ -486,6 +486,8 @@ fn side(
         page.text = super::skills::text(open);
     }
     let said = |words: &str| selection::text(pane, words, cx);
+    // A pill that chooses an audience stays a button under the pointer.
+    let pressed = |words: &str| selection::row_text(pane, words, cx).cursor_pointer();
     let given = match source.kind {
         SourceKind::Policy => {
             let scopes = Scope::all_of(source);
@@ -494,7 +496,7 @@ fn side(
                 .flex_wrap()
                 .items_center()
                 .gap(px(t.space.s6))
-                .child("Given to")
+                .child(said("Given to"))
                 .when(scopes.is_empty(), |el| {
                     el.child(ui::reach_pill(said("no one"), None))
                 })
@@ -512,11 +514,13 @@ fn side(
                         .debug_selector(move || selector.clone())
                         .cursor_pointer()
                         .child(ui::reach_pill(
-                            reach(&scope),
-                            carried.map(IntoElement::into_any_element),
+                            pressed(&reach(&scope)),
+                            carried.map(|count| pressed(&count).into_any_element()),
                         ))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            if pane.release_policy(window, cx) {
+                        .on_click(cx.listener(move |pane, event, window, cx| {
+                            // A drag over its words selects them.
+                            let dragged = pane.selection.borrow().dragged(event);
+                            if !dragged && pane.release_policy(window, cx) {
                                 pane.choose_audience(Some(scope.clone()), cx)
                             }
                         }))
@@ -526,13 +530,13 @@ fn side(
             .flex()
             .items_center()
             .gap(px(t.space.s6))
-            .child("For")
+            .child(said("For"))
             .child(scope(source, said)),
         SourceKind::Base | SourceKind::Setup => div()
             .flex()
             .items_center()
             .gap(px(t.space.s6))
-            .child("The frame of")
+            .child(said("The frame of"))
             .child(ui::reach_pill(
                 match source.kind {
                     SourceKind::Base => said(&reach(&Scope::All)),
