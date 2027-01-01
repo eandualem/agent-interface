@@ -434,8 +434,9 @@ impl LiveTerminal {
         let came_up = running && self.launching && !self.came_up;
         self.came_up |= running;
         // From then on the roster says what became of the start, but for why it failed:
-        // that it worked is news while the agent runs, that nobody knows is none.
-        let worked = running && self.launch_worked();
+        // that it worked is news while the agent runs, that nobody knows is none. A read
+        // from before the pane's last open counts as well: it lists the agent no less.
+        let worked = seen.running_since(None) && self.launch_worked();
         if self.came_up && !worked && !self.launch_refused() && self.launch_result.is_some() {
             self.launch_result = None;
             self.launch_result_agent = None;

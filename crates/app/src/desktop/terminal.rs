@@ -905,7 +905,8 @@ impl LiveTerminal {
         // yet. One that has is open, opens, or says why not, and its CLI may have
         // exited since.
         let news = refused || !self.came_up;
-        if !news && self.running && self.opening() {
+        let up = self.running || self.agent.is_none();
+        if !news && up && self.opening() {
             // The card stays until then.
             self.launch_result = Some(Outcome::AlreadyRunning);
             self.launch_result_agent = Some(agent);
@@ -3165,30 +3166,54 @@ mod tests {
         opened(vcx, 2);
     }
 
-    /// Open again is a new try for the agent that was started, and the card says so.
+    /// Open again is a new try for the agent that was started, and the card says so, also
+    /// where Core answers the start only then.
     #[gpui::test]
     fn open_again_shows_that_a_started_agents_pane_opens(cx: &mut gpui::TestAppContext) {
         use agent_interface_roster::lifecycle::Outcome;
-        let (core, terminal, vcx) = stopped_worker("open-again-card", cx);
-        let refused = crate::desktop::tests::FakeReply::refused(403, "forbidden", "Not allowed");
-        core.route("POST", OPEN, refused);
-        terminal.update(vcx, |terminal, cx| {
-            terminal.launching = true;
-            terminal.card.ask(Launch::Resume);
-            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while terminal.read_with(vcx, |terminal, _| terminal.connecting) {
-            assert!(Instant::now() < deadline, "the open did not end");
-            vcx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(5));
+        for answer_first in [true, false] {
+            let (core, terminal, vcx) = stopped_worker("open-again-card", cx);
+            let refused =
+                crate::desktop::tests::FakeReply::refused(403, "forbidden", "Not allowed");
+            core.route("POST", OPEN, refused);
+            let ended = |vcx: &mut gpui::VisualTestContext| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while terminal.read_with(vcx, |terminal, _| terminal.connecting) {
+                    assert!(Instant::now() < deadline, "the open did not end");
+                    vcx.run_until_parked();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            ended(vcx);
+            let agents = running_elsewhere(&core);
+            let listed = agents.clone();
+            terminal.update(vcx, |terminal, cx| {
+                terminal.launching = true;
+                terminal.card.ask(Launch::Resume);
+                if answer_first {
+                    terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+                } else {
+                    terminal.set_agent(None, None, cx);
+                    terminal.set_restart(Some(("worker".into(), listed)), cx);
+                }
+                assert!(terminal.connecting, "the answer first: {answer_first}");
+            });
+            ended(vcx);
+            terminal.update(vcx, |terminal, cx| {
+                assert!(!terminal.opening());
+                terminal.reopen_remote(cx);
+                assert!(terminal.connecting);
+                assert!(terminal.opening(), "the old failure stays");
+                if !answer_first {
+                    terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+                    assert!(terminal.launch_worked(), "the answer takes the card away");
+                    // The next frame has no newer roster.
+                    terminal.set_restart(Some(("worker".into(), agents)), cx);
+                    assert!(terminal.launch_worked(), "the roster takes the card away");
+                    assert!(terminal.opening());
+                }
+            });
         }
-        terminal.update(vcx, |terminal, cx| {
-            assert!(!terminal.opening());
-            terminal.reopen_remote(cx);
-            assert!(terminal.connecting);
-            assert!(terminal.opening(), "the old failure stays");
-        });
     }
 
     /// Open again can take whoever has the name, as where the roster lists nobody. The
@@ -3448,6 +3473,8 @@ mod tests {
             let before = terminal.read_with(vcx, |terminal, _| terminal.connecting);
             terminal.update(vcx, |terminal, cx| {
                 lists(terminal, &core, "unknown", ANOTHER, cx);
+                assert!(!terminal.launching && terminal.launch_answer.is_none());
+                assert_eq!(terminal.launch_result, None, "{first}");
                 lists(terminal, &core, "starting", ANOTHER, cx);
                 assert_eq!(
                     terminal.connecting, before,
