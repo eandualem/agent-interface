@@ -59,10 +59,12 @@ impl InSettings {
         let secrets = FakeReply::ok(json!({"secrets": []}));
         service.server.route("GET", "/api/secrets", secrets);
         let library = tempfile::tempdir().unwrap();
+        // The setup journal refuses a folder that is reached through a link, as the
+        // temporary one is on macOS.
+        let folder = library.path().canonicalize().unwrap();
         let client = service.client.clone();
         if setups > 0 {
-            let folder = library.path().join("profile-setup");
-            let journal = journal::Journal::open(&folder).unwrap();
+            let journal = journal::Journal::open(&folder.join("profile-setup")).unwrap();
             for index in 0..setups {
                 let key = format!("{index:032x}");
                 let saved = journal.insert_checked::<journal::Error>(&key, b"{}", |_| Ok(()));
@@ -70,8 +72,7 @@ impl InSettings {
             }
         }
         let source = Err("no standalone tmux source".into());
-        let folder = Some(library.path().to_owned());
-        let (window, mut cx) = open_browser(folder, source, Some(client.clone()), cx);
+        let (window, mut cx) = open_browser(Some(folder), source, Some(client.clone()), cx);
         cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
         // Outside any update, or the window's own library can't be read.
         let origin = TestAppContext::update(&cx, |cx| Origin::capture(cx));
