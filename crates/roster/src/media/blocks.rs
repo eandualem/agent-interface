@@ -124,6 +124,10 @@ impl Blocks {
 
     /// Ask for block `number` and wait until it is there.
     fn wait_for(&self, number: u64, cancel: &StreamCancel) -> Result<MutexGuard<'_, Desk>, Error> {
+        // One that was stopped before moves no read.
+        if !cancel.is_live() {
+            return Err(Error::Cancelled);
+        }
         let mut desk = self.shared.desk();
         desk.wanted = Some(number);
         // One that is there ends no read: a player can look at two places by turns,

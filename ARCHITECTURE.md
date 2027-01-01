@@ -4297,11 +4297,11 @@ ahead of what was asked for last, and answers those ranges out of blocks of 1 Mi
   and that the read does not bring among its next four, ends it, and a new one begins
   there. An ask for one that is there ends none, as a player can look at two places by
   turns.
-- The 32 blocks that came or were used last are kept, so the video that plays takes
-  up to 32 MiB of memory, and up to 16 MiB can be read that nobody looks at, twice
-  that after a jump back to a block that is kept. Nothing is read before the first
-  range is asked for. A range over more than four blocks gets the bytes in its first
-  four.
+- The 32 blocks that came or were used last are kept: up to 32 MiB of memory for the
+  video that plays, beside the block that is being read and the answer that is being
+  given. Up to 16 MiB can be read that nobody looks at, twice that after a jump back
+  to a block that is kept. Nothing is read before the first range is asked for. A
+  range over more than four blocks gets the bytes in its first four.
 - A read that breaks off goes on a second later at the block that was missing. If
   this second try brings no block either, or the file is gone, changed or refused, that
   is an error for who waits for a missing block, and for nobody while the blocks

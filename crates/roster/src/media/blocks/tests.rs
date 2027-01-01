@@ -15,6 +15,8 @@ use serde_json::json;
 use super::*;
 use crate::{media::Descriptor, profiles::Connection};
 
+/// Ends the [`Server`].
+const STOP: &str = "stop";
 const MEDIA_ID: &str = "019a7b2d0a107c3e9a412f6b8c0d1f01";
 
 /// A file whose bytes tell where they stand.
@@ -56,10 +58,14 @@ impl Server {
             loop {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                // A read that was given up before it asked.
                 let Some(request) = lines.next() else {
-                    return ranges;
+                    continue;
                 };
                 let request = request.unwrap();
+                if request == STOP {
+                    return ranges;
+                }
                 // All of them: closed over unread bytes, a socket resets.
                 let headers: Vec<String> = lines
                     .map(|line| line.unwrap().to_ascii_lowercase())
@@ -122,8 +128,8 @@ impl Server {
 
     /// The ranges it was asked for, in order.
     fn stop(self) -> Vec<String> {
-        // A connection that asks nothing ends it.
-        drop(UnixStream::connect(&self.socket).unwrap());
+        let mut stream = UnixStream::connect(&self.socket).unwrap();
+        writeln!(stream, "{STOP}").unwrap();
         self.ranges.join().unwrap()
     }
 }
@@ -180,9 +186,11 @@ fn small_ranges_get_their_bytes_out_of_one_read() {
     for bad in [0..0, size..size + 1, size - 1..size + 1] {
         assert_eq!(blocks.read(bad, &cancel), Err(Error::Unsatisfiable));
     }
-    // Stopped, it gives nothing, also of what is kept.
+    // Stopped, it gives nothing, also of what is kept, and wants nothing else.
     cancel.stop();
+    let wanted = blocks.shared.desk().wanted;
     assert_eq!(blocks.read(0..2, &cancel), Err(Error::Cancelled));
+    assert_eq!(blocks.shared.desk().wanted, wanted);
     assert_eq!(server.stop(), [read_of(0..5, size)]);
 }
 
@@ -291,7 +299,10 @@ fn each_place_has_a_second_try_of_its_own() {
     let mut blocks = Blocks::new(open(&connection, size));
     blocks.read(0..2, &cancel).unwrap();
     // Until the time of the second try has come and gone.
-    thread::sleep(2 * AGAIN);
+    let is_idle = |desk: &Desk| desk.has(ENOUGH) && desk.out.is_none();
+    while !is_idle(&blocks.shared.desk()) {
+        thread::sleep(LOOK);
+    }
     let (_, bytes) = blocks.read(size - 9..size, &cancel).unwrap();
     assert_eq!(bytes, file[size as usize - 9..]);
     drop(blocks);
