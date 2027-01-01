@@ -1720,6 +1720,7 @@ impl Render for NotesPad {
                     }));
             div()
                 .id(SharedString::from(format!("note-{id}")))
+                .debug_selector(|| format!("note-{id}"))
                 .group(group)
                 .flex()
                 .flex_col()
