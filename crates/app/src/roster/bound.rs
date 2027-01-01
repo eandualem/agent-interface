@@ -369,7 +369,7 @@ impl BoundRosterSource {
                     if let Some(facts) = listed
                         && live()
                     {
-                        // What was told before the list is read is older than it.
+                        // What was told until now is older than the list.
                         take_told(&mut book);
                         // The new list shows before its ended runs are read.
                         let gone = book.list_for(&connection, facts.observed_at, facts.reported);
@@ -620,12 +620,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Drop for BoundRosterSource {
     fn drop(&mut self) {
         self.polling.store(false, Ordering::Relaxed);
-        let _ = self.asks.send(Ask::Stop);
+        // First the stream: what it still tells, the other worker takes in.
         if let Some((cancel, worker)) = self.stream.take() {
             cancel.stop();
             worker.thread().unpark();
             let _ = worker.join();
         }
+        let _ = self.asks.send(Ask::Stop);
         if let Some(worker) = self.worker.take() {
             // The in-flight bounded request finishes before this handle drops.
             let _ = worker.join();

@@ -1960,9 +1960,11 @@ for a read behind it, which corrects the row's issue number. A `run.changed`
 event holds the whole run. The stream's worker leaves it (`Shown::told`) for the
 roster worker, which owns the runs (`Book::apply`) and publishes them without a
 read: a queued or running one enters the active runs, one that ended goes to the
-finished ones and stays there whatever an older frame says. A run told of during a
-pass is taken in before that pass reads the runs, so the list, which is newer,
-replaces it, and one told of before the worker stops is still kept. The opening
+finished ones and stays there whatever an older frame says. What was told of
+when a pass comes to the runs is taken in first, so the list, which is newer,
+replaces it. A run told of from then until the list is there is taken in after it,
+as the roster does with its changes. When the source ends, its stream ends first, so
+the worker still keeps every run that was told of. The opening
 `hello`, `agent.place`, `agent.restart` (each step of an agent's own restart),
 `resync`, a run in a state this app doesn't know or without a valid ID, and a change
 for a registration the roster doesn't hold or can't be read each ask the roster
