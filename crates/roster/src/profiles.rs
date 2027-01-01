@@ -92,7 +92,7 @@ pub enum Error {
     /// The profile's home is moving to another machine, or this machine still
     /// follows it there. Nothing was taken.
     HomeMoving {
-        /// The whole seconds, at least one, after which to try again.
+        /// The whole seconds, from one to an hour, after which to try again.
         retry_after: u64,
     },
     /// The profile's home moved, and this machine can't follow it by itself.
@@ -1444,7 +1444,8 @@ pub(crate) fn binding_refusal_for(status: u16, body: &[u8]) -> Option<Error> {
         (409, "binding_required") => Some(Error::BindingRequired),
         (409, "binding_mismatch") => Some(Error::BindingMismatch),
         (503, "home_moving") => Some(Error::HomeMoving {
-            retry_after: detail.retry_after.unwrap_or_default().max(1),
+            // At most an hour: a time too far off can't be waited for.
+            retry_after: detail.retry_after.unwrap_or_default().clamp(1, 3_600),
         }),
         (409, "home_moved") => Some(Error::HomeMoved),
         _ => None,

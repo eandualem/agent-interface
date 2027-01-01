@@ -1957,14 +1957,37 @@ or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
 of `null` means the agent works on no issue. An older service sends no `current_issue`, so its new state also asks
-for a read behind it, which corrects the row's issue number. The opening
-`hello`, `run.changed`, `agent.restart` (each step of an agent's own restart),
-`resync`, and a change for a registration the roster doesn't hold or can't be
-read each ask the roster worker for a read at once. A read that was out when a change
+for a read behind it, which corrects the row's issue number. A `run.changed`
+event holds the whole run. The stream's worker leaves it (`Shown::told`) for the
+roster worker, which owns the runs (`Book::apply`) and publishes them without a
+read: a queued or running one enters the active runs, one that ended goes to the
+finished ones and stays there whatever an older frame says. What was told of
+when a pass comes to the runs is taken in first, so the list, which is newer,
+replaces it. A run told of from then until the list is there is taken in after it,
+as the roster does with its changes. When the source ends, its stream ends first, so
+the worker still keeps every run that was told of. It begins no read then, though the
+stream asks for one as it ends. The opening
+`hello`, `agent.place`, `agent.access`, `agent.restart` (each step of an agent's own restart),
+`resync`, a run in a state this app doesn't know or without a valid ID, and a change
+for a registration the roster doesn't hold or can't be read each ask the roster
+worker for a read. An `agent.access` at a revision the list already holds asks too: the
+revision counts the record's edits, and Core repeats the event when a launch changes what
+the list makes of it, such as the mode a session runs in.
+Such a read begins five seconds after the end of the last one at the earliest
+(`APART`), so that many changes together, or a stream that breaks again and
+again, don't fill a slow line with whole lists. What a person does
+(`read_now`, a window that shows again) is read at once. So is a restart that the
+last list doesn't tell of as it is: the list has a restart only while it is under
+way, a pane asks how it ended only once it has seen it there, and a pane on another
+machine opens again only after a newer list. So a step of a restart is read at once
+until a list holds that restart, and its end always. While the last list holds any,
+the stream's opening and its end, `resync` and a frame that can't be read
+(`Change::Read`) are read at once too, since the restart may have ended unheard. A new
+place or access never is. A restart that begins and ends between two reads, while the stream is
+down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
-No cursor is kept, so a stream opened again starts with a read. Both
-`agent.place` and `agent.access` ask the same worker for a fresh list. It
+No cursor is kept, so a stream opened again starts with a read. The worker
 combines requests pending at the start of a read and keeps requests that
 arrive during it for the next pass. A stream that
 breaks, or stays silent for 45 seconds against the
@@ -1977,8 +2000,8 @@ is still followed by a read after two), because agents leaving the roster, a cha
 without a change of state, `state_source` and its evidence, swarms and machines
 are not pushed. Fifteen seconds is the service's heartbeat and half the 30
 seconds after which a roster or runs list stops counting as current. When the
-stream ends, the worker reads at once and polls every two seconds until it is
-open again. While no navigation window of the app is visible, it reads every 15
+stream ends, the worker reads, by the same rules, and polls every two
+seconds until it is open again. While no navigation window of the app is visible, it reads every 15
 seconds instead, and at once when one shows; the stream is followed as before.
 A change read then redraws the windows only when one shows.
 
@@ -1994,11 +2017,11 @@ symbol, a ring with pause bars, at any width.
 
 After publishing each roster, the worker reads the active runs with
 `GET /api/runs`, but only while an agent reports queued or running runs or
-some were active at the last read. The new list is published at
+some were active at the last read or since. The new list is published at
 once; then each run that has left it is read once by its ID, and kept when
 it has ended, newest first by end time and at most 32. The service lists
 only active runs, so the history holds only runs the app saw queued or
-running and then read after they ended: at most 8 lookups per list read, all
+running and then read after they ended, or whose end the stream told: at most 8 lookups per list read, all
 within 5 seconds of the list read starting, each runs read waiting at most 3
 seconds. To keep it across a restart, the worker writes the kept runs' IDs,
 newest first, to `${XDG_STATE_HOME:-~/.local/state}/agent-interface/finished-runs/`,
@@ -2010,11 +2033,12 @@ reads each of them again by its ID, within the lookups and seconds the list
 read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and
 tries one that couldn't be read again after the next roster read, keeping
 its place in the file. One that has just left the list and couldn't be read is
-kept and tried so too, first in the file while it is still to be read. A run that starts
+kept and tried so too, first in the file while it is still to be read. Without the stream, a run that starts
 and ends between two reads is not recorded. Once the list has not been
 read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
-read followed, so the runs stop showing when the roster does. While the profile's
+read followed, so the runs stop showing when the roster does, or from the
+stream's first run when none was active before it. While the profile's
 home is away the roster stays, so that time doesn't count. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
 runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
@@ -7136,10 +7160,10 @@ generation pinning:
   one. The roster poll does so for a
   workspace that is open: `LiveAgents::away` is the one state for a connection,
   the roster stays as last read however long it takes, and one line stands above
-  the panes. The poll waits for Core's `retry_after`. A profile that can't be
-  opened because its home moves keeps `HomeAway` in the workspace's `Registry`
-  entry; its page says how far the move is, and a timer for each profile looks
-  it up again when Core said so. No other failure is looked up again without the
+  the panes. The poll waits for Core's `retry_after`, at most an hour. A profile
+  that can't be opened because its home moves keeps `HomeAway` in the workspace's
+  `Registry` entry; its page says how far the move is, and a timer for each
+  profile looks it up again after the same wait. No other failure is looked up again without the
   person, `home_moved` included. Core's service restarts at the end of a move, so
   no answer within 30 seconds of the first one missed counts as part of it, for
   both; after that it is an outage as any other. Core can also list the profile as
