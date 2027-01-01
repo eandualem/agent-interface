@@ -214,8 +214,8 @@ fn a_page_is_chosen_by_keys_and_follows_them_down(cx: &mut gpui::TestAppContext)
     keys.harness.close(&mut keys.cx);
 }
 
-/// In a window as narrow as one at 200% can be made, nothing that Tab reaches on
-/// General is cut off at the side.
+/// In a window narrower than its least size, as a tiling window manager can make
+/// one, nothing that Tab reaches on General is cut off at the side.
 #[gpui::test]
 fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
     let mut keys = Keys::open("settings-tab-narrow", Page::General, cx);
@@ -233,6 +233,33 @@ fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
             page.contains(&link.center()),
             "{id} at {link:?} in {page:?}"
         );
+    }
+    keys.harness.close(&mut keys.cx);
+}
+
+/// A new window is smaller than its least size once the interface is at 200%: it
+/// grows to that. One with room enough keeps its size.
+#[gpui::test]
+fn a_larger_interface_gives_its_window_room(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-room", Page::Appearance, cx);
+    let t = &tokens().size;
+    let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
+    let roomy = gpui::size(px(t.window_width), px(t.window_height));
+    keys.to("interface-larger", "tab");
+    for (had, has) in [
+        (roomy, roomy),
+        // What a new window has at 200%, and one that is only too low.
+        (roomy.map(|side| side / 2.), least),
+        (
+            gpui::size(roomy.width, least.height - px(20.)),
+            gpui::size(roomy.width, least.height),
+        ),
+    ] {
+        keys.cx.simulate_resize(had);
+        keys.settle();
+        keys.press("enter");
+        let now = keys.cx.update(|window, _| window.viewport_size());
+        assert_eq!(now, has, "from {had:?}");
     }
     keys.harness.close(&mut keys.cx);
 }

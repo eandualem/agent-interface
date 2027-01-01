@@ -147,7 +147,8 @@ pub fn set(percent: u32) {
     FACTOR.store((percent as f32 / 100.0).to_bits(), Ordering::Relaxed);
 }
 
-/// Apply a changed scale or window button position to every open window.
+/// Apply a changed scale or window button position to every open window. A
+/// window that is too small for a larger interface grows to its least size.
 pub(super) fn relayout(cx: &mut App) {
     // Each window takes the new scale and lays out again; deferred so
     // this window is no longer borrowed.
@@ -169,10 +170,65 @@ pub(super) fn relayout(cx: &mut App) {
                         gpui::px(y),
                     ));
                 }
-                window.bounds_changed(cx)
+                let least = least_size(window, cx);
+                if !window.is_maximized() && !window.is_fullscreen() {
+                    let now = window.window_bounds().get_bounds().size;
+                    let room = now.max(&least);
+                    if room != now {
+                        window.resize(room);
+                    }
+                }
+                window.bounds_changed(cx);
+                if let Err(error) = tell_least_size(window, least) {
+                    tracing::warn!(event = "least_size", %error);
+                }
             });
         }
     });
+}
+
+/// The smallest size the views are laid out for, or the screen's where that
+/// is smaller.
+fn least_size(window: &gpui::Window, cx: &App) -> Size<Pixels> {
+    let t = &super::design::tokens().size;
+    let least = size(gpui::px(t.window_min_width), gpui::px(t.window_min_height));
+    window
+        .display(cx)
+        .map_or(least, |display| least.min(&display.visible_bounds().size))
+}
+
+/// Give the system the window's least size at the interface size of now. GPUI
+/// tells it only as the window opens.
+#[cfg(target_os = "macos")]
+fn tell_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
+    let least = grow_size(least);
+    agent_interface_webview_host::set_least_size(
+        window,
+        f64::from(least.width),
+        f64::from(least.height),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn tell_least_size(
+    window: &gpui::Window,
+    least: Size<Pixels>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use raw_window_handle::RawWindowHandle;
+    use x11rb::properties::WmSizeHints;
+    let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        return Err(HandleError::NotSupported.into());
+    };
+    let (connection, _) = x11rb::connect(None)?;
+    let id = handle.window.get();
+    let mut hints = WmSizeHints::get_normal_hints(&connection, id)?
+        .reply()?
+        .unwrap_or_default();
+    // X11 counts the display's own pixels.
+    let pixels = |extent: Pixels| (f32::from(extent) * window.scale_factor()).round() as i32;
+    hints.min_size = Some((pixels(least.width), pixels(least.height)));
+    hints.set_normal_hints(&connection, id)?.check()?;
+    Ok(())
 }
 
 /// The platform for this machine, drawing at the interface size.

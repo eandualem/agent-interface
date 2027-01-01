@@ -361,7 +361,7 @@ Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
-| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, picture-in-picture, rounded corners and picture on macOS; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, picture-in-picture, rounded corners and picture, and a window's least size, on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -3539,16 +3539,21 @@ build-time advisory exception are described below.
   candidate windows follow the caret. The wrapper also sends a pointer move
   before a file drag enters or drops on a window: GPUI treats nothing as
   hovered while the last input was a key press, and does not count a file
-  drag as pointer input, so a drop just after typing would reach no pane. A window keeps the minimum size it opened with until reopened.
+  drag as pointer input, so a drop just after typing would reach no pane.
+  As the interface size changes, `zoom.rs` gives each open window its minimum
+  size anew (`NSWindow`'s `contentMinSize` through `webview-host`, X11's
+  `WM_NORMAL_HINTS` through `x11rb`), since GPUI sets it only as a window
+  opens, and a window smaller than that grows to it, at most to the screen's
+  size. A tiling window manager may refuse both.
   On Linux the app draws through X11 only, so a Wayland desktop shows it under
   XWayland. There, unless `GPUI_X11_SCALE_FACTOR` or `Xft.dpi` (looked up as
   GPUI does, through `x11rb`'s resource database) sets a scale, or the host is
   WSLg, GPUI's guess from the screen's pixel density is replaced by the
   compositor's: `GDK_SCALE`, else 1. The first window measures GPUI's scale,
   keeps the correction for every window, and resizes itself to the size it
-  asked for; its minimum size and first placement still use GPUI's scale, as
-  GPUI can't change them once open. The interface size setting shows the
-  person's own size, never the correction.
+  asked for; its first placement still uses GPUI's scale, and so does its
+  minimum size until the interface size changes. The interface size setting
+  shows the person's own size, never the correction.
   The macOS artifact web view sits outside GPUI and is positioned and zoomed
   separately, and rounds its own bottom corners where they meet a pane card's.
 - **GPUI test support:** the app's dev-dependency on `gpui` turns on its
