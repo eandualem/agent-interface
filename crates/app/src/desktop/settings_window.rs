@@ -1416,6 +1416,15 @@ impl SettingsWindow {
             .child(status)
     }
 
+    /// Close Import's menu. The keys go back to Import if they were in it.
+    fn close_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_open = false;
+        if self.import_menu.contains_focused(window, cx) {
+            self.stops.focus("theme-import", window, cx);
+        }
+        cx.notify();
+    }
+
     fn import_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let mut button = ui::button("theme-import", "Import", ui::Button::Quiet)
@@ -1434,29 +1443,28 @@ impl SettingsWindow {
                 .id("theme-import-menu")
                 .track_focus(&self.import_menu)
                 .occlude()
-                .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-                    view.import_open = false;
+                .on_mouse_down_out(cx.listener(|view, _, window, cx| {
+                    view.close_import(window, cx);
                     view.import_dismissed = Some(((), std::time::Instant::now()));
                     cx.stop_propagation();
-                    cx.notify();
                 }));
             if let Some(chosen) = self.vscode.clone() {
                 let name = format!("Import \"{}\", the theme VS Code uses", chosen.name);
                 menu = menu.child(
                     ui::menu_item("theme-import-current", None, "From VS Code", None)
                         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, window, cx| {
                             cx.stop_propagation();
-                            view.import_open = false;
+                            view.close_import(window, cx);
                             view.import_theme(&chosen.path, chosen.light, Some(&chosen.name), cx);
                         })),
                 );
             }
             menu = menu.child(
                 ui::menu_item("theme-import-file", None, "VS Code theme file…", None).on_click(
-                    cx.listener(|view, _, _, cx| {
+                    cx.listener(|view, _, window, cx| {
                         cx.stop_propagation();
-                        view.import_open = false;
+                        view.close_import(window, cx);
                         view.import_theme_file(cx);
                         cx.notify();
                     }),
@@ -2301,8 +2309,7 @@ impl Render for SettingsWindow {
                             // Escape first lets go of a dragged row where it began.
                             cx.stop_active_drag(window);
                         } else if view.import_open {
-                            view.import_open = false;
-                            cx.notify();
+                            view.close_import(window, cx);
                         } else if !view.under_way(cx) {
                             cx.emit(Dismiss);
                         }

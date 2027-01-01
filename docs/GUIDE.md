@@ -446,6 +446,9 @@ With the app open twice, each copy saves only what you changed in it; the other
 one shows the change when it is started again.
 Settings reopens on the page you last used while the app keeps running, and the
 main window opens at its last size, maximized if it was maximized when it closed.
+Settings works without a mouse too: Tab and Shift+Tab move through its pages,
+buttons and fields, and Enter or Space presses the one marked. While you edit a
+theme's text, Tab indents and Shift+Tab leaves the text.
 
 In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
 application menu) to create a profile, or open a profile to manage it. Every

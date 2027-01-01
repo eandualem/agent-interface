@@ -125,6 +125,14 @@ impl Stops {
         true
     }
 
+    /// Give the button `id` the keys, as where what it opened closes.
+    pub fn focus(&self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) {
+        let button = self.handles.borrow().get(&id.into()).cloned();
+        if let Some(button) = button {
+            window.focus(&button, cx);
+        }
+    }
+
     /// A field can take the keys as it opens, without a Tab.
     pub fn focus_moved(&self, window: &Window, cx: &gpui::App) {
         self.reveal.focus_moved(window, cx);

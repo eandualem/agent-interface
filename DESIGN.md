@@ -950,8 +950,9 @@ The question, the name and Join pages in first run, the orchestrator's choices a
 every page there for what is missing or didn't work, such as Install Git, work by keyboard alone
 (`components::Stops`). Tab and Shift+Tab reach every button and field in the
 order they stand, Interface size last, and stay on the screen; what they land
-on scrolls into view and has a `focus_ring` border in `focus`, on an accent
-button in `on_accent`, as `focus` is the accent too. Return presses what has
+on scrolls into view and has a `focus_ring` in `focus`, on an accent
+button in `on_accent`, as `focus` is the accent too. The ring is drawn over the
+control's edge, so nothing moves as it comes and goes. Return presses what has
 the keys, else the main button. Pressed for the main button, before Tab has
 reached one, it asks for no second check while one runs, but still installs. On
 a button that has the keys it does what a click does, also then. Esc is Back
@@ -1126,6 +1127,11 @@ opened from, then the one it makes. Other workspaces show as they are.
   The page list and grouped cards use the panel colour on the lifted surface.
   A rule separates the page title from its scrolling content. Appearance shows
   up to five miniature windows per row, grouped by the resolved theme type.
+  Every page works by keyboard, as first run does: Tab and Shift+Tab go through
+  the list of pages, Close and the page, and stay in Settings. Return and Space
+  press what has the keys, which stay there. An open menu keeps Tab to itself, and
+  Esc gives the keys back to its button. The theme's text takes Tab as its indent;
+  Shift+Tab leaves it. Only the order of the status row needs the pointer.
 
 **Choosing a plan during sign-in.** When an account has more than one plan,
 the sign-in dialog asks after the code, on the same card, headed **Choose a
