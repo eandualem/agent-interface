@@ -1239,7 +1239,9 @@ mod tests {
                 core.route(
                     "GET",
                     "/api/agents",
-                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                    FakeReply::ok(json!({ "items": [{
+                        "name": "builder", "tags": ["web", "design"]
+                    }] })),
                 );
                 core.route(
                     "GET",
@@ -1270,7 +1272,7 @@ mod tests {
                             "name": "rust-audit",
                             "description": "Audit Rust crates for safety.",
                             "artifact_id": skill_id,
-                            "tags": ["all"],
+                            "tags": ["web", "design"],
                             "error": null,
                             "reaches": ["builder"]
                         }]
@@ -1302,7 +1304,10 @@ mod tests {
             let Some(Data::Skills(library)) = &pane.data else {
                 panic!("expected skills library");
             };
-            targets(pane, library)[1].clone()
+            targets(pane, library)
+                .into_iter()
+                .find(|target| *target == Target::Skill("rust-audit".into()))
+                .expect("rust-audit listed")
         });
 
         let since = harness.core.requests().len();
@@ -1336,13 +1341,14 @@ mod tests {
             copied.push(harness.copy_all());
         }
         harness.finish();
+        let reach = "web\n\ndesign\n\nreaches every agent";
         let purpose = "Audit Rust crates for safety.";
         let text = "Rust Audit\n\nCheck unsafe blocks.";
         assert_eq!(
             copied,
             [
-                format!("rust-audit\n\nEvery agent\n\n{purpose}\n\n{text}"),
-                format!("rust-audit\n\n{purpose}\n\nreaches every agent\n\n{text}"),
+                format!("rust-audit\n\n{reach}\n\n{purpose}\n\n{text}"),
+                format!("rust-audit\n\n{purpose}\n\n{reach}\n\n{text}"),
             ],
             "copied in the order it stands: side by side, then in one column"
         );

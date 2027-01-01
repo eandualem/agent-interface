@@ -1179,8 +1179,8 @@ mod tests {
         assert_eq!(
             copied,
             [
-                format!("base\n\n{brief}\n\n{path} · about 11 tokens"),
-                format!("base\n\n{path}\n\nabout 11 tokens\n\n{brief}"),
+                format!("base\n\nEvery agent\n\n{brief}\n\n{path} · about 11 tokens"),
+                format!("base\n\n{path}\n\nevery agent\n\nabout 11 tokens\n\n{brief}"),
             ],
             "side by side, then in one column"
         );

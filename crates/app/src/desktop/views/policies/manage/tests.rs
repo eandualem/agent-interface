@@ -429,12 +429,12 @@ fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
         [
             [
                 format!("role-reviewer\n\n{text}\n\nbuilt in\n\n{notice}"),
-                format!("role-reviewer\n\n{notice}\n\n{text}"),
+                format!("role-reviewer\n\nreviewers\n\n{notice}\n\n{text}"),
             ],
             same(format!("role-reviewer\n\n{notice}")),
             [
                 format!("role-reviewer\n\n{draft}\n\n{notice}\n\n{question}"),
-                format!("role-reviewer\n\n{notice}\n\n{question}\n\n{draft}"),
+                format!("role-reviewer\n\nreviewers\n\n{notice}\n\n{question}\n\n{draft}"),
             ],
             same(format!("role-reviewer\n\n{now}\n\nowner\n\n{at}\n\nowner")),
             same(format!("role-reviewer\n\n{at}\n\n{text}")),

@@ -739,13 +739,13 @@ mod view_tests {
             copied,
             [
                 format!(
-                    "release-notes\n\nWrite the release notes.\n\n{folder}\n\n\
+                    "release-notes\n\nWrite the release notes.\n\nrepository\n\n{folder}\n\n\
                      This skill has no provider snapshot available."
                 ),
-                "review-practice\n\napplied at the next start\n\nabout 10 tokens\n\n\
+                "review-practice\n\nrole main\n\ntag web\n\napplied at the next start\n\nabout 10 tokens\n\n\
                  Review every change before it merges."
                     .into(),
-                "gemini-tools\n\nnot applied\n\n\
+                "gemini-tools\n\nmodel gemini-example\n\nnot applied\n\n\
                  Not applied to this agent, so its text is not part of this brief."
                     .into(),
             ],
