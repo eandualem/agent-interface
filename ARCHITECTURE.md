@@ -1288,8 +1288,9 @@ newest row there was as it began, so output that goes on never keeps it from
 ending. 12,000 rows took 54 ms at 80 columns and 121 ms at 200, and 1,000 of them
 held the terminal's worker for 4.4 and 9.9 ms (release build on a Linux runner, 5
 rounds). A search that is no longer wanted stops after its present part. Its
-answer counts only while the screen, the numbering of its rows and what is
-selected are those it was asked from. What it finds is a `Selection`, which stays
+answer counts only while the session, the numbering of its rows, the pane and what
+is selected are those it was asked from. Whether the place is in sight is decided
+by the terminal's worker, in the order of the steps. What it finds is a `Selection`, which stays
 on its rows as more output comes. The history of a session that has ended can't be
 read, so there only the last screen is searched. Files are saved
 atomically, and a theme that fails to read leaves Dark in use with the reason

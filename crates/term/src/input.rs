@@ -426,7 +426,8 @@ impl Terminal {
                         if self.history_epoch != *epoch || in_sight {
                             return Ok(Vec::new());
                         }
-                        let first = row.saturating_sub((rows / 2).max(*covered));
+                        let above = (rows / 2).max(*covered).min(rows.saturating_sub(1));
+                        let first = row.saturating_sub(above);
                         ScrollViewport::Row(first.saturating_sub(self.dropped))
                     }
                     Scroll::Top => ScrollViewport::Top,
@@ -1124,6 +1125,14 @@ mod tests {
             let seen = (screen.top(), screen.first(), screen.end());
             assert_eq!(seen, (top, 0, 51), "{rows:?}");
         }
+        assert!(terminal.scrolled_row().unwrap().is_none());
+        // In a view too low for what covers it, at its foot.
+        terminal.resize(20, 2).unwrap();
+        show(&mut terminal, (20, 21));
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.top(), 19);
+        terminal.resize(20, 10).unwrap();
+        show(&mut terminal, (48, 49));
         assert!(terminal.scrolled_row().unwrap().is_none());
         // Another width numbers the rows anew.
         terminal.resize(10, 10).unwrap();

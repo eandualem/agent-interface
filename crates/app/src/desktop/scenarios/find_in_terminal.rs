@@ -2,7 +2,9 @@
 
 use std::fmt::Write;
 
-use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, WindowHandle, px};
+use gpui::{
+    ClipboardItem, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, px,
+};
 
 use super::core_terminals::{typed, wait_for_the_next_open};
 use super::moved_agents::{open_worker, place_worker};
@@ -119,6 +121,14 @@ fn text_is_found_in_an_agents_history_without_a_key_for_the_agent(cx: &mut TestA
     type_terminal_text(&mut vcx, "x");
     wait_until(&mut vcx, window, |_, _| typed(&received) == ["x"]);
     wait_for_terminal_text(window, &mut vcx, &pane, "READY");
+
+    // Another button chooses no pane, so the keys stay where they are.
+    open_the_bar(&mut vcx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    vcx.simulate_mouse_down(glass, MouseButton::Right, Modifiers::none());
+    vcx.simulate_mouse_up(glass, MouseButton::Right, Modifiers::none());
+    type_terminal_text(&mut vcx, "y");
+    wait_until(&mut vcx, window, |_, _| typed(&received) == ["x", "y"]);
     close_browser(window, &mut vcx);
 }
 

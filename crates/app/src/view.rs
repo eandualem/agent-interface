@@ -3541,8 +3541,6 @@ mod tests {
         /// And to such a paste, as before it knows whether the program takes it.
         const PASTE_REFUSED: &str = crate::panes::PASTE_REFUSALS[0];
 
-        type Read = fn() -> io::Result<Screen>;
-
         struct TestBackend {
             pending: Mutex<Option<Update>>,
             sent: Mutex<Vec<(PaneId, Input)>>,
@@ -3555,8 +3553,8 @@ mod tests {
             closed: AtomicBool,
             finished: AtomicBool,
             failure: Mutex<Option<String>>,
-            /// What a read of the history answers; nothing but no rows without it.
-            reads: Mutex<Option<Read>>,
+            /// The rows that a read of the history answers, whichever it asks for.
+            rows: Mutex<Option<Screen>>,
         }
 
         impl TestBackend {
@@ -3586,7 +3584,7 @@ mod tests {
                     closed: AtomicBool::new(false),
                     finished: AtomicBool::new(false),
                     failure: Mutex::new(None),
-                    reads: Mutex::new(None),
+                    rows: Mutex::new(None),
                 })
             }
 
@@ -3647,8 +3645,7 @@ mod tests {
             }
 
             fn read_rows(&self, _pane: PaneId, _rows: Range<usize>) -> io::Result<Screen> {
-                let read = *self.reads.lock().unwrap();
-                read.map_or_else(|| Ok(Screen::default()), |read| read())
+                Ok(self.rows.lock().unwrap().clone().unwrap_or_default())
             }
 
             fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
@@ -5203,45 +5200,52 @@ mod tests {
         /// so there the bar would cover its first row.
         #[gpui::test]
         fn a_search_answers_only_from_the_history_it_was_asked_of(cx: &mut TestAppContext) {
-            fn rows_of(cols: u16) -> io::Result<Screen> {
-                let mut terminal = agent_interface_term::Terminal::new(cols, 10, 0).unwrap();
-                terminal.write(output().as_bytes());
+            let printed = |cols| {
+                let mut terminal = agent_interface_term::Terminal::new(cols, 10, 1000).unwrap();
+                let output = "hay\r\n".repeat(30) + "first\r\n" + &"hay\r\n".repeat(8);
+                terminal.write(output.as_bytes());
                 let mut screen = Screen::default();
                 terminal.read_screen(&mut screen).unwrap();
+                (terminal, screen)
+            };
+            let rows_of = |cols| {
+                let (mut terminal, mut screen) = printed(cols);
                 let rows = screen.first()..screen.end();
                 terminal.read_rows(rows, &mut screen).unwrap();
-                Ok(screen)
-            }
-            fn output() -> String {
-                "hay\r\n".repeat(30) + "first\r\n" + &"hay\r\n".repeat(8)
-            }
-            let backend = TestBackend::with_text(PaneId(1), output().as_bytes());
+                Some(screen)
+            };
+            let backend = TestBackend::with_text(PaneId(1), b"");
+            let pending = backend.pending.lock().unwrap().take();
+            let screens = vec![(PaneId(1), printed(40).1)];
+            *backend.pending.lock().unwrap() = pending.map(|update| Update { screens, ..update });
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
-            let mut ask = |read: Read| {
-                *backend.reads.lock().unwrap() = Some(read);
+            let mut ask = |rows: Option<Screen>, ends: bool| {
+                *backend.rows.lock().unwrap() = rows;
                 let found = view.update(vcx, |view, cx| {
                     view.find("first", find::Step::Here, px(20.), cx)
                 });
+                backend.finished.fetch_or(ends, Ordering::AcqRel);
                 vcx.run_until_parked();
                 futures::FutureExt::now_or_never(found).unwrap()
             };
-            assert_eq!(ask(|| rows_of(30)), None, "wrapped for another width");
+            let narrower = ask(rows_of(30), false);
+            assert_eq!(narrower, None, "wrapped for another width");
 
             let mut first = find::Found {
                 places: 1,
                 shown: 1,
                 covered: false,
             };
-            assert_eq!(ask(|| rows_of(40)), Some(first));
+            assert_eq!(ask(rows_of(40), false), Some(first));
             let (_, sent) = backend.wait_sent(1).remove(0);
             let Input::Scroll(Scroll::Show { row, end, .. }) = sent else {
                 panic!("{sent:?}");
             };
             assert_eq!((row, end), (30, 31));
 
-            backend.finished.store(true, Ordering::Release);
+            assert_eq!(ask(rows_of(40), true), None, "ended meanwhile");
             first.covered = true;
-            assert_eq!(ask(|| Err(io::Error::other("ended"))), Some(first));
+            assert_eq!(ask(None, false), Some(first));
         }
 
         /// The search is asked while the screen is as it is, and answered later.
@@ -5360,7 +5364,7 @@ mod tests {
                 closed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 failure: Mutex::new(None),
-                reads: Mutex::new(None),
+                rows: Mutex::new(None),
             });
             let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
             let backend_for_view = Arc::clone(&backend);
@@ -6026,7 +6030,7 @@ mod tests {
                 closed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 failure: Mutex::new(None),
-                reads: Mutex::new(None),
+                rows: Mutex::new(None),
             });
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
 

@@ -14,7 +14,8 @@ use crate::{
     view::find::{Found, Step},
 };
 use gpui::{
-    Context, Entity, KeyDownEvent, Pixels, Subscription, Task, Window, div, prelude::*, px,
+    Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 
 pub(super) struct Bar {
@@ -45,7 +46,13 @@ impl LiveTerminal {
             });
             return;
         }
-        let field = cx.new(|cx| NameField::search(window, cx).without_frame());
+        // Not a search field, which drops the blanks of other kinds that copied
+        // output can have.
+        let field = cx.new(|cx| {
+            NameField::new("", window, cx)
+                .without_cancel_on_blur()
+                .without_frame()
+        });
         let events = cx.subscribe_in(
             &field,
             window,
@@ -162,13 +169,18 @@ impl LiveTerminal {
                         .gap(px(t.space.s4))
                         .w(px(t.size.popover_min_width * 2.0))
                         .min_w_0()
-                        // Wherever it is pressed, the field has the keys.
-                        .on_any_mouse_down(cx.listener(|terminal, _, window, cx| {
-                            if let Some(bar) = &terminal.find {
-                                window.focus(&bar.field.read(cx).focus.clone(), cx);
-                            }
-                            cx.stop_propagation();
-                        }))
+                        // Wherever it is pressed, the field has the keys. Only this
+                        // button chooses the pane too.
+                        .on_any_mouse_down(cx.listener(
+                            |terminal, event: &MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Left
+                                    && let Some(bar) = &terminal.find
+                                {
+                                    window.focus(&bar.field.read(cx).focus.clone(), cx);
+                                }
+                                cx.stop_propagation();
+                            },
+                        ))
                         .on_key_down(cx.listener(|terminal, event: &KeyDownEvent, _, cx| {
                             let composing = |bar: &Bar| bar.field.read(cx).composing();
                             if held::is_held(event) || terminal.find.as_ref().is_some_and(composing)

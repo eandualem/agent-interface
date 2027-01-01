@@ -489,10 +489,7 @@ impl Render for Browser {
                             .flatten()
                             .any(|field| field.read(cx).focus.is_focused(window))
                                 || browser.code_has_keys(window, cx)
-                                || browser
-                                    .terminals
-                                    .values()
-                                    .any(|terminal| terminal.read(cx).finds(window, cx));
+                                || browser.find_has_keys(window, cx);
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -1437,7 +1434,9 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if let Some(chooser) = &browser.chooser {
+                    // One in another pane leaves the find bar its keys.
+                    let finding = browser.find_has_keys(window, cx);
+                    if let Some(chooser) = browser.chooser.as_ref().filter(|_| !finding) {
                         if key.key == "escape" && !chooser.view.read(cx).composing(cx) {
                             browser.chooser = None;
                             if let Some(focus) = &browser.navigation {
@@ -2059,6 +2058,13 @@ impl Browser {
         self.terminals
             .values()
             .any(|terminal| terminal.read(cx).has_focus(window, cx))
+    }
+
+    /// Whether what is typed goes into a terminal's find bar.
+    fn find_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.terminals
+            .values()
+            .any(|terminal| terminal.read(cx).finds(window, cx))
     }
 
     /// Put the keyboard where it belongs once something moved it: in an
