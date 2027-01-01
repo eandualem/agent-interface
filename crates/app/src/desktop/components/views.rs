@@ -164,7 +164,7 @@ pub fn pill(label: impl Into<SharedString>) -> Div {
 
 /// Who loads or is given what a reader shows, on the line under its name:
 /// a name on a light wash, and how many agents that is, muted, when known.
-pub fn reach_pill(label: impl IntoElement, count: Option<String>) -> Div {
+pub fn reach_pill(label: impl IntoElement, count: Option<AnyElement>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()

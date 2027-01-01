@@ -511,7 +511,10 @@ fn side(
                         .id(SharedString::from(format!("given-{}", scope.label())))
                         .debug_selector(move || selector.clone())
                         .cursor_pointer()
-                        .child(ui::reach_pill(reach(&scope), carried))
+                        .child(ui::reach_pill(
+                            reach(&scope),
+                            carried.map(IntoElement::into_any_element),
+                        ))
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             if pane.release_policy(window, cx) {
                                 pane.choose_audience(Some(scope.clone()), cx)

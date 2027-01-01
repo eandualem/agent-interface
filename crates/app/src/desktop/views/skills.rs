@@ -491,6 +491,10 @@ fn side(
     let name = reader::name(name, pane, cx);
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
     let said = |words: &str| selection::text(pane, words, cx);
+    let counted = |words: &str, agents: usize| {
+        let label = said(words);
+        ui::reach_pill(label, Some(said(&agents.to_string()).into_any_element()))
+    };
     let loaded = div()
         .flex()
         .flex_wrap()
@@ -522,7 +526,7 @@ fn side(
                         ui::reach_pill(said("Every agent"), None)
                     } else {
                         let count = carriers.get(tag.as_str()).copied().unwrap_or(0);
-                        ui::reach_pill(said(tag), Some(count.to_string()))
+                        counted(tag, count)
                     }
                 }))
                 .children(
@@ -530,9 +534,7 @@ fn side(
                         .into_iter()
                         .map(|tag| ui::reach_pill(said(tag), None)),
                 )
-                .when(direct > 0, |el| {
-                    el.child(ui::reach_pill(said("by name"), Some(direct.to_string())))
-                })
+                .when(direct > 0, |el| el.child(counted("by name", direct)))
                 .when(skill.tags.is_empty(), |el| {
                     el.child(ui::reach_pill(said("no one"), None))
                 })
