@@ -2901,6 +2901,191 @@ mod tests {
         );
     }
 
+    const START: &str = "/api/agents/worker/start";
+    const OPEN: &str = "/api/terminals/open";
+    const EXITED: &str = "The CLI exited with status 17.";
+
+    fn exited() -> serde_json::Value {
+        serde_json::json!({ "ok": false, "ready": "exited", "reason": EXITED })
+    }
+
+    fn started(ready: &str) -> serde_json::Value {
+        serde_json::json!({
+            "ok": true, "session": "worker", "already_existed": false, "ready": ready
+        })
+    }
+
+    /// Wait until the pane is as `done` says.
+    fn until(
+        terminal: &Entity<LiveTerminal>,
+        vcx: &mut gpui::VisualTestContext,
+        what: &str,
+        done: impl Fn(&LiveTerminal, &gpui::App) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if terminal.read_with(vcx, |terminal, cx| done(terminal, cx)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "not in time: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Ask for a start that Core answers with `answer` once it is released.
+    fn held_start(
+        core: &crate::desktop::tests::FakeCore,
+        terminal: &Entity<LiveTerminal>,
+        vcx: &mut gpui::VisualTestContext,
+        answer: serde_json::Value,
+    ) -> crate::desktop::tests::HeldReply {
+        let answer = crate::desktop::tests::FakeReply::ok(answer);
+        let held = core.enqueue_held("POST", START, answer);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+        });
+        held.wait_arrived();
+        held
+    }
+
+    fn said(terminal: &Entity<LiveTerminal>, vcx: &gpui::VisualTestContext) -> Option<String> {
+        terminal.read_with(vcx, |terminal, _| {
+            terminal
+                .launch_result
+                .as_ref()
+                .map(|result| result.message())
+        })
+    }
+
+    /// Core says why only to a start that waits for its CLI.
+    #[gpui::test]
+    fn a_start_from_the_pane_says_why_the_cli_exited(cx: &mut gpui::TestAppContext) {
+        let (core, terminal, vcx) = stopped_worker("pane-exited", cx);
+        core.route_fn("POST", START, |request| {
+            crate::desktop::tests::FakeReply::ok(if request.json()["wait"] == true {
+                exited()
+            } else {
+                started("not_waited")
+            })
+        });
+        for runtime in [None, Some("codex")] {
+            terminal.update(vcx, |terminal, cx| {
+                let shown = terminal.listed_registration();
+                terminal.pick(runtime.map(str::to_owned), None, shown, cx);
+            });
+            launch_settles(&terminal, vcx);
+            assert_eq!(said(&terminal, vcx).as_deref(), Some(EXITED), "{runtime:?}");
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+        }
+    }
+
+    /// Core answers a start once the CLI is at its prompt, which can take a minute.
+    /// The pane opens when the roster lists the agent running, and only once.
+    #[gpui::test]
+    fn a_pane_opens_before_its_start_is_answered(cx: &mut gpui::TestAppContext) {
+        for (label, remote) in [("open-early", true), ("open-early-here", false)] {
+            let (core, terminal, vcx) = stopped_worker(label, cx);
+            let held = held_start(&core, &terminal, vcx, started("ready"));
+            core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+            terminal.update(vcx, |terminal, cx| terminal.set_agent(None, None, cx));
+            until(&terminal, vcx, "its terminal", |terminal, cx| {
+                terminal.attached(cx)
+            });
+            let view = terminal.update(vcx, |terminal, _| {
+                assert!(terminal.launching, "{label}: answered before");
+                if !remote {
+                    // From here it is like a pane of an agent on this machine.
+                    let attachment = terminal.target.leaf.attachment.as_mut();
+                    attachment.unwrap().remote_profile = None;
+                }
+                terminal.view.as_ref().map(Entity::entity_id)
+            });
+            held.release();
+            until(&terminal, vcx, "the answer", |terminal, _| {
+                !terminal.launching
+            });
+            terminal.read_with(vcx, |terminal, _| {
+                assert!(!terminal.connecting && terminal.error.is_none(), "{label}");
+                assert_eq!(terminal.view.as_ref().map(Entity::entity_id), view);
+            });
+            let asked = core.requests();
+            assert_eq!(asked.iter().filter(|r| r.path == OPEN).count(), 1);
+        }
+    }
+
+    /// The pane was open when its CLI exited. The roster and Core's answer say so in
+    /// either order.
+    #[gpui::test]
+    fn a_pane_that_opened_early_says_why_the_cli_exited(cx: &mut gpui::TestAppContext) {
+        for (label, remote, answer_first) in [
+            ("exit-answer", true, true),
+            ("exit-roster", true, false),
+            ("exit-answer-here", false, true),
+            ("exit-roster-here", false, false),
+        ] {
+            let (core, terminal, vcx) = stopped_worker(label, cx);
+            if !remote {
+                terminal.update(vcx, |terminal, _| {
+                    let attachment = terminal.target.leaf.attachment.as_mut();
+                    attachment.unwrap().remote_profile = None;
+                });
+            }
+            let held = held_start(&core, &terminal, vcx, exited());
+            terminal.update(vcx, |terminal, cx| {
+                terminal.set_agent(None, None, cx);
+                assert!(terminal.connecting, "{label}: it does not open");
+            });
+            vcx.run_until_parked();
+            let stops = |vcx: &mut gpui::VisualTestContext| {
+                terminal.update(vcx, |terminal, cx| {
+                    terminal.set_agent(Some("worker".into()), None, cx);
+                });
+            };
+            if !answer_first {
+                stops(vcx);
+            }
+            held.release();
+            until(&terminal, vcx, "the answer", |terminal, _| {
+                !terminal.launching
+            });
+            if answer_first {
+                stops(vcx);
+            }
+            assert_eq!(said(&terminal, vcx).as_deref(), Some(EXITED), "{label}");
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+            assert!(vcx.debug_bounds("resume-agent").is_some());
+        }
+    }
+
+    /// Core can refuse to open the pane long before it answers the start. The card
+    /// says that it starts while the pane opens, and then leaves it to the pane to
+    /// say what is wrong.
+    #[gpui::test]
+    fn a_pane_that_cannot_open_says_so_before_its_start_is_answered(cx: &mut gpui::TestAppContext) {
+        const REFUSED: &str = "Not allowed to open worker";
+        let (core, terminal, vcx) = stopped_worker("refused-early", cx);
+        let refused = crate::desktop::tests::FakeReply::refused(403, "forbidden", REFUSED);
+        core.route("POST", OPEN, refused);
+        let held = held_start(&core, &terminal, vcx, started("ready"));
+        terminal.update(vcx, |terminal, cx| terminal.set_agent(None, None, cx));
+        until(&terminal, vcx, "the refusal", |terminal, _| {
+            !terminal.connecting && terminal.error.as_deref() == Some(REFUSED)
+        });
+        for connecting in [true, false] {
+            terminal.update(vcx, |terminal, cx| {
+                terminal.connecting = connecting;
+                cx.notify();
+            });
+            vcx.refresh().unwrap();
+            assert_eq!(vcx.debug_bounds("stopped-card").is_some(), connecting);
+            assert_eq!(vcx.debug_bounds("reopen-remote").is_some(), !connecting);
+        }
+        held.release();
+    }
+
     /// An open that Core refused may end between the press and its release. The start
     /// then still names the agent, and never goes by the name alone.
     #[gpui::test]
@@ -3047,7 +3232,6 @@ mod tests {
     )]
     fn a_started_agent_whose_opens_keep_failing_says_why(cx: &mut gpui::TestAppContext) {
         use crate::desktop::tests::FakeReply;
-        const OPEN: &str = "/api/terminals/open";
         let (core, terminal, vcx) = stopped_worker("started-then-failing", cx);
         let started = serde_json::json!({
             "ok": true, "session": "worker", "already_existed": false, "ready": "not_waited"
