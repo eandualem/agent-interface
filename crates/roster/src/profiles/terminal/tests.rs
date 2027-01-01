@@ -46,6 +46,8 @@ struct Answers {
     machines: (u16, serde_json::Value),
     /// The code it refuses a terminal with, else it opens it.
     refusal: Option<&'static str>,
+    /// How often the terminal is opened, one after the other.
+    opens: usize,
 }
 
 impl Default for Answers {
@@ -55,12 +57,13 @@ impl Default for Answers {
             agents: (200, serde_json::json!({"items": []})),
             machines: (200, serde_json::json!({"machines": []})),
             refusal: None,
+            opens: 1,
         }
     }
 }
 
 /// What a service that `answers` so is asked for, in order, when `agent`'s
-/// terminal is opened, and the kind of error that comes of it.
+/// terminal is opened, and the kind of error that comes of the last open.
 fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<io::ErrorKind>) {
     let (asked, error) = opened_as(agent, None, answers);
     let routes = asked.into_iter().map(|(route, _)| route).collect();
@@ -124,7 +127,12 @@ fn opened_as(
             asked.push((route, said));
         }
     });
-    let error = connection.open_terminal(agent, registration, None).err();
+    let mut error = None;
+    for _ in 0..answers.opens {
+        // As a pane of its own would, with a clone.
+        let pane = connection.clone();
+        error = pane.open_terminal(agent, registration, None).err();
+    }
     drop(UnixStream::connect(directory.path().join("api.sock")).unwrap());
     (service.join().unwrap(), error)
 }
@@ -181,7 +189,7 @@ fn a_changed_registration_is_a_refusal_that_keeps_its_code() {
 fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() {
     use serde_json::json;
     const CHECK: &str = "GET /api/profile";
-    const HOME: &str = "GET /api/agents";
+    const HOME: &str = "GET /api/status/services";
     const OPEN: &str = "POST /api/terminals/open";
     const RUN: &str = "GET /api/runs/0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
     for (agent, lookup) in [
@@ -193,10 +201,10 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
             asked.chain(then.iter().copied()).map(Into::into).collect()
         };
         let asked = |home, status| {
-            let agents = (status, json!({"items": []}));
+            let machines = (status, json!({"machines": []}));
             let answers = Answers {
                 home,
-                agents,
+                machines,
                 ..Answers::default()
             };
             asked_to_open(agent, answers)
@@ -224,6 +232,40 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
     }
 }
 
+/// Only a home older than 0.5.6 can refuse a terminal so. Once it has said that it
+/// is not, no pane asks it again, and none reads the list of agents.
+#[test]
+fn a_home_that_tells_when_it_stops_is_read_once_for_all_terminals() {
+    use serde_json::{Value, json};
+    const CHECK: &str = "GET /api/profile";
+    const HOME: &str = "GET /api/status/services";
+    const OPEN: &str = "POST /api/terminals/open";
+    let read_each_time = [CHECK, HOME, OPEN, CHECK].repeat(2);
+    let read_once = [&[CHECK, HOME, OPEN, CHECK][..], &[CHECK, OPEN, CHECK]].concat();
+    for (home, version, wanted) in [
+        (true, json!("0.5.6"), &read_once),
+        (true, json!("0.6.0"), &read_once),
+        (true, json!("0.5.5"), &read_each_time),
+        (true, json!("0.5.6-rc.1"), &read_each_time),
+        (true, json!("newest"), &read_each_time),
+        (true, Value::Null, &read_each_time),
+        // Another machine's version says nothing of the home.
+        (false, json!("0.5.6"), &read_each_time),
+    ] {
+        let case = format!("home {home}, version {version}");
+        let machine = json!({"id": "other", "home": home, "version": version});
+        let answers = Answers {
+            home: Some(json!(false)),
+            machines: (200, json!({"machines": [machine]})),
+            opens: 2,
+            ..Answers::default()
+        };
+        let (asked, error) = asked_to_open("worker", answers);
+        assert_eq!(&asked, wanted, "{case}");
+        assert_eq!(error, None, "{case}");
+    }
+}
+
 /// A home that is moving is back by itself, so the terminal is asked for again. One
 /// that moved without this machine would refuse it for ever.
 #[test]
@@ -237,7 +279,7 @@ fn a_terminal_waits_for_a_home_that_moves_and_not_for_one_that_moved() {
     ] {
         let answers = Answers {
             home: Some(json!(false)),
-            agents: (status, serde_json::from_str(refusal).unwrap()),
+            machines: (status, serde_json::from_str(refusal).unwrap()),
             ..Answers::default()
         };
         assert_eq!(asked_to_open("worker", answers).1, Some(kind));
@@ -281,7 +323,7 @@ fn only_the_home_takes_a_removal_for_a_machine_out_of_reach() {
 
 /// Away from the home a removal may be meant. It is not when the agent runs on a
 /// machine that is not the home: that one is stopping, and removes nobody. Only
-/// what the home has just said of both machines proves it.
+/// what the home then says of both machines proves it.
 #[test]
 fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
     use serde_json::{Value, json};
@@ -290,14 +332,15 @@ fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
         let third = json!({"id": "third", "home": false});
         json!({"machines": [{"id": "home", "home": home}, third]})
     };
-    let third = || on(json!({"id": "third"}));
+    let third = || (200, on(json!({"id": "third"})));
     let known = || (200, machines(json!(true)));
     let removed = |agent, agents, machines| {
         let answers = Answers {
             home: Some(json!(false)),
-            agents: (200, agents),
+            agents,
             machines,
             refusal: Some("machine_removed"),
+            ..Answers::default()
         };
         asked_to_open(agent, answers).1
     };
@@ -306,9 +349,17 @@ fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
         Some(io::ErrorKind::HostUnreachable)
     );
     for (case, agents, machines) in [
-        ("an agent of the home", on(json!({"id": "home"})), known()),
-        ("an agent of no known machine", on(Value::Null), known()),
-        ("machines not read", third(), (503, known().1)),
+        (
+            "an agent of the home",
+            (200, on(json!({"id": "home"}))),
+            known(),
+        ),
+        (
+            "an agent of no known machine",
+            (200, on(Value::Null)),
+            known(),
+        ),
+        ("agents not read", (503, third().1), known()),
         ("no known home", third(), (200, machines(Value::Null))),
     ] {
         let error = removed("worker", agents, machines);
