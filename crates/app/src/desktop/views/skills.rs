@@ -376,7 +376,7 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         }
     }
     if shown == 0 {
-        rows = rows.child(nothing(pane));
+        rows = rows.child(nothing(pane, cx));
     }
     // The first skill is open until another is chosen.
     if pane.open.is_none()
@@ -414,7 +414,7 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
 
 /// What an empty list says: that the search found nothing, or that there
 /// is nothing.
-fn nothing(pane: &ViewPane) -> Div {
+fn nothing(pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -423,11 +423,15 @@ fn nothing(pane: &ViewPane) -> Div {
             .text_color(c.muted),
         &t.text.row,
     )
-    .child(if pane.query.trim().is_empty() {
-        "None found."
-    } else {
-        "Nothing by that name."
-    })
+    .child(selection::text(
+        pane,
+        if pane.query.trim().is_empty() {
+            "None found."
+        } else {
+            "Nothing by that name."
+        },
+        cx,
+    ))
 }
 
 /// The column a skill's description and what is said of it stand in, no
@@ -619,7 +623,7 @@ fn runtime_split(
         );
     }
     if shown.is_empty() {
-        rows = rows.child(nothing(pane));
+        rows = rows.child(nothing(pane, cx));
     }
     let top = div().children(
         pane.search
@@ -822,7 +826,7 @@ fn index_page(
     header: Div,
     mut column: Div,
     shown: usize,
-    cx: &gpui::App,
+    cx: &Context<ViewPane>,
 ) -> AnyElement {
     let t = tokens();
     let search = div()
@@ -839,7 +843,8 @@ fn index_page(
                 .child(super::connections::hinted(&field, "Find a skill", cx))
         }));
     if shown == 0 && !pane.query.trim().is_empty() {
-        column = column.child(ui::group_note("Nothing by that name."));
+        let words = selection::text(pane, "Nothing by that name.", cx);
+        column = column.child(ui::group_note(words));
     }
     div()
         .size_full()
@@ -859,7 +864,12 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .children(super::additions::button(pane, Kind::Skill, cx));
     let mut column = div();
     let mut shown = 0;
-    for section in sections(pane, library) {
+    let mut sections = sections(pane, library);
+    // Left out below. Selectable text made for them would be copied unseen.
+    if !pane.query.trim().is_empty() && sections.iter().all(|section| section.groups.is_empty()) {
+        sections.clear();
+    }
+    for section in sections {
         // Where the section's skills are kept is under the pointer.
         let title = ui::group_title(section.title, "").id(SharedString::from(format!(
             "skills-section-{}",
@@ -872,7 +882,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             None => title.into_any_element(),
         });
         if section.groups.is_empty() {
-            column = column.child(ui::group_note("None found."));
+            column = column.child(ui::group_note(selection::text(pane, "None found.", cx)));
         }
         for (at, group) in section.groups.into_iter().enumerate() {
             // Skills shared with every agent are headed so.
