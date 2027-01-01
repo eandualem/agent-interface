@@ -543,6 +543,21 @@ impl Render for Browser {
                     },
                 )
                 .detach();
+                cx.subscribe_in(
+                    &terminal,
+                    window,
+                    |browser, terminal, _: &terminal::WordsPressed, window, cx| {
+                        let target = terminal.read(cx).target.clone();
+                        // To the panel, so that Copy is of the words: a client
+                        // kept after a failed switch would take the keys itself.
+                        if browser.choose_terminal(&target, window, cx)
+                            && let Some(focus) = &browser.navigation
+                        {
+                            window.focus(focus, cx);
+                        }
+                    },
+                )
+                .detach();
                 cx.subscribe(
                     &terminal,
                     |browser, terminal, _: &terminal::Starting, cx| {
@@ -1641,6 +1656,17 @@ impl Render for Browser {
                         // or confirm leaving it.
                         && !(super::held::is_held(event) && key.key == "escape")
                         && view.update(cx, |view, cx| view.key(key, window, cx))
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    // A command given to these keys goes first.
+                    if command.is_none()
+                        && browser
+                            .navigation
+                            .as_ref()
+                            .is_some_and(|focus| focus.is_focused(window))
+                        && browser.copy_words(key, cx)
                     {
                         cx.stop_propagation();
                         return;

@@ -21,7 +21,7 @@ use stopped::Launch;
 use super::{
     components as ui, design,
     notes::NoteDrag,
-    views::{NOT_SENT, apart, slow_start},
+    views::{NOT_SENT, apart, selection, slow_start},
 };
 use crate::{
     library,
@@ -34,7 +34,13 @@ use agent_interface_roster::profiles::terminal::RUN_VIEW_ENDED;
 use agent_interface_tmux::connection::SessionWindow;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{Context, Entity, Render, Task, Window, div, prelude::*};
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 static CONNECTION_ATTEMPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -456,6 +462,9 @@ pub(super) struct LiveTerminal {
     launch_result_agent: Option<String>,
     /// The card over a stopped agent's last output.
     card: stopped::Card,
+    /// What is selected of the pane's own words: why its session is not
+    /// shown, under the last output or on the card.
+    said: RefCell<selection::Selection>,
     /// The mark over the last screen of a session that is being opened again.
     mark: calm::Mark,
     /// Whether what the browser sets as it draws changed since this terminal
@@ -516,6 +525,9 @@ pub(super) struct Detach;
 /// The stopped card was clicked. It covers the pane from the pointer, so the
 /// pane does not see the click itself.
 pub(super) struct CardPressed;
+
+/// The pane's own words were pressed, as on the card or in an error.
+pub(super) struct WordsPressed;
 /// The pane was asked to start its agent or to open again: its terminal
 /// takes the keys once it connects.
 pub(super) struct Starting;
@@ -530,6 +542,7 @@ pub(super) struct Connected;
 impl gpui::EventEmitter<RefreshProfile> for LiveTerminal {}
 impl gpui::EventEmitter<Detach> for LiveTerminal {}
 impl gpui::EventEmitter<CardPressed> for LiveTerminal {}
+impl gpui::EventEmitter<WordsPressed> for LiveTerminal {}
 impl gpui::EventEmitter<Starting> for LiveTerminal {}
 impl gpui::EventEmitter<SignInEnded> for LiveTerminal {}
 impl gpui::EventEmitter<OpenTerminal> for LiveTerminal {}
@@ -1065,6 +1078,7 @@ impl LiveTerminal {
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
+            said: Default::default(),
             mark: Default::default(),
             stale: Cell::new(false),
             shown: true,
@@ -1902,6 +1916,7 @@ impl LiveTerminal {
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
+            said: Default::default(),
             mark: Default::default(),
             stale: Cell::new(false),
             shown: true,
@@ -1918,10 +1933,57 @@ impl LiveTerminal {
     }
 }
 
+impl selection::Selectable for LiveTerminal {
+    fn selection(&self) -> &RefCell<selection::Selection> {
+        &self.said
+    }
+}
+
 impl Render for LiveTerminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         super::tests::count_draw(cx.entity_id());
+        // Again if words that changed ended a selection drawn before them.
+        loop {
+            self.said.borrow_mut().begin();
+            let drawn = self.draw(window, cx);
+            if !self.said.borrow_mut().finish() {
+                return drawn;
+            }
+        }
+    }
+}
+
+impl LiveTerminal {
+    /// Copy what is selected of the pane's own words; false for another key
+    /// and while nothing is.
+    pub(super) fn copy_said(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let mut said = self.said.borrow_mut();
+        if !said.has_selection() {
+            return false;
+        }
+        // The terminal's own Copy keys, and those of every view.
+        if crate::view::copies(key) {
+            said.copy(cx);
+            return true;
+        }
+        key.key == "c" && said.key(key, cx)
+    }
+
+    /// Words of the pane's own, to be selected. A press on them chooses their pane, as
+    /// one on a terminal does, and not once it is let go: what a drag selects is then
+    /// what Copy reads, and no program beside it hears the keys.
+    fn words(&self, text: &str, cx: &Context<Self>) -> gpui::Div {
+        div()
+            .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    cx.emit(WordsPressed);
+                }
+            }))
+            .child(selection::text(self, text, cx))
+    }
+
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (design::tokens(), design::colors());
         // Settings changes apply to terminals that are already connected.
         if let Some(view) = &self.view {
@@ -1936,7 +1998,7 @@ impl Render for LiveTerminal {
                 self.applied_appearance = Some(appearance_key);
             }
         }
-        let line = |text: String, color: gpui::Rgba| {
+        let line = |text: gpui::AnyElement, color: gpui::Rgba| {
             ui::text(
                 div()
                     .px(gpui::px(t.space.s12))
@@ -2039,6 +2101,9 @@ impl Render for LiveTerminal {
                 self.applied_quiet_end = Some(quiet_key);
             }
         }
+        let speaks = ended.is_some() || card.is_some();
+        let words =
+            |text: &str, color: gpui::Rgba| line(self.words(text, cx).into_any_element(), color);
         div()
             .debug_selector(|| "live-terminal".into())
             .size_full()
@@ -2050,7 +2115,10 @@ impl Render for LiveTerminal {
             .overflow_hidden()
             .bg(c.surface)
             .when_some(self.access, |el, access| {
-                el.child(line(calm::bar(access, attached).into(), c.muted))
+                el.child(line(
+                    calm::bar(access, attached).into_any_element(),
+                    c.muted,
+                ))
             })
             .child(
                 div()
@@ -2100,7 +2168,7 @@ impl Render for LiveTerminal {
                     ),
             )
             .when(self.connecting && self.error.is_none() && !calm, |el| {
-                el.child(line("Connecting…".into(), c.muted))
+                el.child(line("Connecting…".into_any_element(), c.muted))
             })
             .when_some(ended, |el, ended| {
                 let attached = self.target.leaf.attachment.is_some();
@@ -2113,8 +2181,9 @@ impl Render for LiveTerminal {
                 el.child(
                     div()
                         .id("ended-message")
-                        .when(quiet, |el| {
-                            el.debug_selector(|| "ended-without-alarm".into())
+                        .debug_selector(move || {
+                            let said = ["ended-message", "ended-without-alarm"];
+                            said[usize::from(quiet)].into()
                         })
                         .min_h_0()
                         .scrolls_y()
@@ -2122,12 +2191,20 @@ impl Render for LiveTerminal {
                         .children(
                             if remote {
                                 let silence = doubt.silence.filter(|_| quiet);
-                                silence.or_else(|| self.error.clone())
+                                let counts = doubt.counts && silence.is_some();
+                                let said = silence.or_else(|| self.error.clone());
+                                said.map(|said| (said, counts))
                             } else {
-                                ended.error
+                                ended.error.map(|error| (error, false))
                             }
-                            .map(|error| {
-                                line(error, if quiet { c.muted } else { c.attention_text })
+                            .map(|(error, counts)| {
+                                let color = if quiet { c.muted } else { c.attention_text };
+                                // Each step of the time would end a selection.
+                                if counts {
+                                    line(error.into_any_element(), color)
+                                } else {
+                                    words(&error, color)
+                                }
                             }),
                         )
                         // A shell that no tmux here can open runs all the same.
@@ -2135,7 +2212,7 @@ impl Render for LiveTerminal {
                             (!remote || quiet || view_ended || adds || tries)
                                 && (attached || !self.mismatched),
                             |el| {
-                                let message = line(ended.message, c.muted);
+                                let message = words(&ended.message, c.muted);
                                 el.child(
                                     message
                                         .when(self.another_is_listed(), |el| {
@@ -2149,7 +2226,7 @@ impl Render for LiveTerminal {
                             },
                         )
                         // Shown whole, wrapping, as the service wrote it.
-                        .children(ended.reason.map(|reason| line(reason, c.muted))),
+                        .children(ended.reason.map(|reason| words(&reason, c.muted))),
                 )
                 .child(
                     div()
@@ -2234,6 +2311,7 @@ impl Render for LiveTerminal {
                         .child(card),
                 )
             })
+            .when(speaks, |el| el.child(selection::events(cx)))
             // Last, so it paints over the terminal, whose size it leaves alone.
             .children(mark.map(|(id, said)| {
                 div()

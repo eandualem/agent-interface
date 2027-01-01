@@ -96,7 +96,7 @@ pub(super) mod reading;
 mod reports;
 mod reviews;
 pub(super) mod seen;
-mod selection;
+pub(super) mod selection;
 mod share_menu;
 mod sheets;
 mod skills;

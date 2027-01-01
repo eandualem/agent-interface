@@ -496,6 +496,187 @@ fn a_pane_without_its_session_says_that_nobody_knows_yet_whether_its_agent_runs(
     harness.close(&mut vcx);
 }
 
+/// After a window could not be shown, the client shown before is kept, with its
+/// input held back. Its error is copied all the same, not what that one shows.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn an_error_over_a_client_that_is_kept_is_copied(cx: &mut TestAppContext) {
+    const WHY: &str = "The window could not be shown.";
+    let label = "kept-client";
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, "worker");
+    let core = FakeCore::start_with_tmux(label, Some(server.socket().unwrap()));
+    let (harness, mut vcx) = BrowserHarness::start_on(Some(core), false, listed(label, true), cx);
+    let attachment = Attachment {
+        remote_profile: None,
+        session: "worker".into(),
+        source_socket: None,
+    };
+    let window = harness.window;
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            layout.navigate_mut(|model| model.attach(Some(attachment)));
+            cx.notify();
+        })
+        .unwrap();
+    until(&harness, &mut vcx, "session", attached);
+    until(&harness, &mut vcx, "screen", |terminal, cx| {
+        terminal.view.as_ref().unwrap().read(cx).has_screen()
+    });
+    let pane = window
+        .read_with(&vcx, |browser, _| {
+            browser.terminals.values().next().unwrap().clone()
+        })
+        .unwrap();
+    // As `start_window` leaves it once the fallback has failed too.
+    pane.update(&mut vcx, |terminal, cx| {
+        let view = terminal.view.clone().unwrap();
+        view.update(cx, |view, _| view.suspend_input());
+        terminal.error = Some(WHY.into());
+        cx.notify();
+    });
+    draw(&harness, &mut vcx);
+    vcx.run_until_parked();
+    let said = vcx.debug_bounds("ended-message").unwrap();
+    let space = &crate::desktop::design::tokens().space;
+    let inset = gpui::point(gpui::px(space.s12 + 1.), gpui::px(space.s8 + 3.));
+    let (from, to) = (said.origin + inset, said.bottom_right() - inset);
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    vcx.simulate_mouse_move(from, None, none);
+    vcx.simulate_mouse_down(from, left, none);
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(to, left, none);
+    vcx.simulate_mouse_up(to, left, none);
+    vcx.run_until_parked();
+    let took = window
+        .update(&mut vcx, |_, window, cx| {
+            pane.read(cx).has_focus(window, cx)
+        })
+        .unwrap();
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    harness.close(&mut vcx);
+    let copied = copied.unwrap_or_default();
+    assert!(copied.contains(WHY), "{copied}");
+    assert!(!took, "the client that is kept has the keys");
+}
+
+/// Copy pressed while a card's words are dragged over does not reach the program
+/// in the terminal beside it, which had the keys until the press. On a Mac
+/// Command-C interrupts nothing.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn copy_in_a_drag_over_a_card_does_not_interrupt_the_terminal_beside_it(cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    // Control-C ends `cat`, and its session with it.
+    session_on(&server, "live");
+    let core = FakeCore::start_with_tmux("drag-beside", Some(server.socket().unwrap()));
+    let profile = core.profile_id().to_owned();
+    let states = [("live", "idle"), ("worker", "offline")];
+    let snapshot = Snapshot {
+        states: states
+            .map(|(name, state)| (name.into(), state.into()))
+            .into(),
+        observed_at: Some(Instant::now()),
+        ..Default::default()
+    };
+    let (harness, mut vcx) = BrowserHarness::start_on(Some(core), false, snapshot, cx);
+    let window = harness.window;
+    let attach = |vcx: &mut gpui::VisualTestContext, beside: bool, profile, session: &str| {
+        let attachment = Attachment {
+            remote_profile: profile,
+            session: session.into(),
+            source_socket: None,
+        };
+        let change = |browser: &mut crate::desktop::Browser,
+                      _: &mut Window,
+                      cx: &mut Context<crate::desktop::Browser>| {
+            let layout = browser.layout.as_mut().unwrap();
+            if beside {
+                let right = agent_interface_model::Direction::Right;
+                layout.navigate_mut(|model| model.split(right, "/work".into(), false));
+            }
+            layout.navigate_mut(|model| model.attach(Some(attachment)));
+            cx.notify();
+            browser.selected_pane_id().unwrap()
+        };
+        window.update(vcx, change).unwrap()
+    };
+    let live = attach(&mut vcx, false, None, "live");
+    until(&harness, &mut vcx, "session", |terminal, cx| {
+        attached(terminal, cx) && terminal.view.as_ref().unwrap().read(cx).has_screen()
+    });
+    attach(&mut vcx, true, Some(profile), "worker");
+    until(&harness, &mut vcx, "card", |terminal, _| {
+        terminal.target.remote().is_some() && !terminal.connecting && terminal.error.is_some()
+    });
+    draw(&harness, &mut vcx);
+    vcx.run_until_parked();
+    let none = gpui::Modifiers::none();
+    let terminal = window
+        .read_with(&vcx, |browser, _| browser.terminals[&live].clone())
+        .unwrap();
+    // As a shortcut for the pane beside chooses it.
+    let choose_live = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                let layout = browser.layout.as_mut().unwrap();
+                layout.navigate_mut(|model| model.choose_pane(&live));
+                browser.focus_selected(window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+    };
+    choose_live(&mut vcx);
+    let keyed = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |_, window, cx| terminal.read(cx).has_focus(window, cx))
+            .unwrap()
+    };
+    assert!(keyed(&mut vcx), "the live terminal has the keys");
+    let card = vcx.debug_bounds("stopped-card").unwrap();
+    let from = gpui::point(card.left() + gpui::px(16.), card.top() + gpui::px(16.));
+    let to = card.bottom_right() - gpui::point(gpui::px(4.), gpui::px(3.));
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    vcx.simulate_mouse_move(from, None, none);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("ctrl-c");
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+    choose_live(&mut vcx);
+    vcx.simulate_keystrokes("s t i l l");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let shown = loop {
+        vcx.run_until_parked();
+        let screen = server.run(&["capture-pane", "-p", "-t", "=live:"]);
+        let screen = screen.unwrap_or_else(|error| format!("gone: {error}"));
+        if screen.contains("still") || Instant::now() > deadline {
+            break screen;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    harness.close(&mut vcx);
+    assert_eq!(copied.as_deref(), Some("Not running"));
+    assert!(shown.contains("still"), "cat was interrupted: {shown}");
+}
+
 /// By the time somebody starts such an agent from its menu, its pane tries only
 /// every half minute. It opens at its next tick, once Core says that the agent runs.
 #[gpui::test]

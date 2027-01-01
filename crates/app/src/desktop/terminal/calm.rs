@@ -32,6 +32,8 @@ pub(super) struct Doubt {
     /// What the pane says of its agent's machine, when nothing is known of the
     /// agent because of that.
     pub(super) silence: Option<String>,
+    /// Whether those words say how long ago, and so change as time goes by.
+    pub(super) counts: bool,
 }
 
 impl LiveTerminal {
@@ -50,6 +52,7 @@ impl LiveTerminal {
             unheard: self.remote_restarting && since == Some(false),
             unknown: self.remote_restarting && since.is_none(),
             silence: silence.as_ref().map(Silence::words),
+            counts: matches!(silence, Some(Silence::Away { seen: Some(_), .. })),
         }
     }
 

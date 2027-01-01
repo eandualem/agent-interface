@@ -47,9 +47,27 @@ impl Browser {
                         view.key(&edit_key(key).keystroke, window, cx)
                     })
                 });
+        let handled = handled
+            || (!self.quick.keyed()
+                && self.reader_has_keys(window, cx)
+                && self.copy_words(&edit_key(key).keystroke, cx));
         if !handled {
             cx.propagate();
         }
+    }
+
+    /// Copy what is selected of the chosen pane's own words, such as why its session
+    /// is not shown, unless something stands over them.
+    pub(super) fn copy_words(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let chooser = self.chooser.as_ref().map(|open| &open.destination.pane);
+        !self.profile_flow_here(cx)
+            && self
+                .keyboard_pane()
+                .filter(|pane| chooser != Some(&pane.id))
+                .and_then(|pane| self.terminals.get(&pane.id))
+                .is_some_and(|terminal| {
+                    terminal.update(cx, |terminal, cx| terminal.copy_said(key, cx))
+                })
     }
 
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {

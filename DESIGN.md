@@ -262,6 +262,8 @@ extending an existing component to drawing a similar one in a view.
   first, ticked (**Current CLI**, unmarked and unticked, when Core does not
   name it), then the others, each by its `cli_mark`; otherwise it
   starts the agent's own. The age is redrawn only when it reads otherwise.
+  The card's words can be selected and copied, except those that count time,
+  which would end a selection with each step.
 - **Reconnecting pane** (`terminal/calm.rs`): a remote pane that opens its
   session again by itself, or whose agent exited and the roster has not been
   read since, is no error. Its last screen stays as it is, with no line and no

@@ -385,6 +385,10 @@ impl LiveTerminal {
             (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
         };
         let unanswered = self.launching && waited >= WAITS;
+        let counts = match over {
+            Over::Stopped(_) => self.card.since.is_some(),
+            _ => starting,
+        };
         let reason = match over {
             Over::Stopped(reason) => reason,
             Over::Refused { reason, .. } | Over::Unopened(reason) => Some(reason),
@@ -425,7 +429,12 @@ impl LiveTerminal {
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_color(color)
-                .child(label),
+                // What counts the time would end a selection with each step.
+                .child(if counts {
+                    label.into_any_element()
+                } else {
+                    self.words(&label, cx).into_any_element()
+                }),
         )
         .children(unanswered.then(|| {
             div()
@@ -435,7 +444,10 @@ impl LiveTerminal {
                 .mb(px(t.space.s2))
                 .line_height(gpui::relative(1.5))
                 .text_color(c.text_2)
-                .child("No answer from the agent's machine yet. This can take a few minutes.")
+                .child(self.words(
+                    "No answer from the agent's machine yet. This can take a few minutes.",
+                    cx,
+                ))
         }))
         // Whole, wrapping, as the service wrote it, on a line of its own.
         .children(reason.map(|reason| {
@@ -446,7 +458,7 @@ impl LiveTerminal {
                 .mb(px(t.space.s2))
                 .line_height(gpui::relative(1.5))
                 .text_color(c.text_2)
-                .child(reason)
+                .child(self.words(&reason, cx))
         }))
         .children(buttons)
         // A notice leaves less room for the card in a short split.
@@ -860,7 +872,6 @@ mod tests {
     /// it failed when Core answers that it did.
     #[gpui::test]
     fn a_start_without_an_answer_says_that_it_waits(cx: &mut TestAppContext) {
-        const WHY: &str = "The agent's machine did not prepare the launch.";
         let (harness, mut vcx, worker) = stopped("slow-start", cx);
         let server = harness.server.as_ref().unwrap();
         let answer = server.enqueue_held(
@@ -896,6 +907,422 @@ mod tests {
         let said = terminal.read_with(&vcx, |terminal, _| terminal.launch_result.clone());
         harness.close(&mut vcx);
         assert_eq!(said.map(|result| result.message()).as_deref(), Some(WHY));
+    }
+
+    const WHY: &str = "The agent's machine did not prepare the launch.";
+
+    /// A pane whose start Core refused, saying `WHY`.
+    fn refused(
+        name: &'static str,
+        cx: &mut TestAppContext,
+    ) -> (BrowserHarness, VisualTestContext, String) {
+        let (harness, mut vcx, worker) = stopped(name, cx);
+        let answer = harness.server.as_ref().unwrap().enqueue_held(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::ok(serde_json::json!({
+                "ok": false,
+                "session": "worker",
+                "already_existed": false,
+                "ready": "not_waited",
+                "reason": WHY,
+            })),
+        );
+        click(&mut vcx, "start-agent");
+        answer.wait_arrived();
+        answer.release();
+        drawn(&mut vcx, "terminal-launch-result");
+        (harness, vcx, worker)
+    }
+
+    /// Choose a new pane beside the card's.
+    fn split(harness: &BrowserHarness, vcx: &mut VisualTestContext) {
+        harness
+            .window
+            .update(vcx, |browser, _, cx| {
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|model| model.split(Direction::Right, "/work".into(), false));
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+    }
+
+    /// Wait for the layout: no chooser opens while it is saved.
+    fn until_saved(harness: &BrowserHarness, vcx: &mut VisualTestContext) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while harness
+            .window
+            .read_with(vcx, |browser, _| browser.saving)
+            .unwrap()
+        {
+            assert!(Instant::now() < deadline, "the layout is not saved");
+            std::thread::sleep(Duration::from_millis(5));
+            vcx.run_until_parked();
+        }
+    }
+
+    /// Drag from one place to another and press Copy. What the clipboard holds
+    /// then, which was "before".
+    fn drag_and_copy(
+        vcx: &mut VisualTestContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    ) -> Option<String> {
+        drag_with(vcx, from, to, Modifiers::none())
+    }
+
+    fn drag_with(
+        vcx: &mut VisualTestContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        held: Modifiers,
+    ) -> Option<String> {
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_mouse_move(from, None, held);
+        vcx.simulate_mouse_down(from, MouseButton::Left, held);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, held);
+        vcx.simulate_mouse_up(to, MouseButton::Left, held);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        vcx.run_until_parked();
+        vcx.read_from_clipboard()?.text()
+    }
+
+    /// Why an agent did not start can be selected on its card and copied.
+    #[gpui::test]
+    fn the_reason_on_a_card_is_copied(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = refused("copy-reason", cx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+        );
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.dispatch_action(crate::desktop::Copy);
+        let by_menu = vcx.read_from_clipboard().and_then(|item| item.text());
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(by_menu.as_deref(), Some(WHY));
+    }
+
+    /// A drag that ends beside the card has the keys go to its pane too.
+    #[gpui::test]
+    fn the_reason_is_copied_after_a_drag_that_leaves_the_card(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("copy-reason-beside", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let card = drawn(&mut vcx, "stopped-card");
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            point(said.right() - px(1.), card.bottom() + px(4.)),
+        );
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(chosen, worker);
+    }
+
+    /// The press chooses the card's pane, so Copy before the drag is let go takes what
+    /// it has selected so far.
+    #[gpui::test]
+    fn the_reason_is_copied_while_it_is_dragged_over(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("copy-reason-held", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        // Copy of the Edit menu, and Command-C where it is bound to it.
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.dispatch_action(crate::desktop::Copy);
+        let by_menu = vcx.read_from_clipboard().and_then(|item| item.text());
+        let chosen = chosen(&harness, &vcx);
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some(WHY));
+        assert_eq!(by_menu.as_deref(), Some(WHY));
+        assert_eq!(chosen, worker);
+    }
+
+    /// A chooser opened over the card during the drag takes its place, and has
+    /// Copy to itself once the button is let go.
+    #[gpui::test]
+    fn a_chooser_in_place_of_a_card_dragged_over_has_copy(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("chooser-in-drag", cx);
+        until_saved(&harness, &mut vcx);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_attach(&worker, window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("stopped-card").is_none());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        // With the keys in the panel the chooser stays, and the card behind it.
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                window.focus(browser.navigation.as_ref().unwrap(), cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        let from_panel = vcx.read_from_clipboard().and_then(|item| item.text());
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some("before"));
+        assert_eq!(from_panel.as_deref(), Some("before"));
+    }
+
+    /// A drag with Shift held chooses the card's pane as another does.
+    #[gpui::test]
+    fn the_reason_is_copied_after_a_drag_with_shift(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("copy-reason-shift", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let copied = drag_with(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+            Modifiers::shift(),
+        );
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(chosen, worker);
+        assert_eq!(copied.as_deref(), Some(WHY));
+    }
+
+    /// The press that begins the drag closes Jump, which gives its keys up. The
+    /// card's pane takes them at the release all the same.
+    #[gpui::test]
+    fn a_drag_that_closes_jump_chooses_its_pane(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("jump-then-drag", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_jump(point(px(12.), px(12.)), window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let copied = drag_and_copy(
+            &mut vcx,
+            said.origin + point(px(1.), px(3.)),
+            said.bottom_right() - point(px(1.), px(3.)),
+        );
+        let closed = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.jump.is_none())
+            .unwrap();
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert!(closed, "the press did not close Jump");
+        assert_eq!(chosen, worker);
+        assert_eq!(copied.as_deref(), Some(WHY));
+    }
+
+    /// The pane chosen by a shortcut during the drag stays chosen, though it has no
+    /// keys of its own either.
+    #[gpui::test]
+    fn a_pane_chosen_in_a_drag_stays_chosen(cx: &mut TestAppContext) {
+        choose_in_a_drag(cx);
+    }
+
+    /// Also by keys that copy where nobody gave them to another command.
+    #[gpui::test]
+    fn a_pane_chosen_by_the_keys_of_copy_stays_chosen(cx: &mut TestAppContext) {
+        use crate::desktop::shortcuts::{Chord, Command, current, set};
+        let mut keys = current();
+        let text = if cfg!(target_os = "macos") {
+            "cmd-shift-c"
+        } else {
+            "ctrl-c"
+        };
+        let chord = Chord::parse(text).unwrap();
+        keys.assign(Command::NextPane, chord).unwrap();
+        set(keys);
+        choose_in_a_drag(cx);
+    }
+
+    fn choose_in_a_drag(cx: &mut TestAppContext) {
+        use crate::desktop::shortcuts::{Command, current};
+        let (harness, mut vcx, worker) = refused("next-in-drag", cx);
+        split(&harness, &mut vcx);
+        let other = chosen(&harness, &vcx);
+        let next = current().chord(Command::NextPane).unwrap().to_text();
+        vcx.simulate_keystrokes(&next);
+        vcx.run_until_parked();
+        assert_eq!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        vcx.simulate_keystrokes(&next);
+        vcx.run_until_parked();
+        let by_key = chosen(&harness, &vcx);
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let chosen = chosen(&harness, &vcx);
+        harness.close(&mut vcx);
+        assert_eq!(by_key, other);
+        assert_eq!(chosen, other);
+    }
+
+    /// Settings opened by its shortcut during the drag keeps the keys it took.
+    #[gpui::test]
+    fn settings_opened_in_a_drag_keeps_the_keys(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = refused("settings-in-drag", cx);
+        split(&harness, &mut vcx);
+        assert_ne!(chosen(&harness, &vcx), worker);
+        let said = drawn(&mut vcx, "terminal-launch-result");
+        let from = said.origin + point(px(1.), px(3.));
+        let to = said.bottom_right() - point(px(1.), px(3.));
+        vcx.simulate_mouse_move(from, None, Modifiers::none());
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        // The harness binds no keys of the app: the shortcut, then what it does.
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-,"
+        } else {
+            "ctrl-,"
+        });
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let origin = crate::desktop::settings_profiles::Origin::capture(cx);
+                browser.open_settings(origin, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let chosen = chosen(&harness, &vcx);
+        let panel_has_keys = harness
+            .window
+            .update(&mut vcx, |browser, window, _| {
+                assert!(browser.settings.is_some());
+                browser.navigation.as_ref().unwrap().is_focused(window)
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+        assert!(!panel_has_keys, "the release took the keys from Settings");
+        assert_eq!(chosen, worker);
+    }
+
+    /// Without a time the card's first words stand still, and are copied too.
+    #[gpui::test]
+    fn not_running_is_copied(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = stopped("copy-label", cx);
+        let card = drawn(&mut vcx, "stopped-card");
+        let copied = drag_and_copy(
+            &mut vcx,
+            point(card.left() + px(16.), card.center().y),
+            point(card.right() - px(4.), card.bottom() - px(3.)),
+        );
+        harness.close(&mut vcx);
+        assert_eq!(copied.as_deref(), Some("Not running"));
+    }
+
+    /// So can the error under a pane whose session could not open.
+    #[gpui::test]
+    fn why_a_pane_could_not_open_is_copied(cx: &mut TestAppContext) {
+        const REFUSED: &str = "Not allowed to open worker";
+        let snapshot = Snapshot {
+            states: [("worker".to_owned(), "idle".to_owned())].into(),
+            observed_at: Some(Instant::now()),
+            ..Default::default()
+        };
+        let (harness, mut vcx) = BrowserHarness::start(Some("copy-open"), false, snapshot, cx);
+        let server = harness.server.as_ref().unwrap();
+        server.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::json(
+                403,
+                serde_json::json!({ "detail": { "code": "forbidden", "message": REFUSED } }),
+            ),
+        );
+        let profile = server.profile_id().to_owned();
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                    model.attach(Some(Attachment {
+                        remote_profile: Some(profile),
+                        session: "worker".into(),
+                        source_socket: None,
+                    }))
+                });
+                cx.notify();
+            })
+            .unwrap();
+        let said = drawn(&mut vcx, "ended-message");
+        let space = &crate::desktop::design::tokens().space;
+        let inset = point(px(space.s12 + 1.), px(space.s8 + 3.));
+        let copied = drag_and_copy(&mut vcx, said.origin + inset, said.bottom_right() - inset);
+        harness.close(&mut vcx);
+        let copied = copied.unwrap_or_default();
+        assert!(copied.contains(REFUSED), "{copied}");
     }
 
     /// The count of a start goes on after a wake that came before its second,
