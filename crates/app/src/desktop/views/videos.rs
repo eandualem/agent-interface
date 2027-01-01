@@ -507,16 +507,19 @@ impl Videos {
                 }),
             ));
         } else if !matches!(self.next, Next::Failed(_)) {
-            page = page.child(listing::nothing(match self.next {
+            let line = match self.next {
                 Next::End if self.query.author_id.is_none() && self.query.search.is_empty() => {
                     "No videos yet"
                 }
                 Next::End => "Nothing matches",
                 Next::Absent => "Videos need a newer Agent Interface Core",
                 _ => "Reading…",
-            }));
+            };
+            page = page.child(listing::nothing(selection::text(self, line, cx)));
         }
         if let Next::Failed(_) = self.next {
+            // Not selectable: it comes below the cards, and text that is new on a
+            // page ends the selection, which may be a card's title.
             page = page.child(
                 div()
                     .flex_shrink_0()

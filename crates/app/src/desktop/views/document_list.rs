@@ -225,7 +225,11 @@ pub(super) fn body(
             .child(listing::rows(rows));
     }
     if shown.is_empty() {
-        scroll = scroll.child(listing::nothing(shown.nothing(filter, "No documents yet")));
+        scroll = scroll.child(listing::nothing(super::selection::text(
+            pane,
+            shown.nothing(filter, "No documents yet"),
+            cx,
+        )));
     }
     scroll = scroll.child(paging(pane, page, cx));
     // The note goes once the document is restored, here or elsewhere.

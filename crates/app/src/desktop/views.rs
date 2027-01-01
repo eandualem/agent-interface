@@ -3267,7 +3267,8 @@ impl ViewPane {
         {
             return true;
         }
-        if let Some(videos) = self.videos.as_ref().filter(|_| self.shown == Shown::Videos)
+        // Also one opened from the Document that is under it.
+        if let Some(videos) = self.videos_shown(cx)
             && videos.update(cx, |videos, cx| videos.notice_key(key, cx))
         {
             return true;

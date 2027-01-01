@@ -706,6 +706,59 @@ fn why_a_video_is_not_shown_wraps_in_a_slim_pane(cx: &mut TestAppContext) {
     pane.finish();
 }
 
+/// A person can hand it on, as to the agent that made the video, whether it was
+/// opened in the list or from a Document.
+#[gpui::test]
+fn why_a_video_is_not_shown_can_be_copied(cx: &mut TestAppContext) {
+    let why = "It lacks a player";
+    let copy = gpui::Keystroke::parse("secondary-c").unwrap();
+    let mut wrong = Vec::new();
+    for listed in [true, false] {
+        let label = format!("videos-copied-{listed}");
+        let mut pane = BoundViewHarness::open_section(&label, Section::Documents, |_| {}, cx);
+        pane.update(|pane, window, cx| {
+            if listed {
+                pane.open_section(Section::Videos, window, cx);
+            }
+            let videos = pane.videos(window, cx).unwrap();
+            videos.update(cx, |videos, cx| {
+                videos.lacks = Some(why.into());
+                videos.open(record("boats", "video/mp4"), listed, window, cx);
+            });
+        });
+        pane.draw();
+        let line = pane.visual.debug_bounds("list-nothing").unwrap();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        let from = gpui::point(line.left() + gpui::px(1.), line.center().y);
+        let to = gpui::point(line.right() + gpui::px(20.), line.center().y);
+        pane.visual.simulate_mouse_down(from, left, none);
+        pane.visual.simulate_mouse_move(to, left, none);
+        pane.visual.simulate_mouse_up(to, left, none);
+        pane.draw();
+        // Where the video has the keys, and where the pane around it does.
+        for has_keys in [true, false] {
+            let before = gpui::ClipboardItem::new_string("before".into());
+            pane.visual.write_to_clipboard(before);
+            if has_keys {
+                pane.update(|pane, window, cx| {
+                    let videos = pane.videos.clone().unwrap();
+                    window.focus(&videos.read(cx).focus.clone(), cx);
+                });
+                pane.visual.simulate_keystrokes("secondary-c");
+            } else {
+                pane.update(|pane, window, cx| pane.key(&copy, window, cx));
+            }
+            let copied = pane.visual.read_from_clipboard();
+            let copied = copied.and_then(|item| item.text());
+            if copied.as_deref() != Some(why) {
+                wrong.push((listed, has_keys, copied));
+            }
+        }
+        pane.finish();
+    }
+    assert!(wrong.is_empty(), "listed, has the keys, copied: {wrong:?}");
+}
+
 #[gpui::test]
 fn a_version_found_while_its_pane_is_away_waits_and_stands_there_paused(cx: &mut TestAppContext) {
     let (mut pane, videos, answer, _file) = asked_for_a_version("videos-version-away", Some(7), cx);

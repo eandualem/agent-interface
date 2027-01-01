@@ -269,7 +269,11 @@ impl Sheets {
         // Before its first read the shelf is not known to be empty: it says
         // so while reading, and after a failed read the error says why.
         if self.client.is_some() && shown.is_empty() {
-            scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet")));
+            scroll = scroll.child(listing::nothing(super::super::selection::text(
+                self,
+                shown.nothing(&self.list, "No sheets yet"),
+                cx,
+            )));
         } else if self.client.is_none() && (self.busy || self.error.is_none()) {
             scroll = scroll.child(listing::nothing("Reading…"));
         }
