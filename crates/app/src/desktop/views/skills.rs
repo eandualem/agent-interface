@@ -1238,6 +1238,23 @@ mod tests {
             move |core| {
                 core.route(
                     "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/builder",
+                    FakeReply::ok(json!({
+                        "tags": [],
+                        "skills": [],
+                        "repository": [],
+                        "user_directories": [],
+                        "user": [],
+                        "notices": []
+                    })),
+                );
+                core.route(
+                    "GET",
                     "/api/skills",
                     // As the service answers: no folders, so no paths.
                     FakeReply::ok(json!({
@@ -1325,7 +1342,7 @@ mod tests {
             copied,
             [
                 format!("rust-audit\n\nEvery agent\n\n{purpose}\n\n{text}"),
-                format!("rust-audit\n\n{purpose}\n\nreaches 1 agent\n\n{text}"),
+                format!("rust-audit\n\n{purpose}\n\nreaches every agent\n\n{text}"),
             ],
             "copied in the order it stands: side by side, then in one column"
         );
