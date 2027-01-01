@@ -1886,8 +1886,8 @@ fn a_key_from_a_page_acts_in_the_pane_of_that_page(cx: &mut TestAppContext) {
     let other = super::split_current_pane(window, &mut vcx, right, true);
     let on_key = window
         .update(&mut vcx, |browser, window, cx| {
-            let chosen = browser.keyboard_pane().map(|leaf| leaf.id.clone());
-            assert_eq!(chosen.as_ref(), Some(&other));
+            let layout = browser.layout.as_mut().unwrap();
+            assert!(layout.navigate_mut(|model| model.choose_pane(&other)));
             browser.views[&pane].0.read(cx).focus_page_for_test();
             linux_dispatch(window, cx)
         })
