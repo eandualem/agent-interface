@@ -284,7 +284,8 @@ fn a_late_answer_takes_nobody_from_where_they_went(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("enter");
     test_core::draw_window(&mut visual);
     assert_eq!(found(&window, &visual), Some((2, 11, 71)));
-    let acts: [(fn(&mut Code, &mut Context<Code>), (usize, usize)); 2] = [
+    type Act = fn(&mut Code, &mut Context<Code>);
+    let acts: [(Act, (usize, usize)); 2] = [
         (
             |code, cx| {
                 let back = file::Step::Previous;
