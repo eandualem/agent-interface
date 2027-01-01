@@ -6,7 +6,7 @@
 
 use super::{Grid, hit_pane, selection_point};
 use crate::agent_browser::web_address;
-use agent_interface_term::{Attributes, Cell, Screen, Width};
+use agent_interface_term::{Attributes, Screen, Width};
 use agent_interface_tmux::control::PaneId;
 use gpui::{Pixels, Point, Window, px};
 use std::ops::Range;
@@ -46,35 +46,27 @@ impl Address {
             let rest = &word[*at..];
             rest.starts_with("http://") || rest.starts_with("https://")
         });
-        // One in quotes stands for itself, also right behind another.
-        let quoted = |scheme: &usize| word[..*scheme].ends_with('\'');
+        // One in quotes or brackets stands for itself, also behind another.
+        let opened = |scheme: usize| {
+            let before = word[..scheme].chars().next_back();
+            before.filter(|before| matches!(before, '\'' | '(' | '['))
+        };
         let scheme = schemes
             .clone()
-            .filter(|scheme| start + scheme <= at && quoted(scheme))
+            .filter(|scheme| start + scheme <= at && opened(*scheme).is_some())
             .last()
             .or_else(|| schemes.next())?;
-        let mut url = &line[start + scheme..end];
-        if quoted(&scheme) {
-            url = url.split('\'').next().unwrap_or(url);
-        }
-        let url = without_punctuation(url);
+        let open_ended = &line[start + scheme..end];
+        let closed = opened(scheme).and_then(|opened| up_to_close(open_ended, opened));
+        let url = without_punctuation(closed.unwrap_or(open_ended));
         let taken = start + scheme..start + scheme + url.len();
-        // Letters up to the end of the last row may go on below it, a wide one
-        // also behind a blank.
-        if !taken.contains(&at) || (end + 1 >= line.len() && last + 1 == screen.rows()) {
+        if !taken.contains(&at) {
             return None;
         }
-        // What goes on in other letters is another address than its beginning.
-        let cell = |at: usize| screen.cell(first + (at / cols) as u16, (at % cols) as u16);
-        let other = |(text, next): &(&str, Cell)| {
-            !next.style.attributes.contains(Attributes::INVISIBLE)
-                && text.chars().next().is_some_and(char::is_alphanumeric)
-        };
-        // A wide one that did not fit the row leaves its last column blank.
-        let wrapped = (end + 1).is_multiple_of(cols)
-            && cell(end).is_some_and(|(text, _)| text.trim().is_empty())
-            && cell(end + 1).is_some_and(|next| next.1.width == Width::Wide && other(&next));
-        if wrapped || cell(end).is_some_and(|next| other(&next)) {
+        // The beginning of a longer one is another address. In the last row it
+        // may go on below, with a wide letter also behind a blank.
+        let below = end + 1 >= line.len() && last + 1 == screen.rows();
+        if closed.is_none() && (below || goes_on(screen, first, end)) {
             return None;
         }
         let url = web_address(url)?.to_owned();
@@ -90,15 +82,60 @@ impl Address {
     }
 }
 
-/// The cell's text, if it can be part of an address. Square brackets stand
-/// around one far more often than in it.
+/// What of `address` stands before the quote or bracket that closes `opened`.
+fn up_to_close(address: &str, opened: char) -> Option<&str> {
+    let closes = match opened {
+        '(' => ')',
+        '[' => ']',
+        quote => quote,
+    };
+    let mut inner = 0;
+    let close = address.find(|letter| {
+        if letter == closes && inner == 0 {
+            return true;
+        }
+        if letter == closes {
+            inner -= 1;
+        } else if letter == opened {
+            inner += 1;
+        }
+        false
+    })?;
+    Some(&address[..close])
+}
+
+/// Whether what ends an address at cell `end`, counted from the row `first`,
+/// belongs to it all the same: a letter outside ASCII, a place to fill in, or a
+/// printed dash or apostrophe inside a word.
+fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
+    let cols = usize::from(screen.cols());
+    let seen = |at: usize| {
+        let (text, cell) = screen.cell(first + (at / cols) as u16, (at % cols) as u16)?;
+        let hidden = cell.style.attributes.contains(Attributes::INVISIBLE);
+        let letter = text.chars().next().filter(|_| !hidden);
+        Some((letter.unwrap_or(' '), cell.width))
+    };
+    let word = |at: usize| seen(at).filter(|(letter, _)| letter.is_alphanumeric());
+    match seen(end) {
+        // A wide letter that did not fit the row leaves its last column blank.
+        Some((' ', _)) => {
+            (end + 1).is_multiple_of(cols)
+                && word(end + 1).is_some_and(|(_, width)| width == Width::Wide)
+        }
+        Some(('\u{2010}'..='\u{2015}' | '\u{2019}', _)) => word(end + 1).is_some(),
+        Some((letter, _)) => letter == '{' || letter.is_alphanumeric(),
+        None => false,
+    }
+}
+
+/// The cell's text, if it can be part of an address.
 fn letter(screen: &Screen, row: u16, col: u16) -> Option<char> {
     let (text, cell) = screen.cell(row, col)?;
     if cell.style.attributes.contains(Attributes::INVISIBLE) {
         return None;
     }
     match text.as_bytes() {
-        [byte] if byte.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+,;=%".contains(byte) => {
+        [byte] if byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(byte) => {
             Some(char::from(*byte))
         }
         _ => None,
@@ -116,13 +153,16 @@ fn runs_on(screen: &Screen, row: u16) -> bool {
 
 /// `address` without what ends the sentence or the brackets it stands in.
 fn without_punctuation(address: &str) -> &str {
-    let count = |sought| address.matches(sought).count();
-    let (mut opened, mut closed, mut quotes) = (count('('), count(')'), count('\''));
+    let count = |sought| address.matches(sought).count() as isize;
+    let (mut round, mut square) = (count(')') - count('('), count(']') - count('['));
+    let only_quote = count('\'') == 1;
     address.trim_end_matches(|last| {
         match last {
-            ')' if closed > opened => closed -= 1,
-            '(' => opened -= 1,
-            '\'' if quotes % 2 == 1 => quotes -= 1,
+            ')' if round > 0 => round -= 1,
+            ']' if square > 0 => square -= 1,
+            '(' => round += 1,
+            '[' => square += 1,
+            '\'' => return only_quote,
             '.' | ',' | ';' | ':' | '!' | '?' | '*' => {}
             _ => return false,
         }
@@ -219,6 +259,13 @@ mod tests {
             ("['https://a.dev/x','y']", "https://a.dev/x"),
             ("at 'https://a.dev/x'.", "https://a.dev/x"),
             ("https://a.dev/?q='abc'.", "https://a.dev/?q='abc'"),
+            ("https://a.dev/O'B?q='abc'", "https://a.dev/O'B?q='abc'"),
+            ("'see https://a.dev/x'", "https://a.dev/x"),
+            ("'https://a.dev/?t[]=x&t[]=y'", "https://a.dev/?t[]=x&t[]=y"),
+            ("[https://a.dev/x](https://b.dev/y)", "https://a.dev/x"),
+            ("(at https://a.dev/x_(y))", "https://a.dev/x_(y)"),
+            ("http://[::1]:8080/", "http://[::1]:8080/"),
+            ("https://a.dev/x\u{2014} and", "https://a.dev/x"),
             ("https://a.dev/x_(y)).", "https://a.dev/x_(y)"),
             ("**http://localhost:3000/**", "http://localhost:3000/"),
         ] {
@@ -243,11 +290,23 @@ mod tests {
     }
 
     #[test]
-    fn each_of_two_quoted_addresses_opens_by_itself() {
-        let screen = screen(40, "['https://a.dev/x','https://b.dev/y']");
-        let found = [10, 30].map(|col| Address::at(&screen, 0, col).map(|found| found.url));
-        let expected = ["https://a.dev/x", "https://b.dev/y"].map(|url| Some(url.into()));
-        assert_eq!(found, expected);
+    fn each_of_two_enclosed_addresses_opens_by_itself() {
+        for (text, second) in [
+            (
+                "['https://a.dev/x','https://b.dev/y']",
+                Some("https://b.dev/y"),
+            ),
+            (
+                "[https://a.dev/x](https://b.dev/y)",
+                Some("https://b.dev/y"),
+            ),
+            ("['https://a.dev/x','https://b.dev/ö']", None),
+        ] {
+            let screen = screen(40, text);
+            let found = [10, 30].map(|col| Address::at(&screen, 0, col).map(|found| found.url));
+            let found = found.each_ref().map(Option::as_deref);
+            assert_eq!(found, [Some("https://a.dev/x"), second], "{text}");
+        }
     }
 
     /// Its beginning alone would be another site or page.
@@ -256,6 +315,9 @@ mod tests {
         for (cols, text) in [
             (40, "https://example.com.例子.test/path"),
             (40, "https://a.dev/wiki/Köln"),
+            (40, "https://a.dev/2024\u{2013}2025.pdf"),
+            (40, "https://a.dev/O\u{2019}Brien"),
+            (40, "https://a.dev/users/{id}"),
             (40, "https://a.dev/wiki/Ko\u{308}ln"),
             // The wide letter does not fit the last column, or begins a row.
             (19, "https://a.dev/xyz.例"),
