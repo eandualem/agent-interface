@@ -434,7 +434,8 @@ impl LiveTerminal {
         }
         self.running = running;
         self.awaited = running;
-        // A pane behind another tab hears here first that what was started is up.
+        // What was started here is up. Core answers the start only once the CLI is at
+        // its prompt, and the pane does not wait for that.
         let came_up = running && self.launching && !self.came_up;
         self.came_up |= came_up;
         if running && (self.remote_restarting || came_up) {

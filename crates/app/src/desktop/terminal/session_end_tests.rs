@@ -914,10 +914,26 @@ impl Worker {
 
     /// The roster lists it stopped, or running.
     fn listed(&self, stopped: bool, cx: &mut TestAppContext) {
+        let profile = self.pane.core.connection().identity().clone();
+        let machine = match &self.server {
+            Some(_) => profile.installation_id.clone(),
+            None => "other-machine".into(),
+        };
+        let state = if stopped { "offline" } else { "starting" };
+        let listed = serde_json::json!({ "items": [{
+            "name": "worker", "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "runtime": "codex", "state": state, "online": !stopped,
+            "machine": { "id": machine, "name": "laptop" }
+        }] });
+        let mut snapshot = Snapshot::default();
+        snapshot.update(listed.to_string().as_bytes());
+        let agents = crate::desktop::agent_status::LiveAgents::for_identity(profile, snapshot);
         let agent = stopped.then(|| "worker".to_owned());
-        self.pane
-            .terminal
-            .update(cx, |terminal, cx| terminal.set_agent(agent, None, cx));
+        // As each frame does.
+        self.pane.terminal.update(cx, |terminal, cx| {
+            terminal.set_agent(agent, None, cx);
+            terminal.set_restart(Some(("worker".into(), agents)), cx);
+        });
     }
 
     /// What the card would say its start came to.

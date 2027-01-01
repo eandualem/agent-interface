@@ -189,8 +189,10 @@ impl LiveTerminal {
     fn over(&self, ended: &Ended, agent: Option<&str>) -> Option<Over> {
         let launch = self.card.launch.clone();
         let (started, opening) = (self.launch_worked(), self.opening());
-        // Core may answer long after the roster lists the agent running, or before.
-        if (self.launching && self.agent.is_some()) || ((self.launching || started) && opening) {
+        // Core may answer long after the roster lists the agent running, or before. One
+        // that has stopped again has an answer coming, which says why.
+        let waits = self.launching && (self.agent.is_some() || !self.came_up);
+        if waits || ((self.launching || started) && opening) {
             return launch.map(Over::Starting);
         }
         // A remote agent the roster lists running, whose pane failed to open.
@@ -375,7 +377,7 @@ impl LiveTerminal {
             (minutes, seconds) => format!("{label} · {minutes}m {seconds}s"),
         };
         // Once the roster lists it running, its machine has been heard from.
-        let unanswered = self.launching && self.agent.is_some() && waited >= WAITS;
+        let unanswered = self.launching && !self.came_up && waited >= WAITS;
         let counts = match over {
             Over::Stopped(_) => self.card.since.is_some(),
             _ => starting,
