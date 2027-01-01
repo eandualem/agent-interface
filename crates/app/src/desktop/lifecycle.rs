@@ -509,7 +509,7 @@ impl Browser {
         self.collapsed_swarms.clear();
         self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();
-        self.restarts.clear();
+        self.under_way.clear();
         self.save_notice = None;
         self.stop_reader(cx);
         self.terminals.clear();
@@ -2233,7 +2233,7 @@ mod tests {
         fn said(harness: &BrowserHarness, vcx: &gpui::VisualTestContext) -> Option<String> {
             harness
                 .window
-                .read_with(vcx, |b, _| b.message().or_else(|| b.restarting()))
+                .read_with(vcx, |b, _| b.message().or_else(|| b.under_way()))
                 .unwrap()
         }
 

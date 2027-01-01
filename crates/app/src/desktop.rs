@@ -721,10 +721,9 @@ struct Browser {
     collapsed_swarms: std::collections::HashSet<String>,
     /// Pending menu starts, stops and restarts by profile ID and agent name.
     agent_actions_in_flight: std::collections::HashSet<(String, String)>,
-    /// Whose start from the agent menu the status row spoke of last, by the same key.
-    said_start: Option<(String, String)>,
-    /// Restarts asked for in the agent menu, the newest last, until each has ended.
-    restarts: Vec<Rc<menu_actions::MenuRestart>>,
+    /// Starts and restarts asked for in the agent menu, the newest last: a start
+    /// until Core answers it, a restart until it has ended.
+    under_way: Vec<Rc<menu_actions::UnderWay>>,
     /// Swarms seen running, by workspace and swarm name, with their server
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.

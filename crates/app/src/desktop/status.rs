@@ -805,7 +805,7 @@ impl Browser {
         if !shows_workspace {
             self.row_editing = false;
         }
-        let message = self.message().or_else(|| self.restarting());
+        let message = self.message().or_else(|| self.under_way());
         // A mode says what it is at the left; its keys take the middle.
         let mode: Option<Vec<(&'static str, bool)>> = if self
             .peer_edit
