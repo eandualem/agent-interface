@@ -682,13 +682,13 @@ impl Videos {
     }
 
     /// What stands in the list's place while a video is open.
-    pub(super) fn draw_open(&self, cx: &gpui::App) -> Option<gpui::Div> {
+    pub(super) fn draw_open(&self, cx: &Context<Self>) -> Option<gpui::Div> {
         // Left by a frame that drew no page to take it.
         let cover = self.chat_cover();
         cover.set(None);
         let menu = self.versions.menu_cover();
         let inside = match &self.open.as_ref()?.state {
-            State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
+            State::Refused(why) => listing::nothing(self, why, cx).into_any_element(),
             State::Plays(player) if player.found => {
                 let (page, placing) = (player.page.clone(), self.placing.clone());
                 gpui::canvas(
@@ -706,7 +706,7 @@ impl Videos {
                 .into_any_element()
             }
             State::Sought(_) | State::Plays(_) => {
-                listing::nothing("Opening video…").into_any_element()
+                listing::nothing(self, "Opening video…", cx).into_any_element()
             }
         };
         Some(self.beside_chat(inside, cx).bg(listing::page_ground()))

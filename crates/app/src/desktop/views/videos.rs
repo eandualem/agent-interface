@@ -507,14 +507,15 @@ impl Videos {
                 }),
             ));
         } else if !matches!(self.next, Next::Failed(_)) {
-            page = page.child(listing::nothing(match self.next {
+            let line = match self.next {
                 Next::End if self.query.author_id.is_none() && self.query.search.is_empty() => {
                     "No videos yet"
                 }
                 Next::End => "Nothing matches",
                 Next::Absent => "Videos need a newer Agent Interface Core",
                 _ => "Reading…",
-            }));
+            };
+            page = page.child(listing::nothing(self, line, cx));
         }
         if let Next::Failed(_) = self.next {
             page = page.child(
@@ -523,7 +524,7 @@ impl Videos {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(listing::nothing("The videos could not be read"))
+                    .child(listing::nothing(self, "The videos could not be read", cx))
                     .child(
                         ui::text_action("videos-again", "Try again")
                             .on_click(cx.listener(|view, _, _, cx| view.try_again(cx))),
