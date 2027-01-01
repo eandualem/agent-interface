@@ -2010,60 +2010,102 @@ mod tests {
             }
         }
 
-        /// The agent runs before its start has its answer: its terminal can be opened.
-        #[cfg(debug_assertions)]
+        /// What the row said before gives way to a start, and is back after it.
         #[gpui::test]
-        fn a_menu_opens_the_terminal_of_an_agent_that_is_still_starting(cx: &mut TestAppContext) {
+        fn a_start_from_the_menu_is_said_over_an_older_message(cx: &mut TestAppContext) {
+            const OLDER: &str = "The layout could not be read.";
             let snapshot = coder_snapshot("offline", None);
-            let (harness, mut vcx) = BrowserHarness::start(Some("lc-opens"), true, snapshot, cx);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-older"), true, snapshot, cx);
             let server = harness.server.as_ref().unwrap();
             let up = FakeReply::ok(serde_json::json!({
                 "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
             }));
             let held = server.enqueue_held("POST", "/api/agents/coder/start", up);
-            start_coder(&harness, &mut vcx);
-            held.wait_arrived();
-            let mut runs = Snapshot::default();
-            let listed = serde_json::json!({ "items": [{
-                "name": "coder", "state": "busy", "state_source": "push", "online": true,
-                "machine": { "id": "other-machine", "name": "laptop" },
-            }] });
-            runs.update(listed.to_string().as_bytes());
-            harness.agents.as_ref().unwrap().update(runs);
             harness
                 .window
-                .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
-                })
+                .update(&mut vcx, |browser, _, _| browser.error = Some(OLDER.into()))
                 .unwrap();
-            vcx.refresh().unwrap();
-            // Whether the menu is open, and whether it asks before it stops.
-            let menu = |vcx: &VisualTestContext| {
-                harness
-                    .window
-                    .read_with(vcx, |browser, _| {
-                        browser.agent_menu.as_ref().map(|menu| menu.confirming_stop)
-                    })
-                    .unwrap()
-            };
-            click(&mut vcx, "agent-action-stop");
-            assert_eq!(menu(&vcx), Some(false), "Stop waits for the answer");
-            click(&mut vcx, "agent-action-open");
-            assert_eq!(menu(&vcx), None, "Open terminal does not");
-            harness.wait_until(&mut vcx, |browser| {
-                let pane = browser.layout.as_ref().unwrap().model().pane();
-                let shown = pane.and_then(|pane| pane.attachment.as_ref());
-                shown.is_some_and(|shown| {
-                    shown.session == "coder"
-                        && shown.remote_profile.as_deref() == Some(server.profile_id())
-                })
-            });
-            let waits = |browser: &Browser| !browser.agent_actions_in_flight.is_empty();
-            let waits = harness.window.read_with(&vcx, |browser, _| waits(browser));
-            assert!(waits.unwrap(), "Core has not answered the start");
+            assert_eq!(said(&harness, &vcx).as_deref(), Some(OLDER));
+            start_coder(&harness, &mut vcx);
+            held.wait_arrived();
+            assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
             held.release();
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            assert_eq!(said(&harness, &vcx).as_deref(), Some(OLDER));
             harness.close(&mut vcx);
+        }
+
+        /// The agent's terminal can be opened before Core has answered, and the row
+        /// goes on saying what was asked for.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_menu_opens_the_terminal_while_core_has_yet_to_answer(cx: &mut TestAppContext) {
+            let (start, stop) = (AgentAction::Start { resume: false }, AgentAction::Stop);
+            for (label, action, verb, state, pending) in [
+                ("lc-opens", start, "start", "offline", "Starting coder…"),
+                ("lc-opens-stop", stop, "stop", "busy", "Stopping coder…"),
+            ] {
+                let snapshot = coder_snapshot(state, None);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let done = FakeReply::ok(serde_json::json!({
+                    "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                }));
+                let path = format!("/api/agents/coder/{verb}");
+                let held = server.enqueue_held("POST", &path, done);
+                let open_menu = |vcx: &mut VisualTestContext| {
+                    harness
+                        .window
+                        .update(vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu("coder", None, at, window, cx);
+                            browser.agent_menu.as_ref().unwrap().ticket.clone()
+                        })
+                        .unwrap()
+                };
+                let ticket = open_menu(&mut vcx);
+                harness
+                    .window
+                    .update(&mut vcx, |browser, window, cx| {
+                        browser.agent_action(&ticket, action, window, cx);
+                    })
+                    .unwrap();
+                held.wait_arrived();
+                let mut runs = Snapshot::default();
+                let listed = serde_json::json!({ "items": [{
+                    "name": "coder", "state": "busy", "state_source": "push", "online": true,
+                    "machine": { "id": "other-machine", "name": "laptop" },
+                }] });
+                runs.update(listed.to_string().as_bytes());
+                harness.agents.as_ref().unwrap().update(runs);
+                open_menu(&mut vcx);
+                vcx.refresh().unwrap();
+                // Whether the menu is open, and whether it asks before it stops.
+                let menu = |vcx: &VisualTestContext| {
+                    harness
+                        .window
+                        .read_with(vcx, |browser, _| {
+                            browser.agent_menu.as_ref().map(|menu| menu.confirming_stop)
+                        })
+                        .unwrap()
+                };
+                click(&mut vcx, "agent-action-stop");
+                assert_eq!(menu(&vcx), Some(false), "{label}: Stop waits");
+                click(&mut vcx, "agent-action-open");
+                assert_eq!(menu(&vcx), None, "{label}: Open terminal does not");
+                harness.wait_until(&mut vcx, |browser| {
+                    let pane = browser.layout.as_ref().unwrap().model().pane();
+                    let shown = pane.and_then(|pane| pane.attachment.as_ref());
+                    shown.is_some_and(|shown| {
+                        shown.session == "coder"
+                            && shown.remote_profile.as_deref() == Some(server.profile_id())
+                    })
+                });
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(pending), "{label}");
+                held.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                harness.close(&mut vcx);
+            }
         }
 
         /// Core can take minutes to answer a start from the menu.
