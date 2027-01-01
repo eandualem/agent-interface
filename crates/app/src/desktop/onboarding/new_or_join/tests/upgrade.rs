@@ -29,6 +29,26 @@ fn starting_the_service_during_a_core_upgrade(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn why_the_first_profile_was_not_made_is_copied(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[]);
+    updating(&machine, "initialize");
+    let (_library, window, mut cx) = first_run_on(&machine, cx);
+    click("first-new", &mut cx);
+    assert!(!shows("profile-reason-copy", &mut cx), "nothing failed yet");
+    click("profile-flow-continue", &mut cx);
+    assert!(
+        shows("profile-reason-copy", &mut cx),
+        "nothing copies the reason"
+    );
+    click("profile-reason-copy", &mut cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(UPDATING));
+    assert_eq!(machine.actions(), ["initialize"], "a copy sends nothing");
+    close_browser(window, &mut cx);
+}
+
+#[gpui::test]
 fn making_the_first_profile_during_a_core_upgrade(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.lists(&[]);

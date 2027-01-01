@@ -1014,8 +1014,9 @@ and two of them, each with when it is the right one and Copy. Check tools again
 stands below.
 
 Errors are `meta` in `attention_text` under the button. Why an install, a start
-or a join failed has Copy under it (`components::copy_reason`), or Copy the reason
-by the buttons where it is the line under the title. It is no selection, as the
+or a join failed, or a profile can't be made or opened, has Copy under it
+(`components::copy_reason`), or Copy the reason by the buttons where it is the line
+under the title. It is no selection, as the
 page's fields and buttons have the keys. What the app itself asks of a field has
 none, nor has a join that was denied, lapsed or cancelled. On the Join page the
 reason Core gives for not taking a join on yet is no error: it is `muted` until

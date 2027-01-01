@@ -543,8 +543,10 @@ fn leave_name(failed: bool, exit: impl FnOnce(&mut VisualTestContext), cx: &mut 
         wait_until(cx, window, |_, _| !machine.sent().is_empty());
         settle(cx);
     }
-    // Past Add (when offered) and Continue or Try again to the way out.
-    keys::tabs(2 + usize::from(shows("git-add", cx)), cx);
+    // Past Add (when offered), Continue or Try again and, after a failure, the
+    // Copy of its reason to the way out.
+    let add = usize::from(shows("git-add", cx));
+    keys::tabs(2 + add + usize::from(failed), cx);
     keys::held("enter", cx);
     let expected = vec!["initialize"; usize::from(failed)];
     assert_eq!(machine.actions(), expected);

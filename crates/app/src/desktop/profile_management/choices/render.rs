@@ -981,7 +981,7 @@ impl Form {
             .as_ref()
             .filter(|_| busy)
             .map(|(pane, _)| setup::stage(pane.read(cx).step(), &name));
-        let reason = failure
+        let problem = failure
             .map(|failure| {
                 match self.start.as_ref().and_then(|(pane, _)| pane.read(cx).saved_open()) {
                     Some(true) if self.changed => format!(
@@ -993,12 +993,8 @@ impl Form {
                     _ => failure,
                 }
             })
-            .or(install_failed);
-        let copy = reason
-            .clone()
-            .map(|reason| ui::copy_reason("setup-choice-copy", "Copy", reason.into(), window, cx));
-        // The app's own word on the form is nothing to pass on.
-        let problem = reason.or(self.error.map(str::to_owned));
+            .or(install_failed)
+            .or(self.error.map(str::to_owned));
         let waiting = updating.is_some() || looking.is_some();
         let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
@@ -1027,8 +1023,12 @@ impl Form {
                 div()
                     .debug_selector(|| "setup-choice-problem".into())
                     .pt(px(t.space.s10))
-                    .child(note(problem.into(), true).w_full().text_center())
-                    .children(copy.map(|copy| div().flex().justify_center().child(copy)))
+                    .child(note(problem.clone().into(), true).w_full().text_center())
+                    .child(div().flex().justify_center().child(ui::copy_reason(
+                        "setup-choice-copy",
+                        "Copy",
+                        problem,
+                    )))
             }))
             .child({
                 // What was read again can add a line above the button, too.

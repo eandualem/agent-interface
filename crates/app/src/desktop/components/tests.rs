@@ -3,7 +3,9 @@ use gpui::{
     VisualTestContext, Window, div, prelude::*,
 };
 
-use super::{Button, button_if, icon_button_if, menu_item_if, segment_if, text_action_if};
+use super::{
+    Button, button_if, copy_reason, icon_button_if, menu_item_if, segment_if, text_action_if,
+};
 
 /// What can be `ready` or not, by name.
 fn parts(ready: bool) -> [(&'static str, Stateful<Div>); 8] {
@@ -78,4 +80,46 @@ fn only_what_is_ready_answers_the_pointer(cx: &mut TestAppContext) {
             assert_eq!(hand, ready, "{name}, ready: {ready}");
         }
     }
+}
+
+struct Failed(Option<&'static str>);
+
+impl Render for Failed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .children(self.0.map(|why| copy_reason("why", "Copy", why)))
+    }
+}
+
+/// Copied is wider than Copy. It holds for the reason that was copied, for as
+/// long as that stands.
+#[gpui::test]
+fn a_reason_says_copied_until_another_stands_there_or_none(cx: &mut TestAppContext) {
+    let (shown, cx) = cx.add_window_view(|_, _| Failed(None));
+    let width = |why, cx: &mut VisualTestContext| {
+        shown.update(cx, |shown, cx| {
+            shown.0 = why;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("why").map(|at| at.size.width)
+    };
+    let copy = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds("why").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let plain = width(Some("The disk is full."), cx);
+    for between in [Some("It took too long."), None] {
+        copy(cx);
+        assert!(
+            width(Some("The disk is full."), cx) > plain,
+            "it was copied"
+        );
+        width(between, cx);
+        assert_eq!(width(Some("The disk is full."), cx), plain, "{between:?}");
+    }
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("The disk is full."));
 }

@@ -1105,9 +1105,19 @@ impl Pane {
                 if self.busy {
                     page = page.child(ui::group_note("Working…"));
                 }
+                let copy = match &self.stage {
+                    Stage::TooOld { line, .. } => Some(ui::copy_reason(
+                        "join-reason-copy",
+                        "Copy the reason",
+                        line.clone(),
+                    )),
+                    _ => None,
+                };
                 page = page.child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .items_center()
                         .gap(px(t.space.s8))
                         .when(!self.busy && !self.cancelling, |row| {
                             row.child(
@@ -1119,7 +1129,8 @@ impl Pane {
                         .child(
                             ui::button("join-cancel", "Cancel", ui::Button::Secondary)
                                 .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
-                        ),
+                        )
+                        .children(copy),
                 );
             }
             Stage::Waiting(pending) => {
@@ -1234,13 +1245,12 @@ impl Pane {
                 failed,
                 ..
             } => {
-                let copy = failed.then(|| {
-                    let (id, label) = ("join-reason-copy", "Copy the reason");
-                    ui::copy_reason(id, label, note.clone(), window, cx)
-                });
+                let copy = failed
+                    .then(|| ui::copy_reason("join-reason-copy", "Copy the reason", note.clone()));
                 page = page.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(t.space.s8))
                         .child(
@@ -1264,7 +1274,7 @@ impl Pane {
             // What the app says of a field is nothing to pass on.
             let asked = matches!(self.stage, Stage::Joining { .. } | Stage::Waiting(_));
             if asked && !self.note_is_quiet() {
-                let copy = ui::copy_reason("join-note-copy", "Copy", note.clone(), window, cx);
+                let copy = ui::copy_reason("join-note-copy", "Copy", note.clone());
                 page = page.child(div().flex().child(copy));
             }
         }

@@ -1185,7 +1185,23 @@ impl Flow {
                 "profile-failed",
                 "Your profile can\u{2019}t be opened yet",
                 reason.clone(),
-                again.into_any_element(),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(again)
+                    .child(
+                        div()
+                            .pt(px(tokens().space.s6))
+                            .flex()
+                            .justify_center()
+                            .child(ui::copy_reason(
+                                "profile-reason-copy",
+                                "Copy the reason",
+                                reason.clone(),
+                            )),
+                    )
+                    .into_any_element(),
             )
         } else {
             let spinner = div()
@@ -1510,9 +1526,15 @@ impl Flow {
                 )
             }))
             .children(self.error.clone().map(|error| {
+                // What the app asks of a field stops nothing that was begun.
+                let copy = self.stalled.is_some().then(|| {
+                    let copy = ui::copy_reason("profile-reason-copy", "Copy", error.clone());
+                    div().flex().justify_center().child(copy)
+                });
                 div()
                     .pt(px(t.space.s10))
                     .child(meta(error, c.attention_text).w_full().text_center())
+                    .children(copy)
             }))
             .when(sign_in, |el| {
                 el.child(

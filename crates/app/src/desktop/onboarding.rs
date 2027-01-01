@@ -1180,32 +1180,10 @@ impl Onboarding {
         })
     }
 
-    /// The Copy of why something failed, under what says it.
-    fn reason_copy(
-        label: &'static str,
-        reason: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let reason = reason.to_owned().into();
-        div()
-            .pt(px(tokens().space.s6))
-            .flex()
-            .justify_center()
-            .child(ui::copy_reason(
-                "first-reason-copy",
-                label,
-                reason,
-                window,
-                cx,
-            ))
-    }
-
     /// A screen that needs the person: an install, or a service that won't
     /// start. One button, and for the service, a way on with terminals.
     fn needs(
         &mut self,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let (t, c) = (tokens(), colors());
@@ -1228,7 +1206,7 @@ impl Onboarding {
         match screen {
             NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
-                let copy = Self::reason_copy("Copy the reason", reason, window, cx);
+                let copy = reason_copy("Copy the reason", reason);
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1268,7 +1246,7 @@ impl Onboarding {
                 let again = ui::setup_button("own-tmux-again", label, true, busy)
                     .debug_selector(|| "own-tmux-again".into());
                 let again = Self::main_button(again, main, cx);
-                let copy = Self::reason_copy("Copy", &reason, window, cx);
+                let copy = reason_copy("Copy", &reason);
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1334,7 +1312,7 @@ impl Onboarding {
                                 false,
                             )),
                             Some(Installing::Failed(reason)) => {
-                                let copy = Self::reason_copy("Copy", reason, window, cx);
+                                let copy = reason_copy("Copy", reason);
                                 Some(note(reason.clone().into(), true).child(copy))
                             }
                             None => Some(note(
@@ -1403,7 +1381,7 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::ServiceFailed { reason, line } => {
-                if let Some(parts) = self.unreached(&reason, main.clone(), window, cx) {
+                if let Some(parts) = self.unreached(&reason, main.clone(), cx) {
                     return Some(parts);
                 }
                 let body = ui::setup_card(
@@ -1436,7 +1414,7 @@ impl Onboarding {
                                             .font_family(t.font.mono.clone())
                                             .child(reason.clone()),
                                     )
-                                    .child(Self::reason_copy("Copy", &reason, window, cx)),
+                                    .child(reason_copy("Copy", &reason)),
                                 ),
                             )
                         }),
@@ -1486,6 +1464,19 @@ impl Onboarding {
             }
         }
     }
+}
+
+/// The Copy of why something failed, under what says it.
+fn reason_copy(label: &'static str, reason: &str) -> gpui::Div {
+    div()
+        .pt(px(tokens().space.s6))
+        .flex()
+        .justify_center()
+        .child(ui::copy_reason(
+            "first-reason-copy",
+            label,
+            reason.to_owned(),
+        ))
 }
 
 impl Render for Onboarding {
@@ -1572,7 +1563,7 @@ impl Onboarding {
             }
             (scene, next, flow) => {
                 let parts = match next {
-                    Some(Stage::Needs) => self.needs(window, cx),
+                    Some(Stage::Needs) => self.needs(cx),
                     Some(Stage::Way) => self.way_parts(cx),
                     None => self.opening_joined().or_else(|| self.starting_core()),
                     Some(Stage::Profile) => flow.map(|flow| {

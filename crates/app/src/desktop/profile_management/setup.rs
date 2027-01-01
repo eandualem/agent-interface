@@ -1111,7 +1111,6 @@ impl Pane {
         &self,
         leave: &'static str,
         snapshot: Option<&Snapshot>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let (t, c) = (tokens(), colors());
@@ -1182,7 +1181,7 @@ impl Pane {
                 self.failure(),
             )
         };
-        let mut actions = div().flex().items_center().gap(px(t.space.s8));
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(t.space.s8));
         if !starting {
             // The same request while it may be sent again; a new one only
             // once it is closed, under the text that says to look first.
@@ -1214,8 +1213,8 @@ impl Pane {
                     .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
             );
             if let Some(why) = &note {
-                let (id, label) = ("setup-failure-copy", "Copy the reason");
-                actions = actions.child(ui::copy_reason(id, label, why.clone().into(), window, cx));
+                let copy = ui::copy_reason("setup-failure-copy", "Copy the reason", why.clone());
+                actions = actions.child(copy);
             }
         }
         div()
@@ -1268,13 +1267,13 @@ pub(super) fn stage(step: Option<&str>, name: &str) -> String {
     }
 }
 impl Render for Pane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let (Some(leave), Some(_)) = (self.fresh, &self.served) {
-            return self.progress(leave, None, window, cx);
+            return self.progress(leave, None, cx);
         }
         if let (Some(leave), Page::Operation { snapshot, .. }) = (self.fresh, &self.page) {
             let snapshot = snapshot.as_deref().cloned();
-            return self.progress(leave, snapshot.as_ref(), window, cx);
+            return self.progress(leave, snapshot.as_ref(), cx);
         }
         match &self.stops {
             Some((stops, inner)) => stops.draw(cx, |cx| {
