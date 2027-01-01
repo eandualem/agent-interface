@@ -62,7 +62,7 @@ impl Address {
                 && text
                     .chars()
                     .next()
-                    .is_some_and(|next| !next.is_ascii() && next.is_alphanumeric())
+                    .is_some_and(|next| next.is_alphanumeric())
         }) {
             return None;
         }
@@ -231,6 +231,7 @@ mod tests {
         for (cols, text) in [
             (40, "https://example.com.例子.test/path"),
             (40, "https://a.dev/wiki/Köln"),
+            (40, "https://a.dev/wiki/Ko\u{308}ln"),
             // The wide letter does not fit the last column, or begins a row.
             (19, "https://a.dev/xyz.例"),
             (18, "https://a.dev/xyz.例"),
