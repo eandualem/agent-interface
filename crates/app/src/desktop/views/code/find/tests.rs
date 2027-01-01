@@ -9,6 +9,40 @@ use crate::desktop::views::{
     test_core,
 };
 
+#[test]
+fn a_step_goes_round_the_places() {
+    let (text, until) = (
+        Text::new("one two\nONE\none"),
+        Until::new(Instant::now() + NO_END),
+    );
+    let all = [0..3, 8..11, 12..15];
+    // What is selected, and the number of the place that each step leads to.
+    for (from, here, above, below) in [
+        (0..3, 1, 3, 2),
+        (8..11, 2, 1, 3),
+        (12..15, 3, 2, 1),
+        // Nothing, right before a place and elsewhere.
+        (0..0, 1, 3, 1),
+        (8..8, 2, 1, 2),
+        (4..4, 2, 1, 2),
+        (15..15, 1, 3, 1),
+    ] {
+        for (step, number) in [
+            (Step::Here, here),
+            (Step::Above, above),
+            (Step::Below, below),
+        ] {
+            let shown = Some((number, all[number - 1].clone()));
+            let seen = look(&text, "oNe", &from, step, &until);
+            assert_eq!(seen, Seen { places: 3, shown }, "{step:?} from {from:?}");
+        }
+    }
+    assert_eq!(
+        look(&text, "o.e", &(0..0), Step::Here, &until),
+        Seen::default()
+    );
+}
+
 /// A hundred lines, one of them changed.
 fn lines(changed: usize) -> String {
     let line = |n| match n == changed {
@@ -190,5 +224,33 @@ fn the_bar_goes_with_its_file_and_before_the_repository(cx: &mut TestAppContext)
     test_core::draw_window(&mut visual);
     assert_eq!(is_there(&visual), (false, false));
     assert_eq!(keys(&window, &mut visual), [false, false, true]);
+    test_core::close_window(&mut visual, window);
+}
+
+/// What the person does in the text counts, and not what a search finds afterwards.
+#[gpui::test]
+fn a_late_answer_takes_nobody_from_where_they_went(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane(&dir.path().join("find-late"), cx);
+    find("line 7", &window, &mut visual);
+    assert_eq!(found(&window, &visual), Some((1, 11, 8)));
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.look_for(Step::Below, cx);
+            code.look_for(Step::Below, cx);
+            let surface = code.file.read(cx).surface().unwrap().clone();
+            let all = gpui::Keystroke::parse("secondary-a").unwrap();
+            assert!(surface.update(cx, |surface, cx| surface.key(&all, cx)));
+        })
+        .unwrap();
+    test_core::draw_window(&mut visual);
+    let selected = window.read_with(&visual, |code, cx| {
+        let surface = code.file.read(cx).surface().unwrap().read(cx);
+        surface
+            .selected_lines()
+            .map(|lines| (lines.first, lines.last))
+    });
+    assert_eq!(selected.unwrap(), Some((1, 100)));
+    assert_eq!(found(&window, &visual), None);
     test_core::close_window(&mut visual, window);
 }

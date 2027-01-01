@@ -46,6 +46,7 @@ mod typing;
 mod widths;
 mod wrap;
 
+pub(super) use found::Asked;
 pub(super) use next::Next;
 
 /// What the view of a file tells the one that holds it.
@@ -120,6 +121,8 @@ pub(super) struct Surface {
     caret: Option<caret::Caret>,
     /// What the next frame has to have in sight.
     follow: Option<caret::Follow>,
+    /// See [`Surface::touched`].
+    touched: usize,
     drag: Option<select::Drag>,
     /// The file after this one.
     next: Option<Next>,
@@ -179,6 +182,7 @@ impl Surface {
             removed: None,
             caret: None,
             follow: None,
+            touched: 0,
             drag: None,
             next: None,
             past_edge: None,
@@ -288,12 +292,13 @@ impl Surface {
     }
 
     /// Stand as far sideways as the view of the same file that this one is to
-    /// replace. The first frame then waits for the longest line as well. Where
-    /// lines are broken, [`Surface::go_to_line`] then goes to the screen line
-    /// that one starts at, and not only to the line.
+    /// replace, with the same selected. The first frame then waits for the longest
+    /// line as well. Where lines are broken, [`Surface::go_to_line`] then goes to the
+    /// screen line that one starts at, and not only to the line.
     pub(super) fn stand_beside(&mut self, before: &Self) {
         self.across = before.across.min(before.last.across);
         self.beside = Some(before.first_place());
+        self.select_as(before);
         if let (Some(wrap), Some(before)) = (&mut self.wrap, &before.wrap) {
             wrap.go_on_from(before);
         }

@@ -122,6 +122,7 @@ impl Surface {
     /// to is not where the person is.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         (self.wanted, self.switched) = (None, None);
+        self.touched += 1;
         self.leave_put_back();
         self.follow = self.has_caret().then_some(Follow::Caret);
         cx.notify();
@@ -161,6 +162,8 @@ impl Surface {
         };
         let shown = width(self.last.text.size.width);
         let spare = (SPARE as f64 * width(lines.advance)).min(shown / 3.0);
+        // All of what fits is in sight, where that leaves less room beside it.
+        let spare = spare.min(((shown - (right - x)) / 2.0).max(0.0));
         // In a line that has just become the longest this can be further than the
         // last frame could go. The end of the line is known once this one is drawn.
         let across = self.across.min(self.last.across);

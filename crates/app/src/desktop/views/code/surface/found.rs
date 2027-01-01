@@ -3,52 +3,66 @@
 
 use std::ops::Range;
 
-use agent_interface_code_text::{rows::Mode, text::Selection};
+use agent_interface_code_text::{
+    rows::{Mode, Row},
+    text::{Selection, Text},
+};
 use gpui::Context;
 
 use super::{Surface, caret::Follow};
-use crate::view::find::{Found, Step};
 
-/// Which of `places` a `step` leads to from the byte `from`. At the end it goes on with
-/// the first one.
-fn chosen(places: &[Range<usize>], from: usize, step: Step) -> Option<usize> {
-    let last = places.len().checked_sub(1)?;
-    let before = places.partition_point(|place| place.start < from);
-    let up_to = places.partition_point(|place| place.start <= from);
-    Some(match step {
-        Step::Here if before > last => 0,
-        Step::Here => before,
-        Step::Above => before.checked_sub(1).unwrap_or(last),
-        Step::Below if up_to > last => 0,
-        Step::Below => up_to,
-    })
+/// What a search is asked from.
+pub(in super::super) struct Asked {
+    pub(in super::super) text: Text,
+    /// What is selected. Where nothing is: the cursor if that is in sight, else where
+    /// the view starts.
+    pub(in super::super) from: Range<usize>,
 }
 
 impl Surface {
-    /// Select the place that `step` leads to, and have it in sight in the next frame,
-    /// also if it is folded away. `places` are those in the text of this `version`:
-    /// `None` if it is another one by now.
-    pub(in super::super) fn find(
+    /// How often the person has put the cursor somewhere or typed. A search that they
+    /// asked for before that is over.
+    pub(in super::super) fn touched(&self) -> usize {
+        self.touched
+    }
+
+    /// What a search would be asked from now.
+    pub(in super::super) fn asked(&self) -> Asked {
+        let (selected, cursor) = (self.open.selection().bytes(), self.caret_part());
+        let is_in_sight = || self.sight().lines.iter().any(|line| line.part == cursor);
+        let from = if !selected.is_empty() || is_in_sight() {
+            selected
+        } else {
+            let (line, byte) = self.first_place();
+            let start = self.open.text().start_of(line) + byte;
+            start..start
+        };
+        let text = self.open.text().clone();
+        Asked { text, from }
+    }
+
+    /// Select a place that was found in the text of this `version`, and have it in sight
+    /// in the next frame, also if it is folded away. Without one nothing stays selected,
+    /// as what was found before would seem to be this. Returns `false` if the text is
+    /// another one by now.
+    pub(in super::super) fn show_found(
         &mut self,
         version: u64,
-        places: &[Range<usize>],
-        step: Step,
+        place: Option<Range<usize>>,
         cx: &mut Context<Self>,
-    ) -> Option<Found> {
-        if self.open.text().version() != version {
-            return None;
+    ) -> bool {
+        let text = self.open.text();
+        if text.version() != version {
+            return false;
         }
-        let selected = self.open.selection().bytes();
-        let from = self.sought_from();
-        // The place right at the cursor was not shown yet.
-        let step = match step {
-            Step::Below if selected.is_empty() => Step::Here,
-            step => step,
-        };
-        let at = chosen(places, from, step);
-        // What was found before would seem to be this text.
-        let place = at.map_or(selected.start..selected.start, |at| places[at].clone());
+        cx.notify();
         (self.drag, self.removed) = (None, None);
+        let Some(place) = place else {
+            let start = self.open.selection().bytes().start;
+            self.open.select(self.heights(), Selection::at(start));
+            return true;
+        };
+        let place = text.whole_characters(place);
         // The cursor is at its start, as that has to be in sight where it is long.
         let selection = Selection {
             anchor: place.end,
@@ -56,54 +70,41 @@ impl Surface {
         };
         self.open.select(self.heights(), selection);
         self.leave_put_back();
-        cx.notify();
-        let Some(at) = at else {
-            return Some(Found::default());
-        };
-        if self.open.mode() == Mode::Changed {
-            self.open.unfold(self.open.text().line_of(place.start));
-        }
+        self.unfold_line_of(place.start);
         (self.wanted, self.switched) = (None, None);
         self.follow = Some(Follow::Selected);
-        Some(Found {
-            places: places.len(),
-            shown: at + 1,
-            covered: false,
-        })
+        true
     }
 
-    /// Where a search starts: at what is selected, else at the cursor if that is in
-    /// sight, else at the first line in the view.
-    fn sought_from(&self) -> usize {
-        let (selected, cursor) = (self.open.selection().bytes(), self.caret_part());
-        let is_in_sight = || self.sight().lines.iter().any(|line| line.part == cursor);
-        if !selected.is_empty() || is_in_sight() {
-            selected.start
-        } else {
-            self.open.text().start_of(self.first_line())
+    /// Whether a line of the current text is in no fold.
+    fn is_out_of_folds(&self, line: usize) -> bool {
+        let rows = self.open.rows();
+        !matches!(rows.row(rows.row_of(line)), Some(Row::Fold(_)))
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn shows_line(&self, line: usize) -> bool {
+        self.is_out_of_folds(line)
+    }
+
+    fn unfold_line_of(&mut self, byte: usize) {
+        if self.open.mode() == Mode::Changed {
+            self.open.unfold(self.open.text().line_of(byte));
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_step_goes_round_the_places() {
-        let places = [5..8, 20..23, 40..43];
-        for (from, here, above, below) in [
-            (20, 1, 0, 2),
-            (5, 0, 2, 1),
-            (40, 2, 1, 0),
-            (30, 2, 1, 2),
-            (2, 0, 2, 0),
-            (99, 0, 2, 0),
-        ] {
-            let steps = [Step::Here, Step::Above, Step::Below];
-            let steps = steps.map(|step| chosen(&places, from, step).unwrap());
-            assert_eq!(steps, [here, above, below], "from {from}");
+    /// Have selected what is selected in the view of the same text that this one is to
+    /// replace, and not in a fold if it is in none there.
+    pub(super) fn select_as(&mut self, before: &Self) {
+        self.touched = before.touched;
+        let selection = before.open.selection();
+        let is_same = self.open.text().version() == before.open.text().version();
+        if !is_same || self.stays() || selection.bytes().is_empty() {
+            return;
         }
-        assert_eq!(chosen(&[], 7, Step::Below), None);
+        self.open.select(self.heights(), selection);
+        if before.is_out_of_folds(before.open.text().line_of(selection.head)) {
+            self.unfold_line_of(selection.head);
+        }
     }
 }

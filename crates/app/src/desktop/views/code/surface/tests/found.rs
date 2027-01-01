@@ -1,27 +1,21 @@
 //! Going to places where a text stands.
 
 use super::*;
-use crate::view::find::Step;
 
-/// Go to a place where `sought` stands: its number, how many there are, and what is
-/// selected then.
-fn find(
-    sought: &str,
-    step: Step,
-    surface: &Entity<Surface>,
-    cx: &mut VisualTestContext,
-) -> (usize, usize, String) {
-    let found = surface.update(cx, |surface, cx| {
-        let text: String = surface.open.text().chunks().collect();
-        let places = text.match_indices(sought);
-        let places: Vec<_> = places.map(|(at, found)| at..at + found.len()).collect();
-        let version = surface.open.text().version();
-        assert_eq!(surface.find(version + 1, &places, step, cx), None);
-        surface.find(version, &places, step, cx).unwrap()
+/// Go to the next place where `sought` stands. Gives what is selected then.
+fn find(sought: &str, surface: &Entity<Surface>, cx: &mut VisualTestContext) -> String {
+    surface.update(cx, |surface, cx| {
+        let Asked { text, from } = surface.asked();
+        let all: String = text.chunks().collect();
+        let next = all[from.end..].find(sought).map(|at| from.end + at);
+        let place = next.or_else(|| all.find(sought));
+        let place = place.map(|at| at..at + sought.len());
+        assert!(!surface.show_found(text.version() + 1, place.clone(), cx));
+        assert!(surface.show_found(text.version(), place, cx));
     });
     cx.run_until_parked();
     let [_, text] = selected(surface, cx);
-    (found.shown, found.places, text)
+    text
 }
 
 /// Whether the whole line of the cursor is in sight, and no fold in its place.
@@ -38,57 +32,76 @@ fn is_line_in_sight(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> bo
 #[gpui::test]
 fn a_place_comes_into_sight_out_of_its_fold(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Changed), cx);
-    for (sought, step) in [
-        ("let value_300 ", Step::Here),
-        ("let value_940 ", Step::Below),
-        ("let value_0 ", Step::Above),
-    ] {
-        let found = find(sought, step, &surface, cx);
-        assert_eq!(found, (1, 1, sought.to_owned()));
+    for sought in ["let value_300 ", "let value_940 ", "let value_0 "] {
+        assert_eq!(find(sought, &surface, cx), sought);
         assert!(is_line_in_sight(&surface, cx), "{sought}");
     }
-    assert_eq!(
-        find("nowhere", Step::Here, &surface, cx),
-        (0, 0, String::new())
-    );
+    assert_eq!(find("nowhere", &surface, cx), "");
 }
 
+/// The short one has room beside it, the other one just fits.
 #[gpui::test]
 fn a_place_far_to_the_right_is_in_sight_from_its_start_to_its_end(cx: &mut TestAppContext) {
-    let text = Text::new(&format!(
-        "short\n{}needle{}\n",
-        "x".repeat(400),
-        " y".repeat(200)
-    ));
-    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
-    assert_eq!(find("needle", Step::Here, &surface, cx).0, 1);
-    surface.read_with(cx, |surface, _| {
-        let lines = surface.lines.as_ref().unwrap();
-        let (advance, view) = (width(lines.advance), width(surface.last.text.size.width));
-        let (start, end) = (400.0 * advance, 406.0 * advance);
-        assert!(lines.across <= start, "{} after {start}", lines.across);
-        assert!(end <= lines.across + view, "{end} past {}", lines.across);
+    let (surface, cx) = shown(file(10, Mode::Whole), cx);
+    let (advance, view) = surface.read_with(cx, |surface, _| {
+        let advance = surface.lines.as_ref().unwrap().advance;
+        (width(advance), width(surface.last.text.size.width))
     });
-    assert_eq!(find("short", Step::Here, &surface, cx).0, 1);
-    assert_eq!(drawn_at(&surface, cx), 0.0);
+    for letters in [6, (view / advance) as usize] {
+        let (before, sought) = ("x".repeat(400), "n".repeat(letters));
+        let text = Text::new(&format!("short\n{before}{sought}{}\n", " y".repeat(200)));
+        surface.update(cx, |surface, cx| {
+            *surface = Surface::new(compared(text.clone(), text, Mode::Whole), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(find(&sought, &surface, cx), sought);
+        let across = drawn_at(&surface, cx);
+        let (start, end) = (400.0 * advance, (400 + letters) as f64 * advance);
+        assert!(across <= start + 0.1, "{across} after {start}");
+        assert!(end <= across + view + 0.1, "{end} past {across} + {view}");
+        assert_eq!(find("short", &surface, cx), "short");
+        assert_eq!(drawn_at(&surface, cx), 0.0);
+    }
 }
 
 #[gpui::test]
-fn a_search_starts_where_the_reader_is_and_a_step_at_the_place_found(cx: &mut TestAppContext) {
+fn a_search_starts_at_what_is_selected_else_where_the_reader_is(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
-    assert_eq!(find("let ", Step::Here, &surface, cx).0, 1);
-    assert_eq!(find("let ", Step::Below, &surface, cx).0, 2);
-    assert_eq!(find("nowhere", Step::Here, &surface, cx).0, 0);
+    let from = |cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| {
+            let Asked { text, from } = surface.asked();
+            (text.line_of(from.start), from.len(), surface.first_line())
+        })
+    };
+    assert_eq!(from(cx), (0, 0, 0));
     wheel(0.0, 6000.0, cx);
-    let first = surface.read_with(cx, |surface, _| surface.first_line());
+    let (line, selected, first) = from(cx);
     assert!(first > 100, "{first}");
-    let (found, ..) = find("let ", Step::Below, &surface, cx);
-    let line = surface.read_with(cx, |surface, _| surface.selected_lines().unwrap().first);
-    assert!(
-        (first + 1..=first + 2).contains(&line),
-        "{line} from {first}"
-    );
+    assert_eq!((line, selected), (first, 0));
+    find("let ", &surface, cx);
+    let (found, ..) = from(cx);
     wheel(0.0, 6000.0, cx);
-    assert_eq!(find("let ", Step::Below, &surface, cx).0, found + 1);
-    assert!(is_line_in_sight(&surface, cx));
+    let (line, selected, now) = from(cx);
+    assert_eq!((line, selected), (found, 4));
+    assert!(now > found);
+}
+
+/// The paragraph begins far above the view.
+#[gpui::test]
+fn in_a_broken_line_a_search_starts_at_the_screen_line_read(cx: &mut TestAppContext) {
+    let text = Text::new(&"word ".repeat(5000));
+    let (surface, cx) = broken::shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    wheel(0.0, 1000.0, cx);
+    surface.read_with(cx, |surface, _| {
+        let (line, byte) = surface.first_place();
+        assert!(line == 0 && byte > 100, "{line}, {byte}");
+        assert_eq!(surface.asked().from, byte..byte);
+    });
+}
+
+#[gpui::test]
+fn a_letter_is_found_with_its_accent(cx: &mut TestAppContext) {
+    let text = Text::new("cafe\u{301} noir\n");
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    assert_eq!(find("e", &surface, cx), "e\u{301}");
 }

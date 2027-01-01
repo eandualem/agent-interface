@@ -416,6 +416,30 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_new_base_leaves_selected_what_was_out_of_its_fold(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let [text, base, next] =
+        [[3, 90], [3, 91], [4, 91]].map(|changed| lines("a", move |line| changed.contains(&line)));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    let before = surface(&file, cx);
+    let place = text.line(50);
+    before.update(cx, |surface, cx| {
+        assert!(surface.show_found(text.version(), Some(place.clone()), cx));
+    });
+    cx.run_until_parked();
+
+    let reader = refresh(&file, commit("two"), cx);
+    tell(&reader, both(&text, &next), cx);
+    let after = surface(&file, cx);
+    assert_ne!(after, before, "the same view");
+    after.read_with(cx, |surface, _| {
+        assert_eq!(surface.asked().from, place);
+        assert!(surface.shows_line(50), "folded away");
+    });
+}
+
+#[gpui::test]
 fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
     let (pane, file, cx) = pane(cx);
     let text = Text::new(&("x".repeat(500) + "\n" + &whole(&lines("a", many))));

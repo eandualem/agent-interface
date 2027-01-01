@@ -3,7 +3,7 @@
 //! `surface/found.rs` goes there.
 
 use std::{
-    ops::{ControlFlow, Range},
+    ops::Range,
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
@@ -15,7 +15,12 @@ use agent_interface_code::{
 use agent_interface_code_text::text::Text;
 use gpui::{App, Context, Entity, Focusable as _, Subscription, Task, Window};
 
-use super::{Code, file::Target, open::CancelOnDrop};
+use super::{
+    Code,
+    file::Target,
+    open::CancelOnDrop,
+    surface::{Asked, Surface},
+};
 use crate::{
     desktop::{
         find_bar::{self, FindBar},
@@ -37,22 +42,54 @@ pub(super) struct Bar {
     _events: Subscription,
 }
 
-/// Where `sought` stands in the text, from the top down. Capitals make no difference.
-fn places(text: &Text, sought: &str, until: &Until) -> Vec<Range<usize>> {
+/// What a search came to: how many places there are, and the one that the step leads to
+/// with its number, counted from 1.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen {
+    places: usize,
+    shown: Option<(usize, Range<usize>)>,
+}
+
+/// Look for `sought`, where capitals make no difference, and take a `step` from the
+/// bytes `from`. Past the last place it goes on with the first. No place is kept but
+/// that one: of a single letter there can be millions.
+fn look(text: &Text, sought: &str, from: &Range<usize>, step: Step, until: &Until) -> Seen {
     let query = Query {
         text: sought.to_owned(),
         ..Query::default()
     };
-    let mut places = Vec::new();
+    let (mut places, mut shown, mut around) = (0, None, None);
     // A text that is not an expression can always be looked for, if it is not too long.
     if let Ok(matcher) = Matcher::new(&query) {
-        matcher.lines(text.chunks(), usize::MAX, until, |line| {
-            let marks = line.marks.iter();
-            places.extend(marks.map(|mark| line.start + mark.start..line.start + mark.end));
-            ControlFlow::Continue(())
+        matcher.marks(text.chunks(), until, |place| {
+            places += 1;
+            let start = place.start;
+            let place = Some((places, place));
+            match step {
+                Step::Above => {
+                    if start < from.start {
+                        shown = place.clone();
+                    }
+                    around = place;
+                }
+                Step::Here | Step::Below => {
+                    let past = if step == Step::Here {
+                        from.start
+                    } else {
+                        from.end
+                    };
+                    if shown.is_none() && start >= past {
+                        shown = place.clone();
+                    }
+                    if around.is_none() {
+                        around = place;
+                    }
+                }
+            }
         });
     }
-    places
+    let shown = shown.or(around);
+    Seen { places, shown }
 }
 
 impl Code {
@@ -139,14 +176,17 @@ impl Code {
         }
     }
 
-    /// The text on screen, if that is the one to look in.
-    fn sought_in(&self, cx: &App) -> Option<Text> {
+    /// The open file, if that is the one to look in.
+    fn sought_in(&self, cx: &App) -> Option<Entity<Surface>> {
         self.bar(cx)?;
-        let [text, _] = self.file.read(cx).surface()?.read(cx).texts();
-        Some(text)
+        self.file.read(cx).surface().cloned()
     }
 
     fn look_for(&mut self, step: Step, cx: &mut Context<Self>) {
+        let Some(surface) = self.sought_in(cx) else {
+            return;
+        };
+        let touched = surface.read(cx).touched();
         let Some(bar) = &mut self.find else {
             return;
         };
@@ -168,51 +208,65 @@ impl Code {
             let _cancel = CancelOnDrop(cancelled);
             // Once more if the text has changed meanwhile.
             loop {
-                let text = code.update(cx, |code, cx| code.sought_in(cx));
-                let Ok(Some(text)) = text else {
+                let asked = code.update(cx, |code, cx| code.asked(touched, cx));
+                let Ok(Some(Asked { text, from })) = asked else {
                     return;
                 };
                 let version = text.version();
                 let (sought, until) = (sought.clone(), until.clone());
-                let look = async move { places(&text, &sought, &until) };
-                let places = cx.background_executor().spawn(look).await;
-                let is_shown = code.update(cx, |code, cx| code.found(version, &places, step, cx));
-                if is_shown.unwrap_or(true) {
+                let seen = async move { look(&text, &sought, &from, step, &until) };
+                let seen = cx.background_executor().spawn(seen).await;
+                let is_over = code.update(cx, |code, cx| code.found(version, touched, seen, cx));
+                if is_over.unwrap_or(true) {
                     return;
                 }
             }
         }));
     }
 
-    /// Go to one of the `places` in the text of this `version`. Returns `false` if it is
-    /// another one by now.
-    fn found(
-        &mut self,
-        version: u64,
-        places: &[Range<usize>],
-        step: Step,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // The bar or its file is gone, so nobody looks for it any more.
-        if self.bar(cx).is_none() {
+    /// What to look through for a search from when the person had `touched` the text so
+    /// often. Once they do something else there it is over, or what they type next would
+    /// go elsewhere.
+    fn asked(&mut self, touched: usize, cx: &mut Context<Self>) -> Option<Asked> {
+        let surface = self.sought_in(cx)?.read(cx);
+        if surface.touched() == touched {
+            return Some(surface.asked());
+        }
+        // What is counted can be of another text than the one in the bar.
+        self.find.as_mut()?.found = None;
+        cx.notify();
+        None
+    }
+
+    /// Go to the place that was `seen` in the text of this `version`. Returns `false` if
+    /// that is to be looked for once more, as the text is another one by now.
+    fn found(&mut self, version: u64, touched: usize, seen: Seen, cx: &mut Context<Self>) -> bool {
+        if self.asked(touched, cx).is_none() {
             return true;
         }
-        let Some(surface) = self.file.read(cx).surface().cloned() else {
+        let Some(surface) = self.sought_in(cx) else {
             return true;
         };
-        let found = surface.update(cx, |surface, cx| surface.find(version, places, step, cx));
-        if let (Some(bar), Some(found)) = (&mut self.find, found) {
+        let Seen { places, shown } = seen;
+        let (number, place) = shown.map_or((0, None), |(number, place)| (number, Some(place)));
+        let is_shown = surface.update(cx, |surface, cx| surface.show_found(version, place, cx));
+        if let Some(bar) = self.find.as_mut().filter(|_| is_shown) {
+            let found = Found {
+                places,
+                shown: number,
+                covered: false,
+            };
             bar.found = Some((version, found));
             cx.notify();
         }
-        found.is_some()
+        is_shown
     }
 
     /// What the last search came to, unless the text has changed since.
     fn counted(&self, cx: &App) -> Option<Found> {
-        let version = self.sought_in(cx)?.version();
+        let [text, _] = self.sought_in(cx)?.read(cx).texts();
         let (of, found) = self.find.as_ref()?.found?;
-        (of == version).then_some(found)
+        (of == text.version()).then_some(found)
     }
 
     /// The bar in its row.
