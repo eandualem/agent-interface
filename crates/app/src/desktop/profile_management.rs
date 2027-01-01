@@ -1682,13 +1682,23 @@ impl Render for Management {
                 );
                 if self.open_menu().is_some() {
                     let mut menu = ui::menu();
+                    let idle = !self.saving(cx);
                     if self.controller.is_some() {
                         menu = menu.child(
-                            ui::menu_item("management-history", None, "Saved requests", None)
-                                .on_click(cx.listener(|pane, _, _, cx| {
+                            // The page stays while a change it sent isn't answered.
+                            ui::menu_item_if(
+                                idle,
+                                "management-history",
+                                None,
+                                "Saved requests",
+                                None,
+                            )
+                            .when(idle, |item| {
+                                item.on_click(cx.listener(|pane, _, _, cx| {
                                     pane.more = false;
                                     pane.history(0, false, cx)
-                                })),
+                                }))
+                            }),
                         );
                     }
                     if self.directory.is_some() {
