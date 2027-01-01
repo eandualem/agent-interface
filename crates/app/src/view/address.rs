@@ -139,8 +139,9 @@ fn seen(screen: &Screen, first: u16, at: usize) -> Option<(char, Width)> {
 
 /// Whether what ends an address at cell `end`, counted from the row `first`,
 /// belongs to it all the same: a letter outside ASCII, the dots of a shortened
-/// one, a place to fill in, or a sign inside a word. Wide signs are the
-/// punctuation of texts without blanks, and lines are drawn around a table.
+/// one, a place to fill in, an escaped sign, or a sign inside a word. Wide
+/// signs are the punctuation of texts without blanks, and lines are drawn
+/// around a table.
 fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
     let word = |at: usize| seen(screen, first, at).filter(|(letter, _)| letter.is_alphanumeric());
     match seen(screen, first, end) {
@@ -152,6 +153,8 @@ fn goes_on(screen: &Screen, first: u16, end: usize) -> bool {
         Some((letter, width)) => {
             letter.is_alphanumeric()
                 || matches!(letter, '{' | '\u{2026}')
+                || (letter == '\\'
+                    && seen(screen, first, end + 1).is_some_and(|next| next.0 != ' '))
                 || (!letter.is_ascii()
                     && !('\u{2500}'..='\u{257f}').contains(&letter)
                     && width == Width::Narrow
@@ -376,6 +379,7 @@ mod tests {
             (40, "https://a.dev/2024\u{2013}2025.pdf"),
             (40, "https://a.dev/O\u{2019}Brien"),
             (40, "https://a.dev/users/{id}"),
+            (40, "https://a.dev/?q=rust\\&page=2"),
             (40, r#""https://a.dev/?q=a\u0026b=2""#),
             (40, "https://a.dev/in/\u{20ac}100.pdf"),
             (40, "\"https://a.dev/search?q=\u{20ac}\""),

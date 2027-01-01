@@ -2109,6 +2109,19 @@ impl Render for TerminalView {
                         .flatten();
                     view.pressed_address = address.map(|url| (url, event.position));
                     if view.pressed_address.is_some() {
+                        // As any click outside it does.
+                        let inside =
+                            hit.zip(grid.selection.as_ref())
+                                .is_some_and(|(pane, selection)| {
+                                    selection.pane == pane
+                                        && selection_point(&grid, pane, event.position, false)
+                                            .is_some_and(|(row, col)| {
+                                                selection.contains(&grid.screens[&pane], row, col)
+                                            })
+                                });
+                        if !inside {
+                            grid.selection = None;
+                        }
                         window.focus(&view.focus, cx);
                     } else if let Some(pane) = hit {
                         let (row, cell) =
@@ -5022,6 +5035,26 @@ mod tests {
             });
             vcx.simulate_click(top, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
+        }
+
+        #[gpui::test]
+        fn opening_an_address_clears_a_selection_beside_it(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"see https://a.dev");
+            let (view, vcx) = mount_terminal(session, cx);
+            bring_to_front(vcx);
+            let held = Modifiers::secondary_key();
+            let [first, last, on] = [0., 2., 9.].map(|col| cell_at(&view, vcx, 0., col));
+            vcx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(last, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
+            let selects = |vcx: &mut gpui::VisualTestContext| {
+                view.read_with(vcx, |view, _| view.grid.borrow().selection.is_some())
+            };
+            assert!(selects(vcx));
+            vcx.simulate_mouse_move(on, None, held);
+            vcx.simulate_click(on, held);
+            assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
+            assert!(!selects(vcx));
         }
 
         /// A new layout that is not drawn yet moves nothing under the pointer.
