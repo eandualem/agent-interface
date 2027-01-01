@@ -792,10 +792,10 @@ fn a_source_that_goes_begins_no_read() {
     assert!(asked.try_iter().next().is_none());
 }
 
-/// A run the stream told of is as old as its frame, however long a pass kept it
-/// waiting, so without a list of the runs it is no longer shown in time.
+/// A run the stream told of is as old as its frame, however long the worker left it
+/// waiting. One that waited too long is never shown as one that goes on now.
 #[test]
-fn a_run_that_waited_for_a_pass_is_as_old_as_its_frame() {
+fn a_run_that_waited_too_long_is_not_shown_as_current() {
     let (seen, asked) = mpsc::channel();
     let (_directory, profile, _) = streaming(seen);
     let (wake, woken) = mpsc::channel();
@@ -804,16 +804,12 @@ fn a_run_that_waited_for_a_pass_is_as_old_as_its_frame() {
     })
     .unwrap();
     let _stream = opened(&asked);
-    let start = Instant::now();
-    let old = Duration::from_secs(30);
+    let long_ago = Instant::now() - Duration::from_secs(30);
     let told = serde_json::from_value(run(1, "running")).unwrap();
-    lock(&source.state).told.push((told, start - old));
+    lock(&source.state).told.push((told, long_ago));
     source.asks.send(Ask::Runs).unwrap();
-    shown(&source, &woken, |update| update.runs.stale);
-    assert!(
-        start.elapsed() < old,
-        "its age counts from when it was taken in"
-    );
+    let update = shown(&source, &woken, |update| !update.runs.active().is_empty());
+    assert!(update.runs.stale);
 }
 
 /// A save that failed is tried again after the next read of the roster, not at each

@@ -567,6 +567,12 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
     assert_eq!(book.runs().active()[0].state, "running");
     book.age_at(None, later);
     assert!(!book.runs().stale, "its age counts from the frame");
+    // Nor does a frame from before a stop take back that it was asked for.
+    let mut asked = run(REVIEW, "running");
+    asked.stop_requested_at = Some("2026-11-10T10:16:00Z".into());
+    book.apply(asked.clone(), later);
+    book.apply(run(REVIEW, "running"), later);
+    assert_eq!(book.runs().active(), [asked]);
     // More frames don't make up for a list that can't be read.
     book.apply(run(THIRD, "running"), later + STALE);
     book.age_at(None, later + STALE);

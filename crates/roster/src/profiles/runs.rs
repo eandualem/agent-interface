@@ -462,7 +462,8 @@ impl Book {
     }
 
     /// Take in `run` as the push stream gave it at `came`, between list reads. One
-    /// that ended stays ended, whatever an older frame says of it.
+    /// that ended stays ended and one asked to stop stays asked, whatever an older
+    /// frame says of it. Whether it is too old to show, [`Self::expire`] says.
     pub fn apply(&mut self, run: Run, came: Instant) {
         let id = &run.run_id;
         if run.is_active() {
@@ -474,6 +475,9 @@ impl Book {
                 self.listed_at = Some(came);
             }
             match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
+                // From before the stop, which a list read had already told of.
+                Some(held)
+                    if held.stop_requested_at.is_some() && run.stop_requested_at.is_none() => {}
                 Some(held) => *held = run,
                 None => self.runs.active.push(run),
             }
@@ -529,20 +533,19 @@ impl Book {
         }
     }
 
-    /// Mark the list stale when it is too old to show. The worker calls it at
-    /// the start of every pass, before the pass publishes anything, with the
-    /// roster's `failure` if that stands.
+    /// Mark the list stale when it is too old to show. The worker calls it
+    /// before a pass publishes anything, and once it took in runs of the push
+    /// stream between two passes, with the roster's `failure` if that stands.
     pub fn expire(&mut self, failure: Option<Error>) {
         self.age_at(failure, Instant::now());
     }
 
     /// The one rule: a book with active runs whose last good list read
     /// followed a roster read 30 seconds or more old is stale; an empty book
-    /// never is, and one the push stream filled counts from then. A good list read clears it. Evaluated at the start of every
-    /// pass and when a list read fails, so every update the worker publishes
-    /// has `stale` true exactly when the book has active runs and its last
-    /// good list read followed a roster read 30 seconds or more old at the
-    /// start of that pass (or, after a failed list read, when that read
+    /// never is, and one the push stream filled counts from then. A good list
+    /// read clears it. Evaluated when [`Self::expire`] is called and when a list
+    /// read fails, so every update the worker publishes has `stale` true exactly
+    /// when that rule held then (after a failed list read, when that read
     /// started).
     /// While the profile's home is away the roster stays as last read, and the runs
     /// with it: that time doesn't count towards their age, nor does that until the
