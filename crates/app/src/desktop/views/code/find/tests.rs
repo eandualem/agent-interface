@@ -4,9 +4,12 @@ use agent_interface_code::place;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle, px, size};
 
 use super::*;
-use crate::desktop::views::{
-    code::{test_support::*, *},
-    test_core,
+use crate::{
+    desktop::views::{
+        code::{test_support::*, *},
+        test_core,
+    },
+    view::find::Step,
 };
 
 #[test]
