@@ -1213,6 +1213,9 @@ impl Browser {
             for terminal in self.terminals.values() {
                 terminal.update(cx, |terminal, cx| terminal.set_window_hidden(false, cx));
             }
+            if self.least_size_waits {
+                self.remember_window(window, cx);
+            }
             cx.notify();
         }
     }

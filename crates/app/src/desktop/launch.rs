@@ -433,7 +433,7 @@ impl Browser {
     /// Keep the window's size and whether it is maximized for the next
     /// launch, once it has stopped changing. A maximized window keeps the
     /// size it had before, which it opens at when restored.
-    fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         // A minimized window no longer says whether it is maximized.
         if window.is_fullscreen() || !window.is_visible() {
             return;

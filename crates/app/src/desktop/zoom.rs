@@ -149,8 +149,8 @@ pub fn set(percent: u32) {
 
 /// Apply a changed scale or window button position to every open window. A
 /// window that is too small for a larger interface grows to its least size, a
-/// maximized one once it is restored: until then it keeps the least size it
-/// has, as xfwm4 restores no window to less than that.
+/// maximized or hidden one once it is restored and shown. Until then it keeps
+/// the least size it has on X11, as xfwm4 restores no window to less than that.
 pub(super) fn relayout(cx: &mut App) {
     // Each window takes the new scale and lays out again; deferred so
     // this window is no longer borrowed.
@@ -172,14 +172,17 @@ pub(super) fn relayout(cx: &mut App) {
                         gpui::px(y),
                     ));
                 }
-                if window.is_maximized() || window.is_fullscreen() {
-                    if let Ok(browser) = root.downcast::<super::Browser>() {
-                        browser.update(cx, |browser, _| browser.least_size_waits = true);
-                    }
-                    window.bounds_changed(cx);
-                } else {
+                // A minimized window no longer says whether it is maximized.
+                let waits = window.is_maximized() || window.is_fullscreen() || !window.is_visible();
+                if !waits {
                     grow_to_least_size(window, cx);
-                    window.bounds_changed(cx);
+                } else if let Ok(browser) = root.downcast::<super::Browser>() {
+                    browser.update(cx, |browser, _| browser.least_size_waits = true);
+                }
+                window.bounds_changed(cx);
+                // On macOS any window as large as the screen counts as
+                // maximized: one held to that size could never be made smaller.
+                if !waits || cfg!(target_os = "macos") {
                     tell_least_size(window, cx);
                 }
             });

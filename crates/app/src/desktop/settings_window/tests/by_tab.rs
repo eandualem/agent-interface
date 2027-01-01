@@ -298,6 +298,33 @@ fn a_restored_window_gets_the_room_it_needs(cx: &mut gpui::TestAppContext) {
     keys.harness.close(&mut keys.cx);
 }
 
+/// A window hidden as the interface gets larger grows once it is shown.
+#[gpui::test]
+fn a_hidden_window_gets_the_room_it_needs_once_shown(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-hidden", Page::Appearance, cx);
+    let t = &tokens().size;
+    let small = gpui::size(px(520.), px(350.));
+    let size = |keys: &mut Keys| {
+        keys.cx
+            .update(|window, _| window.window_bounds().get_bounds().size)
+    };
+    keys.to("interface-larger", "tab");
+    keys.cx.simulate_resize(small);
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    keys.press("enter");
+    assert_eq!(size(&mut keys), small, "hidden");
+    keys.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    keys.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    keys.settle();
+    let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
+    assert_eq!(size(&mut keys), least, "shown");
+    keys.harness.close(&mut keys.cx);
+}
+
 /// The button that makes the interface larger stays in sight, as the page around it
 /// changes, and keeps the keys at the last size. A window that is only resized doesn't
 /// scroll its page.
