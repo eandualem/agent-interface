@@ -706,6 +706,40 @@ fn why_a_video_is_not_shown_wraps_in_a_slim_pane(cx: &mut TestAppContext) {
     pane.finish();
 }
 
+/// A person can hand it on, as to the agent that made the video.
+#[gpui::test]
+fn why_a_video_is_not_shown_can_be_copied(cx: &mut TestAppContext) {
+    let video = format!("/api/videos/{BOATS}");
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let setup = |core: &FakeCore| core.route("GET", &video, moving);
+    let mut pane = BoundViewHarness::open_section("videos-copied", Section::Documents, setup, cx);
+    let videos = pane.update(|pane, window, cx| {
+        pane.show_video(BOATS, None, window, cx);
+        pane.videos.clone().unwrap()
+    });
+    let refused = |cx: &gpui::App| match &videos.read(cx).open.as_ref()?.state {
+        State::Refused(why) => Some(why.to_string()),
+        _ => None,
+    };
+    pane.wait_until(|_, cx| refused(cx).is_some());
+    pane.draw();
+    let why = pane.read(|_, cx| refused(cx));
+
+    let line = pane.visual.debug_bounds("list-nothing").unwrap();
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    let from = gpui::point(line.left() + gpui::px(1.), line.center().y);
+    let to = gpui::point(line.right() + gpui::px(20.), line.center().y);
+    pane.visual.simulate_mouse_down(from, left, none);
+    pane.visual.simulate_mouse_move(to, left, none);
+    pane.visual.simulate_mouse_up(to, left, none);
+    pane.draw();
+    pane.visual.simulate_keystrokes("secondary-c");
+    let copied = pane.visual.read_from_clipboard();
+    assert_eq!(copied.and_then(|item| item.text()), why);
+    drop(videos);
+    pane.finish();
+}
+
 #[gpui::test]
 fn a_version_found_while_its_pane_is_away_waits_and_stands_there_paused(cx: &mut TestAppContext) {
     let (mut pane, videos, answer, _file) = asked_for_a_version("videos-version-away", Some(7), cx);
