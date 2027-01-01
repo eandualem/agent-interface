@@ -1407,7 +1407,7 @@ impl Render for Browser {
                     // highlight unless an input method is composing. Only a
                     // shortcut that moves focus elsewhere closes Jump first.
                     if let Some(jump) = &browser.jump {
-                        let command = shortcuts::command_for(key);
+                        let command = shortcuts::command_over_page(key);
                         let numbered = if cfg!(target_os = "macos") {
                             key.modifiers.platform
                                 && !key.modifiers.control

@@ -263,7 +263,13 @@ impl TerminalView {
                 .bounds
                 .map_or(f32::MAX, |bounds| f32::from(bounds.size.width) / width);
             let left = pane.map_or(0, |pane| usize::from(pane.left));
-            places.retain(|place| ((left + place.start % cols + 1) as f32) < wide + 0.01);
+            places.retain(|place| {
+                let last = place.end - 1;
+                // One that goes on in the next row reaches the last column.
+                let wraps = place.start / cols != last / cols;
+                let column = if wraps { cols - 1 } else { last % cols };
+                ((left + column + 1) as f32) < wide + 0.01
+            });
             screen.top() + lifted.saturating_sub(above)
         };
         let gone = places.partition_point(|place| place.start < oldest * cols);

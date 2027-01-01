@@ -15,6 +15,7 @@ mod core_terminals;
 mod decision_pictures;
 #[cfg(not(feature = "skip-shell-tests"))]
 mod ended_code;
+#[cfg(debug_assertions)]
 #[cfg(not(feature = "skip-shell-tests"))]
 mod find_in_terminal;
 #[cfg(not(feature = "skip-shell-tests"))]

@@ -2230,7 +2230,20 @@ impl LiveTerminal {
             }
         }
         let speaks = ended.is_some() || card.is_some();
-        let bar = self.find_bar(card.is_some(), window, cx);
+        // At the foot it stands on a card, however high that is.
+        let (bar, on_card) = match self.find_bar(window, cx) {
+            Some((bar, true)) if card.is_some() => (None, Some(bar)),
+            bar => (bar, None),
+        };
+        let bar = bar.map(|(bar, covered)| {
+            let room = gpui::px(t.space.s8);
+            let bar = bar.absolute().left_0();
+            if covered {
+                bar.bottom(room)
+            } else {
+                bar.top(room)
+            }
+        });
         let words =
             |text: &str, color: gpui::Rgba| line(self.words(text, cx).into_any_element(), color);
         let over = super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
@@ -2256,7 +2269,7 @@ impl LiveTerminal {
                 ))
             })
             .child(
-                // The bar lies over the output alone, above the card.
+                // The find bar lies over the output alone.
                 div()
                     .flex_1()
                     .min_h_0()
@@ -2449,6 +2462,7 @@ impl LiveTerminal {
                         .flex_col()
                         .items_start()
                         .gap(gpui::px(t.space.s8))
+                        .children(on_card)
                         .when_some(notice, |el, line| {
                             el.child(line.max_w_full().flex_shrink_0())
                         })

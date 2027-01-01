@@ -5254,7 +5254,9 @@ mod tests {
                     if lifts {
                         grid.lifted = grid.cell.height;
                     } else {
-                        grid.bounds.as_mut().unwrap().size.width = px(1.);
+                        // To the middle of the word.
+                        let width = grid.cell.width * 3.;
+                        grid.bounds.as_mut().unwrap().size.width = width;
                     }
                     drop(grid);
                     view.find("first", find::Step::Here, px(20.), cx)
