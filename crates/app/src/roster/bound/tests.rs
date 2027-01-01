@@ -554,12 +554,12 @@ struct Served {
     /// The next read of the agents takes it, and is not answered until the test
     /// lets go of the other end.
     hold: Mutex<Option<mpsc::Receiver<()>>>,
-    /// The runs it lists.
-    runs: Mutex<Vec<serde_json::Value>>,
+    /// The runs it lists. Without them that read fails.
+    runs: Mutex<Option<Vec<serde_json::Value>>>,
 }
 
-/// A service with the agent `worker`, which hands over its push stream and tells of
-/// each list read.
+/// A service whose agent `worker` has access revision 3, which hands over its push
+/// stream and tells of each list read.
 fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Served>) {
     let served = Arc::new(Served::default());
     let answers = Arc::clone(&served);
@@ -597,12 +597,17 @@ fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Serv
                     if let Some(hold) = hold {
                         let _ = hold.recv();
                     }
-                    let worker = json!({"name": "worker", "state": "busy", "superior": null});
+                    let worker = json!({
+                        "name": "worker", "state": "busy", "superior": null, "access_revision": 3
+                    });
                     (200, json!({ "items": [worker] }).to_string())
                 }
                 "/api/runs" => {
                     let _ = seen.send(Asked::Runs);
-                    (200, json!({ "items": *lock(&answers.runs) }).to_string())
+                    match &*lock(&answers.runs) {
+                        Some(runs) => (200, json!({ "items": runs }).to_string()),
+                        None => (500, "{}".into()),
+                    }
                 }
                 "/api/swarms" => (200, r#"{"items":[]}"#.into()),
                 "/api/status/services" => (200, r#"{"machines":[]}"#.into()),
@@ -648,12 +653,20 @@ fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
     let (seen, asked) = mpsc::channel();
     let (_directory, profile, _) = streaming(seen);
     let connection = profile.connect().unwrap();
-    let (snapshot, _) = connection.roster_with_views().unwrap();
+    let (snapshot, views) = connection.roster_with_views().unwrap();
+    let access = &views.access.as_ref().unwrap().agents[0];
+    assert_eq!(
+        (access.name.as_str(), access.access.revision),
+        ("worker", 3)
+    );
     let state = Arc::new(Mutex::new(Shown {
         update: BoundRosterUpdate {
             identity: connection.identity().clone(),
             snapshot,
-            listing: None,
+            listing: Some(Listing {
+                seq: 1,
+                views: Ok(Arc::new(views)),
+            }),
             error: None,
             away: None,
             runs: Runs::default(),
@@ -680,7 +693,7 @@ fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
     assert!(matches!(next(), Ask::Restarting(7)));
     push(&stream, "agent.restart", step("failed"));
     assert!(matches!(next(), Ask::Read), "the restart has ended");
-    // The same revision again: what a launch makes of the record changed.
+    // The list has this revision: what a launch makes of the record changed.
     for kind in ["agent.place", "agent.access", "agent.access"] {
         push(&stream, kind, json!({"agent": "worker", "revision": 3}));
         assert!(matches!(next(), Ask::ReadSoon), "{kind}");
@@ -728,7 +741,7 @@ fn runs_told_during_a_pass_give_way_to_its_list_and_are_not_lost_at_a_stop() {
         held
     };
 
-    *lock(&served.runs) = vec![run(1, "running")];
+    *lock(&served.runs) = Some(vec![run(1, "running")]);
     let held = during_a_pass(run(1, "queued"), "first");
     drop(held);
     let list = asked.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -777,4 +790,59 @@ fn a_source_that_goes_begins_no_read() {
     tell(2);
     drop(source);
     assert!(asked.try_iter().next().is_none());
+}
+
+/// A run the stream told of is as old as its frame, however long a pass kept it
+/// waiting, so without a list of the runs it is no longer shown in time.
+#[test]
+fn a_run_that_waited_for_a_pass_is_as_old_as_its_frame() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, _) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let _stream = opened(&asked);
+    let start = Instant::now();
+    let old = Duration::from_secs(30);
+    let told = serde_json::from_value(run(1, "running")).unwrap();
+    lock(&source.state).told.push((told, start - old));
+    source.asks.send(Ask::Runs).unwrap();
+    shown(&source, &woken, |update| update.runs.stale);
+    assert!(
+        start.elapsed() < old,
+        "its age counts from when it was taken in"
+    );
+}
+
+/// A save that failed is tried again after the next read of the roster, not at each
+/// wake before it, and a run that ended meanwhile is saved at once.
+#[test]
+fn a_failed_save_waits_for_the_next_read() {
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut history = History {
+        known: Vec::new(),
+        kept: Vec::new(),
+        failed: None,
+    };
+    let keep = |history: &mut History, kept: &[&str], saves: bool| {
+        let mut tried = false;
+        history.keep(ids(kept), |_, _| {
+            tried = true;
+            if saves {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        });
+        tried
+    };
+    assert!(keep(&mut history, &["a"], false));
+    assert!(!keep(&mut history, &["a"], true), "before the next read");
+    assert!(keep(&mut history, &["b", "a"], false), "another run ended");
+    // As the worker does with each read.
+    history.failed = None;
+    assert!(keep(&mut history, &["b", "a"], true));
+    assert!(!keep(&mut history, &["b", "a"], true), "it is saved");
 }

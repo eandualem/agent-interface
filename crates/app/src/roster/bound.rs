@@ -238,11 +238,13 @@ impl BoundRosterSource {
             .spawn(move || {
                 // Ended runs survive a restart only as the IDs kept here.
                 let profile = connection.identity().profile_id.clone();
-                // The IDs this worker kept and those it dropped most
-                // recently: only those may leave the file when it saves.
-                let mut known = super::finished_runs::load(&profile);
+                let known = super::finished_runs::load(&profile);
                 let mut book = Book::recalling(known.clone());
-                let mut kept = book.finished_ids();
+                let mut history = History {
+                    known,
+                    kept: book.finished_ids(),
+                    failed: None,
+                };
                 // Since when Core gives no answer.
                 let mut lost: Option<Instant> = None;
                 let live = || wanted.load(Ordering::Relaxed);
@@ -264,29 +266,12 @@ impl BoundRosterSource {
                 // The runs the stream told of since the last time, in their order.
                 let take_told = |book: &mut Book| {
                     let told = std::mem::take(&mut lock(&worker_state).told);
-                    for run in told {
-                        book.apply(run);
+                    for (run, came) in told {
+                        book.apply(run, came);
                     }
                 };
-                // Keep the IDs of the ended runs for the next start. A failed
-                // save is tried again after the next read.
-                let mut keep = |book: &Book| {
-                    let ids = book.finished_ids();
-                    if ids == kept {
-                        return;
-                    }
-                    for id in &ids {
-                        if !known.contains(id) {
-                            known.push(id.clone());
-                        }
-                    }
-                    let saved = super::finished_runs::save(&profile, &ids, &known);
-                    // Bounded all the same, while saves fail.
-                    remember(&mut known, &ids);
-                    match saved {
-                        Ok(()) => kept = ids,
-                        Err(error) => tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start"),
-                    }
+                let save = |ids: &[String], known: &[String]| {
+                    super::finished_runs::save(&profile, ids, known)
                 };
                 'reads: loop {
                     let started = Instant::now();
@@ -312,7 +297,10 @@ impl BoundRosterSource {
                                     snapshot.apply(change);
                                 }
                                 shown.update.snapshot = snapshot;
-                                shown.update.listing = Some(Listing { seq, views: Ok(Arc::new(views)) });
+                                shown.update.listing = Some(Listing {
+                                    seq,
+                                    views: Ok(Arc::new(views)),
+                                });
                                 shown.update.error = None;
                                 shown.update.away = None;
                             }
@@ -321,7 +309,10 @@ impl BoundRosterSource {
                                 let unanswered = lost.map_or(Duration::ZERO, |at| at.elapsed());
                                 let error = standing(shown.update.error, error, unanswered);
                                 shown.update.error = Some(error);
-                                shown.update.listing = Some(Listing { seq, views: Err(error) });
+                                shown.update.listing = Some(Listing {
+                                    seq,
+                                    views: Err(error),
+                                });
                                 // It stands as long as its refusal does.
                                 if away.is_some() || error.home_refusal().is_none() {
                                     shown.update.away = away;
@@ -372,12 +363,14 @@ impl BoundRosterSource {
                         // What was told until now is older than the list.
                         take_told(&mut book);
                         // The new list shows before its ended runs are read.
-                        let gone = book.list_for(&connection, facts.observed_at, facts.reported);
+                        let gone =
+                            book.list_for(&connection, facts.observed_at, facts.reported, &live);
                         good &= !gone.missed();
                         show_runs(book.runs());
                         book.settle(&connection, gone, &live);
                         show_runs(book.runs());
-                        keep(&book);
+                        history.failed = None;
+                        history.keep(book.finished_ids(), save);
                     }
                     // A failed read is tried again soon: the stream's states
                     // wait for a good roster, and runs go stale 30 seconds
@@ -400,7 +393,7 @@ impl BoundRosterSource {
                         // At the end too: no list tells of a run that has ended.
                         take_told(&mut book);
                         show_runs(book.runs());
-                        keep(&book);
+                        history.keep(book.finished_ids(), save);
                         match woken {
                             Woken::Stop => break 'reads,
                             // The source ends: its stream still asks for a read as it
@@ -446,6 +439,46 @@ impl BoundRosterSource {
     /// preserve only this worker's last successful observation and timestamp.
     pub fn take_update(&self) -> Option<BoundRosterUpdate> {
         lock(&self.state).take()
+    }
+}
+
+/// The IDs of the ended runs that the next start of the app reads back.
+struct History {
+    /// Those this worker kept and those it dropped most recently: only those may
+    /// leave the file when it saves.
+    known: Vec<String>,
+    /// As last saved.
+    kept: Vec<String>,
+    /// Those a save failed for, until the next read of the roster: each wake
+    /// between two reads would try it again.
+    failed: Option<Vec<String>>,
+}
+
+impl History {
+    /// Keep `ids` with `save`, if they changed since it last was tried.
+    fn keep(
+        &mut self,
+        ids: Vec<String>,
+        save: impl FnOnce(&[String], &[String]) -> io::Result<()>,
+    ) {
+        if ids == self.kept || self.failed.as_ref() == Some(&ids) {
+            return;
+        }
+        for id in &ids {
+            if !self.known.contains(id) {
+                self.known.push(id.clone());
+            }
+        }
+        let saved = save(&ids, &self.known);
+        // Bounded all the same, while saves fail.
+        remember(&mut self.known, &ids);
+        match saved {
+            Ok(()) => self.kept = ids,
+            Err(error) => {
+                tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
+                self.failed = Some(ids);
+            }
+        }
     }
 }
 
@@ -504,7 +537,7 @@ fn watch(
                     open.store(true, Ordering::Relaxed);
                     let change = match change {
                         Change::Run(run) => {
-                            lock(&state).told.push(*run);
+                            lock(&state).told.push((*run, Instant::now()));
                             let _ = refresh.send(Ask::Runs);
                             return;
                         }
@@ -569,8 +602,8 @@ struct Shown {
     /// between reads.
     applied: Option<Vec<Change>>,
     /// Runs from the stream that the polling worker, which owns the book of
-    /// them, has not taken in yet, in the order they came.
-    told: Vec<Run>,
+    /// them, has not taken in yet, in the order they came, and when each did.
+    told: Vec<(Run, Instant)>,
 }
 
 impl Shown {

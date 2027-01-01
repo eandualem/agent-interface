@@ -561,24 +561,38 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
     // The list the book followed before is long past.
     book.listed_at = Some(at);
     let later = at + 2 * STALE;
-    book.apply_at(run(REVIEW, "queued"), later);
-    book.apply_at(run(REVIEW, "running"), later);
+    book.apply(run(REVIEW, "queued"), later);
+    book.apply(run(REVIEW, "running"), later);
     assert_eq!(ids(book.runs().active()), [REVIEW]);
     assert_eq!(book.runs().active()[0].state, "running");
     book.age_at(None, later);
     assert!(!book.runs().stale, "its age counts from the frame");
     // More frames don't make up for a list that can't be read.
-    book.apply_at(run(THIRD, "running"), later + STALE);
+    book.apply(run(THIRD, "running"), later + STALE);
     book.age_at(None, later + STALE);
     assert!(book.runs().stale);
 
     for id in [REVIEW, THIRD, BUILD] {
-        book.apply_at(run(id, "finished"), later + STALE);
+        book.apply(run(id, "finished"), later + STALE);
     }
     assert!(!book.runs().stale, "an empty book is never too old");
-    book.apply_at(run(REVIEW, "running"), later + STALE);
+    book.apply(run(REVIEW, "running"), later + STALE);
     assert!(book.runs().active().is_empty());
     assert_eq!(ids(book.runs().finished()), [THIRD, BUILD, REVIEW]);
     assert!(book.recalled.is_empty(), "BUILD needs no read of its own");
     assert_eq!(book.finished_ids(), [THIRD, REVIEW, BUILD]);
+}
+
+/// A worker whose source went while it took in what the stream told asks for nothing.
+#[test]
+fn a_book_reads_no_list_once_its_source_is_gone() {
+    let (connection, server) = served(Vec::new());
+    let mut book = Book::default();
+    let run = serde_json::from_value(fixture("run")).unwrap();
+    book.apply(run, Instant::now());
+    assert_eq!(ids(book.runs().active()), [REVIEW]);
+    let gone = book.list_for(&connection, None, true, &|| false);
+    assert!(!gone.missed(), "a request was made");
+    assert_eq!(ids(book.runs().active()), [REVIEW]);
+    server.join().unwrap();
 }

@@ -411,13 +411,18 @@ impl Book {
 
     /// Read active runs using scalar roster facts captured under the source
     /// lock, avoiding a full [`crate::Snapshot`] clone when only staleness timestamp
-    /// and whether any agent reports background work are needed.
+    /// and whether any agent reports background work are needed. Once not `live`, no
+    /// request is made.
     pub fn list_for(
         &mut self,
         connection: &Connection,
         observed_at: Option<Instant>,
         reported: bool,
+        live: &dyn Fn() -> bool,
     ) -> Gone {
+        if !live() {
+            return Gone::default();
+        }
         self.list_for_at(connection, observed_at, reported, Instant::now())
     }
 
@@ -456,13 +461,9 @@ impl Book {
         }
     }
 
-    /// Take in `run` as the push stream gives it, between list reads. One that
-    /// ended stays ended, whatever an older frame says of it.
-    pub fn apply(&mut self, run: Run) {
-        self.apply_at(run, Instant::now());
-    }
-
-    fn apply_at(&mut self, run: Run, now: Instant) {
+    /// Take in `run` as the push stream gave it at `came`, between list reads. One
+    /// that ended stays ended, whatever an older frame says of it.
+    pub fn apply(&mut self, run: Run, came: Instant) {
         let id = &run.run_id;
         if run.is_active() {
             if self.runs.finished.iter().any(|kept| &kept.run_id == id) {
@@ -470,7 +471,7 @@ impl Book {
             }
             if self.runs.active.is_empty() {
                 // No list tells the age of an empty book's first run.
-                self.listed_at = Some(now);
+                self.listed_at = Some(came);
             }
             match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
                 Some(held) => *held = run,
