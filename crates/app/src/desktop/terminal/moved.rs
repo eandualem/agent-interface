@@ -176,6 +176,18 @@ impl LiveTerminal {
         })
     }
 
+    /// Whether the roster lists another agent under the pane's name than the one that the
+    /// last start was meant for. The pane itself may not know that one any more: a refused
+    /// open takes it back.
+    pub(super) fn start_lost_its_name(&self) -> bool {
+        let listed = || {
+            let name = &self.target.leaf.attachment.as_ref()?.session;
+            self.roster.as_ref()?.registration_id(name)
+        };
+        let meant = self.launched.as_ref();
+        meant.is_some_and(|meant| listed().is_some_and(|listed| listed != *meant))
+    }
+
     /// The name of this pane's agent while the roster lists another agent under
     /// it, or did when it was last read, as the pane then says.
     pub(super) fn another_agent(&self) -> Option<&str> {
@@ -428,7 +440,8 @@ impl LiveTerminal {
         let running = seen.running_since(self.gone)
             && self.placed_here(agents, name) != Some(false)
             && self.is_own(agents, name)
-            && !self.blocks_an_open();
+            && !self.blocks_an_open()
+            && !(self.launching && self.start_lost_its_name());
         // What was started here is up. Core answers the start only once the CLI is at
         // its prompt, and the pane does not wait for that.
         let came_up = running && self.launching && !self.came_up;
@@ -436,7 +449,9 @@ impl LiveTerminal {
         // From then on the roster says what became of the start, but for why it failed:
         // that it worked is news while the agent runs, that nobody knows is none.
         let worked = running && self.launch_worked();
-        if self.came_up && !worked && !self.launch_refused() && self.launch_result.is_some() {
+        // So is either where another agent has the name by now.
+        let over = (self.came_up && !worked) || self.start_lost_its_name();
+        if over && !self.launch_refused() && self.launch_result.is_some() {
             self.launch_result = None;
             self.launch_result_agent = None;
             self.redraw(cx);

@@ -1006,6 +1006,31 @@ fn a_pane_opens_as_core_pushes_that_its_agent_runs(cx: &mut TestAppContext) {
     assert!(opens, "it waits for the next read");
 }
 
+/// A pane can have been trying again as its agent was started. Such a try finds no
+/// session yet, which says nothing of the one that is on its way.
+#[gpui::test]
+fn a_start_ends_the_tries_from_before_it(cx: &mut TestAppContext) {
+    let read = Instant::now();
+    let worker = Worker::stopped(true, cx);
+    let pane = &worker.pane;
+    pane.terminal.update(cx, |terminal, cx| {
+        terminal.remote_retry = true;
+        terminal.sync_reconnect_task(cx);
+        assert!(terminal.reconnect_task.is_some());
+    });
+    let _held = worker.start(started(), cx);
+    for _ in 0..5 {
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+    }
+    worker.runs();
+    worker.heard_at(read, false, cx);
+    let opens = pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.connecting);
+    assert!(opens, "it waits for the next read");
+}
+
 /// The CLI exits in the open pane. The roster and Core's answer say so in either
 /// order, and the reason stays.
 #[gpui::test]
