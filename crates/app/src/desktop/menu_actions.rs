@@ -10,9 +10,9 @@ use gpui::{Context, Window};
 
 use super::{
     AgentAction, AgentMenu, Browser, TabAction, TabMenu,
-    agent_status::LiveAgents,
+    agent_status::{AgentState, LiveAgents},
     navigation_origin, profile_reads,
-    views::{NOT_SENT, apart, slow_start},
+    views::{NOT_SENT, apart, in_flight::Asked, slow_start},
     workspace_profiles,
 };
 use crate::library::Library;
@@ -284,7 +284,7 @@ impl Browser {
             .map(|machine| agents.machine_display_name(&machine));
         let in_flight = self
             .agent_actions_in_flight
-            .contains(&action_key(connection, name));
+            .of(&action_key(connection, name));
         let registration_id = shown.or_else(|| agents.registration_id(name));
         let connection = connection.clone();
         self.close_menus();
@@ -369,15 +369,17 @@ impl Browser {
             cx.notify();
             return;
         }
-        match action {
+        let asked = match action {
             AgentAction::OpenTerminal => {
                 self.go_to_agent_target(&menu.target, window, cx);
                 return;
             }
-            AgentAction::Start { .. } | AgentAction::Stop | AgentAction::Restart { .. } => {}
-        }
+            AgentAction::Start { .. } => Asked::Start,
+            AgentAction::Stop => Asked::Stop,
+            AgentAction::Restart { .. } => Asked::Restart,
+        };
         let key = action_key(&menu.connection, &menu.name);
-        if !self.agent_actions_in_flight.insert(key.clone()) {
+        if !self.agent_actions_in_flight.begin(key.clone(), asked) {
             return;
         }
         let generation = self.library_generation;
@@ -447,14 +449,23 @@ impl Browser {
                 if browser.library_generation != generation {
                     return;
                 }
-                browser.agent_actions_in_flight.remove(&key);
-                // Opened meanwhile, it only opens the terminal and shows what the agent
-                // did before.
-                let old = browser.agent_menu.as_ref();
-                if old.is_some_and(|menu| action_key(&menu.connection, &menu.name) == key) {
-                    browser.close_menus();
-                    // The panel had the keys for it: they go back as it is drawn.
-                    browser.menu_dismissed = true;
+                browser.agent_actions_in_flight.end(&key, asked);
+                let out = browser.agent_actions_in_flight.of(&key);
+                let old = browser.agent_menu.as_mut();
+                if let Some(menu) =
+                    old.filter(|menu| action_key(&menu.connection, &menu.name) == key)
+                {
+                    let came_up = asked == Asked::Start && message.is_none();
+                    if came_up && menu.state != AgentState::Offline {
+                        // Opened once the agent was up, it still holds, and the person may
+                        // be about to stop the agent in it.
+                        menu.in_flight = out;
+                    } else {
+                        // Opened meanwhile, it shows what the agent did before.
+                        browser.close_menus();
+                        // The panel had the keys for it: they go back as it is drawn.
+                        browser.menu_dismissed = true;
+                    }
                     cx.notify();
                 }
                 if let Some(id) = taken {

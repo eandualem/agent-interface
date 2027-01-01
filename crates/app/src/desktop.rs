@@ -484,7 +484,7 @@ struct AgentMenu {
     /// Whether it may be started though nobody knows if it runs.
     may_start_unheard: bool,
     machine: Option<String>,
-    in_flight: bool,
+    in_flight: views::in_flight::Out,
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
 }
@@ -720,7 +720,7 @@ struct Browser {
     /// Swarms, by initiator and name, folded under their open initiator.
     collapsed_swarms: std::collections::HashSet<String>,
     /// Pending menu starts, stops and restarts by profile ID and agent name.
-    agent_actions_in_flight: std::collections::HashSet<(String, String)>,
+    agent_actions_in_flight: views::in_flight::InFlight<(String, String)>,
     /// What was asked for in the agent menu, the newest last: a start or stop until
     /// Core answers it, a restart until it has ended.
     under_way: Vec<Rc<menu_actions::UnderWay>>,

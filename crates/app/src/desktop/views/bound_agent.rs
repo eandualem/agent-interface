@@ -2,7 +2,7 @@
 
 mod lifecycle;
 
-use super::{Target as Row, agent, list, ui};
+use super::{Target as Row, agent, in_flight::Out, list, ui};
 use crate::desktop::{
     agent_status::{AgentState, LiveAgents, Status},
     design::{colors, tokens},
@@ -201,7 +201,7 @@ pub(super) struct Card {
     /// False while its pane shows a reader over it.
     pub(super) shown: bool,
     removal_error: Option<&'static str>,
-    action_in_flight: bool,
+    in_flight: Out,
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
     action_notice: Option<String>,
@@ -298,7 +298,7 @@ impl Card {
             removal: Removal::None,
             shown: true,
             removal_error: None,
-            action_in_flight: false,
+            in_flight: Out::default(),
             confirming_stop: false,
             action_notice: None,
             notices: Default::default(),
@@ -887,13 +887,14 @@ impl Card {
                         self.removal == Removal::None && self.is_listed() != Some(false)
                     }),
                     |header, agent| {
-                        let ready = !self.action_in_flight;
+                        let ready = !self.in_flight.any();
+                        let may_stop = !self.in_flight.holds_stop();
                         if self.status(agent).state == AgentState::Offline {
                             header
                                 .child(
                                     ui::segment_if(ready, "bound-agent-resume", "Resume", false)
                                         .debug_selector(|| "bound-agent-resume".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!ready, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
                                                 super::TeamAgentAction::Start { resume: true },
@@ -905,7 +906,7 @@ impl Card {
                                 .child(
                                     ui::segment_if(ready, "bound-agent-start", "Start", false)
                                         .debug_selector(|| "bound-agent-start".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!ready, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
                                                 super::TeamAgentAction::Start { resume: false },
@@ -919,7 +920,7 @@ impl Card {
                                 header.child(
                                     ui::segment_if(ready, "bound-agent-restart", "Restart", false)
                                         .debug_selector(|| "bound-agent-restart".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!ready, |el| el.opacity(0.4))
                                         .tooltip(|_, cx| {
                                             cx.new(|_| ui::Tip::new("Starts a new session")).into()
                                         })
@@ -966,11 +967,11 @@ impl Card {
                                     )
                             } else {
                                 header.child(
-                                    ui::segment_if(ready, "bound-agent-stop", "Stop", false)
+                                    ui::segment_if(may_stop, "bound-agent-stop", "Stop", false)
                                         .debug_selector(|| "bound-agent-stop".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!may_stop, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
-                                            card.confirming_stop = !card.action_in_flight;
+                                            card.confirming_stop = !card.in_flight.holds_stop();
                                             cx.notify();
                                         }))
                                         .map(ui::keep_double_click),

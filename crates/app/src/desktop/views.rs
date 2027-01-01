@@ -13,7 +13,6 @@
 use crate::desktop::components::Scrolling as _;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -46,6 +45,7 @@ pub(super) use accounts::{
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
+use in_flight::{Asked, InFlight};
 use source::Source;
 use team_notices::{Notices, Outcome};
 
@@ -79,6 +79,7 @@ pub(super) use conversation::{
 };
 mod document_list;
 mod documents;
+pub(super) mod in_flight;
 mod inbox;
 mod interactions;
 mod listing;
@@ -254,6 +255,14 @@ pub(super) enum TeamAgentAction {
 }
 
 impl TeamAgentAction {
+    fn asked(self) -> Asked {
+        match self {
+            Self::Start { .. } => Asked::Start,
+            Self::Stop => Asked::Stop,
+            Self::Restart { .. } => Asked::Restart,
+        }
+    }
+
     /// For a start, whether it resumes the agent's conversation.
     fn resumes(self) -> Option<bool> {
         match self {
@@ -443,7 +452,7 @@ pub(super) struct ViewPane {
     /// closed.
     team_menu: Option<TeamMenu>,
     team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
-    team_actions_in_flight: HashSet<String>,
+    team_actions_in_flight: InFlight<String>,
     /// The Activity view's span and turned rows.
     activity: activity::State,
     /// The width the Activity view's clock row was last drawn at.
@@ -1438,7 +1447,7 @@ impl ViewPane {
             team_menu: None,
             team_menu_dismissed: None,
             team_notices: Notices::default(),
-            team_actions_in_flight: HashSet::new(),
+            team_actions_in_flight: InFlight::default(),
             activity: activity::State::default(),
             axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
@@ -3488,7 +3497,10 @@ impl ViewPane {
         {
             return;
         }
-        if !self.team_actions_in_flight.insert(name.clone()) {
+        if !self
+            .team_actions_in_flight
+            .begin(name.clone(), action.asked())
+        {
             return;
         }
         self.team_notices.ask(&name, known, action);
@@ -3512,7 +3524,7 @@ impl ViewPane {
             let (outcome, at) = work.await;
             drop(slow);
             let _ = this.update(cx, |pane, cx| {
-                pane.team_actions_in_flight.remove(&name);
+                pane.team_actions_in_flight.end(&name, action.asked());
                 pane.team_notices.answer(&name, action, outcome, at);
                 // Its line goes with a read that begins now, and the next one
                 // can be 15 seconds away.

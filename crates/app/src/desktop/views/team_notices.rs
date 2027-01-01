@@ -126,6 +126,8 @@ enum Reading {
 pub(super) struct Notice {
     pub name: String,
     registration: Option<String>,
+    /// What was asked for.
+    action: TeamAgentAction,
     pub text: String,
     until: Until,
     /// When the answer came; none while the request is out. For a restart, also
@@ -141,6 +143,11 @@ impl Notice {
             (Some(own), Some(other)) => own == other,
             _ => self.name == name,
         }
+    }
+
+    /// Whether it still waits for the answer to `action`.
+    fn answers(&self, action: TeamAgentAction) -> bool {
+        self.action == action && self.answered.is_none()
     }
 
     /// What tells it from the other lines.
@@ -237,6 +244,7 @@ impl Notices {
         let notice = Notice {
             name: name.to_owned(),
             registration,
+            action,
             text: action.pending(name),
             until: Until::Closed,
             answered: None,
@@ -248,19 +256,21 @@ impl Notices {
     /// The start of `name` is still unanswered, and its line says that it goes on.
     pub fn slow(&mut self, name: &str, resume: bool) {
         let mut lines = self.lines.iter_mut();
-        if let Some(line) = lines.find(|line| line.name == name && line.answered.is_none()) {
+        let start = TeamAgentAction::Start { resume };
+        if let Some(line) = lines.find(|line| line.name == name && line.answers(start)) {
             line.text = still_starting(name, resume);
         }
     }
 
-    /// Only one request per name can be out. Its answer updates the pending
-    /// line in place, unless the person closed it while waiting.
+    /// Only one request per name has a line. Its answer updates the pending line in
+    /// place, unless the person closed it while waiting, or asked for a stop after a
+    /// start: then the start's answer says nothing.
     pub fn answer(&mut self, name: &str, action: TeamAgentAction, outcome: Outcome, at: Instant) {
         let Some((index, line)) = self
             .lines
             .iter_mut()
             .enumerate()
-            .find(|(_, line)| line.name == name && line.answered.is_none())
+            .find(|(_, line)| line.name == name && line.answers(action))
         else {
             return;
         };
@@ -642,6 +652,46 @@ pub(super) mod tests {
 
         harness.click("team-notice-dismiss-worker");
         says(&harness, &["Starting helper…"], "its x");
+        harness.finish();
+    }
+
+    /// The answer to the start comes first, and is none to the stop.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_agent_that_still_starts_can_be_stopped_in_team(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_still("team-stop-starting", |_| {}, cx);
+        let path = "/api/agents/worker/start";
+        let start = harness
+            .core
+            .enqueue_held("POST", path, started("worker", false));
+        let path = format!("/api/agents/worker/stop?expected_registration_id={WORKER}");
+        let stopped = FakeReply::ok(json!({ "ok": true, "session": "worker" }));
+        let stop = harness.core.enqueue_held("POST", &path, stopped);
+        ask(&mut harness, "worker", START);
+        start.wait_arrived();
+        read_on(&mut harness, &[listed("worker", WORKER, "idle")]);
+        harness.draw();
+        let since = harness.core.request_cursor();
+        harness.click("team--worker-more");
+        harness.click("team--worker-stop");
+        harness.click("team--worker-stop-confirm");
+        harness.drive_until_request(since, "POST", &path);
+        stop.wait_arrived();
+        says(&harness, &["Stopping worker…"], "asked for");
+        // Neither that the start takes long nor its answer is about the stop.
+        let clock = harness.visual.executor();
+        clock.advance_clock(std::time::Duration::from_secs(11));
+        harness.visual.run_until_parked();
+        says(&harness, &["Stopping worker…"], "the start takes long");
+        ask(&mut harness, "worker", TeamAgentAction::Stop);
+        ask(&mut harness, "worker", START);
+        assert_eq!(harness.posts(since), 1, "one stop, and no second start");
+        start.release();
+        harness.wait_until(|pane, _| !pane.team_actions_in_flight.of("worker").start_is_out());
+        says(&harness, &["Stopping worker…"], "the start is answered");
+        stop.release();
+        answered(&mut harness, "worker");
+        says(&harness, &["Stopped worker."], "stopped");
         harness.finish();
     }
 

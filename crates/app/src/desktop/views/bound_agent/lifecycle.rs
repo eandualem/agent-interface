@@ -17,11 +17,12 @@ impl Card {
 
     pub(super) fn run_lifecycle(&mut self, action: TeamAgentAction, cx: &mut Context<Self>) {
         let restart = matches!(action, TeamAgentAction::Restart { .. });
-        if self.action_in_flight || self.removal == Removal::Done || (restart && self.restarting())
+        if self.removal == Removal::Done
+            || (restart && self.restarting())
+            || !self.in_flight.begin(action.asked())
         {
             return;
         }
-        self.action_in_flight = true;
         self.confirming_stop = false;
         let connection = self.connection.clone();
         let name = self.name.clone();
@@ -51,7 +52,7 @@ impl Card {
             let (outcome, at) = work.await;
             drop(slow);
             let _ = this.update(cx, |card, cx| {
-                card.action_in_flight = false;
+                card.in_flight.end(action.asked());
                 let start = matches!(action, TeamAgentAction::Start { .. });
                 if start || outcome.restart.is_some() {
                     card.notices.answer(&card.name, action, outcome, at);

@@ -6263,15 +6263,19 @@ agent's line when something is asked for that agent, when the answer comes, and 
 line turns into why a restart failed.
 
 The navigation panel's agent menu allows one start, stop or restart at a time
-per profile ID and agent name in a window. The menu and its press handler
+per profile ID and agent name in a window, but for a stop during a start. The menu and its press handler
 check the same key across fresh connections. A menu opened while the key is
-pending only opens the terminal and closes with the answer, since what it shows
-is from before. A start that Core takes, which it says at the CLI's prompt, at a
+pending only opens the terminal, or stops an agent that still starts, and closes with
+the answer, since what it shows is from before. A start that Core takes, which it says at the CLI's prompt, at a
 question or when its own wait ends, leaves no line. Any other answer names the agent
 and its profile: by then the status row can speak of another. Opening another library
-clears the pending actions. A late reply checks `library_generation` before
-releasing the key or showing a notice, since the new library can use the same
-profile.
+clears the pending actions. Core holds the agent's lock until a start's CLI is at its
+prompt or has exited, and a stop sent meanwhile waits for that lock. So the agent menu,
+Team and the card let a stop join a start that is out, and nothing else
+(`views/in_flight.rs`). The start's answer then leaves the stop's line alone, and a menu
+opened once the agent was up stays open if the start worked. A late reply checks
+`library_generation` before releasing the key or showing a notice, since the new library
+can use the same profile.
 
 A restart from the navigation panel's agent menu is followed by its number too, but
 not through the roster, since another workspace's may be shown by then. The window
