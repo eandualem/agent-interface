@@ -12,7 +12,17 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2] / "crates/app/src"
 VIEWS, SHELL = "skip-views-tests", "skip-shell-tests"
 FEATURE = re.compile(r'feature = "(skip-[a-z]+-tests)"')
-ATTRIBUTE = re.compile(r"^( *)#\[cfg\([^\]]*\)\]\n", re.M)
+CFG = re.compile(r"^( *)#\[cfg\([^\]]*\)\]\n", re.M)
+# The one way to leave a module out, without its spaces: unless the feature is on,
+# and nothing else decides instead of it.
+LEAVES_OUT = re.compile(
+    r"#\[cfg\((all\((?:[\w\"=]+,)*)?"
+    r"not\((?:" + FEATURE.pattern.replace(" ", "") + r"|any\((?:feature=\"skip-[a-z]+-tests\",?){2}\))\)"
+    r"(?(1)(?:,[\w\"=]+)*,?\))\)\]"
+)
+ATTRIBUTE = re.compile(r'#\[(?:[^\[\]"]|"(?:[^"\\]|\\.)*"|\[[^\]]*\])*\]')
+BETWEEN = re.compile(r"(?:\s|//.*)*")
+FUNCTION = re.compile(r"(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)")
 MODULE = re.compile(r"(?: *#\[.*\n)* *(?:pub(?:\([^)]*\))? )?mod (\w+)(;| \{\n)")
 
 
@@ -22,27 +32,39 @@ def is_view(path):
 
 def attributes(text):
     """Each #[cfg] of `text` that names one of the features, and which it names."""
-    for found in ATTRIBUTE.finditer(text):
+    for found in CFG.finditer(text):
         if named := set(FEATURE.findall(found[0])):
             yield found, named
 
 
 def wrong_lines(path, text):
-    """The lines that leave a test out of the half that should run it."""
+    """The lines that could leave a test out of the half that should run it."""
     own = {VIEWS if is_view(path) else SHELL}
     return [
         text.count("\n", 0, found.start()) + 1
         for found, named in attributes(text)
         if named not in (own, {VIEWS, SHELL})
+        or not LEAVES_OUT.fullmatch("".join(found[0].split()))
     ]
 
 
 def tests_that_run(text):
-    """The tests in `text` that are not ignored."""
-    return re.findall(
-        r"#\[(?:gpui::)?test\b.*\]\n(?!(?: *#\[.*\n)* *#\[ignore)(?: *#\[.*\n)* *(?:async )?fn (\w+)",
-        text,
-    )
+    """The tests in `text` that are not ignored, or only under a condition."""
+    names, at = [], 0
+    while found := ATTRIBUTE.search(text, at):
+        attributes = []
+        while found:
+            attributes.append(found[0])
+            at = BETWEEN.match(text, found.end()).end()
+            found = ATTRIBUTE.match(text, at)
+        function = FUNCTION.match(text, at)
+        if (
+            function
+            and any(re.match(r"#\[(gpui::)?test\b", it) for it in attributes)
+            and not any(it.startswith("#[ignore") for it in attributes)
+        ):
+            names.append(function[1])
+    return names
 
 
 class HalvesTests(unittest.TestCase):
@@ -96,12 +118,29 @@ class HalvesTests(unittest.TestCase):
         self.assertEqual(wrong_lines(Path("desktop/views.rs"), text), [2])
         self.assertEqual(wrong_lines(Path("desktop/terminal.rs"), text), [1])
 
+    def test_a_condition_that_is_not_the_feature_alone_is_found(self):
+        for cfg in (
+            f'all(test, feature = "{SHELL}")',
+            f'any(test, not(feature = "{SHELL}"))',
+            f'not(all(test, not(feature = "{SHELL}")))',
+            f'all(test, any(unix, not(feature = "{SHELL}")))',
+        ):
+            self.assertEqual(wrong_lines(Path("desktop/themes.rs"), f"#[cfg({cfg})]\n"), [1], cfg)
+        for cfg in (
+            f'not(feature = "{SHELL}")',
+            f'all(test, not(feature = "{SHELL}"), debug_assertions)',
+            f'all(\n    test,\n    not(feature = "{SHELL}"),\n    target_os = "macos"\n)',
+        ):
+            self.assertEqual(wrong_lines(Path("desktop/themes.rs"), f"#[cfg({cfg})]\n"), [], cfg)
+
     def test_a_test_that_would_run_is_found(self):
         text = (
-            "#[gpui::test]\n#[ignore = \"by hand\"]\nfn drawn(cx: &mut X) {}\n"
+            "#[gpui::test]\n#[ignore = \"by hand [1]\"]\nfn drawn(cx: &mut X) {}\n"
             "    #[test]\n    fn runs() {}\n#[gpui::test]\nasync fn waits(cx: &mut X) {}\n"
+            "#[gpui::test]\n#[cfg_attr(\n    not(debug_assertions),\n    ignore = \"why\"\n)]\n"
+            "// Why.\npub(super) fn in_debug(cx: &mut X) {}\n#[derive(Debug)]\nstruct Other;\n"
         )
-        self.assertEqual(tests_that_run(text), ["runs", "waits"])
+        self.assertEqual(tests_that_run(text), ["runs", "waits", "in_debug"])
 
 
 if __name__ == "__main__":

@@ -192,7 +192,7 @@ Each leaves the large test modules of the other out, by a feature of the app's
 crate. Give a new test module of about 600 lines or more the attribute of its
 place, or it is compiled in both (it still runs once):
 
-- under `crates/app/src/desktop/views`:
+- in `crates/app/src/desktop/views.rs` and the folder `views` beside it:
   `#[cfg(all(test, not(feature = "skip-views-tests")))]`
 - elsewhere in that crate:
   `#[cfg(all(test, not(feature = "skip-shell-tests")))]`

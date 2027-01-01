@@ -4,8 +4,8 @@
 # running them all takes longer than the five minutes a job may take: the first
 # job only compiles them, and more run a part of them each, two on Linux and
 # three on macOS.
-# On macOS compiling them alone can take longer than that: the app's tests are
-# one program of one crate. There two jobs compile a half each (see `half`).
+# On macOS compiling them alone can take longer than that: the unit tests of the
+# app's library are one program. There two jobs compile a half each (see `half`).
 # A pull request for develop and a push to it get no macOS test job: GitHub has
 # few Macs, and the tests take five. Clippy and the build compile the code for
 # macOS there, and the tests run on a developer's Mac before it lands
