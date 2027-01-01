@@ -477,9 +477,9 @@ impl Render for Browser {
                             let shown = !browser.profile_flow_here(cx)
                                 && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             let focused = window.focused(cx);
-                            // Jump, an inline rename or the banner's code already
-                            // holding the keys keeps them across both Connected
-                            // events.
+                            // Jump, an inline rename, the banner's code or a find bar
+                            // already holding the keys keeps them across both
+                            // Connected events.
                             let typing = [
                                 browser.jump.as_ref().map(|jump| &jump.field),
                                 browser.editing.as_ref().map(|edit| &edit.field),
@@ -488,7 +488,11 @@ impl Render for Browser {
                             .into_iter()
                             .flatten()
                             .any(|field| field.read(cx).focus.is_focused(window))
-                                || browser.code_has_keys(window, cx);
+                                || browser.code_has_keys(window, cx)
+                                || browser
+                                    .terminals
+                                    .values()
+                                    .any(|terminal| terminal.read(cx).finds(window, cx));
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -1615,8 +1619,13 @@ impl Render for Browser {
                         }
                         Some(shortcuts::Command::Find) => {
                             let pane = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                            // Only in a terminal that is drawn.
                             let terminal = pane
-                                .filter(|_| !browser.profile_flow_here(cx))
+                                .filter(|pane| {
+                                    !browser.profile_flow_here(cx)
+                                        && browser.chooser.is_none()
+                                        && !browser.views.contains_key(pane)
+                                })
                                 .and_then(|pane| browser.terminals.get(&pane).cloned());
                             terminal.is_some_and(|terminal| {
                                 terminal.update(cx, |terminal, cx| terminal.open_find(window, cx))

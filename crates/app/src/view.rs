@@ -1255,6 +1255,12 @@ impl TerminalView {
         self.focus.is_focused(window)
     }
 
+    /// Take the keys for what is shown, as a press on it does: to copy it and
+    /// scroll, also once its session has ended.
+    pub(crate) fn take_keys(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus, cx);
+    }
+
     /// Take the keys; false while there is no screen to type into.
     pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.take_update();
@@ -5182,6 +5188,36 @@ mod tests {
                     vcx.read_from_clipboard().and_then(|item| item.text()),
                     Some("hello".into())
                 );
+            }
+        }
+
+        /// The search is asked while the screen is as it is, and answered later.
+        #[gpui::test]
+        fn what_is_selected_during_a_search_stays(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"first second");
+            let (view, vcx) = mount_terminal(backend, cx);
+            for (selected, stays) in [(false, false), (true, true)] {
+                let found = view.update(vcx, |view, cx| {
+                    let word = |col| {
+                        let grid = view.grid.borrow();
+                        Selection::new(PaneId(1), &grid.screens[&PaneId(1)], 0, col, 2)
+                    };
+                    let (before, meanwhile) = (word(0), word(7));
+                    view.grid.borrow_mut().selection = Some(before);
+                    let found = view.find("third", find::Step::Here, px(0.), cx);
+                    if selected {
+                        view.grid.borrow_mut().selection = Some(meanwhile);
+                    }
+                    found
+                });
+                vcx.run_until_parked();
+                assert_eq!(
+                    futures::FutureExt::now_or_never(found).unwrap().is_none(),
+                    stays
+                );
+                view.read_with(vcx, |view, _| {
+                    assert_eq!(view.grid.borrow().selection.is_some(), stays)
+                });
             }
         }
 

@@ -8,6 +8,7 @@ use crate::{
         design::{colors, tokens, with_lifted},
         held,
         name::{NameEvent, NameField},
+        settings,
         views::peer_rows::hinted,
     },
     view::find::{Found, Step},
@@ -21,6 +22,12 @@ pub(super) struct Bar {
     found: Option<Found>,
     search: Option<Task<()>>,
     _events: Subscription,
+}
+
+/// What a pane's header covers of its terminal while the pointer is in it.
+fn header() -> Pixels {
+    let over = settings::pane_headers() == settings::PaneHeaders::Hover;
+    px(if over { tokens().size.pane_header } else { 0. })
 }
 
 impl LiveTerminal {
@@ -64,11 +71,20 @@ impl LiveTerminal {
         self.find.as_ref()?.found
     }
 
+    /// Whether what is typed goes into the bar.
+    pub fn finds(&self, window: &Window, cx: &gpui::App) -> bool {
+        let bar = self.find.as_ref();
+        bar.is_some_and(|bar| bar.field.read(cx).focus.is_focused(window))
+    }
+
     /// The place found stays in sight, and selected.
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
-        if !self.focus_terminal(window, cx) {
-            window.dispatch_action(Box::new(GiveKeysBack), cx);
+        let typed = self.focus_terminal(window, cx);
+        match &self.view {
+            _ if typed => {}
+            Some(view) => view.update(cx, |view, cx| view.take_keys(window, cx)),
+            None => window.dispatch_action(Box::new(GiveKeysBack), cx),
         }
         cx.notify();
     }
@@ -78,6 +94,9 @@ impl LiveTerminal {
             return;
         };
         let text = bar.field.read(cx).value().to_owned();
+        let size = &tokens().size;
+        let bar_height = size.jump_field + (size.menu_padding + size.hairline) * 2.;
+        let covered = header() + px(tokens().space.s8 + bar_height);
         let view = view.downgrade();
         // A step goes on from the place that the one before it leads to. Another
         // text needs no answer for the last one.
@@ -86,7 +105,7 @@ impl LiveTerminal {
             if let Some(before) = before {
                 before.await;
             }
-            let Ok(search) = view.update(cx, |view, cx| view.find(&text, step, cx)) else {
+            let Ok(search) = view.update(cx, |view, cx| view.find(&text, step, covered, cx)) else {
                 return;
             };
             let found = search.await;
@@ -99,16 +118,12 @@ impl LiveTerminal {
         }));
     }
 
-    /// The bar, at the right under what is `over` the top of the terminal.
-    pub(super) fn find_bar(
-        &self,
-        over: Pixels,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
+    /// The bar, at the right of the terminal's top, or of its foot where the
+    /// place shown would be under it.
+    pub(super) fn find_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let bar = self.find.as_ref()?;
         let t = tokens();
-        let focused = bar.field.read(cx).focus.is_focused(window);
+        let focused = self.finds(window, cx);
         let said = bar.found.map(|found| match found.places {
             0 => "Not found".to_owned(),
             places => format!("{} of {places}", found.shown),
@@ -130,7 +145,10 @@ impl LiveTerminal {
         Some(
             div()
                 .absolute()
-                .top(over + px(t.space.s8))
+                .map(|el| match bar.found {
+                    Some(found) if found.covered => el.bottom(px(t.space.s8)),
+                    _ => el.top(header() + px(t.space.s8)),
+                })
                 .left(px(t.space.s12))
                 .right(px(t.space.s12))
                 .flex()

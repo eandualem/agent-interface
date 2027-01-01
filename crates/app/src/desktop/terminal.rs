@@ -2463,7 +2463,7 @@ impl LiveTerminal {
                             .text_ellipsis(),
                     )
             }))
-            .children(self.find_bar(height.unwrap_or_default(), window, cx))
+            .children(self.find_bar(window, cx))
     }
 }
 

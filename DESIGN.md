@@ -1126,7 +1126,8 @@ opened from, then the one it makes. Other workspaces show as they are.
   chosen terminal (`terminal/find.rs`): a `menu` frame with a field, which says
   `2 of 7` or **Not found**, and the buttons for the place above, the one below and
   Close. It lies over the terminal, whose size stays. The place shown is the
-  terminal's own selection, never under the bar, and stays when Escape closes it.
+  terminal's own selection and stays when Escape closes it. Where it can't be
+  scrolled out from under the bar, the bar moves to the foot.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

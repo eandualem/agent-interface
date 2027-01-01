@@ -1283,12 +1283,15 @@ other words, letters it hid, or an address cut off or covered by the pane's own
 header, notice or card. tmux gives back a wrapped row as one that ended, so an
 address that fills its row goes on in the next one either way. Finding text
 (`view/find.rs`) keeps no index: each letter and each step reads the pane's rows
-anew through `Backend::read_rows`, 1,000 at a time and off the UI thread, up to
-the newest row there was as it began, so output that goes on neither waits for it
-nor keeps it from ending. A search that is no longer wanted stops after its
-present part. What it finds is a `Selection`, which stays on its rows as more
-output comes. The history of a session that has ended can't be read, so there only
-the last screen is searched. Files are saved
+anew through `Backend::read_rows`, 500 at a time and off the UI thread, up to the
+newest row there was as it began, so output that goes on never keeps it from
+ending. 12,000 rows took 54 ms at 80 columns and 121 ms at 200, and 1,000 of them
+held the terminal's worker for 4.4 and 9.9 ms (release build on a Linux runner, 5
+rounds). A search that is no longer wanted stops after its present part. Its
+answer counts only while the screen, the numbering of its rows and what is
+selected are those it was asked from. What it finds is a `Selection`, which stays
+on its rows as more output comes. The history of a session that has ended can't be
+read, so there only the last screen is searched. Files are saved
 atomically, and a theme that fails to read leaves Dark in use with the reason
 shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light

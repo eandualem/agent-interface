@@ -32,9 +32,15 @@ pub struct KeyPress {
 pub enum Scroll {
     /// Move by rows; negative moves toward earlier output.
     Lines(isize),
-    /// Show this row first, numbered as [`crate::Screen::top`] numbers them, or
-    /// the nearest to it that can be.
-    Row(usize),
+    /// Show this row first, or the nearest to it that can be: numbered as
+    /// [`crate::Screen::top`] numbers them, in this
+    /// [`crate::Screen::history_epoch`]. In another one it does nothing.
+    Row {
+        /// The row's number.
+        row: usize,
+        /// The epoch it was numbered in.
+        epoch: u64,
+    },
     /// Show the oldest retained output.
     Top,
     /// Return to the live screen.
@@ -402,8 +408,11 @@ impl Terminal {
             Input::Scroll(scroll) => {
                 let to = match scroll {
                     Scroll::Lines(rows) => ScrollViewport::Delta(*rows),
-                    Scroll::Row(row) => {
+                    Scroll::Row { row, epoch } => {
                         self.refresh_history_epoch()?;
+                        if self.history_epoch != *epoch {
+                            return Ok(Vec::new());
+                        }
                         ScrollViewport::Row(row.saturating_sub(self.dropped))
                     }
                     Scroll::Top => ScrollViewport::Top,
@@ -1075,13 +1084,21 @@ mod tests {
             terminal.write(format!("row {row}\r\n").as_bytes());
         }
         let mut screen = crate::Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let epoch = screen.history_epoch();
+        let show = |terminal: &mut Terminal, row| {
+            let scroll = Scroll::Row { row, epoch };
+            terminal.encode_input(&Input::Scroll(scroll)).unwrap();
+        };
         for (row, top) in [(7, 7), (0, 0), (500, 48)] {
-            terminal
-                .encode_input(&Input::Scroll(Scroll::Row(row)))
-                .unwrap();
+            show(&mut terminal, row);
             terminal.read_screen(&mut screen).unwrap();
             assert_eq!((screen.top(), screen.first(), screen.end()), (top, 0, 51));
         }
+        assert!(terminal.scrolled_row().unwrap().is_none());
+        // Another width numbers the rows anew.
+        terminal.resize(10, 3).unwrap();
+        show(&mut terminal, 7);
         assert!(terminal.scrolled_row().unwrap().is_none());
     }
 }

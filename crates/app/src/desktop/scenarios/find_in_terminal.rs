@@ -4,14 +4,18 @@ use std::fmt::Write;
 
 use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 
-use super::core_terminals::typed;
+use super::core_terminals::{typed, wait_for_the_next_open};
 use super::moved_agents::{open_worker, place_worker};
+use super::reconnecting::{lose_the_session, worker_on_another_machine};
 use super::{
     close_browser, copy_chord, focus_terminal_pane, open_bound_browser, route_default_core,
     terminal_screen_text, type_terminal_text, wait_for_terminal_text, wait_until,
 };
 use crate::{
-    desktop::{Browser, shortcuts, tests::FakeCore},
+    desktop::{
+        Browser, shortcuts,
+        tests::{FakeCore, FakeReply},
+    },
     view::find::Found,
 };
 
@@ -25,9 +29,20 @@ fn wait_for_place(
     row: &str,
 ) {
     wait_until(vcx, window, |browser, cx| {
-        browser.terminals[pane].read(cx).found() == Some(Found { shown, places: 3 })
+        let found = browser.terminals[pane].read(cx).found();
+        found.is_some_and(|found| (found.shown, found.places) == (shown, 3))
     });
     wait_for_terminal_text(window, vcx, pane, row);
+}
+
+fn open_the_bar(vcx: &mut VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    let bindings = shortcuts::current();
+    let chord = bindings.chord(shortcuts::Command::Find).unwrap().to_text();
+    vcx.simulate_keystrokes(&chord);
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
 }
 
 #[gpui::test]
@@ -52,13 +67,19 @@ fn text_is_found_in_an_agents_history_without_a_key_for_the_agent(cx: &mut TestA
     wait_for_terminal_text(window, &mut vcx, &pane, "READY");
     focus_terminal_pane(window, &mut vcx, &pane);
 
-    let chord = shortcuts::current()
-        .chord(shortcuts::Command::Find)
-        .unwrap()
-        .to_text();
-    vcx.simulate_keystrokes(&chord);
+    // What has taken the terminal's place has no output to look in.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_attach(&pane, window, cx);
+        })
+        .unwrap();
+    open_the_bar(&mut vcx);
+    vcx.simulate_keystrokes("escape");
     vcx.run_until_parked();
     vcx.refresh().unwrap();
+    assert!(vcx.debug_bounds("find-in-terminal").is_none());
+
+    open_the_bar(&mut vcx);
     vcx.simulate_input("needle");
     wait_for_place(window, &mut vcx, &pane, 3, "NEEDLE 2500");
     vcx.simulate_keystrokes("enter");
@@ -93,5 +114,54 @@ fn text_is_found_in_an_agents_history_without_a_key_for_the_agent(cx: &mut TestA
     type_terminal_text(&mut vcx, "x");
     wait_until(&mut vcx, window, |_, _| typed(&received) == ["x"]);
     wait_for_terminal_text(window, &mut vcx, &pane, "READY");
+    close_browser(window, &mut vcx);
+}
+
+/// Over the screen that a lost session left, and as the next one connects.
+#[gpui::test]
+fn the_last_screen_is_searched_and_the_next_session_takes_no_keys(cx: &mut TestAppContext) {
+    let core = FakeCore::start("find-last-screen");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+
+    // It stands in the topmost row, where the bar would cover it.
+    let first = Found {
+        places: 1,
+        shown: 1,
+        covered: true,
+    };
+    let finds = |vcx: &mut VisualTestContext, text: &str, found: Found| {
+        vcx.simulate_input(text);
+        wait_until(vcx, window, |browser, cx| {
+            browser.terminals[&pane].read(cx).found() == Some(found)
+        });
+    };
+    open_the_bar(&mut vcx);
+    let above = vcx.debug_bounds("find-in-terminal").unwrap();
+    finds(&mut vcx, "first_", first);
+    let below = vcx.debug_bounds("find-in-terminal").unwrap();
+    assert!(below.top() > above.bottom(), "{above:?}, {below:?}");
+    vcx.simulate_keystrokes("escape");
+    vcx.simulate_keystrokes(copy_chord());
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("FIRST_"));
+
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    // As Resume leaves it.
+    window
+        .update(&mut vcx, |browser, _, _| {
+            browser.terminal_to_focus = Some(pane.clone());
+        })
+        .unwrap();
+    open_the_bar(&mut vcx);
+    finds(&mut vcx, "first_", first);
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    finds(&mut vcx, "x", Found::default());
+    assert!(typed(&received).is_empty(), "{:?}", typed(&received));
     close_browser(window, &mut vcx);
 }

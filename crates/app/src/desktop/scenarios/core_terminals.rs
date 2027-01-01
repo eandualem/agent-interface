@@ -645,7 +645,11 @@ fn a_pane_whose_agent_moved_while_its_connection_was_lost_takes_no_keys_until_it
 }
 
 /// Let time pass until `pane` has opened its terminal again.
-fn wait_for_the_next_open(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str) {
+pub(super) fn wait_for_the_next_open(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+) {
     let open = |browser: &Browser, cx: &gpui::App| {
         let terminal = browser.terminals[pane].read(cx);
         terminal.error().is_none() && !terminal.is_connecting()

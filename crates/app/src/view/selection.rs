@@ -7,7 +7,7 @@ use agent_interface_term::{Screen, Width};
 use agent_interface_tmux::control::PaneId;
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Unit {
     Character,
     Word,
@@ -15,7 +15,7 @@ enum Unit {
 }
 
 /// Positions count cells from the oldest history row: `row * cols + col`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Selection {
     pub pane: PaneId,
     pub dragging: bool,
