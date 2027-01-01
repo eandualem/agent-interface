@@ -180,7 +180,7 @@ pub(super) fn relayout(cx: &mut App) {
                     grow_to_least_size(window, cx);
                 }
                 window.bounds_changed(cx);
-                if let Err(error) = tell_least_size(window, least_size(window, cx)) {
+                if let Err(error) = lower_least_size(window, least_size(window, cx)) {
                     tracing::warn!(event = "least_size", %error);
                 }
             });
@@ -206,22 +206,23 @@ pub(super) fn grow_to_least_size(window: &mut gpui::Window, cx: &App) {
     }
 }
 
-/// Give the system the window's least size at the interface size of now. GPUI
-/// tells it only as the window opens.
+/// Let the window be made as small as the interface size of now allows: GPUI
+/// tells the system its least size only as it opens. That only ever gets
+/// smaller here. A larger one could hold an open window as it is: xfwm4 neither
+/// maximizes nor restores a window to less, and on a Mac it may not fit the
+/// next screen.
 #[cfg(target_os = "macos")]
-fn tell_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
+fn lower_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
     let least = grow_size(least);
-    agent_interface_webview_host::set_least_size(
+    agent_interface_webview_host::lower_least_size(
         window,
         f64::from(least.width),
         f64::from(least.height),
     )
 }
 
-/// As on macOS, but only ever smaller: xfwm4 neither maximizes nor restores a
-/// window to less than its least size, so a larger one could hold it as it is.
 #[cfg(target_os = "linux")]
-fn tell_least_size(
+fn lower_least_size(
     window: &gpui::Window,
     least: Size<Pixels>,
 ) -> Result<(), Box<dyn std::error::Error>> {

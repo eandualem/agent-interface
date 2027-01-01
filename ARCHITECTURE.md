@@ -3540,15 +3540,16 @@ build-time advisory exception are described below.
   before a file drag enters or drops on a window: GPUI treats nothing as
   hovered while the last input was a key press, and does not count a file
   drag as pointer input, so a drop just after typing would reach no pane.
-  As the interface size changes, `zoom.rs` gives each open window its minimum
-  size anew (`NSWindow`'s `contentMinSize` through `webview-host`, X11's
-  `WM_NORMAL_HINTS` through `x11rb`), since GPUI sets it only as a window
-  opens, and a window smaller than that grows to it, at most to the screen's
-  size, which on X11 is that of all monitors together. A maximized or hidden
-  window grows only once it is restored and shown.
-  On X11 the minimum size only ever gets smaller, since xfwm4 neither maximizes
-  nor restores a window to less than it: there an open window can still be made
-  too small by hand. A tiling window manager may refuse both.
+  GPUI sets a window's minimum size only as the window opens. As the interface
+  size changes, `zoom.rs` lets a window smaller than that grow to it, at most to
+  the screen's size, which on X11 is that of all monitors together as the app
+  started. A maximized or hidden window grows only once it is restored and
+  shown. The system's own minimum size of an open window (`NSWindow`'s
+  `contentMinSize` through `webview-host`, X11's `WM_NORMAL_HINTS` through
+  `x11rb`) only ever gets smaller: xfwm4 neither maximizes nor restores a window
+  to less than it, and on macOS a larger one may not fit the next screen. So an
+  open window can still be made too small by hand. A tiling window manager may
+  refuse both.
   On Linux the app draws through X11 only, so a Wayland desktop shows it under
   XWayland. There, unless `GPUI_X11_SCALE_FACTOR` or `Xft.dpi` (looked up as
   GPUI does, through `x11rb`'s resource database) sets a scale, or the host is
