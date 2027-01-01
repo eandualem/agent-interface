@@ -1018,17 +1018,24 @@ fn a_start_ends_the_tries_from_before_it(cx: &mut TestAppContext) {
         terminal.sync_reconnect_task(cx);
         assert!(terminal.reconnect_task.is_some());
     });
+    let opens = || {
+        let asked = pane.core.requests();
+        asked
+            .iter()
+            .filter(|asked| asked.path == "/api/terminals/open")
+            .count()
+    };
+    let before = opens();
     let _held = worker.start(started(), cx);
     for _ in 0..5 {
         cx.executor().advance_clock(TICK);
         cx.run_until_parked();
     }
+    assert_eq!(opens(), before, "it goes on trying");
     worker.runs();
     worker.heard_at(read, false, cx);
-    let opens = pane
-        .terminal
-        .read_with(cx, |terminal, _| terminal.connecting);
-    assert!(opens, "it waits for the next read");
+    pane.wait("open at the push", NO_TICK, cx, attached);
+    assert_eq!(opens(), before + 1);
 }
 
 /// Such a pane still opens by itself where its start was refused and the agent is

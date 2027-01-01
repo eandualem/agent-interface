@@ -721,7 +721,10 @@ impl LiveTerminal {
         // No roster lists a run view. Its end, or its next open, says it is over.
         let lost = !self.attached(cx) && !self.target.is_run_view();
         let renamed = self.another_agent().is_some();
-        self.forget_a_start_of_another();
+        if self.another_is_listed() {
+            // Whatever state it is in: the pane says so, and its buttons are for that one.
+            self.let_go_of_the_start();
+        }
         // The list says so whatever state it gives the agent.
         self.session_over |= lost && (renamed || self.runs_elsewhere());
         let doubt = self.doubt(cx);
@@ -893,8 +896,8 @@ impl LiveTerminal {
             Outcome::Refused(_) | Outcome::RegistrationChanged(_)
         );
         // The roster can be ahead of what the pane was told.
-        if !refused && self.another_is_listed() {
-            self.forget_a_start_of_another();
+        if self.another_is_listed() {
+            self.let_go_of_the_start();
             cx.notify();
             return;
         }
@@ -924,16 +927,13 @@ impl LiveTerminal {
         cx.notify();
     }
 
-    /// Let go of a start once the roster lists another agent under the name, whatever
-    /// state it gives that one: the pane says so, and its buttons are for the other one.
-    /// Only a refusal that Core has given stays.
-    fn forget_a_start_of_another(&mut self) {
-        if self.another_is_listed() && !self.launch_refused() {
-            self.launching = false;
-            self.launch_answer = None;
-            self.launch_result = None;
-            self.launch_result_agent = None;
-        }
+    /// The pane has nothing more to do with the last start asked for here, as its agent
+    /// is another one by now. What Core says of the start is none of that one's.
+    fn let_go_of_the_start(&mut self) {
+        self.launching = false;
+        self.launch_answer = None;
+        self.launch_result = None;
+        self.launch_result_agent = None;
     }
 
     /// Whether Core refused the last start asked for here, or said that it failed.
@@ -1388,9 +1388,13 @@ impl LiveTerminal {
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
-        self.forget_a_start_of_another();
-        self.awaited |= self.launching || self.launch_worked();
+        let own = self.registration.clone();
         self.choose_listed(cx);
+        if own.is_some() && self.registration != own {
+            // The person takes whoever has the name.
+            self.let_go_of_the_start();
+        }
+        self.awaited |= self.launching || self.launch_worked();
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
@@ -3187,6 +3191,30 @@ mod tests {
         });
     }
 
+    /// Open again can take whoever has the name, as where the roster lists nobody. The
+    /// start of the pane's own agent is then over for it.
+    #[gpui::test]
+    fn open_again_for_whoever_has_the_name_ends_the_start(cx: &mut gpui::TestAppContext) {
+        let (core, terminal, vcx) = stopped_worker("open-again-nobody", cx);
+        let answer = crate::desktop::tests::FakeReply::ok(exited());
+        let _held = core.enqueue_held("POST", START, answer);
+        let mut nobody = agent_interface_roster::Snapshot::default();
+        nobody.update(br#"{"items": []}"#);
+        let nobody = crate::desktop::agent_status::LiveAgents::for_identity(
+            core.connection().identity().clone(),
+            nobody,
+        );
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+            terminal.registration = Some("019a7b201f007a528b136c4d2e9f0a99".into());
+            terminal.set_agent(None, None, cx);
+            terminal.set_restart(Some(("worker".into(), nobody)), cx);
+            assert!(terminal.launching, "nobody else has the name");
+            terminal.reopen_remote(cx);
+            assert!(!terminal.launching && terminal.launch_answer.is_none());
+        });
+    }
+
     /// The card stays until the terminal is there, also where a fresh roster opens the
     /// pane of an agent whose session had ended.
     #[gpui::test]
@@ -3403,9 +3431,9 @@ mod tests {
                 terminal.agent = Some("worker".into());
                 terminal.launch(Launch::Resume, Some(OWN.into()), cx);
                 if first == "the answer" {
-                    // Nobody knows if it worked, nor in which state the other one is.
-                    terminal.take_launch_answer("worker".into(), Outcome::Unknown, cx);
-                    assert_eq!(terminal.launch_result, Some(Outcome::Unknown));
+                    let why = Outcome::Refused(EXITED.into());
+                    terminal.take_launch_answer("worker".into(), why.clone(), cx);
+                    assert_eq!(terminal.launch_result, Some(why));
                 } else if first == "its own" {
                     // Core is asked for that one, by its registration.
                     lists(terminal, &core, "starting", OWN, cx);
