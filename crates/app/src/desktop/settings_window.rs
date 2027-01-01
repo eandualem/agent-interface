@@ -113,6 +113,8 @@ pub struct SettingsWindow {
     scroll: gpui::ScrollHandle,
     /// What Tab reaches, on every page.
     stops: ui::Stops,
+    /// The window was narrow when Settings was last drawn: see [`COMPACT`].
+    narrow: bool,
     /// Where the list of pages is scrolled to.
     pages_scroll: gpui::ScrollHandle,
     /// The last Tab pressed moved the keys, so held on it writes nothing.
@@ -581,6 +583,7 @@ impl SettingsWindow {
             error: None,
             scroll: stops.scroll.clone(),
             stops,
+            narrow: false,
             pages_scroll: gpui::ScrollHandle::new(),
             tab_moved: false,
             had_keys: None,
@@ -1043,8 +1046,10 @@ impl SettingsWindow {
         ui::text(div().text_color(colors().muted), &t.text.status).child(text.into())
     }
 
-    /// A setting: its name and a line on what it does, then its control.
+    /// A setting: its name and a line on what it does, then its control, which
+    /// goes below the name where a narrow window has no room beside it.
     fn setting(
+        &self,
         first: bool,
         name: impl Into<SharedString>,
         line: Option<SharedString>,
@@ -1053,7 +1058,8 @@ impl SettingsWindow {
         Self::row(first)
             .min_h(px(t.size.setting_row))
             .py(px(t.space.s6))
-            .gap(px(t.space.s24))
+            .gap_x(px(t.space.s24))
+            .when(self.narrow, |row| row.flex_wrap().gap_y(px(t.space.s6)))
             .child(
                 div()
                     .flex_1()
@@ -1186,13 +1192,14 @@ impl SettingsWindow {
                     .hover(|el| el.underline()),
                 &t.text.status,
             )
+            .debug_selector(move || id.into())
             .child(label)
             .map(ui::stop_quiet)
             .on_click(move |_, _, cx| cx.open_url(url))
         };
         let library = ui::group_card()
             .child(
-                Self::setting(
+                self.setting(
                     true,
                     "Library",
                     Some(
@@ -1225,10 +1232,13 @@ impl SettingsWindow {
                         ),
                 ),
             )
-            .child(Self::setting(false, "Settings file", None).child(Self::value(file)));
+            .child(
+                self.setting(false, "Settings file", None)
+                    .child(Self::value(file)),
+            );
         let diagnostics = ui::group_card()
             .child(
-                Self::setting(true,
+                self.setting(true,
                     "Diagnostic logging",
                     Some(
                         match current {
@@ -1251,7 +1261,7 @@ impl SettingsWindow {
                 )),
             )
             .child(
-                Self::setting(false,
+                self.setting(false,
                     "Log files",
                     Some("At most 16 MiB, never uploaded. Detailed logs can show identifiers; read them before you share them.".into()),
                 )
@@ -1259,13 +1269,14 @@ impl SettingsWindow {
             );
         let about = ui::group_card()
             .child(
-                Self::setting(true, "Version", None).child(Self::value(concat!(
-                    "Agent Interface ",
-                    env!("CARGO_PKG_VERSION")
-                ))),
+                self.setting(true, "Version", None)
+                    .child(Self::value(concat!(
+                        "Agent Interface ",
+                        env!("CARGO_PKG_VERSION")
+                    ))),
             )
             .child(
-                Self::setting(
+                self.setting(
                     false,
                     "Terms",
                     Some(match Settings::current().terms {
@@ -1664,7 +1675,7 @@ impl SettingsWindow {
         }
         let controls = ui::group_card()
             .child(
-                Self::setting(
+                self.setting(
                     true,
                     "Interface size",
                     Some("Scales the whole window, terminals included.".into()),
@@ -1685,7 +1696,7 @@ impl SettingsWindow {
                 )),
             )
             .child(
-                Self::setting(
+                self.setting(
                     false,
                     "Terminal text size",
                     Some(
@@ -1701,15 +1712,16 @@ impl SettingsWindow {
                 )),
             )
             .child(
-                Self::setting(false, "Pane headers", None).child(Self::choices(
-                    "pane-headers",
-                    PaneHeaders::ALL
-                        .into_iter()
-                        .map(|(mode, _, label)| (mode, label)),
-                    current.pane_headers,
-                    cx,
-                    |settings, mode| settings.pane_headers = mode,
-                )),
+                self.setting(false, "Pane headers", None)
+                    .child(Self::choices(
+                        "pane-headers",
+                        PaneHeaders::ALL
+                            .into_iter()
+                            .map(|(mode, _, label)| (mode, label)),
+                        current.pane_headers,
+                        cx,
+                        |settings, mode| settings.pane_headers = mode,
+                    )),
             );
         let actions = Self::group("Theme")
             .child(
@@ -2111,7 +2123,7 @@ impl SettingsWindow {
                 .child(Self::note(means))
         };
         let navigation =
-            ui::group_card().child(Self::setting(true, "Show agents in the panel", None).child(
+            ui::group_card().child(self.setting(true, "Show agents in the panel", None).child(
                 ui::switch("show-agents", shown).on_click(cx.listener(move |_, _, _, cx| {
                     // One requested value for every window, so their
                     // libraries agree with the switch. Deferred: the
@@ -2178,6 +2190,7 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let rail = compact(window);
+        self.narrow = rail;
         // What takes the keys by itself comes into view too, as a field that opens.
         let keys = window.focused(cx).map(|focus| focus.downgrade());
         if keys != self.had_keys {

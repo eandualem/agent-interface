@@ -214,6 +214,29 @@ fn a_page_is_chosen_by_keys_and_follows_them_down(cx: &mut gpui::TestAppContext)
     keys.harness.close(&mut keys.cx);
 }
 
+/// In a window as narrow as one at 200% can be made, nothing that Tab reaches on
+/// General is cut off at the side.
+#[gpui::test]
+fn a_narrow_window_cuts_off_no_control(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-narrow", Page::General, cx);
+    keys.cx.simulate_resize(gpui::size(px(320.), px(420.)));
+    keys.settle();
+    for id in ["terms-of-service", "privacy-policy"] {
+        keys.to(id, "tab");
+        let page = keys.cx.debug_bounds("settings-page-body").unwrap();
+        let link = keys.cx.debug_bounds(id).unwrap();
+        assert!(
+            link.left() >= page.left() && link.right() <= page.right(),
+            "{id} at {link:?} in {page:?}"
+        );
+        assert!(
+            page.contains(&link.center()),
+            "{id} at {link:?} in {page:?}"
+        );
+    }
+    keys.harness.close(&mut keys.cx);
+}
+
 /// Space and Enter press what has the keys, which stay there. A key held on
 /// presses it once.
 #[gpui::test]
