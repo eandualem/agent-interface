@@ -6304,11 +6304,13 @@ After 24 consecutive failed reads, a notice says that the restart could not be
 confirmed, unless another message is shown or something else is still under way.
 Opening another library ends the asking.
 
-An agent card follows Start, Resume and Restart through the same roster
-observer and looks up numbered restarts in the same history. The line replaces the
-card's ordinary action notice. Dismissing it, choosing Refresh or replacing it
-with another action's notice ends tracking. An automatic reread of the card
-leaves the line in place.
+An agent card follows Start, Resume, Stop and Restart through the same roster
+observer and looks up numbered restarts in the same history. Dismissing the line,
+choosing Refresh or asking for something else ends tracking. An automatic reread of
+the card leaves the line in place, and so does Refresh while a request waits for
+Core's answer. The answer needs a line to go to: after a dismissal it says nothing.
+What came of stopping a background run has a line of its own (`Card::run_notice`), so
+neither answer takes the other's place.
 
 ### Runtime accounts
 

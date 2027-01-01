@@ -167,8 +167,8 @@ fn a_card_stops_an_agent_that_still_starts(cx: &mut gpui::TestAppContext) {
     let shown = |harness: &BoundViewHarness| {
         harness.read(|_, cx| {
             let card = card.read(cx);
-            let line = card.notices.iter().next().map(|line| line.text.clone());
-            line.or(card.action_notice.clone()).unwrap_or_default()
+            let line = card.notices.iter().next();
+            line.map_or(String::new(), |line| line.text.clone())
         })
     };
     assert_eq!(shown(&harness), "Stopping builder…");

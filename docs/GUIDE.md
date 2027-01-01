@@ -697,7 +697,7 @@ message says that the agent is still starting; so does the status row after a
 start from the agent menu, until Agent Interface Core answers. If the CLI exits before
 the agent comes online, the message shows the reason Core reports, in the status
 row too.
-In Team, what **Stop** left goes once it is known whether the
+In Team and on the agent's card, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
 confirmed. If Core refuses because the registration changed, the reason
@@ -971,7 +971,9 @@ seconds, its usage every 15 and its skills and policies every 30.
 When you choose **Restart** on the card, the button disappears while the card
 follows that restart. The message goes away on success or tells you why the
 restart failed. Choosing **Refresh** or closing the message with its **x**
-stops these updates without cancelling the restart.
+stops these updates without cancelling the restart. Until Agent Interface Core has
+answered a start, stop or restart, **Refresh** leaves its message, so the card can
+still say why it failed. One you close with its **x** stays closed.
 The Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
 has them. Choose **View** to watch a run's output in a read-only pane beside
