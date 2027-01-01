@@ -509,7 +509,7 @@ impl Browser {
         self.collapsed_swarms.clear();
         self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();
-        self.restarts.clear();
+        self.under_way.clear();
         self.save_notice = None;
         self.stop_reader(cx);
         self.terminals.clear();
@@ -1808,18 +1808,18 @@ mod tests {
         }
 
         #[gpui::test]
-        fn agent_start_sends_post_and_surfaces_accepted_notice(cx: &mut TestAppContext) {
+        fn a_start_from_the_menu_says_so_until_the_agent_is_up(cx: &mut TestAppContext) {
             let (harness, mut vcx) =
                 BrowserHarness::start(Some("lc-start"), true, coder_snapshot("offline", None), cx);
             let server = harness.server.as_ref().unwrap();
-            server.route(
+            let held = server.enqueue_held(
                 "POST",
                 "/api/agents/coder/start",
                 FakeReply::ok(serde_json::json!({
                     "ok": true,
                     "session": "coder",
                     "already_existed": false,
-                    "ready": "not_waited",
+                    "ready": "ready",
                     "reason": null,
                 })),
             );
@@ -1845,20 +1845,267 @@ mod tests {
             let req = server.wait_for_request(cursor, "POST", "/api/agents/coder/start");
             assert_eq!(
                 req.json(),
-                serde_json::json!({ "resume": true, "wait": false })
+                serde_json::json!({ "resume": true, "wait": true })
             );
             assert_eq!(
                 req.header("x-agent-interface-profile-id"),
                 Some(server.profile_id())
             );
 
+            assert_eq!(said(&harness, &vcx).as_deref(), Some("Resuming coder…"));
+            held.release();
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
-            let notice = harness
-                .window
-                .read_with(&vcx, |b, _| b.save_notice.clone())
-                .unwrap();
-            assert_eq!(notice.as_deref(), Some("coder in lc-start: Starting…"));
+            assert_eq!(said(&harness, &vcx), None);
             harness.close(&mut vcx);
+        }
+
+        /// Press Start new in the menu of `coder`.
+        fn start_coder(harness: &BrowserHarness, vcx: &mut VisualTestContext) {
+            harness
+                .window
+                .update(vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", None, point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    let start = AgentAction::Start { resume: false };
+                    browser.agent_action(&ticket, start, window, cx);
+                })
+                .unwrap();
+        }
+
+        /// Core says why only to a start that waits for its CLI.
+        #[gpui::test]
+        fn a_start_from_the_menu_says_why_the_cli_exited(cx: &mut TestAppContext) {
+            const WHY: &str = "The CLI exited with status 17.";
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-exited"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            server.route_fn("POST", "/api/agents/coder/start", |request| {
+                FakeReply::ok(if request.json()["wait"] == true {
+                    serde_json::json!({ "ok": false, "ready": "exited", "reason": WHY })
+                } else {
+                    serde_json::json!({
+                        "ok": true, "session": "coder", "already_existed": false,
+                        "ready": "not_waited"
+                    })
+                })
+            });
+            start_coder(&harness, &mut vcx);
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let why = format!("coder in lc-exited: {WHY}");
+            assert_eq!(said(&harness, &vcx), Some(why));
+            harness.close(&mut vcx);
+        }
+
+        /// A start that worked takes away its own line, late or not, and no other.
+        #[gpui::test]
+        fn a_start_that_worked_leaves_what_was_said_since(cx: &mut TestAppContext) {
+            for (label, newer) in [("lc-up", None), ("lc-up-newer", Some("Something newer."))] {
+                let snapshot = coder_snapshot("offline", None);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let up = FakeReply::ok(serde_json::json!({
+                    "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                }));
+                let held = server.enqueue_held("POST", "/api/agents/coder/start", up);
+                start_coder(&harness, &mut vcx);
+                held.wait_arrived();
+                vcx.executor()
+                    .advance_clock(std::time::Duration::from_secs(11));
+                vcx.run_until_parked();
+                let still = "Still starting coder. This can take a few minutes.";
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(still), "{label}");
+                if let Some(newer) = newer {
+                    harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            browser.save_notice = Some(newer.into());
+                        })
+                        .unwrap();
+                }
+                held.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                assert_eq!(said(&harness, &vcx).as_deref(), newer, "{label}");
+                harness.close(&mut vcx);
+            }
+        }
+
+        /// Two profiles can each have an agent of the name. Each start is told for
+        /// itself, whichever is slow first and whichever is answered first.
+        #[gpui::test]
+        fn starts_of_one_name_in_two_profiles_are_told_apart(cx: &mut TestAppContext) {
+            const PATH: &str = "/api/agents/coder/start";
+            const OTHER: &str = "Starting coder in lc-two…";
+            const STILL: &str = "Still starting coder. This can take a few minutes.";
+            let up = || {
+                FakeReply::ok(serde_json::json!({
+                    "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                }))
+            };
+            let pass = |vcx: &mut VisualTestContext, seconds| {
+                vcx.executor()
+                    .advance_clock(std::time::Duration::from_secs(seconds));
+                vcx.run_until_parked();
+            };
+            for (other_first, left) in [(true, STILL), (false, OTHER)] {
+                let snapshot = coder_snapshot("offline", None);
+                let (harness, mut vcx) = BrowserHarness::start(Some("lc-one"), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let first = server.enqueue_held("POST", PATH, up());
+                start_coder(&harness, &mut vcx);
+                first.wait_arrived();
+                pass(&mut vcx, 6);
+
+                let other = FakeCore::start("lc-two");
+                let second = other.enqueue_held("POST", PATH, up());
+                let home = harness
+                    .window
+                    .update(&mut vcx, |browser, _, _| {
+                        let connection = other.connection();
+                        let layout = browser.layout.as_mut().unwrap();
+                        let home = layout.model().workspace().unwrap().id.clone();
+                        layout.navigate_mut(|model| {
+                            model.add_workspace("Elsewhere".into());
+                            let space = model.workspaces.last_mut().unwrap();
+                            space.profile_id = Some(other.profile_id().to_owned());
+                        });
+                        let space = layout.model().workspace().unwrap().clone();
+                        let agents = crate::desktop::agent_status::LiveAgents::for_identity(
+                            connection.identity().clone(),
+                            coder_snapshot("offline", None),
+                        );
+                        let roster = (connection.connection_key(), agents);
+                        browser.workspace_rosters.insert(space.id.clone(), roster);
+                        assert!(browser.workspace_profiles.bind(&space, connection));
+                        browser.retire_profile_panes();
+                        home
+                    })
+                    .unwrap();
+                start_coder(&harness, &mut vcx);
+                second.wait_arrived();
+                assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
+
+                // Back, and the first has gone unanswered for long.
+                harness
+                    .window
+                    .update(&mut vcx, |browser, _, _| {
+                        let layout = browser.layout.as_mut().unwrap();
+                        assert!(layout.navigate_mut(|model| model.choose_workspace(&home)));
+                    })
+                    .unwrap();
+                pass(&mut vcx, 5);
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(OTHER));
+
+                let (next, last) = if other_first {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                next.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.len() == 1);
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(left));
+                last.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                assert_eq!(said(&harness, &vcx), None);
+                harness.close(&mut vcx);
+            }
+        }
+
+        /// What the row said before gives way to a start, and is back after it.
+        #[gpui::test]
+        fn a_start_from_the_menu_is_said_over_an_older_message(cx: &mut TestAppContext) {
+            const OLDER: &str = "The layout could not be read.";
+            let snapshot = coder_snapshot("offline", None);
+            let (harness, mut vcx) = BrowserHarness::start(Some("lc-older"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            let up = FakeReply::ok(serde_json::json!({
+                "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+            }));
+            let held = server.enqueue_held("POST", "/api/agents/coder/start", up);
+            harness
+                .window
+                .update(&mut vcx, |browser, _, _| browser.error = Some(OLDER.into()))
+                .unwrap();
+            assert_eq!(said(&harness, &vcx).as_deref(), Some(OLDER));
+            start_coder(&harness, &mut vcx);
+            held.wait_arrived();
+            assert_eq!(said(&harness, &vcx).as_deref(), Some("Starting coder…"));
+            held.release();
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            assert_eq!(said(&harness, &vcx).as_deref(), Some(OLDER));
+            harness.close(&mut vcx);
+        }
+
+        /// The agent's terminal can be opened before Core has answered, and the row
+        /// goes on saying what was asked for.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_menu_opens_the_terminal_while_core_has_yet_to_answer(cx: &mut TestAppContext) {
+            let (start, stop) = (AgentAction::Start { resume: false }, AgentAction::Stop);
+            for (label, action, verb, state, pending) in [
+                ("lc-opens", start, "start", "offline", "Starting coder…"),
+                ("lc-opens-stop", stop, "stop", "busy", "Stopping coder…"),
+            ] {
+                let snapshot = coder_snapshot(state, None);
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                let server = harness.server.as_ref().unwrap();
+                let done = FakeReply::ok(serde_json::json!({
+                    "ok": true, "session": "coder", "already_existed": false, "ready": "ready"
+                }));
+                let path = format!("/api/agents/coder/{verb}");
+                let held = server.enqueue_held("POST", &path, done);
+                let open_menu = |vcx: &mut VisualTestContext| {
+                    harness
+                        .window
+                        .update(vcx, |browser, window, cx| {
+                            let at = point(px(80.0), px(120.0));
+                            browser.open_agent_menu("coder", None, at, window, cx);
+                            browser.agent_menu.as_ref().unwrap().ticket.clone()
+                        })
+                        .unwrap()
+                };
+                let ticket = open_menu(&mut vcx);
+                harness
+                    .window
+                    .update(&mut vcx, |browser, window, cx| {
+                        browser.agent_action(&ticket, action, window, cx);
+                    })
+                    .unwrap();
+                held.wait_arrived();
+                let mut runs = Snapshot::default();
+                let listed = serde_json::json!({ "items": [{
+                    "name": "coder", "state": "busy", "state_source": "push", "online": true,
+                    "machine": { "id": "other-machine", "name": "laptop" },
+                }] });
+                runs.update(listed.to_string().as_bytes());
+                harness.agents.as_ref().unwrap().update(runs);
+                open_menu(&mut vcx);
+                vcx.refresh().unwrap();
+                // Whether the menu is open, and whether it asks before it stops.
+                let menu = |vcx: &VisualTestContext| {
+                    harness
+                        .window
+                        .read_with(vcx, |browser, _| {
+                            browser.agent_menu.as_ref().map(|menu| menu.confirming_stop)
+                        })
+                        .unwrap()
+                };
+                click(&mut vcx, "agent-action-stop");
+                assert_eq!(menu(&vcx), Some(false), "{label}: Stop waits");
+                click(&mut vcx, "agent-action-open");
+                assert_eq!(menu(&vcx), None, "{label}: Open terminal does not");
+                harness.wait_until(&mut vcx, |browser| {
+                    let pane = browser.layout.as_ref().unwrap().model().pane();
+                    let shown = pane.and_then(|pane| pane.attachment.as_ref());
+                    shown.is_some_and(|shown| {
+                        shown.session == "coder"
+                            && shown.remote_profile.as_deref() == Some(server.profile_id())
+                    })
+                });
+                assert_eq!(said(&harness, &vcx).as_deref(), Some(pending), "{label}");
+                held.release();
+                harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+                harness.close(&mut vcx);
+            }
         }
 
         /// Core can take minutes to answer a start from the menu.
@@ -1884,10 +2131,7 @@ mod tests {
                 })
                 .unwrap();
             held.wait_arrived();
-            let notice = |vcx: &VisualTestContext| {
-                let notice = harness.window.read_with(vcx, |b, _| b.save_notice.clone());
-                notice.unwrap().unwrap_or_default()
-            };
+            let notice = |vcx: &VisualTestContext| said(&harness, vcx).unwrap_or_default();
             let first = notice(&vcx);
             let slow = std::time::Duration::from_secs(11);
             vcx.executor().advance_clock(slow);
@@ -1904,7 +2148,7 @@ mod tests {
 
         /// Another workspace's status row may speak of an agent of the same name.
         #[gpui::test]
-        fn an_unanswered_start_says_nothing_more_in_another_workspace(cx: &mut TestAppContext) {
+        fn an_unanswered_start_names_its_profile_in_another_workspace(cx: &mut TestAppContext) {
             let snapshot = coder_snapshot("offline", None);
             let (harness, mut vcx) =
                 BrowserHarness::start(Some("lc-slow-other"), true, snapshot, cx);
@@ -1925,11 +2169,12 @@ mod tests {
             let slow = std::time::Duration::from_secs(11);
             vcx.executor().advance_clock(slow);
             vcx.run_until_parked();
-            let notice = harness.window.read_with(&vcx, |b, _| b.save_notice.clone());
+            let notice = said(&harness, &vcx);
             held.release();
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
             harness.close(&mut vcx);
-            assert_eq!(notice.unwrap().as_deref(), Some("Starting coder…"));
+            let still = "Still starting coder in lc-slow-other. This can take a few minutes.";
+            assert_eq!(notice.as_deref(), Some(still));
         }
 
         /// Whoever has the name by the time Core hears of it is not started or
@@ -1947,7 +2192,7 @@ mod tests {
                     AgentAction::Start { resume: true },
                     "/api/agents/coder/start",
                     serde_json::json!({
-                        "resume": true, "wait": false, "expected_registration_id": reg
+                        "resume": true, "wait": true, "expected_registration_id": reg
                     }),
                 ),
                 (
@@ -2030,7 +2275,7 @@ mod tests {
         fn said(harness: &BrowserHarness, vcx: &gpui::VisualTestContext) -> Option<String> {
             harness
                 .window
-                .read_with(vcx, |b, _| b.message().or_else(|| b.restarting()))
+                .read_with(vcx, |b, _| b.message().or_else(|| b.under_way()))
                 .unwrap()
         }
 

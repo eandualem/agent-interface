@@ -777,6 +777,7 @@ impl Browser {
     pub(super) fn message(&self) -> Option<String> {
         self.save_notice
             .clone()
+            .or_else(|| self.awaits_answer())
             .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
             .or_else(|| {
                 self.presence_notice
@@ -805,7 +806,7 @@ impl Browser {
         if !shows_workspace {
             self.row_editing = false;
         }
-        let message = self.message().or_else(|| self.restarting());
+        let message = self.message().or_else(|| self.under_way());
         // A mode says what it is at the left; its keys take the middle.
         let mode: Option<Vec<(&'static str, bool)>> = if self
             .peer_edit

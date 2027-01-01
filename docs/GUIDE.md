@@ -687,8 +687,9 @@ even if Core refuses it.
 In Team, Plans and on the agent's card, the **Starting** or **Resuming** message
 goes away once the agent runs, however it was started. When that takes longer, the
 message says that the agent is still starting; so does the status row after a
-start from the agent menu. If the CLI exits before
-the agent comes online, the message shows the reason Core reports.
+start from the agent menu, until Agent Interface Core answers. If the CLI exits before
+the agent comes online, the message shows the reason Core reports, in the status
+row too.
 In Team, what **Stop** left goes once it is known whether the
 agent runs, and what a restart left once it has worked; one that failed says why,
 and that stays, as does a stop or restart that was refused or couldn't be
@@ -1373,8 +1374,9 @@ unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. While the window waits for
-Core to answer a start, stop or restart, those actions stay unavailable in
-that agent's menu even if the window reconnects to the profile.
+Core to answer a start, stop or restart, these three stay unavailable in
+that agent's menu even if the window reconnects to the profile. Its terminal
+can be opened meanwhile.
 
 The status row shows a restart in progress and explains any failure. If you
 start, stop or restart that agent again, the status row waits for Core's reply
