@@ -153,7 +153,7 @@ fn another_view_goes_to_what_was_just_found_and_forgets_what_was_not(cx: &mut Te
     });
 }
 
-/// A comparison can still run that was to lead to a change.
+/// A comparison can still run that was to lead to a change, here far below the view.
 #[gpui::test]
 fn who_looks_for_something_is_not_led_to_a_change(cx: &mut TestAppContext) {
     let lines: String = (0..300).map(|n| format!("line {n}\n")).collect();
@@ -161,13 +161,14 @@ fn who_looks_for_something_is_not_led_to_a_change(cx: &mut TestAppContext) {
     let text = Text::new(&lines);
     let (surface, cx) = shown(compared(text.clone(), text.clone(), Mode::Whole), cx);
     surface.update(cx, |surface, cx| {
-        surface.rebase(Text::new(&base), Some(Mode::Changed), Some(GoTo::Last), cx);
+        surface.rebase(Text::new(&base), Some(Mode::Whole), Some(GoTo::Last), cx);
         surface.stay_here();
         assert!(surface.show_found(text.version(), None, cx));
     });
     cx.run_until_parked();
     surface.read_with(cx, |surface, _| {
-        assert_eq!((surface.mode(), surface.first_line()), (Mode::Changed, 0));
+        assert_eq!(surface.open.rows().changes().len(), 1, "compared");
+        assert_eq!(surface.first_line(), 0);
     });
 }
 
