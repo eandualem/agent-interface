@@ -1236,6 +1236,19 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
+    /// A page stands here that answers what it is asked as a test says.
+    #[cfg(test)]
+    pub(super) fn stand_in_page_for_test(&self) {
+        self.documents.surface.borrow_mut().figure_calls = Some(Default::default());
+    }
+
+    /// The page is gone, as after its process ended.
+    #[cfg(test)]
+    pub(super) fn lose_page_for_test(&self, cx: &mut Context<Self>) {
+        self.documents.surface.borrow_mut().clear();
+        cx.notify();
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn focus_page_for_test(&self) {
         self.documents

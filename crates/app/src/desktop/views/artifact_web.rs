@@ -997,7 +997,7 @@ pub(super) fn linux_sandbox_error() -> Option<String> {
 
 /// Gives `window` a key pressed in a page, and tells whether it had a use for it.
 #[cfg(target_os = "linux")]
-pub(super) fn linux_dispatch(
+pub(in crate::desktop) fn linux_dispatch(
     window: &Window,
     cx: &gpui::App,
 ) -> impl Fn(gpui::Keystroke) -> bool + use<> {

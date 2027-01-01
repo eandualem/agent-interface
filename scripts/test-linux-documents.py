@@ -358,6 +358,13 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 seen = {(word.get('text') or '').strip() for word in words(right)}
                 return 'Renderer' in seen and not seen & {'DOCUMENTREADY', 'FILEBLOCKED', 'Share'}
 
+            def hold_escape():
+                # Until X repeats it.
+                command('xdotool', 'keydown', 'Escape')
+                time.sleep(1.5)
+                command('xdotool', 'keyup', 'Escape')
+                time.sleep(.5)
+
             def focused():
                 return command('xdotool', 'getwindowfocus', '-f').strip()
 
@@ -428,14 +435,13 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 still_open = 'Document still open after the Escape that closed its dialog'
                 wait_for(lambda: find('DIALOGSHUT'), still_open)
                 assert find('DIALOGSHUT'), still_open
-                # In an expanded pane the first Escape brings the layout back, and the
-                # next one is a press of its own.
+                # In an expanded pane the first Escape brings the layout back, however
+                # long it is held, and the next one is a press of its own.
                 command('xdotool', 'key', 'ctrl+shift+Return')
                 wait_for(lambda: focused() == window, 'keyboard back in the window of an expanded page')
                 click('DOCUMENTREADY')
                 wait_for(lambda: focused() != window, 'press in an expanded page')
-                command('xdotool', 'key', 'Escape')
-                time.sleep(1)
+                hold_escape()
                 assert find('DOCUMENTREADY'), 'the Escape that brought the layout back closed the Document'
                 command('xdotool', 'key', 'Escape')
                 wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
@@ -456,9 +462,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 # Closed from its field, the chat hands the focus to the page, which is
                 # still not pressed: the reader goes on scrolling it. Held until X repeats
                 # it, Escape closes the chat alone.
-                command('xdotool', 'keydown', 'Escape')
-                time.sleep(1.5)
-                command('xdotool', 'keyup', 'Escape')
+                hold_escape()
                 wait_for(lambda: not find('FORTHEAPP'), 'chat closed')
                 assert find('FURTHERDOWN'), 'an Escape held on closed the Document under its chat'
                 command('xdotool', 'key', 'shift+space')
@@ -479,7 +483,10 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 command('xdotool', 'type', '--delay', '50', 'documentready')
                 wait_for(lambda: find('DOCUMENTREADY'), 'text found from the page\'s end on at its beginning')
                 command('import', '-window', window, str(OUTPUT / 'find.png'))
-                command('xdotool', 'key', 'Escape')
+                # Held in the page too, once that has the keys again.
+                click('DOCUMENTREADY')
+                wait_for(lambda: focused() != window, 'press in a page under its find bar')
+                hold_escape()
                 wait_for(lambda: not find('documentready'), 'find bar closed again')
                 assert find('DOCUMENTREADY'), 'the Escape that closed the find bar closed the Document'
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
