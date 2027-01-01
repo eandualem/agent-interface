@@ -136,6 +136,19 @@ pub enum Stopped {
 }
 
 impl Run {
+    /// Whether it is queued or running.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(self.state.as_str(), "queued" | "running")
+    }
+
+    /// Whether it is in a state this app knows as an end.
+    pub(super) fn has_ended(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "finished" | "failed" | "cancelled" | "lost"
+        )
+    }
+
     /// The session showing its output, only when the service named this
     /// run's own view.
     pub fn view(&self) -> Option<&str> {
@@ -315,7 +328,8 @@ impl Runs {
 pub struct Book {
     runs: Runs,
     /// When the roster read that the last good list read followed was
-    /// observed: the moment both 30 seconds are counted from.
+    /// observed, or when the push stream brought the first run of an empty
+    /// book: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
     /// The last failure said that the profile's home is away.
     away: bool,
@@ -442,6 +456,35 @@ impl Book {
         }
     }
 
+    /// Take in `run` as the push stream gives it, between list reads. One that
+    /// ended stays ended, whatever an older frame says of it.
+    pub fn apply(&mut self, run: Run) {
+        self.apply_at(run, Instant::now());
+    }
+
+    fn apply_at(&mut self, run: Run, now: Instant) {
+        let id = &run.run_id;
+        if run.is_active() {
+            if self.runs.finished.iter().any(|kept| &kept.run_id == id) {
+                return;
+            }
+            if self.runs.active.is_empty() {
+                // No list tells the age of an empty book's first run.
+                self.listed_at = Some(now);
+            }
+            match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
+                Some(held) => *held = run,
+                None => self.runs.active.push(run),
+            }
+            self.runs.invalidate_index();
+        } else {
+            self.runs.active.retain(|held| &held.run_id != id);
+            self.runs.stale &= !self.runs.active.is_empty();
+            self.recalled.retain(|recalled| recalled != id);
+            self.keep_ended(vec![run]);
+        }
+    }
+
     /// Read again, every 30 seconds, ended runs that still name a view, as
     /// many as a round of lookups reads, and forget the view of one the
     /// service no longer knows. A failed read keeps the run as it was.
@@ -494,7 +537,7 @@ impl Book {
 
     /// The one rule: a book with active runs whose last good list read
     /// followed a roster read 30 seconds or more old is stale; an empty book
-    /// never is. A good list read clears it. Evaluated at the start of every
+    /// never is, and one the push stream filled counts from then. A good list read clears it. Evaluated at the start of every
     /// pass and when a list read fails, so every update the worker publishes
     /// has `stale` true exactly when the book has active runs and its last
     /// good list read followed a roster read 30 seconds or more old at the
@@ -569,7 +612,7 @@ impl Book {
             match connection.run_within(&id, left.min(WAIT)) {
                 Ok(run) => {
                     read += 1;
-                    if !matches!(run.state.as_str(), "queued" | "running") {
+                    if !run.is_active() {
                         ended.push(run);
                     }
                 }
@@ -611,7 +654,7 @@ impl Book {
                     continue;
                 }
             };
-            if !matches!(run.state.as_str(), "queued" | "running") {
+            if !run.is_active() {
                 ended.push(run);
             }
         }
@@ -746,10 +789,7 @@ impl Connection {
                 && let Some(current) = detail.current
             {
                 let run = decode(current.get().as_bytes())?;
-                if matches!(
-                    run.state.as_str(),
-                    "finished" | "failed" | "cancelled" | "lost"
-                ) {
+                if run.has_ended() {
                     return Ok(Stopped::Ended(run));
                 }
                 return Err(Error::Invalid.into());
@@ -757,8 +797,7 @@ impl Connection {
         }
         super::access::refusal(&response)?;
         let run = decode(&response.body)?;
-        let accepted = (matches!(run.state.as_str(), "queued" | "running")
-            && has_timestamp(&run.stop_requested_at))
+        let accepted = (run.is_active() && has_timestamp(&run.stop_requested_at))
             || (run.state == "cancelled" && has_timestamp(&run.stop_confirmed_at));
         if accepted {
             Ok(Stopped::Accepted(run))

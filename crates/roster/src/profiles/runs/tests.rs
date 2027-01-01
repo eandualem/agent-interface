@@ -545,3 +545,40 @@ fn roster_and_run_reads_drop_non_rfc3339_stop_timestamps() {
     assert!(!valid_rfc3339("2026-11-10T10:16:60Z"));
     assert!(!valid_rfc3339("2026-12-31T23:59:60+01:00"));
 }
+
+/// A run the push stream gives shows at once and ends once: a frame from before its
+/// end, which the list had already told of, doesn't bring it back.
+#[test]
+fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
+    let run = |id: &str, state: &str| Run {
+        run_id: id.into(),
+        state: state.into(),
+        ..serde_json::from_value(fixture("run")).unwrap()
+    };
+    // BUILD ended before this start of the app and is not read back yet.
+    let mut book = Book::recalling(vec![BUILD.into()]);
+    let at = Instant::now();
+    // The list the book followed before is long past.
+    book.listed_at = Some(at);
+    let later = at + 2 * STALE;
+    book.apply_at(run(REVIEW, "queued"), later);
+    book.apply_at(run(REVIEW, "running"), later);
+    assert_eq!(ids(book.runs().active()), [REVIEW]);
+    assert_eq!(book.runs().active()[0].state, "running");
+    book.age_at(None, later);
+    assert!(!book.runs().stale, "its age counts from the frame");
+    // More frames don't make up for a list that can't be read.
+    book.apply_at(run(THIRD, "running"), later + STALE);
+    book.age_at(None, later + STALE);
+    assert!(book.runs().stale);
+
+    for id in [REVIEW, THIRD, BUILD] {
+        book.apply_at(run(id, "finished"), later + STALE);
+    }
+    assert!(!book.runs().stale, "an empty book is never too old");
+    book.apply_at(run(REVIEW, "running"), later + STALE);
+    assert!(book.runs().active().is_empty());
+    assert_eq!(ids(book.runs().finished()), [THIRD, BUILD, REVIEW]);
+    assert!(book.recalled.is_empty(), "BUILD needs no read of its own");
+    assert_eq!(book.finished_ids(), [THIRD, REVIEW, BUILD]);
+}

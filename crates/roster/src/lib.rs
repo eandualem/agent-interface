@@ -459,7 +459,8 @@ impl Snapshot {
     /// Apply a state (with its issue, when the frame says), wait or terminal
     /// queue the push stream reported for one agent, or the owner's
     /// presence, as the next read would show it. False, changing nothing,
-    /// for [`profiles::Change::Read`], a presence chosen before the one
+    /// for [`profiles::Change::Read`], a run or an access record, which are not
+    /// held here, a presence chosen before the one
     /// held, or when no agent of that name has that registration. A state just
     /// reported is no longer stale, nor one listed for want of a report.
     pub fn apply(&mut self, change: &profiles::Change) -> bool {
@@ -556,6 +557,8 @@ impl Snapshot {
                 }
             }
             Change::Read
+            | Change::Run(_)
+            | Change::Access { .. }
             | Change::Presence(_)
             | Change::Browser { .. }
             | Change::PreviewBrowser { .. } => {}

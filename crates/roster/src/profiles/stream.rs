@@ -1,5 +1,5 @@
-//! The Rust service's push stream: agent states and waits, and the owner's
-//! presence, as they change, and a signal to read the roster again for
+//! The Rust service's push stream: agent states and waits, runs, and the
+//! owner's presence, as they change, and a signal to read the roster again for
 //! everything else.
 
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{Connection, Error, presence::Presence};
+use super::{Connection, Error, presence::Presence, runs::Run};
 use crate::{Background, HeldQueue, Waiting, lenient, lenient_object, transport::local};
 
 /// The service writes a comment every 15 seconds while nothing else happens,
@@ -19,9 +19,19 @@ const LINE_LIMIT: usize = 64 * 1024;
 /// What one frame of the push stream changes in the roster.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// Read the roster again: the stream opened, a run or an agent's own
+    /// Read the roster again: the stream opened, an agent's place or its own
     /// restart changed, events were missed, or a change could not be read.
     Read,
+    /// A run as it is now, queued, running or ended, from `run.changed`.
+    Run(Box<Run>),
+    /// An agent's access record changed, or may have taken effect, from
+    /// `agent.access`.
+    Access {
+        /// The agent's name.
+        agent: String,
+        /// The record's revision now.
+        revision: u64,
+    },
     /// An agent's new state, from `agent.state`.
     State {
         /// The agent's name.
@@ -76,8 +86,8 @@ pub enum Change {
 impl Connection {
     /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, the owner's presence, or [`Change::Read`] when the
-    /// stream opens, a run or an agent's own restart changes or the service
+    /// apply to an agent, a run, the owner's presence, or [`Change::Read`] when
+    /// the stream opens, an agent's own restart changes or the service
     /// says events were missed. A service that doesn't know a kind ignores it.
     /// No cursor is kept: a stream that is opened again starts with a read.
     ///
@@ -256,6 +266,15 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         #[serde(flatten)]
         browser: crate::AgentBrowserLink,
     }
+    #[derive(Deserialize)]
+    struct RunChanged {
+        run: Run,
+    }
+    #[derive(Deserialize)]
+    struct AccessChanged {
+        agent: String,
+        revision: u64,
+    }
     let browser = |of: fn(String, crate::AgentBrowserLink) -> Change| {
         serde_json::from_slice::<BrowserChanged>(data)
             .ok()
@@ -263,8 +282,21 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             .map_or(Change::Read, |changed| of(changed.agent, changed.browser))
     };
     Some(match kind {
-        b"hello" | b"run.changed" | b"agent.restart" | b"resync" | b"agent.place"
-        | b"agent.access" => Change::Read,
+        b"hello" | b"agent.restart" | b"resync" | b"agent.place" => Change::Read,
+        // Whether a run in a state this app doesn't know has ended, only the
+        // list of the active ones says.
+        b"run.changed" => serde_json::from_slice::<RunChanged>(data)
+            .ok()
+            .filter(|changed| changed.run.is_active() || changed.run.has_ended())
+            .map_or(Change::Read, |changed| Change::Run(Box::new(changed.run))),
+        b"agent.access" => {
+            serde_json::from_slice::<AccessChanged>(data).map_or(Change::Read, |changed| {
+                Change::Access {
+                    agent: changed.agent,
+                    revision: changed.revision,
+                }
+            })
+        }
         b"agent.state" => {
             serde_json::from_slice::<State>(data).map_or(Change::Read, |state| Change::State {
                 agent: state.agent,
@@ -319,15 +351,44 @@ mod tests {
     }
 
     #[test]
-    fn placement_and_access_each_request_a_new_roster() {
-        for kind in ["agent.place", "agent.access"] {
-            let frame = format!("event: {kind}\ndata: {{\"agent\":\"worker\",\"revision\":2}}\n\n");
-            assert_eq!(read(&[frame.as_bytes()]).0, [Change::Read]);
+    fn a_placement_asks_for_a_new_roster_and_access_says_its_revision() {
+        let data = r#"{"agent":"worker","revision":2}"#;
+        let access = Change::Access {
+            agent: "worker".into(),
+            revision: 2,
+        };
+        assert_eq!(change(b"agent.place", data.as_bytes()), Some(Change::Read));
+        assert_eq!(change(b"agent.access", data.as_bytes()), Some(access));
+        let without = br#"{"agent":"worker"}"#;
+        assert_eq!(change(b"agent.access", without), Some(Change::Read));
+    }
+
+    /// A run whose end this app can't tell, or that can't be read, is left to
+    /// the list.
+    #[test]
+    fn a_run_in_a_state_not_known_asks_for_a_read() {
+        let run = |state: &str| {
+            let data = include_str!("runs/fixtures/run-changed.json");
+            let mut data: serde_json::Value = serde_json::from_str(data).unwrap();
+            data["run"]["state"] = state.into();
+            change(b"run.changed", data.to_string().as_bytes()).unwrap()
+        };
+        for state in [
+            "queued",
+            "running",
+            "finished",
+            "failed",
+            "cancelled",
+            "lost",
+        ] {
+            assert!(matches!(run(state), Change::Run(run) if run.state == state));
         }
+        assert_eq!(run("paused"), Change::Read);
+        assert_eq!(change(b"run.changed", b"{}"), Some(Change::Read));
     }
 
     #[test]
-    fn the_services_fixtures_give_their_waits_and_queues_and_a_read_for_a_run() {
+    fn the_services_fixtures_give_their_run_waits_and_queues() {
         let mut stream = String::new();
         for (kind, data) in [
             (
@@ -349,7 +410,13 @@ mod tests {
         }
         let (changes, within) = read(&[stream.as_bytes()]);
         assert!(within);
-        assert_eq!(changes[0], Change::Read);
+        let Change::Run(run) = &changes[0] else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(
+            (run.agent.as_deref(), run.state.as_str(), run.exit_code),
+            (Some("builder"), "failed", Some(101))
+        );
         let Change::Waits {
             agent,
             registration_id,

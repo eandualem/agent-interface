@@ -2,7 +2,6 @@ use super::*;
 use agent_interface_roster::profiles::Profile;
 use agent_interface_test_support::unix_http;
 use serde_json::json;
-use std::time::Instant;
 
 /// The version check each connection makes first.
 fn health() -> String {
@@ -218,8 +217,8 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
     assert!(next_b.snapshot.observed_at > first_b.snapshot.observed_at);
     // Stop before releasing the final callbacks, so a third poll cannot race
     // teardown after the fixture providers have finished serving responses.
-    source_a.stop.send(true).unwrap();
-    source_b.stop.send(true).unwrap();
+    source_a.asks.send(Ask::Stop).unwrap();
+    source_b.asks.send(Ask::Stop).unwrap();
     drop(resume_a);
     drop(resume_b);
     drop(source_a);
@@ -459,5 +458,170 @@ fn what_core_says_of_tmux_follows_the_roster_and_holds_nothing_up() {
     assert_eq!(pass(good(&fits)), (said, Some(None)));
     // The service goes first: the worker may wait for what it says of its health.
     drop(answer);
+    drop(source);
+}
+
+/// A run `id` of the agent `worker`, in `state`.
+fn run(id: u8, state: &str) -> serde_json::Value {
+    json!({
+        "run_id": format!("{id:032x}"), "agent_id": "a".repeat(32), "agent": "worker",
+        "kind": "test", "label": "cargo test", "state": state,
+        "finished_at": (state == "finished").then_some("2026-11-10T10:21:47Z"),
+    })
+}
+
+/// A person's ask is answered at once and the stream's only at its time. The runs
+/// come out in their order, and no ask that came with them is lost.
+#[test]
+fn a_persons_ask_is_read_at_once_and_the_streams_waits() {
+    let far = Duration::from_secs(600);
+    let (asks, asked) = mpsc::channel();
+    let start = Instant::now();
+
+    asks.send(Ask::ReadSoon).unwrap();
+    asks.send(Ask::Read).unwrap();
+    let mut due = start + far;
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read);
+
+    let soonest = Instant::now() + Duration::from_millis(300);
+    asks.send(Ask::ReadSoon).unwrap();
+    asks.send(Ask::ReadSoon).unwrap();
+    let mut due = start + far;
+    assert_eq!(wait(&asked, &mut due, soonest), Woken::Read);
+    assert!(Instant::now() >= soonest);
+    // One that is due earlier is not put off.
+    asks.send(Ask::ReadSoon).unwrap();
+    let mut due = Instant::now();
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read);
+
+    let taken = |state| serde_json::from_value::<Run>(run(1, state)).unwrap();
+    asks.send(Ask::Run(Box::new(taken("queued")))).unwrap();
+    asks.send(Ask::Read).unwrap();
+    asks.send(Ask::Run(Box::new(taken("running")))).unwrap();
+    let mut due = start + far;
+    let runs = vec![taken("queued"), taken("running")];
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Runs(runs));
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Read);
+
+    asks.send(Ask::Read).unwrap();
+    asks.send(Ask::Stop).unwrap();
+    assert_eq!(wait(&asked, &mut due, start + far), Woken::Stop);
+}
+
+/// What a service with a push stream was asked for, in order.
+enum Asked {
+    Stream(std::os::unix::net::UnixStream),
+    Agents(Instant),
+    Runs,
+}
+
+/// A service whose agent `worker` has access revision 3 and no runs in its lists,
+/// which hands over its push stream and tells of each list read.
+fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile) {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
+    let profile = profile("stream", &path);
+    thread::spawn(move || {
+        while let Ok(mut stream) = unix_http::accept(&listener, Duration::from_secs(30), "request")
+        {
+            let Ok(request) = unix_http::read_headers(&mut stream) else {
+                continue;
+            };
+            let target = request.split(' ').nth(1).unwrap();
+            let (status, body) = match target.split('?').next().unwrap() {
+                "/api/stream" => {
+                    use std::io::Write;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                    write!(stream, "{head}event: hello\ndata: {{}}\n\n").unwrap();
+                    let _ = seen.send(Asked::Stream(stream));
+                    continue;
+                }
+                "/health" => (200, health()),
+                "/api/profile" => (
+                    200,
+                    json!({
+                        "protocol_version": 2,
+                        "profile_id": "profile-stream", "instance_id": "instance-stream",
+                        "machine": {"id": "machine-stream"}
+                    })
+                    .to_string(),
+                ),
+                "/api/agents" => {
+                    let _ = seen.send(Asked::Agents(Instant::now()));
+                    let worker = json!({
+                        "name": "worker", "state": "busy", "superior": null, "access_revision": 3
+                    });
+                    (200, json!({ "items": [worker] }).to_string())
+                }
+                "/api/runs" => {
+                    let _ = seen.send(Asked::Runs);
+                    (200, r#"{"items":[]}"#.into())
+                }
+                "/api/swarms" => (200, r#"{"items":[]}"#.into()),
+                "/api/status/services" => (200, r#"{"machines":[]}"#.into()),
+                _ => (404, "{}".into()),
+            };
+            let _ = unix_http::write_response(&mut stream, status, &body);
+        }
+    });
+    (directory, profile)
+}
+
+/// The stream's runs show without a read, an access record the list has asks for
+/// none, and what does ask for one gets it only [`APART`] from the last.
+#[test]
+fn the_streams_runs_show_without_a_read_and_its_reads_keep_apart() {
+    use std::io::Write;
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let limit = Duration::from_secs(10);
+    // The stream opens beside the first reads, and its `hello` asks for one more.
+    // The next is due 15 seconds after that.
+    let mut stream = None;
+    while let Ok(seen) = asked.recv_timeout(2 * APART) {
+        match seen {
+            Asked::Stream(opened) => stream = Some(opened),
+            Asked::Agents(_) => {}
+            Asked::Runs => panic!("no run is known"),
+        }
+    }
+    let mut stream = stream.unwrap();
+    let mut push = |kind: &str, data: serde_json::Value| {
+        write!(stream, "event: {kind}\ndata: {data}\n\n").unwrap();
+    };
+    // `holds` of the next updates that are shown, until it does.
+    let until = |holds: &dyn Fn(&Runs) -> bool| {
+        loop {
+            if source
+                .take_update()
+                .is_some_and(|update| holds(&update.runs))
+            {
+                break;
+            }
+            woken.recv_timeout(limit).unwrap();
+        }
+    };
+    push("run.changed", json!({"run": run(1, "running")}));
+    until(&|runs| runs.active().len() == 1);
+    push("run.changed", json!({"run": run(1, "finished")}));
+    until(&|runs| runs.active().is_empty() && runs.finished().len() == 1);
+    push("agent.access", json!({"agent": "worker", "revision": 3}));
+    push("run.changed", json!({"run": run(2, "finished")}));
+    until(&|runs| runs.finished().len() == 2);
+    assert!(asked.try_recv().is_err(), "nothing of this asks for a read");
+
+    let read = || match asked.recv_timeout(limit).unwrap() {
+        Asked::Agents(at) => at,
+        _ => panic!("only the agents are read"),
+    };
+    push("agent.access", json!({"agent": "worker", "revision": 4}));
+    let first = read();
+    push("agent.place", json!({"agent": "worker"}));
+    assert!(read().duration_since(first) >= APART);
     drop(source);
 }
