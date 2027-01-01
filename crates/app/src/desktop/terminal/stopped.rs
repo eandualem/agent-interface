@@ -192,8 +192,10 @@ impl LiveTerminal {
     fn over(&self, ended: &Ended, agent: Option<&str>) -> Option<Over> {
         let launch = self.card.launch.clone();
         // A pane that stopped trying to open, or goes on although the service
-        // failed several times, says why.
-        let opening = (self.awaited || self.connecting) && !self.failures.said();
+        // failed several times, says why. One refused is awaited again once the
+        // roster is read, and still not tried.
+        let tries = self.connecting || (self.awaited && self.remote_retry);
+        let opening = tries && !self.failures.said();
         // Core may answer long after the roster lists the agent running.
         if self.launching && (self.agent.is_some() || opening) {
             return launch.map(Over::Starting);

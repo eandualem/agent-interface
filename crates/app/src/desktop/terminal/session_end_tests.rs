@@ -2,7 +2,7 @@
 //! session is gone, or its repaint stalls.
 
 use super::*;
-use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, allow_external_wakes};
+use crate::desktop::tests::{BrowserHarness, FakeCore, FakeReply, HeldReply, allow_external_wakes};
 use agent_interface_model::Attachment;
 use agent_interface_roster::{Snapshot, profiles::Change};
 use agent_interface_test_support::{TmuxServer, short_temp_dir};
@@ -849,4 +849,200 @@ fn an_agents_pane_gives_cores_reason_alone_for_a_tmux_that_does_not_fit(cx: &mut
     assert_eq!(says(Some(said)), said);
     assert_eq!(says(None), own);
     harness.close(&mut vcx);
+}
+
+/// The pane of the stopped agent `worker`, whose first open found no session.
+struct Worker {
+    pane: Pane,
+    /// Where its sessions are, unless it runs on another machine.
+    server: Option<TmuxServer>,
+}
+
+const EXITED: &str = "The CLI exited with status 17.";
+
+impl Worker {
+    fn stopped(remote: bool, cx: &mut TestAppContext) -> Self {
+        let (pane, server) = if remote {
+            let core = FakeCore::start("start-there");
+            let profile = core.profile_id().to_owned();
+            (show(core, "worker", Some(profile), cx), None)
+        } else {
+            let server = TmuxServer::start().unwrap();
+            // The server outlives the worker's session.
+            session_on(&server, "other");
+            (open("worker", &server.socket().unwrap(), cx), Some(server))
+        };
+        pane.wait("failed first open", NO_TICK, cx, |terminal, _| {
+            !terminal.connecting && terminal.error.is_some()
+        });
+        pane.terminal
+            .update(cx, |terminal, _| terminal.agent = Some("worker".into()));
+        Self { pane, server }
+    }
+
+    /// Resume it. Core gives `answer` once that is released.
+    fn start(&self, answer: serde_json::Value, cx: &mut TestAppContext) -> HeldReply {
+        let (path, answer) = ("/api/agents/worker/start", FakeReply::ok(answer));
+        let held = self.pane.core.enqueue_held("POST", path, answer);
+        self.pane.terminal.update(cx, |terminal, cx| {
+            terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+        });
+        held.wait_arrived();
+        held
+    }
+
+    /// Its session is there.
+    fn runs(&self) {
+        match &self.server {
+            Some(server) => session_on(server, "worker"),
+            None => {
+                let screen = b"FIRST_SCREEN".to_vec();
+                let core = &self.pane.core;
+                core.enable_remote_terminal("worker", "type", 80, 20, screen);
+            }
+        }
+    }
+
+    fn exits(&self) {
+        match &self.server {
+            Some(server) => {
+                server.run(&["kill-session", "-t", "=worker"]).unwrap();
+            }
+            None => self.pane.core.stop_remote_terminal("worker"),
+        }
+    }
+
+    /// The roster lists it stopped, or running.
+    fn listed(&self, stopped: bool, cx: &mut TestAppContext) {
+        let agent = stopped.then(|| "worker".to_owned());
+        self.pane
+            .terminal
+            .update(cx, |terminal, cx| terminal.set_agent(agent, None, cx));
+    }
+
+    /// What the card would say its start came to.
+    fn said(&self, cx: &TestAppContext) -> Option<String> {
+        self.pane.terminal.read_with(cx, |terminal, _| {
+            let result = terminal.launch_result.as_ref();
+            result.map(|result| result.message())
+        })
+    }
+}
+
+fn exited() -> serde_json::Value {
+    serde_json::json!({ "ok": false, "ready": "exited", "reason": EXITED })
+}
+
+fn started() -> serde_json::Value {
+    serde_json::json!({
+        "ok": true, "session": "worker", "already_existed": false, "ready": "ready"
+    })
+}
+
+/// Core answers a start once the CLI is at its prompt, which can take a minute. The
+/// pane opens when the roster lists the agent running, and the answer leaves it so.
+#[gpui::test]
+fn a_pane_opens_before_its_start_is_answered(cx: &mut TestAppContext) {
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let held = worker.start(started(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        let first = pane.view(cx);
+        let launching = pane
+            .terminal
+            .read_with(cx, |terminal, _| terminal.launching);
+        assert!(launching, "answered before");
+        held.release();
+        pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+        assert!(pane.terminal.read_with(cx, attached), "remote: {remote}");
+        assert_eq!(pane.view(cx), first, "remote: {remote}, opened again");
+    }
+}
+
+/// The CLI exits in the open pane. The roster and Core's answer say so in either
+/// order, and the reason stays.
+#[gpui::test]
+fn a_cli_that_exits_in_its_open_pane_says_why(cx: &mut TestAppContext) {
+    for (remote, answer_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let worker = Worker::stopped(remote, cx);
+        let held = worker.start(exited(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        worker.exits();
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        if !answer_first {
+            worker.listed(true, cx);
+        }
+        held.release();
+        pane.wait("answer", NO_TICK, cx, |terminal, _| !terminal.launching);
+        if answer_first {
+            worker.listed(true, cx);
+        }
+        let case = format!("remote: {remote}, the answer first: {answer_first}");
+        assert_eq!(worker.said(cx).as_deref(), Some(EXITED), "{case}");
+    }
+}
+
+/// An open can end with the session of a CLI that Core has just said to have exited.
+/// The reason stays until an open that begins later succeeds.
+#[gpui::test]
+fn a_late_open_keeps_why_the_cli_exited(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(exited(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.terminal.update(cx, |terminal, cx| {
+            assert!(terminal.connecting, "remote: {remote}, it does not open");
+            let why = Outcome::Refused(EXITED.into());
+            terminal.take_launch_answer("worker".into(), why, cx);
+        });
+        pane.wait("late open", NO_TICK, cx, attached);
+        let said = worker.said(cx);
+        assert_eq!(said.as_deref(), Some(EXITED), "remote: {remote}");
+        worker.exits();
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+        worker.runs();
+        pane.terminal.update(cx, |terminal, cx| terminal.start(cx));
+        pane.wait("next open", NO_TICK, cx, attached);
+        assert_eq!(worker.said(cx), None, "remote: {remote}");
+    }
+}
+
+/// The answer can come when the session has ended and the pane has not heard so yet.
+/// Why it ended decides what is next, so the answer opens nothing.
+#[gpui::test]
+fn an_answer_leaves_a_session_that_just_ended_to_its_end(cx: &mut TestAppContext) {
+    use agent_interface_roster::lifecycle::Outcome;
+    for remote in [true, false] {
+        let worker = Worker::stopped(remote, cx);
+        let _held = worker.start(started(), cx);
+        worker.runs();
+        worker.listed(false, cx);
+        let pane = &worker.pane;
+        pane.wait("open while the start is out", NO_TICK, cx, attached);
+        worker.exits();
+        // Its own thread hears it first.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pane
+            .terminal
+            .read_with(cx, |terminal, cx| terminal.client_gone(cx))
+        {
+            assert!(Instant::now() < deadline, "remote: {remote}, no end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        pane.terminal.update(cx, |terminal, cx| {
+            assert!(!terminal.error_is_end, "the pane has heard of it");
+            terminal.take_launch_answer("worker".into(), Outcome::AlreadyRunning, cx);
+            assert!(!terminal.connecting, "remote: {remote}, it opens again");
+        });
+        pane.wait("end", NO_TICK, cx, |terminal, _| terminal.error_is_end);
+    }
 }
