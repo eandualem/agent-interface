@@ -628,6 +628,12 @@ impl SettingsWindow {
         Self::build(super::settings_profiles::Origin::capture(cx), window, cx)
     }
 
+    /// The button that has the keys, by its ID. A field has none.
+    #[cfg(test)]
+    pub(super) fn button_with_keys(&self, window: &Window) -> Option<String> {
+        self.stops.pressed_next(window)
+    }
+
     #[cfg(test)]
     pub(super) fn open_profiles_with_client(
         &mut self,

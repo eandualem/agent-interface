@@ -1,5 +1,5 @@
 //! Add agent where a person has it: in Settings over the app's window, whose own page
-//! is what scrolls.
+//! is what scrolls. And by the keyboard alone, with the rest of a profile's page.
 
 use super::{
     add_agent::{Service, lacks, ready},
@@ -10,8 +10,10 @@ use crate::desktop::{
     profile_management::{Management, setup::tests::until_page_answered},
     scenarios::{close_browser, open_browser},
     settings_profiles::Origin,
+    settings_window::SettingsWindow,
     tests::{FakeReply, click_unanswered},
 };
+use crate::profiles::journal;
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle};
 
 const NAME: &str = "setup-name";
@@ -23,6 +25,7 @@ const USUAL: (f32, f32) = (1200., 800.);
 struct InSettings {
     window: WindowHandle<Browser>,
     cx: VisualTestContext,
+    settings: Entity<SettingsWindow>,
     page: Entity<Management>,
     service: Service,
     _library: tempfile::TempDir,
@@ -32,11 +35,40 @@ impl InSettings {
     /// The profile's page with Add agent's form filled in, on a computer that Core says
     /// `check` of. Every start is refused.
     fn open(check: Value, size: (f32, f32), cx: &mut TestAppContext) -> Self {
+        let mut this = Self::page(check, size, 0, cx);
+        this.page.update_in(&mut this.cx, |page, window, cx| {
+            let ticket = page.ticket.0.clone();
+            page.choices(&ticket, window, cx);
+        });
+        this.settle();
+        let project = this.service.root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        this.form().update(&mut this.cx, |form, cx| {
+            form.project = Some(project);
+            form.name
+                .update(cx, |name, cx| name.set_value("worker", cx));
+            cx.notify();
+        });
+        this.settle();
+        this
+    }
+
+    /// The profile's page alone, with `setups` saved before that can't be read now.
+    fn page(check: Value, size: (f32, f32), setups: usize, cx: &mut TestAppContext) -> Self {
         let service = Service::new(Some(check), false);
         let secrets = FakeReply::ok(json!({"secrets": []}));
         service.server.route("GET", "/api/secrets", secrets);
         let library = tempfile::tempdir().unwrap();
         let client = service.client.clone();
+        if setups > 0 {
+            let folder = library.path().join("profile-setup");
+            let journal = journal::Journal::open(&folder).unwrap();
+            for index in 0..setups {
+                let key = format!("{index:032x}");
+                let saved = journal.insert_checked::<journal::Error>(&key, b"{}", |_| Ok(()));
+                saved.unwrap();
+            }
+        }
         let source = Err("no standalone tmux source".into());
         let folder = Some(library.path().to_owned());
         let (window, mut cx) = open_browser(folder, source, Some(client.clone()), cx);
@@ -59,26 +91,58 @@ impl InSettings {
         let mut this = Self {
             window,
             cx,
+            settings,
             page,
             service,
             _library: library,
         };
         this.settle();
-        this.page.update_in(&mut this.cx, |page, window, cx| {
-            let ticket = page.ticket.0.clone();
-            page.choices(&ticket, window, cx);
-        });
-        this.settle();
-        let project = this.service.root.join("project");
-        std::fs::create_dir(&project).unwrap();
-        this.form().update(&mut this.cx, |form, cx| {
-            form.project = Some(project);
-            form.name
-                .update(cx, |name, cx| name.set_value("worker", cx));
-            cx.notify();
-        });
-        this.settle();
         this
+    }
+
+    /// Press `key` and let it go: a focused button acts on that.
+    fn press(&mut self, key: &str) {
+        self.cx.simulate_keystrokes(key);
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        self.settle();
+    }
+
+    /// The button that has the keys, or "a field".
+    fn on(&mut self) -> String {
+        let settings = self.settings.clone();
+        let button = self
+            .cx
+            .update(|window, cx| settings.read(cx).button_with_keys(window));
+        button.unwrap_or_else(|| "a field".into())
+    }
+
+    /// Tab until the button `id` has the keys.
+    fn to(&mut self, id: &str) {
+        let mut met = Vec::new();
+        while self.on() != id {
+            assert!(met.len() < 200, "Tab never reached {id}: {met:?}");
+            self.press("tab");
+            met.push(self.on());
+        }
+    }
+
+    /// All that Tab reaches, from the first page of Settings round to it again.
+    /// Each button is met once, and `look` is called on it.
+    fn around(&mut self, mut look: impl FnMut(&mut Self, &str)) -> Vec<String> {
+        self.to("General");
+        let mut met = vec!["General".to_owned()];
+        loop {
+            self.press("tab");
+            let on = self.on();
+            if on == "General" {
+                return met;
+            }
+            assert!(on == "a field" || !met.contains(&on), "{on} twice: {met:?}");
+            assert!(met.len() < 200, "Tab never came round: {met:?}");
+            look(self, &on);
+            met.push(on);
+        }
     }
 
     fn settle(&mut self) {
@@ -244,5 +308,86 @@ fn what_is_said_under_a_name_stays_in_its_card_in_a_low_window(cx: &mut TestAppC
     let edge = settings.place("new-agent-setup").right();
     let said = settings.place(away);
     assert!(said.right() <= edge, "{said:?} goes past {edge:?}");
+    settings.close();
+}
+
+/// That `met` has each of `ids`, in this order.
+fn in_order(met: &[String], ids: &[&str]) {
+    let mut rest = met.iter();
+    for id in ids {
+        assert!(rest.any(|on| on == id), "{id} is not in its place: {met:?}");
+    }
+}
+
+#[gpui::test]
+fn tab_goes_through_a_profiles_page_and_its_form(cx: &mut TestAppContext) {
+    let mut settings = InSettings::open(ready(), LOW, cx);
+    let met = settings.around(|settings, on| {
+        for selector in ["new-agent-setup", START] {
+            if on == selector {
+                assert!(settings.in_sight(selector), "{selector} is out of sight");
+            }
+        }
+    });
+    let order = [
+        "Profiles",
+        "settings-close",
+        "management-back",
+        "management-more",
+        "new-agent-setup",
+        "a field",
+        "setup-folder",
+        START,
+        "open-profile-connections",
+    ];
+    in_order(&met, &order);
+
+    // A refused start, and back from it, without the mouse.
+    settings.to(START);
+    settings.press("enter");
+    settings.to(TRY_AGAIN);
+    assert!(settings.in_sight(TRY_AGAIN));
+    settings.press("space");
+    settings.to(START);
+    settings.close();
+}
+
+#[gpui::test]
+fn saved_setups_open_by_keys_and_follow_them(cx: &mut TestAppContext) {
+    let mut settings = InSettings::page(ready(), LOW, 12, cx);
+    settings.to("management-more");
+    settings.press("enter");
+    settings.to("saved-setup");
+    settings.press("enter");
+    let mut rows = 0;
+    settings.around(|settings, on| {
+        if on.starts_with("setup-") && !["setup-back", "setup-history"].contains(&on) {
+            rows += 1;
+            let row: &'static str = on.to_owned().leak();
+            assert!(settings.in_sight(row), "row {rows} is out of sight");
+        }
+    });
+    assert!(rows >= 10, "{rows} rows");
+    settings.to("setup-back");
+    settings.press("enter");
+    settings.to("management-more");
+    settings.close();
+}
+
+#[gpui::test]
+fn a_profile_is_joined_by_keys(cx: &mut TestAppContext) {
+    let mut settings = InSettings::page(ready(), LOW, 0, cx);
+    settings.to("management-back");
+    settings.press("enter");
+    settings.to("settings-join-profile");
+    settings.press("enter");
+    let met = settings.around(|_, _| ());
+    in_order(
+        &met,
+        &["Profiles", "settings-close", "a field", "join-back"],
+    );
+    settings.to("join-back");
+    settings.press("enter");
+    settings.to("settings-join-profile");
     settings.close();
 }

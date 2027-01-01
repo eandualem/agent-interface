@@ -57,10 +57,9 @@ impl Keys {
 
     /// The button that has the keys.
     fn on(&mut self) -> Option<String> {
-        let stops = self
-            .settings
-            .read_with(&self.cx, |settings, _| settings.stops.clone());
-        self.cx.update(|window, _| stops.pressed_next(window))
+        let settings = self.settings.clone();
+        self.cx
+            .update(|window, cx| settings.read(cx).button_with_keys(window))
     }
 
     /// Press `key` until the button `id` has the keys.
