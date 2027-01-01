@@ -265,17 +265,31 @@ impl Element for Around {
 /// `control`, which acts when pressed, as a stop of the screen being drawn, its
 /// focus ring in `ring`. Outside such a screen it is returned as it is. Call it
 /// once the control has its corners and border, which the ring follows.
-pub fn stop(control: Stateful<Div>, ring: Rgba) -> Stateful<Div> {
-    stop_with(control, ring, false)
+pub fn stop(mut control: Stateful<Div>, ring: Rgba) -> Stateful<Div> {
+    let bare = control.style().corner_radii.top_left.is_none();
+    stop_with(control, ring, if bare { Ring::Outside } else { Ring::Edge })
 }
 
 /// As [`stop_quiet`], its ring a step outside the control, for one whose own
 /// look leaves no room for it, as a switch's track.
 pub fn stop_apart(control: Stateful<Div>) -> Stateful<Div> {
-    stop_with(control, colors().focus, true)
+    stop_with(control, colors().focus, Ring::Outside)
 }
 
-fn stop_with(mut control: Stateful<Div>, ring: Rgba, apart: bool) -> Stateful<Div> {
+/// As [`stop_quiet`], its ring a little inside the control, for a row that fills
+/// its card from edge to edge: the card cuts off what stands outside.
+pub fn stop_row(control: Stateful<Div>) -> Stateful<Div> {
+    stop_with(control, colors().focus, Ring::Inside)
+}
+
+/// Where a control's focus ring stands.
+enum Ring {
+    Edge,
+    Outside,
+    Inside,
+}
+
+fn stop_with(mut control: Stateful<Div>, ring: Rgba, place: Ring) -> Stateful<Div> {
     let Some(stops) = SCREEN.with_borrow(Clone::clone) else {
         return control;
     };
@@ -283,7 +297,7 @@ fn stop_with(mut control: Stateful<Div>, ring: Rgba, apart: bool) -> Stateful<Di
     let Some(focus) = id.and_then(|id| stops.handle(id)) else {
         return control;
     };
-    let ring = ring_over(&mut control, &focus, ring, apart);
+    let ring = ring_over(&mut control, &focus, ring, place);
     control
         .track_focus(&focus)
         .relative()
@@ -293,23 +307,23 @@ fn stop_with(mut control: Stateful<Div>, ring: Rgba, apart: bool) -> Stateful<Di
 
 /// The ring around `control` while the keyboard has put the keys there, drawn
 /// over its edge: a border of its own would move what stands in and beside it.
-/// Text without a frame has no corners either: the ring stands a step outside it,
-/// as it does where it is `apart`, and not in its letters.
+/// Text without a frame has no corners either: there it stands outside, and not in
+/// the letters.
 fn ring_over(
     control: &mut Stateful<Div>,
     focus: &FocusHandle,
     color: Rgba,
-    apart: bool,
+    place: Ring,
 ) -> Canvas<()> {
     let t = tokens();
     let style = control.style();
     let radius = style.corner_radii.top_left;
-    let (step, bare) = (px(t.space.s4), px(t.radius.icon_button - t.space.s4));
-    let step = if apart || radius.is_none() {
-        step
-    } else {
-        px(0.0)
+    let step = match place {
+        Ring::Edge => 0.0,
+        Ring::Outside => t.space.s4,
+        Ring::Inside => -t.space.s2,
     };
+    let (step, bare) = (px(step), px(t.radius.icon_button - step));
     let border = style.border_widths.clone();
     let focus = focus.clone();
     canvas(

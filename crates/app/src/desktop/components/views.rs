@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::super::design::{Colors, colors, tokens};
-use super::{icon, keycap, mix, over, stop_quiet, stops::stop_apart, text, wash};
+use super::{icon, keycap, mix, over, stop_apart, stop_quiet, stop_row, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -442,7 +442,7 @@ pub fn group_row(
         .child(trailing),
     )
     .child(icon("chevron-right", t.size.icon - 2.0, c.faint));
-    stop_quiet(row)
+    stop_row(row)
 }
 
 /// A quiet line inside a grouped list, for what a section does not list.

@@ -953,7 +953,8 @@ order they stand, Interface size last, and stay on the screen; what they land
 on scrolls into view and has a `focus_ring` in `focus`, on an accent
 button in `on_accent`, as `focus` is the accent too. The ring is drawn over the
 control's edge, so nothing moves as it comes and goes; around a switch, and text or
-a theme card that has no frame of its own, it stands a step outside. Return presses what has
+a theme card that has no frame of its own, it stands a step outside, and in a
+row that fills its card from edge to edge a little inside. Return presses what has
 the keys, else the main button. Pressed for the main button, before Tab has
 reached one, it asks for no second check while one runs, but still installs. On
 a button that has the keys it does what a click does, also then. Esc is Back

@@ -439,7 +439,7 @@ impl Terms {
                                 .items_center()
                                 .gap(px(t.space.s10))
                                 .rounded(px(t.radius.icon_button))
-                                .map(ui::stop_quiet)
+                                .map(ui::stop_apart)
                                 .cursor_pointer()
                                 .child(ui::icon("refresh-cw", t.size.icon, c.muted))
                                 .child("Replay the opening")

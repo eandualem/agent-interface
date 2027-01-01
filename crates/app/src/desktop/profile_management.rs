@@ -1693,6 +1693,7 @@ impl Render for Management {
                                 "Saved requests",
                                 None,
                             )
+                            .when(!idle, |item| item.text_color(c.faint))
                             .when(idle, |item| {
                                 item.on_click(cx.listener(|pane, _, _, cx| {
                                     pane.more = false;
