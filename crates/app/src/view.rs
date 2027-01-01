@@ -304,8 +304,9 @@ pub struct TerminalView {
     first_screen_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
-    /// The address that was pressed, and where: letting go there opens it.
-    pressed_address: Option<(String, gpui::Point<Pixels>)>,
+    /// The address that was pressed, and where it was drawn: letting go there
+    /// opens it.
+    pressed_address: Option<(String, Vec<Bounds<Pixels>>)>,
     pointer_subscriptions: Vec<gpui::Subscription>,
     wheel_gesture: WheelGesture,
     /// The last click, while it can still be the first half of a double click.
@@ -1680,9 +1681,8 @@ impl TerminalView {
 
     /// A pointer that leaves the address it pressed does not open it any more.
     fn drop_dragged_address(&mut self, position: gpui::Point<Pixels>) {
-        let most = f64::from(self.grid.borrow().cell.height);
         self.pressed_address
-            .take_if(|(_, at)| (position - *at).magnitude() >= most);
+            .take_if(|(_, drawn)| !drawn.iter().any(|row| row.contains(&position)));
     }
 
     /// While a selection is dragged past its pane's top or bottom, scroll the
@@ -2107,7 +2107,7 @@ impl Render for TerminalView {
                     let address = (event.modifiers.secondary() && event.click_count == 1)
                         .then(|| grid.underlined_at(event.position))
                         .flatten();
-                    view.pressed_address = address.map(|url| (url, event.position));
+                    view.pressed_address = address.map(|url| (url, grid.underlined.clone()));
                     if view.pressed_address.is_some() {
                         // As any click outside it does.
                         let inside =
@@ -5055,6 +5055,22 @@ mod tests {
             vcx.simulate_click(on, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
             assert!(!selects(vcx));
+        }
+
+        /// They stand close together, as in a list of pull requests.
+        #[gpui::test]
+        fn a_press_dragged_to_the_next_address_opens_neither(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"https://a.dev/1\r\nhttps://a.dev/2");
+            let (view, vcx) = mount_terminal(session, cx);
+            bring_to_front(vcx);
+            let held = Modifiers::secondary_key();
+            let first = cell_at(&view, vcx, 0.3, 5.);
+            let second = cell_at(&view, vcx, 1., 5.);
+            vcx.simulate_mouse_move(first, None, held);
+            vcx.simulate_mouse_down(first, MouseButton::Left, held);
+            vcx.simulate_mouse_move(second, Some(MouseButton::Left), held);
+            vcx.simulate_mouse_up(second, MouseButton::Left, held);
+            assert_eq!(vcx.opened_url(), None);
         }
 
         /// A new layout that is not drawn yet moves nothing under the pointer.
