@@ -6310,7 +6310,7 @@ choosing Refresh or asking for something else ends tracking. An automatic reread
 the card leaves the line in place, and so does Refresh while a request waits for
 Core's answer. The answer needs a line to go to: after a dismissal it says nothing.
 What came of stopping a background run has a line of its own (`Card::run_notice`), so
-neither takes the other's place.
+neither answer takes the other's place.
 
 ### Runtime accounts
 
