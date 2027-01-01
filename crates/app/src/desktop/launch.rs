@@ -468,11 +468,15 @@ impl Browser {
         }
     }
 
-    fn save_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn save_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if window.is_fullscreen() || !window.is_visible() {
             return;
         }
         let maximized = window.is_maximized();
+        if !maximized && std::mem::take(&mut self.least_size_waits) {
+            zoom::grow_to_least_size(window, cx);
+            zoom::tell_least_size(window, cx);
+        }
         // The size before the interface size scales it, with the
         // shadow a window drawing its own frame leaves around it, as
         // a window opens. Not with the display's correction: the

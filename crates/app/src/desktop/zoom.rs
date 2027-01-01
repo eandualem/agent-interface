@@ -148,19 +148,21 @@ pub fn set(percent: u32) {
 }
 
 /// Apply a changed scale or window button position to every open window. A
-/// window that is too small for a larger interface grows to its least size.
+/// window that is too small for a larger interface grows to its least size, a
+/// maximized one once it is restored: until then it keeps the least size it
+/// has, as xfwm4 restores no window to less than that.
 pub(super) fn relayout(cx: &mut App) {
     // Each window takes the new scale and lays out again; deferred so
     // this window is no longer borrowed.
     cx.defer(|cx| {
         for window in cx.windows() {
-            let _ = window.update(cx, |_root, window, cx| {
+            let _ = window.update(cx, |root, window, cx| {
                 // Native window buttons keep their place: in the main
                 // window's controls row, else in the top strip.
                 #[cfg(target_os = "macos")]
                 {
                     let size = &super::design::tokens().size;
-                    let y = if _root.downcast::<super::Browser>().is_ok() {
+                    let y = if root.clone().downcast::<super::Browser>().is_ok() {
                         size.controls_row_y
                     } else {
                         size.window_controls_y
@@ -170,17 +172,15 @@ pub(super) fn relayout(cx: &mut App) {
                         gpui::px(y),
                     ));
                 }
-                let least = least_size(window, cx);
-                if !window.is_maximized() && !window.is_fullscreen() {
-                    let now = window.window_bounds().get_bounds().size;
-                    let room = now.max(&least);
-                    if room != now {
-                        window.resize(room);
+                if window.is_maximized() || window.is_fullscreen() {
+                    if let Ok(browser) = root.downcast::<super::Browser>() {
+                        browser.update(cx, |browser, _| browser.least_size_waits = true);
                     }
-                }
-                window.bounds_changed(cx);
-                if let Err(error) = tell_least_size(window, least) {
-                    tracing::warn!(event = "least_size", %error);
+                    window.bounds_changed(cx);
+                } else {
+                    grow_to_least_size(window, cx);
+                    window.bounds_changed(cx);
+                    tell_least_size(window, cx);
                 }
             });
         }
@@ -197,10 +197,24 @@ fn least_size(window: &gpui::Window, cx: &App) -> Size<Pixels> {
         .map_or(least, |display| least.min(&display.visible_bounds().size))
 }
 
+pub(super) fn grow_to_least_size(window: &mut gpui::Window, cx: &App) {
+    let now = window.window_bounds().get_bounds().size;
+    let room = now.max(&least_size(window, cx));
+    if room != now {
+        window.resize(room);
+    }
+}
+
 /// Give the system the window's least size at the interface size of now. GPUI
 /// tells it only as the window opens.
+pub(super) fn tell_least_size(window: &gpui::Window, cx: &App) {
+    if let Err(error) = set_least_size(window, least_size(window, cx)) {
+        tracing::warn!(event = "least_size", %error);
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn tell_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
+fn set_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), HandleError> {
     let least = grow_size(least);
     agent_interface_webview_host::set_least_size(
         window,
@@ -210,7 +224,7 @@ fn tell_least_size(window: &gpui::Window, least: Size<Pixels>) -> Result<(), Han
 }
 
 #[cfg(target_os = "linux")]
-fn tell_least_size(
+fn set_least_size(
     window: &gpui::Window,
     least: Size<Pixels>,
 ) -> Result<(), Box<dyn std::error::Error>> {

@@ -264,6 +264,40 @@ fn a_larger_interface_gives_its_window_room(cx: &mut gpui::TestAppContext) {
     keys.harness.close(&mut keys.cx);
 }
 
+/// A window that fills the screen keeps its size, and grows once it is restored to a
+/// size that is too small. Only then: a tiling window manager may make it small again.
+#[gpui::test]
+fn a_restored_window_gets_the_room_it_needs(cx: &mut gpui::TestAppContext) {
+    let mut keys = Keys::open("settings-tab-restored", Page::Appearance, cx);
+    let t = &tokens().size;
+    let least = gpui::size(px(t.window_min_width), px(t.window_min_height));
+    let small = gpui::size(px(520.), px(350.));
+    let size = |keys: &mut Keys| {
+        keys.cx
+            .update(|window, _| window.window_bounds().get_bounds().size)
+    };
+    // As a real window does once its size has settled.
+    let settled = |keys: &mut Keys| {
+        keys.cx.simulate_resize(small);
+        keys.harness
+            .window
+            .update(&mut keys.cx, |browser, window, cx| {
+                browser.save_window(window, cx);
+            })
+            .unwrap();
+        size(keys)
+    };
+    keys.to("interface-larger", "tab");
+    keys.cx.update(|window, _| window.toggle_fullscreen());
+    keys.cx.simulate_resize(small);
+    keys.press("enter");
+    assert_eq!(size(&mut keys), small, "it fills the screen");
+    keys.cx.update(|window, _| window.toggle_fullscreen());
+    assert_eq!(settled(&mut keys), least, "restored");
+    assert_eq!(settled(&mut keys), small, "made small again");
+    keys.harness.close(&mut keys.cx);
+}
+
 /// The button that makes the interface larger stays in sight, as the page around it
 /// changes, and keeps the keys at the last size. A window that is only resized doesn't
 /// scroll its page.

@@ -3544,7 +3544,9 @@ build-time advisory exception are described below.
   size anew (`NSWindow`'s `contentMinSize` through `webview-host`, X11's
   `WM_NORMAL_HINTS` through `x11rb`), since GPUI sets it only as a window
   opens, and a window smaller than that grows to it, at most to the screen's
-  size. A tiling window manager may refuse both.
+  size. A maximized window gets both only once it is restored, since xfwm4
+  restores none to less than its minimum size. A tiling window manager may
+  refuse both.
   On Linux the app draws through X11 only, so a Wayland desktop shows it under
   XWayland. There, unless `GPUI_X11_SCALE_FACTOR` or `Xft.dpi` (looked up as
   GPUI does, through `x11rb`'s resource database) sets a scale, or the host is
