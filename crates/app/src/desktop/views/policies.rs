@@ -472,6 +472,9 @@ fn side(
     let Some(source) = listed else {
         return div().into_any_element();
     };
+    // Its name, when it was written, its text, then its foot: made in the
+    // order they stand, as text is copied in the order it is made.
+    let name = reader::name(&source.name, pane, cx);
     let sources = [source];
     // Only its text and frame are used.
     let mut page = page(&sources, 0, String::new(), div(), false);
@@ -531,26 +534,6 @@ fn side(
             )),
     };
     let mode = open.policy_mode.as_ref();
-    let (actions, text, foot) = match mode {
-        Some(mode) => (
-            Some(manage::controls(pane, mode, cx)),
-            reader::Text::Shown(manage::content(pane, mode, cx)),
-            None,
-        ),
-        None => {
-            let facts = facts(source);
-            let rest = foot(pane, source, open, cx);
-            let foot = (facts.is_some() || rest.is_some()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s8))
-                    .children(facts.map(|facts| selection::text(pane, &facts, cx)))
-                    .children(rest)
-            });
-            (actions(source, open, cx), page.text, foot)
-        }
-    };
     // An earlier version says when it was written.
     let given = given.children(mode.and_then(manage::stamp).map(|stamp| {
         div()
@@ -559,12 +542,32 @@ fn side(
             .justify_end()
             .child(selection::text(pane, &stamp, cx))
     }));
+    let (actions, text, foot): (_, _, Option<reader::Foot<'_>>) = match mode {
+        Some(mode) => (
+            Some(manage::controls(pane, mode, cx)),
+            reader::Text::Shown(manage::content(pane, mode, cx)),
+            None,
+        ),
+        None => {
+            let foot = move |cx: &mut Context<ViewPane>| {
+                let facts = facts(source).map(|facts| selection::text(pane, &facts, cx));
+                let rest = foot(pane, source, open, cx);
+                (facts.is_some() || rest.is_some()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s8))
+                        .children(facts)
+                        .children(rest)
+                })
+            };
+            (actions(source, open, cx), page.text, Some(Box::new(foot)))
+        }
+    };
     super::reader::side(
         pane,
         super::reader::Side {
-            // After the foot, which is made before the text: a drag from the
-            // name into the text leaves the foot out.
-            name: reader::name(&source.name, pane, cx),
+            name,
             actions,
             given,
             lead: None,
@@ -1108,6 +1111,59 @@ mod tests {
             Some(content.to_owned())
         );
         harness.finish();
+    }
+
+    /// The place its policies take is marked between its own words, and is
+    /// copied there.
+    #[gpui::test]
+    fn a_brief_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+        let mut harness = BoundViewHarness::open(
+            "policies-brief",
+            View::of(ViewKind::Policies),
+            |core| {
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(json!({ "sources": [{
+                        "name": "base",
+                        "kind": "base",
+                        "path": null,
+                        "scope": "base",
+                        "applied": true,
+                        "text": "Before them.\n\n{shared_policy}\n\nAfter them.\n",
+                        "size": { "bytes": 43, "tokens": 11 }
+                    }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/policies",
+                    FakeReply::ok(json!({
+                        "items": [{ "name": "main-policy", "scopes": ["role:main"] }]
+                    })),
+                );
+                core.route(
+                    "GET",
+                    "/api/amendments",
+                    FakeReply::ok(json!({ "items": [] })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
+        harness.update(|pane, _, cx| pane.open(Target::Policy("{base}".into()), cx));
+        let copied = harness.copy_both();
+        harness.finish();
+        let brief = "base\n\nBefore them.\n\nAn agent's policies go here\n\nAfter them.";
+        assert_eq!(
+            copied,
+            [format!("{brief}\n\nabout 11 tokens"), brief.to_owned()],
+            "side by side, then in one column"
+        );
     }
 
     #[gpui::test]
