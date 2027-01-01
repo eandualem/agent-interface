@@ -14,7 +14,7 @@ use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{Category, PolicyLibrary, Scope, Source, SourceKind};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
-use super::{Target, ViewPane, markdown, mono, reader, selection};
+use super::{Target, ViewPane, markdown, reader, selection};
 use crate::desktop::{
     components::{self as ui, Tone},
     design::{colors, tokens},
@@ -477,7 +477,7 @@ fn side(
     let name = reader::name(&source.name, pane, cx);
     let sources = [source];
     // Only its text and frame are used.
-    let mut page = page(&sources, 0, String::new(), div(), false);
+    let mut page = page(&sources, 0, String::new(), div(), div(), false);
     if open.bound.is_some() {
         page.text = super::skills::text(open);
     }
@@ -624,7 +624,8 @@ pub(super) fn body(
         if let Some(source) = listed {
             let sources = [source];
             let name = reader::name(&source.name, pane, cx);
-            let mut displayed = page(&sources, 0, "Policies".into(), name, false);
+            let card = card(pane, source, false, cx);
+            let mut displayed = page(&sources, 0, "Policies".into(), name, card, false);
             displayed.at = at.filter(|at| *at < policies);
             displayed.count = policies;
             if open.bound.is_some() {
@@ -925,18 +926,19 @@ fn removal(
     )
 }
 
-/// The policy at `at` of `sources` as a reader page, returning to `back`.
-/// Whether it applies is one agent's fact, so only `one_agent` says it.
-pub(super) fn page<'a>(
-    sources: &[&'a Source],
-    at: usize,
-    back: String,
-    name: Div,
+/// What a policy's page says over its text: where it is kept, whom it
+/// reaches and how long it is. Whether it applies is one agent's fact, so
+/// only `one_agent` says it. Made only for a page that shows it, as text is
+/// copied once it is made.
+pub(super) fn card(
+    pane: &ViewPane,
+    source: &Source,
     one_agent: bool,
-) -> reader::Page<'a> {
+    cx: &Context<ViewPane>,
+) -> Div {
     let (t, c) = (tokens(), colors());
-    let source = sources[at];
-    let card = ui::info_card().child(
+    let said = |words: &str| selection::text(pane, words, cx);
+    ui::info_card().child(
         div()
             .flex()
             .flex_wrap()
@@ -946,20 +948,34 @@ pub(super) fn page<'a>(
             .text_color(c.muted)
             // A source without a file carries its name as its path.
             .when(source.file().is_some(), |facts| {
-                facts.child(mono(source.path.to_string()).text_color(c.text_2))
+                facts.child(ui::mono_with(said(&source.path)).text_color(c.text_2))
             })
             .child(scope(source))
             .when(one_agent, |facts| {
-                facts.child(if source.applied {
+                facts.child(said(if source.applied {
                     "applied at the next start"
                 } else {
                     "not applied"
-                })
+                }))
             })
             .when(source.size.tokens > 0, |facts| {
-                facts.child(format!("about {} tokens", super::count(source.size.tokens)))
+                let tokens = super::count(source.size.tokens);
+                facts.child(said(&format!("about {tokens} tokens")))
             }),
-    );
+    )
+}
+
+/// The policy at `at` of `sources` as a reader page, returning to `back`,
+/// with its `name` and its [`card`].
+pub(super) fn page<'a>(
+    sources: &[&'a Source],
+    at: usize,
+    back: String,
+    name: Div,
+    card: Div,
+    one_agent: bool,
+) -> reader::Page<'a> {
+    let source = sources[at];
     reader::Page {
         back,
         name,

@@ -105,6 +105,7 @@ fn page<'a>(
                 at,
                 format!("{}'s brief", agent.name),
                 reader::name(&sources[at].name, pane, cx),
+                policies::card(pane, sources[at], true, cx),
                 true,
             ))
         }
@@ -117,8 +118,14 @@ fn page<'a>(
             let at = rows.iter().position(|row| row.path == folder)?;
             let row = &rows[at];
             let (t, c) = (tokens(), colors());
+            let name = reader::name(row.name, pane, cx);
+            let said = |words: &str| selection::text(pane, words, cx);
             let card = ui::info_card()
-                .child(div().text_color(c.text_2).child(line(row.description)))
+                .children((!row.description.is_empty()).then(|| {
+                    div()
+                        .text_color(c.text_2)
+                        .child(said(&line(row.description)))
+                }))
                 .child(
                     div()
                         .flex()
@@ -130,12 +137,12 @@ fn page<'a>(
                         .child(why(&row.why))
                         // A skill kept without a folder has only its name.
                         .when(row.path != row.name, |el| {
-                            el.child(mono(row.path.to_owned()).text_color(c.muted))
+                            el.child(ui::mono_with(said(row.path)).text_color(c.muted))
                         }),
                 );
             Some(reader::Page {
                 back: format!("{} · Skills", agent.name),
-                name: reader::name(row.name, pane, cx),
+                name,
                 at: Some(at),
                 count: rows.len(),
                 card,

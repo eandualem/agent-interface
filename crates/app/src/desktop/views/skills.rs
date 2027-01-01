@@ -982,7 +982,10 @@ fn detail(
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (&String::new(), &String::new(), None),
     };
+    // Made in the order they stand, as text is copied in the order it is made.
     let title = reader::name(name, pane, cx);
+    let lead = lead(pane, description, error, cx);
+    let said = |words: &str| selection::text(pane, words, cx);
     let facts = div()
         .flex()
         .flex_wrap()
@@ -1000,23 +1003,23 @@ fn detail(
                     .child("tags")
                     .child(delivery(&skill.tags)),
             )
-            .child(reaches(skill, library.agents.len())),
+            .child(said(&reaches(skill, library.agents.len()))),
         (None, Some((_, place))) if library.repositories.contains(place) => {
-            facts.child(format!("every agent working in {}", place.label))
+            facts.child(said(&format!("every agent working in {}", place.label)))
         }
-        (None, Some((_, place))) => facts.child(format!("every {} agent", place.label)),
+        (None, Some((_, place))) => facts.child(said(&format!("every {} agent", place.label))),
         (None, None) => facts,
     }
     // A skill kept without a folder has only its name.
     .when(folder != name, |el| {
-        el.child(mono(folder.clone()).text_color(c.muted))
+        el.child(ui::mono_with(said(folder)).text_color(c.muted))
     });
     // What it is for leads, as beside the list, over what reaches it.
     let card = div()
         .flex()
         .flex_col()
         .gap(px(t.space.s16))
-        .children(lead(pane, description, error, cx))
+        .children(lead)
         .child(ui::info_card().child(facts));
     reader::render(
         pane,
