@@ -6259,7 +6259,8 @@ not through the roster, since another workspace's may be shown by then. The wind
 keeps each one (`Browser::under_way`) and asks Core's history every five seconds over
 the connection that the restart was asked through, for as long as Core lists it as
 pending. The status row's words come from the newest one kept, as it is drawn, so they name
-the profile once another workspace is shown and never replace a notice. A start stands
+the profile once another workspace is shown. A notice that comes later stands before
+them, while asking for a start or restart takes away the one said before. A start stands
 in the same list until Core answers it, with words of its own once that takes long, so
 no start changes the line of another. A failure becomes a notice, always with the
 profile's name. The window checks for an

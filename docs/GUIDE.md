@@ -1374,8 +1374,9 @@ unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. While the window waits for
-Core to answer a start, stop or restart, those actions stay unavailable in
-that agent's menu even if the window reconnects to the profile.
+Core to answer a start, stop or restart, these three stay unavailable in
+that agent's menu even if the window reconnects to the profile. Its terminal
+can be opened meanwhile.
 
 The status row shows a restart in progress and explains any failure. If you
 start, stop or restart that agent again, the status row waits for Core's reply
