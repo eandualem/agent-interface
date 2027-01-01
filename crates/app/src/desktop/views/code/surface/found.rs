@@ -3,13 +3,15 @@
 
 use std::ops::Range;
 
+#[cfg(test)]
+use agent_interface_code_text::rows::Row;
 use agent_interface_code_text::{
-    rows::{Mode, Row},
+    rows::Mode,
     text::{Selection, Text},
 };
 use gpui::Context;
 
-use super::{Surface, caret::Follow};
+use super::Surface;
 
 /// What a search is asked from.
 pub(in super::super) struct Asked {
@@ -26,9 +28,20 @@ impl Surface {
         self.touched
     }
 
-    /// Whether the person has done something in the text, or something was found there.
+    /// The person puts the cursor somewhere or types.
+    pub(super) fn touch(&mut self) {
+        self.touched += 1;
+        self.leave_found();
+    }
+
+    /// The person goes elsewhere, so what was found need not stay in sight.
+    pub(in super::super) fn leave_found(&mut self) {
+        self.found = false;
+    }
+
+    /// Whether the person has done something in the text, or looked for something.
     pub(in super::super) fn is_used(&self) -> bool {
-        self.touched > 0 || !self.open.selection().bytes().is_empty()
+        self.touched > 0 || self.searched
     }
 
     /// What a search would be asked from now.
@@ -46,10 +59,10 @@ impl Surface {
         Asked { text, from }
     }
 
-    /// Select a place that was found in the text of this `version`, and have it in sight
-    /// in the next frame, also if it is folded away. Without one nothing stays selected,
-    /// as what was found before would seem to be this. Returns `false` if the text is
-    /// another one by now.
+    /// Select a place that was found in the text of this `version`. It is in sight from
+    /// the next frame on, see [`Surface::unfold_found`]. Without one nothing stays
+    /// selected, as what was found before would seem to be this. Returns `false` if the
+    /// text is another one by now.
     pub(in super::super) fn show_found(
         &mut self,
         version: u64,
@@ -62,6 +75,7 @@ impl Surface {
         }
         cx.notify();
         (self.drag, self.removed) = (None, None);
+        (self.found, self.searched) = (place.is_some(), true);
         let Some(place) = place else {
             let start = self.open.selection().bytes().start;
             self.open.select(self.heights(), Selection::at(start));
@@ -75,47 +89,44 @@ impl Surface {
         };
         self.open.select(self.heights(), selection);
         self.leave_put_back();
-        self.unfold_line_of(place.start);
         (self.wanted, self.switched) = (None, None);
-        self.follow = Some(Follow::Selected);
         true
     }
 
-    /// Whether a line of the current text is in no fold.
-    fn is_out_of_folds(&self, line: usize) -> bool {
-        let rows = self.open.rows();
-        !matches!(rows.row(rows.row_of(line)), Some(Row::Fold(_)))
-    }
-
-    #[cfg(test)]
-    pub(in super::super) fn shows_line(&self, line: usize) -> bool {
-        self.is_out_of_folds(line)
-    }
-
-    fn unfold_line_of(&mut self, byte: usize) {
-        if self.open.mode() == Mode::Changed {
-            self.open.unfold(self.open.text().line_of(byte));
+    /// Open the fold that hides what was found, for each frame that has it in sight: the
+    /// changes can come to be known after it was found, or be others than before.
+    /// Whether there is something.
+    pub(super) fn unfold_found(&mut self) -> bool {
+        let found = self.open.selection().bytes();
+        let is_there = self.found && !found.is_empty();
+        if is_there && self.open.mode() == Mode::Changed {
+            self.open.unfold(self.open.text().line_of(found.start));
         }
+        is_there
     }
 
     /// Have selected what is selected in the view of the same text that this one is to
-    /// replace, and not in a fold if it is in none there. What that is still to scroll to
-    /// this one scrolls to. Asked again, as more can happen there until it is replaced.
+    /// replace. Asked again, as more can happen there until it is replaced.
     pub(super) fn select_as(&mut self, before: &Self) {
-        self.touched = before.touched;
-        let selection = before.open.selection();
+        (self.touched, self.searched) = (before.touched, before.searched);
         let is_same = self.open.text().version() == before.open.text().version();
         if !is_same || self.stays() {
             return;
         }
-        self.follow = before.follow;
-        let is_nothing = |selection: Selection| selection.bytes().is_empty();
-        if is_nothing(selection) && is_nothing(self.open.selection()) {
-            return;
+        self.found = before.found;
+        let (now, selection) = (self.open.selection(), before.open.selection());
+        if !now.bytes().is_empty() || !selection.bytes().is_empty() {
+            self.open.select(self.heights(), selection);
         }
-        self.open.select(self.heights(), selection);
-        if before.is_out_of_folds(before.open.text().line_of(selection.head)) {
-            self.unfold_line_of(selection.head);
-        }
+    }
+
+    /// Whether all of a line of the current text is in sight.
+    #[cfg(test)]
+    pub(in super::super) fn shows_line(&self, line: usize) -> bool {
+        let (row, view) = (self.open.rows().row_of(line), self.heights().view);
+        self.sight().lines.iter().any(|shown| {
+            let is_whole = shown.top >= 0.0 && shown.bottom() <= view;
+            shown.part.row == row && is_whole && !matches!(shown.on, Row::Fold(_))
+        })
     }
 }

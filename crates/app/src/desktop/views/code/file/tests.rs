@@ -415,26 +415,37 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
     );
 }
 
+/// Also who has found nothing: what they did is theirs.
 #[gpui::test]
-fn the_first_base_leaves_who_has_found_something_where_they_are(cx: &mut TestAppContext) {
+fn the_first_base_leaves_who_looked_for_something_where_they_are(cx: &mut TestAppContext) {
     let (_, file, cx) = pane(cx);
-    let [text, base] = [100, 200].map(|changed| lines("a", move |line| line == changed));
-    let begin = Begin::Change(GoTo::First);
-    let reader = open(&file, "a", commit("one"), begin, cx);
-    tell(&reader, [Answer::Text(text.clone().into())], cx);
-    wait(150, cx);
-    let before = surface(&file, cx);
-    let place = text.line(1);
-    before.update(cx, |surface, cx| {
-        assert!(surface.show_found(text.version(), Some(place.clone()), cx));
-    });
-    cx.run_until_parked();
+    let text = lines("a", |line| line == 100);
+    let base = Text::new(&("gone\n".repeat(60) + &whole(&lines("a", |line| line == 150))));
+    for (path, is_there) in [("a", true), ("b", false)] {
+        let begin = Begin::Change(GoTo::Last);
+        let reader = open(&file, path, commit("one"), begin, cx);
+        tell(&reader, [Answer::Text(text.clone().into())], cx);
+        wait(150, cx);
+        let before = surface(&file, cx);
+        let place = text.line(1);
+        before.update(cx, |surface, cx| {
+            assert!(surface.show_found(text.version(), Some(place.clone()), cx));
+            if !is_there {
+                assert!(surface.show_found(text.version(), None, cx));
+            }
+        });
+        cx.run_until_parked();
 
-    tell(&reader, [Answer::Base(Some(base))], cx);
-    let after = surface(&file, cx);
-    assert_ne!(after, before, "the same view");
-    assert_eq!(position(&file, cx), 0);
-    after.read_with(cx, |surface, _| assert_eq!(surface.asked().from, place));
+        tell(&reader, [Answer::Base(Some(base.clone()))], cx);
+        let after = surface(&file, cx);
+        assert_ne!(after, before, "the same view");
+        assert!(position(&file, cx) <= 1, "{path}");
+        after.read_with(cx, |surface, _| {
+            assert_eq!(surface.asked().from == place, is_there);
+            assert_eq!(surface.selected_lines().is_some(), is_there);
+            assert!(!is_there || surface.shows_line(1));
+        });
+    }
 }
 
 #[gpui::test]
@@ -457,7 +468,7 @@ fn a_new_base_leaves_selected_what_was_out_of_its_fold(cx: &mut TestAppContext) 
     assert_ne!(after, before, "the same view");
     after.read_with(cx, |surface, _| {
         assert_eq!(surface.asked().from, place);
-        assert!(surface.shows_line(50), "folded away");
+        assert!(surface.shows_line(50), "out of sight");
     });
 }
 

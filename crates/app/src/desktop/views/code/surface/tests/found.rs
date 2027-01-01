@@ -21,11 +21,8 @@ fn find(sought: &str, surface: &Entity<Surface>, cx: &mut VisualTestContext) -> 
 /// Whether the whole line of the cursor is in sight, and no fold in its place.
 fn is_line_in_sight(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> bool {
     surface.read_with(cx, |surface, _| {
-        let (cursor, view) = (surface.caret_part(), surface.heights().view);
-        surface.sight().lines.iter().any(|line| {
-            let is_whole = line.top >= 0.0 && line.bottom() <= view;
-            line.part == cursor && is_whole && !matches!(line.on, Row::Fold(_))
-        })
+        let head = surface.open.selection().head;
+        surface.shows_line(surface.open.text().line_of(head))
     })
 }
 
@@ -59,6 +56,9 @@ fn a_place_far_to_the_right_is_in_sight_from_its_start_to_its_end(cx: &mut TestA
         let (start, end) = (400.0 * advance, (400 + letters) as f64 * advance);
         assert!(across <= start + 0.1, "{across} after {start}");
         assert!(end <= across + view + 0.1, "{end} past {across} + {view}");
+        wheel(-1e6, 0.0, cx);
+        assert_eq!(drawn_at(&surface, cx), 0.0, "the reader goes elsewhere");
+        find(&sought, &surface, cx);
         assert_eq!(find("short", &surface, cx), "short");
         assert_eq!(drawn_at(&surface, cx), 0.0);
     }
@@ -97,6 +97,32 @@ fn in_a_broken_line_a_search_starts_at_the_screen_line_read(cx: &mut TestAppCont
         assert!(line == 0 && byte > 100, "{line}, {byte}");
         assert_eq!(surface.asked().from, byte..byte);
     });
+}
+
+/// Where somebody has typed before, the view stays and only what it is compared with is
+/// another text.
+#[gpui::test]
+fn what_was_found_stays_in_sight_when_the_changes_are_known(cx: &mut TestAppContext) {
+    let lines: String = (0..300).map(|n| format!("line {n}\n")).collect();
+    let text = Text::new(&lines);
+    let bases = [
+        lines.replace("line 200\n", "other\n"),
+        "gone\n".repeat(60) + &lines,
+    ];
+    for (base, line) in bases.iter().zip([50, 0]) {
+        let open = compared(text.clone(), text.clone(), Mode::Whole);
+        let (surface, cx) = shown(open, cx);
+        surface.update(cx, |surface, cx| {
+            assert!(surface.show_found(text.version(), Some(text.line(line)), cx));
+        });
+        cx.run_until_parked();
+        surface.update(cx, |surface, cx| {
+            surface.rebase(Text::new(base), Some(Mode::Changed), None, cx);
+        });
+        cx.run_until_parked();
+        surface.read_with(cx, |surface, _| assert_eq!(surface.mode(), Mode::Changed));
+        assert!(is_line_in_sight(&surface, cx), "{line}");
+    }
 }
 
 /// Another view of the same text can take the place of one before that has drawn what was

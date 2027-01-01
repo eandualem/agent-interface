@@ -4638,9 +4638,11 @@ count and the place it leads to, as a letter can stand in a text millions of tim
 it is another one when the answer comes, it is looked through again, and a count is shown
 only for the text that it was made in. A step waits for the one before it; another text
 ends the search under way, and so does what the person does in the code meanwhile
-(`Surface::touched`). `Surface::show_found` then selects the place, opens the fold that
-hides it and has the next frame scroll to it, sideways too. Where the same text is
-compared with another base, the new view has the same selected. Lines that were taken out are
+(`Surface::touched`). `Surface::show_found` then selects the place.
+From then on each frame has it in sight, sideways too, and opens the fold that hides it,
+until the person scrolls or does something else. So it stays where the changes come to be
+known only later, or the file is compared with another base: the new view takes the
+selection over. Lines that were taken out are
 of the base text and are not searched. The bar goes with the file it was opened over.
 
 `search::search` looks with it in many files of a worktree. The caller names

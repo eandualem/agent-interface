@@ -285,5 +285,12 @@ fn no_place_is_passed_over_that_shares_a_letter_with_the_one_before(cx: &mut Tes
         visual.simulate_keystrokes("enter");
         test_core::draw_window(&mut visual);
     }
+
+    // Other words are looked for from what is selected, and not from the accent in it.
+    write(&top, "a\u{301} a\n", &window, &mut visual, cx);
+    for (sought, place) in [("\u{301}", (1, 1, 1)), ("a", (1, 2, 1))] {
+        find(sought, &window, &mut visual);
+        assert_eq!(found(&window, &visual), Some(place), "{sought}");
+    }
     test_core::close_window(&mut visual, window);
 }

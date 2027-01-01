@@ -373,8 +373,10 @@ impl File {
     pub(super) fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.begin = Begin::Line(line);
         if let Some(view) = self.shown.as_ref().filter(|view| self.is_open(view)) {
-            view.surface
-                .update(cx, |surface, cx| surface.go_to_line(line, cx));
+            view.surface.update(cx, |surface, cx| {
+                surface.leave_found();
+                surface.go_to_line(line, cx);
+            });
         }
     }
 

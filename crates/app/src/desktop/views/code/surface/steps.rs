@@ -97,6 +97,7 @@ impl Surface {
     /// before it. A file without changes stays where it is.
     pub(in super::super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
         self.beside = None;
+        self.leave_found();
         self.go_to(Wanted::Change(change), cx);
     }
 
@@ -115,6 +116,7 @@ impl Surface {
     /// for another base that the text is still to be compared with.
     pub(in super::super) fn point_at(&mut self, line: usize, is_old: bool, cx: &mut Context<Self>) {
         self.beside = None;
+        self.leave_found();
         self.go_to(Wanted::Pointed { line, is_old }, cx);
     }
 
@@ -258,6 +260,7 @@ impl Surface {
             self.open.scroll_to(heights, row, 0, PUT_AT * heights.view);
         }
         self.stepped = Some(Stepped::To(change));
+        self.leave_found();
         // Also where nothing had to be scrolled.
         self.switched = None;
     }

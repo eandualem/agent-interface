@@ -29,15 +29,9 @@ pub(super) struct Caret {
     /// What an input method has put in and may still change, in bytes. Only until
     /// something else is done to the text or the cursor, or has the keyboard.
     marked: Option<Range<usize>>,
+    /// It is to be in sight in the next frame.
+    moved: bool,
     _leaves: Subscription,
-}
-
-/// What a frame scrolls to, no further than it takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Follow {
-    Caret,
-    /// What is selected from the cursor on, also where nobody types.
-    Selected,
 }
 
 impl Surface {
@@ -61,13 +55,14 @@ impl Surface {
         });
         self.caret = Some(Caret {
             marked: None,
+            moved: false,
             _leaves: leaves,
         });
         cx.notify();
     }
 
     pub(in super::super) fn drop_caret(&mut self, cx: &mut Context<Self>) {
-        (self.caret, self.follow) = (None, None);
+        self.caret = None;
         cx.notify();
     }
 
@@ -122,18 +117,23 @@ impl Surface {
     /// to is not where the person is.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         (self.wanted, self.switched) = (None, None);
-        self.touched += 1;
+        self.touch();
         self.leave_put_back();
-        self.follow = self.has_caret().then_some(Follow::Caret);
+        if let Some(caret) = &mut self.caret {
+            caret.moved = true;
+        }
         cx.notify();
     }
 
-    /// Scroll to the caret if it was moved since the last frame, or to what was
-    /// selected. Sideways this is only known here, as it needs the shaped text.
+    /// Scroll to the caret if it was moved since the last frame, or to what was found,
+    /// no further than it takes. Sideways this is only known here, as it needs the
+    /// shaped text.
     pub(super) fn follow_caret(&mut self, lines: &mut Lines, window: &Window) {
-        let Some(follow) = self.follow.take() else {
+        let is_found = self.unfold_found();
+        let moved = self.caret.as_mut().map(|caret| &mut caret.moved);
+        if !moved.is_some_and(std::mem::take) && !is_found {
             return;
-        };
+        }
         let (before, heights) = (*self.open.place(), self.heights());
         self.open.show_cursor(heights);
         if before != *self.open.place() {
@@ -153,12 +153,11 @@ impl Surface {
             end,
         };
         let x = lines.x_of(&self.open, stretch, head - start, window);
-        let right = match follow {
-            Follow::Caret => x,
-            Follow::Selected => {
-                let last = anchor.min(end).max(head);
-                lines.x_of(&self.open, stretch, last - start, window)
-            }
+        let right = if is_found {
+            let last = anchor.min(end).max(head);
+            lines.x_of(&self.open, stretch, last - start, window)
+        } else {
+            x
         };
         let shown = width(self.last.text.size.width);
         let spare = (SPARE as f64 * width(lines.advance)).min(shown / 3.0);

@@ -119,8 +119,11 @@ pub(super) struct Surface {
     removed: Option<Range<usize>>,
     /// `None` for a reader.
     caret: Option<caret::Caret>,
-    /// What the next frame has to have in sight.
-    follow: Option<caret::Follow>,
+    /// What is selected was found, and each frame has it in sight and in no fold until
+    /// the person scrolls or does something else.
+    found: bool,
+    /// Something was looked for.
+    searched: bool,
     /// See [`Surface::touched`].
     touched: usize,
     drag: Option<select::Drag>,
@@ -181,7 +184,8 @@ impl Surface {
             last: Frame::default(),
             removed: None,
             caret: None,
-            follow: None,
+            found: false,
+            searched: false,
             touched: 0,
             drag: None,
             next: None,
@@ -287,6 +291,7 @@ impl Surface {
         let (before, most) = (self.across, self.last.across);
         self.across = (before.min(most) + right).clamp(0.0, most);
         if before != self.across {
+            self.leave_found();
             cx.notify();
         }
     }
@@ -339,6 +344,7 @@ impl Surface {
         // A trackpad glides on past an end, and a frame draws all around us.
         if before != *self.open.place() {
             (self.wanted, self.stepped, self.switched) = (None, None, None);
+            self.leave_found();
             cx.notify();
         }
     }

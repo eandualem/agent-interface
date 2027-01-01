@@ -43,6 +43,7 @@ pub(super) struct Bar {
 
 /// What the last search came to.
 struct Last {
+    sought: String,
     /// Of the text it was made in.
     version: u64,
     found: Found,
@@ -217,15 +218,17 @@ impl Code {
             let _cancel = CancelOnDrop(cancelled);
             // Once more if the text has changed meanwhile.
             loop {
-                let asked = code.update(cx, |code, cx| code.asked(touched, cx));
+                let asked = code.update(cx, |code, cx| code.asked(touched, &sought, cx));
                 let Ok(Some(Asked { text, from })) = asked else {
                     return;
                 };
                 let version = text.version();
-                let (sought, until) = (sought.clone(), until.clone());
-                let seen = async move { look(&text, &sought, &from, step, &until) };
+                let (words, until) = (sought.clone(), until.clone());
+                let seen = async move { look(&text, &words, &from, step, &until) };
                 let seen = cx.background_executor().spawn(seen).await;
-                let is_over = code.update(cx, |code, cx| code.found(version, touched, seen, cx));
+                let is_over = code.update(cx, |code, cx| {
+                    code.is_over(touched, cx) || code.found(version, &sought, seen, cx)
+                });
                 if is_over.unwrap_or(true) {
                     return;
                 }
@@ -233,35 +236,39 @@ impl Code {
         }));
     }
 
-    /// What to look through for a search from when the person had `touched` the text so
-    /// often. Once they do something else there it is over, or what they type next would
-    /// go elsewhere.
-    fn asked(&mut self, touched: usize, cx: &mut Context<Self>) -> Option<Asked> {
-        let surface = self.sought_in(cx)?.read(cx);
-        if surface.touched() == touched {
-            let mut asked = surface.asked();
-            let last = self.find.as_ref()?.found.as_ref();
-            let last = last.filter(|last| last.version == asked.text.version());
-            if let Some(place) = last.and_then(|last| last.place.clone())
-                && asked.text.whole_characters(place.clone()) == asked.from
-            {
-                // Another one can begin in what was selected beside it.
-                asked.from = place;
-            }
-            return Some(asked);
+    /// Whether a search is over from when the person had `touched` the text so often:
+    /// they have done something else there, and what they type next would go elsewhere.
+    fn is_over(&mut self, touched: usize, cx: &mut Context<Self>) -> bool {
+        let surface = self.sought_in(cx);
+        let is_over = surface.is_none_or(|surface| surface.read(cx).touched() != touched);
+        if let Some(bar) = self.find.as_mut().filter(|_| is_over) {
+            // What is counted can be of other words than those in the bar.
+            bar.found = None;
+            cx.notify();
         }
-        // What is counted can be of another text than the one in the bar.
-        self.find.as_mut()?.found = None;
-        cx.notify();
-        None
+        is_over
+    }
+
+    /// What to look through for `sought`, unless the search [is over](Self::is_over).
+    fn asked(&mut self, touched: usize, sought: &str, cx: &mut Context<Self>) -> Option<Asked> {
+        if self.is_over(touched, cx) {
+            return None;
+        }
+        let mut asked = self.sought_in(cx)?.read(cx).asked();
+        let last = self.find.as_ref()?.found.as_ref();
+        let is_last = |last: &&Last| last.sought == sought && last.version == asked.text.version();
+        if let Some(place) = last.filter(is_last).and_then(|last| last.place.clone())
+            && asked.text.whole_characters(place.clone()) == asked.from
+        {
+            // The next one can begin in what is selected beside it.
+            asked.from = place;
+        }
+        Some(asked)
     }
 
     /// Go to the place that was `seen` in the text of this `version`. Returns `false` if
     /// that is to be looked for once more, as the text is another one by now.
-    fn found(&mut self, version: u64, touched: usize, seen: Seen, cx: &mut Context<Self>) -> bool {
-        if self.asked(touched, cx).is_none() {
-            return true;
-        }
+    fn found(&mut self, version: u64, sought: &str, seen: Seen, cx: &mut Context<Self>) -> bool {
         let Some(surface) = self.sought_in(cx) else {
             return true;
         };
@@ -277,6 +284,7 @@ impl Code {
                 covered: false,
             };
             bar.found = Some(Last {
+                sought: sought.to_owned(),
                 version,
                 found,
                 place,
