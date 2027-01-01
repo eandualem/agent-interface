@@ -36,6 +36,7 @@ impl Surface {
         if !self.can_step() {
             return;
         }
+        self.touch();
         // A step that still waits for the next frame comes first.
         self.go_to_wanted();
         // Not the change the reader is said to be at: that can be the first
@@ -64,6 +65,7 @@ impl Surface {
         if !self.can_step() {
             return;
         }
+        self.touch();
         self.go_to_wanted();
         let (rows, sight) = (self.open.rows(), self.sight());
         let starts_above = |row| {

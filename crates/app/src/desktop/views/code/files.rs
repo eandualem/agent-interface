@@ -127,8 +127,9 @@ impl Code {
     /// Full body when a repository is open: the files column on the left, unless
     /// it is away, and the file area on the right or, in a narrow pane, under it.
     /// Measures the width it has so that a slim layout follows it.
-    pub(super) fn open_body(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn open_body(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let column = self.shows_files().then(|| self.files_column(cx));
+        let find = self.find_row(window, cx);
         let (over, beside) = if self.has_files_over() {
             (column, None)
         } else {
@@ -149,7 +150,7 @@ impl Code {
                 Self::follow_width,
             ))
             .children(beside)
-            .child(self.file_area(cx))
+            .child(self.file_area(find, cx))
             .children(
                 over.into_iter()
                     .flat_map(|column| self.laid_over(column, cx)),
@@ -161,7 +162,8 @@ impl Code {
     /// `"Reading…"` after 150 ms, `"Choose a file"`, deleted/missing/binary/
     /// too-large/symlink notices, and worktree/tree errors) renders through
     /// `selection::row_text` so it remains copyable (Principle 9).
-    fn file_area(&self, cx: &Context<Self>) -> gpui::Div {
+    /// `find` is the bar that finds text in it.
+    fn file_area(&self, find: Option<gpui::Div>, cx: &Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let file = self.file.read(cx);
         let area = div()
@@ -175,7 +177,8 @@ impl Code {
         let place = div().flex_1().min_h_0().w_full();
         if let Some(surface) = file.surface() {
             let strip = self.strip(cx);
-            return area.child(place.child(surface.clone())).children(strip);
+            let text = place.child(surface.clone());
+            return area.children(find).child(text).children(strip);
         }
         // The keyboard stays with the file where there is no text to have it.
         let area = area.track_focus(&file.focus_handle(cx));

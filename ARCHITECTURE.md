@@ -4631,6 +4631,21 @@ looked at after each of them; one find alone cannot be broken off. A byte order
 mark counts as the first character of its line, so `^using` does not find the
 first line of a file that begins with one.
 
+The bar that finds text in the open file (`views/code/find.rs`) looks for plain text
+with it, without regard to capitals. Each letter and each step looks through the whole
+text anew, on a thread of its own and not in the window's, and keeps nothing but the
+count and the place it leads to, as a letter can stand in a text millions of times. The text is the one on screen with what is unsaved in it, known by its version: if
+it is another one when the answer comes, it is looked through again, and a count is shown
+only for the text that it was made in. A step waits for the one before it; another text
+ends the search under way, and so does what the person does in the code meanwhile
+(`Surface::touched`). `Surface::show_found` then selects the place.
+From then on each frame has it in sight, sideways too, and opens the fold that hides it,
+until the person scrolls or does something else. What was to lead them to a change or a
+line once the changes are known is dropped as they begin to look (`File::stay_here`). So it stays where the changes come to be
+known only later, or the file is compared with another base: the new view takes the
+selection over. Lines that were taken out are
+of the base text and are not searched. The bar goes with the file it was opened over.
+
 `search::search` looks with it in many files of a worktree. The caller names
 them from the tree it already has (`FileTree::files`), so a search starts no
 Git process and looks in no ignored file; what is marked deleted is not among

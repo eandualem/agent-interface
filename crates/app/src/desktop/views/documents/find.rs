@@ -1,13 +1,12 @@
 //! The bar above an open Document that finds text in its page. The page itself
 //! looks for it: see `Surface::find`.
 
-use gpui::{Context, Entity, Subscription, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, Subscription, Task, Window};
 
 use super::ViewPane;
 use crate::{
     desktop::{
         GiveKeysBack,
-        design::{colors, tokens},
         find_bar::{self, FindBar},
         name::{NameEvent, NameField},
     },
@@ -176,14 +175,13 @@ fn find(pane: &mut ViewPane, step: Step, cx: &mut Context<ViewPane>) {
     });
 }
 
-/// The bar, in a row of its own: over the page it would hide a place in the first lines.
+/// The bar in its row.
 pub(super) fn row(
     pane: &ViewPane,
     window: &Window,
     cx: &mut Context<ViewPane>,
 ) -> Option<gpui::Div> {
     let bar = bar(pane)?;
-    let t = tokens();
     let look = FindBar {
         id: "find-in-document",
         hint: "Find in Document",
@@ -191,15 +189,6 @@ pub(super) fn row(
         said: (bar.found == Some(false)).then(|| "Not found".to_owned()),
         several: bar.found == Some(true),
     };
-    Some(
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .px(px(t.space.s12))
-            .py(px(t.space.s4))
-            .flex()
-            .justify_end()
-            .bg(colors().surface)
-            .child(look.draw(&bar.field, window, cx, find, close)),
-    )
+    let bar = look.draw(&bar.field, window, cx, find, close);
+    Some(find_bar::row(bar))
 }

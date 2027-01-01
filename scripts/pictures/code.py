@@ -1405,6 +1405,20 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                         ui.still()
                     ui.key("Home")
 
+                    # 09m: The bar that finds text, at the second place. 09n: The
+                    #      same in a narrow pane.
+                    ui.key("ctrl+shift+f")
+                    ui.command("xdotool", "type", "window")
+                    ui.key("Return")
+                    ui.still()
+                    ui.shot("09m-code-find", rest=False)
+                    ui.resize(420 + BESIDE, 900)
+                    ui.still()
+                    ui.shot("09n-code-find-420", rest=False)
+                    ui.resize(W, H)
+                    ui.key("Escape")
+                    ui.still()
+
                 # 10: All files with a deep file revealed (indent guides, folder
                 #     change dots, M/A/D/R badges).
                 if require_click(

@@ -659,8 +659,8 @@ pub fn command_for(keystroke: &gpui::Keystroke) -> Option<Command> {
 }
 
 /// The command a key press runs while a browser view, a quick view or Jump has the
-/// keys. Finding text is for a terminal or a Document: what the browser shows may
-/// have its own, and the others keep the keys.
+/// keys. Finding text is for a terminal, a Document or a file open in Code: what the
+/// browser shows may have its own, and the others keep the keys.
 pub fn command_over_page(keystroke: &gpui::Keystroke) -> Option<Command> {
     command_for(keystroke).filter(|command| *command != Command::Find)
 }

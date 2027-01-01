@@ -267,6 +267,7 @@ impl Surface {
             return;
         }
         (self.drag, self.wanted) = (None, None);
+        self.touch();
         if let Some((from, side)) = self.part_at(event.position, by, window) {
             let mut pressed = from.clone();
             if button.is_some() {
@@ -419,6 +420,7 @@ impl Surface {
     /// The whole file, also what is folded away.
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
+        self.touch();
         self.select(
             Selected::Current(Selection {
                 anchor: 0,

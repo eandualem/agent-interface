@@ -71,6 +71,14 @@ pub struct Line<'a> {
     pub marks: &'a [Range<usize>],
 }
 
+/// A line without its ending.
+fn without_ending(whole: &str) -> &str {
+    match whole.strip_suffix('\n') {
+        Some(text) => text.strip_suffix('\r').unwrap_or(text),
+        None => whole,
+    }
+}
+
 /// Finds the lines that hold what a [`Query`] asks for. Threads that look at
 /// the same time each take a copy, so that none waits for another.
 #[derive(Clone, Debug)]
@@ -117,11 +125,8 @@ impl Matcher {
     ) {
         let mut marks = Vec::new();
         let (mut number, mut start) = (0, 0);
-        let mut look = |whole: &str| {
-            let text = match whole.strip_suffix('\n') {
-                Some(text) => text.strip_suffix('\r').unwrap_or(text),
-                None => whole,
-            };
+        each_line(chunks, until, |whole| {
+            let text = without_ending(whole);
             marks.clear();
             for found in self.regex.find_iter(text) {
                 if until.passed() {
@@ -148,32 +153,65 @@ impl Matcher {
             } else {
                 each(line)
             }
-        };
-        // A line that goes on in the next piece.
-        let mut begun = String::new();
-        for chunk in chunks {
-            if until.passed() {
-                return;
-            }
-            for piece in chunk.split_inclusive('\n') {
-                let flow = if begun.is_empty() && piece.ends_with('\n') {
-                    look(piece)
-                } else {
-                    begun.push_str(piece);
-                    if !piece.ends_with('\n') {
-                        continue;
-                    }
-                    let flow = look(&begun);
-                    begun.clear();
-                    flow
-                };
-                if flow.is_break() {
-                    return;
+        });
+    }
+
+    /// Give each mark of a text to `each`, as bytes of the text and from the top down.
+    /// It is looked at as by [`Matcher::lines`], but nothing is kept: a text can hold
+    /// as many marks as letters.
+    pub fn marks<'a>(
+        &self,
+        chunks: impl Iterator<Item = &'a str>,
+        until: &Until,
+        mut each: impl FnMut(Range<usize>),
+    ) {
+        let mut start = 0;
+        each_line(chunks, until, |whole| {
+            for found in self.regex.find_iter(without_ending(whole)) {
+                if until.passed() {
+                    return ControlFlow::Break(());
+                }
+                if !found.is_empty() {
+                    each(start + found.start()..start + found.end());
                 }
             }
+            start += whole.len();
+            ControlFlow::Continue(())
+        });
+    }
+}
+
+/// Put the lines of a text together from its pieces and give each to `look`, with its
+/// ending, until that breaks off or `until` has passed.
+fn each_line<'a>(
+    chunks: impl Iterator<Item = &'a str>,
+    until: &Until,
+    mut look: impl FnMut(&str) -> ControlFlow<()>,
+) {
+    // A line that goes on in the next piece.
+    let mut begun = String::new();
+    for chunk in chunks {
+        if until.passed() {
+            return;
         }
-        if !begun.is_empty() && !until.passed() {
-            let _ = look(&begun);
+        for piece in chunk.split_inclusive('\n') {
+            let flow = if begun.is_empty() && piece.ends_with('\n') {
+                look(piece)
+            } else {
+                begun.push_str(piece);
+                if !piece.ends_with('\n') {
+                    continue;
+                }
+                let flow = look(&begun);
+                begun.clear();
+                flow
+            };
+            if flow.is_break() {
+                return;
+            }
         }
+    }
+    if !begun.is_empty() && !until.passed() {
+        let _ = look(&begun);
     }
 }

@@ -29,6 +29,7 @@ use super::{
 
 mod back;
 mod broken;
+mod found;
 mod typing;
 
 const HEIGHTS: Heights = Heights {

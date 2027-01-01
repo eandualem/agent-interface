@@ -1,4 +1,5 @@
-//! The bar that finds text, over a terminal's output and above a Document's page.
+//! The bar that finds text, over a terminal's output and above a Document's page or a
+//! file open in Code.
 //! Who looks for the text, and when, is its owner's.
 
 use super::{
@@ -42,6 +43,21 @@ pub(super) fn focus_again<V>(field: &Entity<NameField>, window: &mut Window, cx:
         field.select_all(cx);
         window.focus(&field.focus, cx);
     });
+}
+
+/// An open `bar` in a row of its own: over the text it would hide a place in the first
+/// lines.
+pub(super) fn row(bar: Stateful<gpui::Div>) -> gpui::Div {
+    let t = tokens();
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(t.space.s12))
+        .py(px(t.space.s4))
+        .flex()
+        .justify_end()
+        .bg(colors().surface)
+        .child(bar)
 }
 
 impl FindBar {

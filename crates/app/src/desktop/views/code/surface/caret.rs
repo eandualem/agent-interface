@@ -117,6 +117,7 @@ impl Surface {
     /// to is not where the person is.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         (self.wanted, self.switched) = (None, None);
+        self.touch();
         self.leave_put_back();
         if let Some(caret) = &mut self.caret {
             caret.moved = true;
@@ -124,22 +125,28 @@ impl Surface {
         cx.notify();
     }
 
-    /// Scroll to the caret if it was moved since the last frame, no further than it
-    /// takes. Sideways this is only known here, as it needs the shaped text.
+    /// Scroll to the caret if it was moved since the last frame, or to what was found,
+    /// no further than it takes. Sideways this is only known here, as it needs the
+    /// shaped text.
     pub(super) fn follow_caret(&mut self, lines: &mut Lines, window: &Window) {
+        let is_found = self.unfold_found();
         let moved = self.caret.as_mut().map(|caret| &mut caret.moved);
-        if !moved.is_some_and(std::mem::take) {
+        if !moved.is_some_and(std::mem::take) && !is_found {
             return;
         }
         let (before, heights) = (*self.open.place(), self.heights());
-        self.open.show_cursor(heights);
+        if is_found {
+            self.open.show_selected(heights);
+        } else {
+            self.open.show_cursor(heights);
+        }
         if before != *self.open.place() {
             self.stepped = None;
         }
         if self.wrap.is_some() {
             return;
         }
-        let (text, head) = (self.open.text(), self.open.selection().head);
+        let (text, Selection { anchor, head }) = (self.open.text(), self.open.selection());
         let line = text.line_of(head);
         let Range { start, end } = text.line(line);
         let stretch = Stretch {
@@ -150,12 +157,21 @@ impl Surface {
             end,
         };
         let x = lines.x_of(&self.open, stretch, head - start, window);
+        let right = if is_found {
+            let last = anchor.min(end).max(head);
+            lines.x_of(&self.open, stretch, last - start, window)
+        } else {
+            x
+        };
         let shown = width(self.last.text.size.width);
         let spare = (SPARE as f64 * width(lines.advance)).min(shown / 3.0);
+        // All of what fits is in sight, where that leaves less room beside it.
+        let spare = spare.min(((shown - (right - x)) / 2.0).max(0.0));
         // In a line that has just become the longest this can be further than the
         // last frame could go. The end of the line is known once this one is drawn.
-        let across = self.across.min(self.last.across);
-        self.across = across.max(x + spare - shown).min((x - spare).max(0.0));
+        let before = self.found.filter(|_| is_found).unwrap_or(self.across);
+        let across = before.min(self.last.across);
+        self.across = across.max(right + spare - shown).min((x - spare).max(0.0));
     }
 }
 

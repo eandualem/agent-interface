@@ -570,24 +570,37 @@ impl Open {
     /// that takes, as an arrow goes from line to line, and from further away as
     /// [`Open::show`] does.
     pub fn show_cursor(&mut self, heights: Heights) {
-        let cursor = self.cursor_part(heights);
-        let Some(top) = self.top_of_part(heights, &cursor) else {
+        self.show_part(heights, self.cursor_part(heights));
+    }
+
+    /// The same for all that is selected, as far as it fits. The cursor is in sight in
+    /// any case.
+    pub fn show_selected(&mut self, heights: Heights) {
+        let end = self.selection.bytes().end;
+        let row = self.rows.row_of(self.text.line_of(end));
+        let last = self.walk(heights).part(row, end, Side::Before);
+        self.show_part(heights, last);
+        self.show_cursor(heights);
+    }
+
+    fn show_part(&mut self, heights: Heights, part: Part) {
+        let Some(top) = self.top_of_part(heights, &part) else {
             return;
         };
-        if heights.shows_all(top, cursor.height) {
+        if heights.shows_all(top, part.height) {
             return;
         }
         let way = if top < 0.0 {
             top
         } else {
             // In a view lower than the line, its upper edge counts.
-            top.min(top + cursor.height - heights.view)
+            top.min(top + part.height - heights.view)
         };
         let moves = self.move_place(heights, |place, walk| {
             if way.abs() <= heights.view {
                 place.scroll(walk, way);
             } else {
-                place.show_part(walk, cursor);
+                place.show_part(walk, part);
             }
         });
         if moves {

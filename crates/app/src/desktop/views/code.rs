@@ -28,6 +28,7 @@ mod asking;
 mod bar;
 mod file;
 mod files;
+mod find;
 mod first_row;
 mod list;
 mod narrow;
@@ -82,6 +83,7 @@ pub(super) struct Code {
     files_over: bool,
     menu: bar::Menu,
     file: Entity<File>,
+    find: Option<find::Bar>,
     asking: asking::Asking,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
@@ -187,6 +189,7 @@ impl Code {
             files_over: false,
             menu: bar::Menu::default(),
             file,
+            find: None,
             asking: asking::Asking::default(),
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
@@ -249,14 +252,16 @@ impl Code {
         }
     }
 
-    /// Up one level: close an open menu, the files column over the code or a
-    /// question over the list, or close the open repository back to the list.
+    /// Up one level: close an open menu, the files column over the code, the bar
+    /// that finds text or a question over the list, or close the open repository
+    /// back to the list.
     /// Returns `false` on the plain list.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.close_top(false, cx) {
             return true;
         }
-        if self.list.menu.take().is_some() || self.close_question() {
+        let was_open = self.find.take().is_some() || self.list.menu.take().is_some();
+        if was_open || self.close_question() {
             cx.notify();
             return true;
         }
@@ -345,7 +350,7 @@ impl Code {
             if !self.escape(cx) {
                 cx.emit(super::Leave);
             }
-            if in_file {
+            if in_file && !self.is_open() {
                 // The file is gone, and the list takes the keys.
                 self.focus(window, cx);
             }
@@ -377,6 +382,7 @@ impl Code {
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
+        self.leave_find(window, cx);
         let body = if self.is_open() {
             let body = self.open_body(window, cx);
             self.beside_chat(body, window, cx)
