@@ -6,7 +6,7 @@
 
 use super::{Grid, hit_pane, selection_point};
 use crate::agent_browser::web_address;
-use agent_interface_term::{Attributes, Screen, Width};
+use agent_interface_term::{Attributes, Cell, Screen, Width};
 use agent_interface_tmux::control::PaneId;
 use gpui::{Pixels, Point, Window, px};
 use std::ops::Range;
@@ -46,7 +46,11 @@ impl Address {
             .iter()
             .filter_map(|scheme| word.find(scheme))
             .min()?;
-        let url = without_punctuation(&line[start + scheme..end]);
+        let mut url = &line[start + scheme..end];
+        if line[..start + scheme].ends_with('\'') {
+            url = url.split('\'').next().unwrap_or(url);
+        }
+        let url = without_punctuation(url);
         let taken = start + scheme..start + scheme + url.len();
         // Letters up to the end of the last row may go on below it.
         if !taken.contains(&at) || (end == line.len() && last + 1 == screen.rows()) {
@@ -54,16 +58,15 @@ impl Address {
         }
         // What goes on in other letters is another address than its beginning.
         let cell = |at: usize| screen.cell(first + (at / cols) as u16, (at % cols) as u16);
-        let next = cell(end)
-            .filter(|(_, next)| next.width != Width::WrapSpacer)
-            .or_else(|| cell(end + 1));
-        if next.is_some_and(|(text, next)| {
+        let other = |(text, next): &(&str, Cell)| {
             !next.style.attributes.contains(Attributes::INVISIBLE)
-                && text
-                    .chars()
-                    .next()
-                    .is_some_and(|next| next.is_alphanumeric())
-        }) {
+                && text.chars().next().is_some_and(char::is_alphanumeric)
+        };
+        // A wide one that did not fit the row leaves its last column blank.
+        let wrapped = (end + 1).is_multiple_of(cols)
+            && cell(end).is_some_and(|(text, _)| text.trim().is_empty())
+            && cell(end + 1).is_some_and(|next| next.1.width == Width::Wide && other(&next));
+        if wrapped || cell(end).is_some_and(|next| other(&next)) {
             return None;
         }
         let url = web_address(url)?.to_owned();
@@ -79,15 +82,15 @@ impl Address {
     }
 }
 
-/// The cell's text, if it can be part of an address. Brackets and quotes
-/// stand around one far more often than in it.
+/// The cell's text, if it can be part of an address. Square brackets stand
+/// around one far more often than in it.
 fn letter(screen: &Screen, row: u16, col: u16) -> Option<char> {
     let (text, cell) = screen.cell(row, col)?;
     if cell.style.attributes.contains(Attributes::INVISIBLE) {
         return None;
     }
     match text.as_bytes() {
-        [byte] if byte.is_ascii_alphanumeric() || b"-._~:/?#@!$&()*+,;=%".contains(byte) => {
+        [byte] if byte.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+,;=%".contains(byte) => {
             Some(char::from(*byte))
         }
         _ => None,
@@ -111,7 +114,7 @@ fn without_punctuation(address: &str) -> &str {
         match last {
             ')' if closed > opened => closed -= 1,
             '(' => opened -= 1,
-            '.' | ',' | ';' | ':' | '!' | '?' | '*' => {}
+            '.' | ',' | ';' | ':' | '!' | '?' | '*' | '\'' => {}
             _ => return false,
         }
         true
@@ -162,7 +165,8 @@ impl Grid {
         let (Some(bounds), Some(pane)) = (self.bounds, pane) else {
             return false;
         };
-        let head = bounds.top() + self.lifted + self.header;
+        let top = bounds.top() + self.lifted;
+        let head = self.header_foot.map_or(top, |foot| foot.max(top));
         let foot = self
             .covered_from
             .map_or(bounds.bottom(), |top| top.min(bounds.bottom()));
@@ -202,6 +206,9 @@ mod tests {
             ),
             ("[x](https://a.dev/x),", "https://a.dev/x"),
             ("https://a.dev/x_(y)", "https://a.dev/x_(y)"),
+            ("https://a.dev/O'Brien", "https://a.dev/O'Brien"),
+            ("['https://a.dev/x','y']", "https://a.dev/x"),
+            ("at 'https://a.dev/x'.", "https://a.dev/x"),
             ("https://a.dev/x_(y)).", "https://a.dev/x_(y)"),
             ("**http://localhost:3000/**", "http://localhost:3000/"),
         ] {
@@ -235,6 +242,8 @@ mod tests {
             // The wide letter does not fit the last column, or begins a row.
             (19, "https://a.dev/xyz.例"),
             (18, "https://a.dev/xyz.例"),
+            // As tmux gives the first of them back.
+            (19, "https://a.dev/xyz.\r\n例"),
         ] {
             let screen = screen(cols, text);
             assert_eq!(Address::at(&screen, 0, 10), None, "{text} in {cols}");

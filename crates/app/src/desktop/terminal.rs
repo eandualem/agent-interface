@@ -2114,11 +2114,6 @@ impl LiveTerminal {
                 view.update(cx, |view, cx| view.set_appearance(&current, cx));
                 self.applied_appearance = Some(appearance_key);
             }
-            // A remote pane's bar lies above the terminal, and is the higher one.
-            let over = self.access.is_none()
-                && super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
-            let height = if over { t.size.pane_header } else { 0.0 };
-            view.read(cx).header_over(gpui::px(height));
         }
         let line = |text: gpui::AnyElement, color: gpui::Rgba| {
             ui::text(
@@ -2226,8 +2221,14 @@ impl LiveTerminal {
         let speaks = ended.is_some() || card.is_some();
         let words =
             |text: &str, color: gpui::Rgba| line(self.words(text, cx).into_any_element(), color);
+        let over = super::settings::pane_headers() == super::settings::PaneHeaders::Hover;
+        let height = over.then(|| gpui::px(t.size.pane_header));
+        let header = self.view.as_ref().map(|view| view.read(cx).header(height));
         div()
             .debug_selector(|| "live-terminal".into())
+            .when_some(header, |el, header| {
+                el.on_children_prepainted(move |held, _, _| header(&held))
+            })
             .size_full()
             .relative()
             .flex()

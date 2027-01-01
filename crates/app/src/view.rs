@@ -542,8 +542,8 @@ struct Grid {
     pointed: Option<(PaneId, Address)>,
     /// Where the notice or the card drawn over the foot begins.
     covered_from: Option<Pixels>,
-    /// See [`TerminalView::header_over`].
-    header: Pixels,
+    /// Where a header that shows while the pointer is in the pane ends.
+    header_foot: Option<Pixels>,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -700,7 +700,7 @@ impl TerminalView {
                 lifted: px(0.),
                 pointed: None,
                 covered_from: None,
-                header: px(0.),
+                header_foot: None,
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -1649,9 +1649,15 @@ impl TerminalView {
         }
     }
 
-    /// How much of the top a header covers while the pointer is in the pane.
-    pub(crate) fn header_over(&self, height: Pixels) {
-        self.grid.borrow_mut().header = height;
+    /// To be told in each frame, as it is laid out, of all that the pane holds.
+    /// A header of this `height`, if any, lies over its top while the pointer is
+    /// in it.
+    pub(crate) fn header(&self, height: Option<Pixels>) -> impl Fn(&[Bounds<Pixels>]) + use<> {
+        let grid = Rc::clone(&self.grid);
+        move |held| {
+            let top = held.iter().map(|held| held.top()).min();
+            grid.borrow_mut().header_foot = top.zip(height).map(|(top, height)| top + height);
+        }
     }
 
     /// To be told in each frame, as it is laid out, of all that is drawn over
