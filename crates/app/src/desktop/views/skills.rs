@@ -485,6 +485,7 @@ fn side(
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (folder, &String::new(), None),
     };
+    let name = reader::name(name, pane, cx);
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
     let said = |words: &str| selection::text(pane, words, cx);
     let loaded = div()
@@ -545,7 +546,7 @@ fn side(
     super::reader::side(
         pane,
         super::reader::Side {
-            name: name.clone(),
+            name,
             actions: None,
             given,
             lead: lead(pane, description, error, cx),
@@ -631,7 +632,8 @@ fn runtime_split(
             .map(|field| super::reader::search(field, "Find a skill", cx)),
     );
     let list = super::reader::list_column("skill-rows", top, rows);
-    let notices = {
+    // Made where they stand, after what is said of the skill.
+    let notices = || {
         let c = colors();
         runtime_notices(library, runtime, &|note| {
             ui::text(div().text_color(c.muted), &t.text.status)
@@ -640,6 +642,7 @@ fn runtime_split(
     };
     let side = match chosen {
         Some((_, (origin, cli, name), description)) => {
+            let name = reader::name(name, pane, cx);
             let given = div()
                 .flex()
                 .flex_wrap()
@@ -649,11 +652,11 @@ fn runtime_split(
                 .child(runtime_source(*origin));
             let lead = lead(pane, description, None, cx)
                 .unwrap_or_else(lead_column)
-                .children(notices);
+                .children(notices());
             super::reader::side(
                 pane,
                 super::reader::Side {
-                    name: name.clone(),
+                    name,
                     actions: None,
                     given,
                     lead: Some(lead),
@@ -674,7 +677,7 @@ fn runtime_split(
             .px(px(t.space.s28))
             .pt(px(t.space.s18))
             .pb(px(t.space.s28))
-            .child(lead_column().children(notices))
+            .child(lead_column().children(notices()))
             .into_any_element(),
     };
     div()
@@ -792,12 +795,13 @@ fn runtime_column(
     pane: &ViewPane,
     library: &SkillLibrary,
     runtime: &RuntimeLibrary,
+    cx: &Context<ViewPane>,
 ) -> (Div, usize) {
     let query = pane.query.trim().to_lowercase();
     let mut column = div()
         .child(ui::group_title("Runtime skills", ""))
         .children(runtime_notices(library, runtime, &|note| {
-            ui::group_note(note.to_owned())
+            ui::group_note(selection::text(pane, note, cx))
         }));
     let mut shown = 0;
     for ((origin, cli), skills) in &runtime.groups {
@@ -865,8 +869,11 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     let mut column = div();
     let mut shown = 0;
     let mut sections = sections(pane, library);
-    // Left out below. Selectable text made for them would be copied unseen.
-    if !pane.query.trim().is_empty() && sections.iter().all(|section| section.groups.is_empty()) {
+    // A search that finds none of them leaves all of this out. It is not
+    // made either: selectable text would be copied unseen.
+    let none =
+        !pane.query.trim().is_empty() && sections.iter().all(|section| section.groups.is_empty());
+    if none {
         sections.clear();
     }
     for section in sections {
@@ -932,24 +939,23 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             column = column.child(card);
         }
     }
-    if library.runtime.is_none() {
-        column = column.child(ui::group_title(
+    if library.runtime.is_none() && !none {
+        let note = "Come with each CLI's plugins; Agent Interface Core does not list them.";
+        column = column.child(ui::group_heading(
             "Plugin skills",
-            "Come with each CLI's plugins; Agent Interface Core does not list them.",
+            Some(selection::text(pane, note, cx)),
         ));
-    }
-    if library.runtime.is_none() && library.previewed < library.agents.len() {
-        column = column.child(ui::group_note(format!(
-            "Repository and user-level skills from {} of {} agents' previews (at most {PREVIEW_LIMIT}).",
-            library.previewed,
-            library.agents.len()
-        )));
-    }
-    if shown == 0 && !pane.query.trim().is_empty() {
-        column = div();
+        if library.previewed < library.agents.len() {
+            let coverage = format!(
+                "Repository and user-level skills from {} of {} agents' previews (at most {PREVIEW_LIMIT}).",
+                library.previewed,
+                library.agents.len()
+            );
+            column = column.child(ui::group_note(selection::text(pane, &coverage, cx)));
+        }
     }
     if let Some(runtime) = &library.runtime {
-        let (entries, count) = runtime_column(pane, library, runtime);
+        let (entries, count) = runtime_column(pane, library, runtime, cx);
         column = column.child(entries);
         shown += count;
     }
@@ -976,6 +982,7 @@ fn detail(
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (&String::new(), &String::new(), None),
     };
+    let title = reader::name(name, pane, cx);
     let facts = div()
         .flex()
         .flex_wrap()
@@ -1016,7 +1023,7 @@ fn detail(
         header,
         reader::Page {
             back: "Skills".into(),
-            name: name.clone(),
+            name: title,
             at,
             count: targets.len(),
             card,

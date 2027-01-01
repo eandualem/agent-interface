@@ -38,7 +38,7 @@ pub(super) fn body(pane: &ViewPane, agent: &Agent, cx: &mut Context<ViewPane>) -
     // reader; going back shows the card. Only that card sets this data.
     let header =
         super::header("user", agent.name.clone(), cx).child(ui::badge(agent.runtime.clone()));
-    match page(pane, agent) {
+    match page(pane, agent, cx) {
         Some(page) => reader::render(pane, header, page, cx),
         None => div()
             .size_full()
@@ -87,7 +87,11 @@ fn loaded<'a, T>(part: &'a Option<Result<T, &'static str>>) -> Option<&'a T> {
 }
 
 /// The open skill or policy as a reader page, when this section lists it.
-fn page<'a>(pane: &'a ViewPane, agent: &'a Agent) -> Option<reader::Page<'a>> {
+fn page<'a>(
+    pane: &'a ViewPane,
+    agent: &'a Agent,
+    cx: &Context<ViewPane>,
+) -> Option<reader::Page<'a>> {
     let open = pane.open.as_ref()?;
     match &open.target {
         Target::Policy(path) => {
@@ -100,6 +104,7 @@ fn page<'a>(pane: &'a ViewPane, agent: &'a Agent) -> Option<reader::Page<'a>> {
                 &sources,
                 at,
                 format!("{}'s brief", agent.name),
+                reader::name(&sources[at].name, pane, cx),
                 true,
             ))
         }
@@ -130,7 +135,7 @@ fn page<'a>(pane: &'a ViewPane, agent: &'a Agent) -> Option<reader::Page<'a>> {
                 );
             Some(reader::Page {
                 back: format!("{} · Skills", agent.name),
-                name: row.name.to_owned(),
+                name: reader::name(row.name, pane, cx),
                 at: Some(at),
                 count: rows.len(),
                 card,
