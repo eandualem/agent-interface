@@ -362,8 +362,7 @@ class Walk:
     def apples_tools(self):
         """Go through Apple's installer, from its question to its end. Why the walk ends there, if so."""
         from mac import APPLES, ON, apples_window
-        before, pressed, seen = None, [], time.monotonic()
-        end = seen + 2400
+        before, pressed, missing, end = None, [], None, time.monotonic() + 2400
         while time.monotonic() < end:
             lines = self.screen.look(self.scratch / "current.png")
             if not (self.screen.front or "").startswith(APPLES):
@@ -371,14 +370,15 @@ class Walk:
                     return None
                 # The app takes up to five seconds to bring it forward, and one of its windows may go
                 # before the next one comes.
-                if time.monotonic() - seen < 15:
+                missing = missing or time.monotonic()
+                if time.monotonic() - missing < 15:
                     time.sleep(1)
                     continue
                 # A person sees no way on: the app said that it is there.
                 where = "behind" if apples_window() else "gone, or never came"
                 self.keep("apples-not-in-front", f"Apple's installer is {where}. In front is {self.screen.front}")
                 return f"Apple's installer is {where}, after {', '.join(pressed) or 'nothing'} was pressed in it"
-            seen = time.monotonic()
+            missing = None
             # Its progress counts down in numbers.
             said = [re.sub(r"[\d.]+", "N", line["text"]) for line in lines]
             if said != before:
