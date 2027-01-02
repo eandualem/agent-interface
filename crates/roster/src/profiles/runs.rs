@@ -541,9 +541,10 @@ impl Book {
     }
 
     /// Mark the list stale when it is too old to show. The worker calls it
-    /// before a pass publishes anything, with the roster's `failure` if it has one.
-    pub fn expire(&mut self, failure: Option<Error>) {
-        self.age_at(failure, Instant::now());
+    /// before a pass publishes anything, with the roster's `failure` if it has one
+    /// and when its read was `answered`.
+    pub fn expire(&mut self, failure: Option<Error>, answered: Instant) {
+        self.age_at(failure, answered);
     }
 
     /// The same between two passes, once the worker took in runs of the push stream.

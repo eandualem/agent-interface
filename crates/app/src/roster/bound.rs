@@ -278,6 +278,7 @@ impl BoundRosterSource {
                     lock(&worker_state).applied = Some(Vec::new());
                     let seq = next_read_seq();
                     let read = connection.roster_with_views();
+                    let answered = Instant::now();
                     let away = read
                         .as_ref()
                         .err()
@@ -324,7 +325,7 @@ impl BoundRosterSource {
                         }
                         // The pass's first publication already says whether the
                         // runs are too old to show, whatever the roster read did.
-                        book.expire(shown.update.error);
+                        book.expire(shown.update.error, answered);
                         if *book.runs() != shown.update.runs {
                             shown.update.runs = book.runs().clone();
                         }
