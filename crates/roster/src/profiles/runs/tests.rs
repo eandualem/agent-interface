@@ -612,7 +612,11 @@ fn runs_are_as_old_after_the_home_was_away_as_before() {
         if listed > left {
             book.apply(run, listed);
         }
-        book.age_at(away(), left + STALE);
+        for waited in [STALE, STALE + second] {
+            book.age_meanwhile_at(left + waited);
+            assert!(!book.runs().stale, "no read said that it is back");
+        }
+        book.age_at(away(), left + STALE + second);
         book.age_at(None, back);
         assert!(!book.runs().stale, "their own list comes after the roster");
         book.age_at(Some(Error::Unavailable), stale_at - second);

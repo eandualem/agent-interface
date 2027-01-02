@@ -539,19 +539,31 @@ impl Book {
     }
 
     /// Mark the list stale when it is too old to show. The worker calls it
-    /// before a pass publishes anything, and once it took in runs of the push
-    /// stream between two passes, with the roster's `failure` if that stands.
+    /// before a pass publishes anything, with the roster's `failure` if it has one.
     pub fn expire(&mut self, failure: Option<Error>) {
         self.age_at(failure, Instant::now());
+    }
+
+    /// The same between two passes, once the worker took in runs of the push stream.
+    pub fn expire_meanwhile(&mut self) {
+        self.age_meanwhile_at(Instant::now());
+    }
+
+    /// Nothing was read since the last pass, so a home that was away then, as the
+    /// roster or the list said, still is.
+    fn age_meanwhile_at(&mut self, now: Instant) {
+        if self.away.is_none() {
+            self.age_at(None, now);
+        }
     }
 
     /// The one rule: a book with active runs whose last good list read
     /// followed a roster read 30 seconds or more old is stale; an empty book
     /// never is, and one the push stream filled counts from then. A good list
-    /// read clears it. Evaluated when [`Self::expire`] is called and when a list
-    /// read fails, so every update the worker publishes has `stale` true exactly
-    /// when that rule held then (after a failed list read, when that read
-    /// started).
+    /// read clears it. Evaluated when [`Self::expire`] or [`Self::expire_meanwhile`]
+    /// is called and when a list read fails, so every update the worker publishes
+    /// has `stale` true exactly when that rule held then (after a failed list read,
+    /// when that read started).
     /// While the profile's home is away the roster stays as last read, and the runs
     /// with it: the time from the pass that finds it away to the first pass after it,
     /// which can come as late as Core said, doesn't count towards their age. What they

@@ -393,8 +393,7 @@ impl BoundRosterSource {
                         // At the end too: no list tells of a run that has ended.
                         take_told(&mut book);
                         // A run that waited long can be too old to show already.
-                        let failure = lock(&worker_state).update.error;
-                        book.expire(failure);
+                        book.expire_meanwhile();
                         show_runs(book.runs());
                         history.keep(book.finished_ids(), save);
                         match woken {
