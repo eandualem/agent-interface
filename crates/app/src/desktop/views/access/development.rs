@@ -140,8 +140,7 @@ impl Pane {
         }
         if state.writable.is_empty() {
             card = card.child(note(
-                "No extra writable folders: it keeps its workspace, private home and temporary \
-                 folder.",
+                "No extra writable folders: it can write where it could before.",
             ));
         } else {
             card = card.child(note("Writable too from its next start, if on"));

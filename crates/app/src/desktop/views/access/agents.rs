@@ -2912,9 +2912,16 @@ pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'stati
                 || access.live_mode != Some(mode)
         });
     let reaches = match (mode, next_start_only) {
-        (Mode::Sandboxed, false) => "OS-confined to its workspace and the grants below.".to_owned(),
-        (Mode::Sandboxed, true) => {
-            "From its next start, OS-confined to its workspace and the grants below.".to_owned()
+        // What a machine opens to all its agents isn't listed here, so it is named.
+        (Mode::Sandboxed, next) => {
+            let lead = if next {
+                "From its next start, OS-confined"
+            } else {
+                "OS-confined"
+            };
+            format!(
+                "{lead} to its workspace, the grants below and the folders its machine opens to all its agents."
+            )
         }
         (Mode::Unsandboxed, _) => {
             let lead = if next_start_only {
