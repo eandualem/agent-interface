@@ -172,3 +172,38 @@ fn an_escape_held_in_a_terminal_repeats_there(cx: &mut TestAppContext) {
     let repeats = if cfg!(target_os = "linux") { 2 } else { 1 };
     assert_eq!(got, format!("{}x", "\x1b".repeat(1 + repeats)));
 }
+
+/// Settings opens over the chooser of Attach, and the Escape that closes it is held on.
+#[gpui::test]
+fn an_escape_held_on_from_settings_leaves_the_attach_chooser(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-over-attach");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"READY".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "READY");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_attach(&pane, window, cx);
+            assert!(browser.chooser.is_some());
+            browser.open_settings(Origin::capture(cx), window, cx);
+        })
+        .unwrap();
+    escape(&mut vcx);
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    let chooses = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, _| {
+                assert!(browser.settings.is_none(), "Escape closes Settings");
+                browser.chooser.is_some()
+            })
+            .unwrap()
+    };
+    held::repeat_escape(&mut vcx);
+    assert!(chooses(&vcx), "the chooser stays");
+    vcx.simulate_keystrokes("escape");
+    assert!(!chooses(&vcx), "an Escape of its own closes it");
+    close_browser(window, &mut vcx);
+}
