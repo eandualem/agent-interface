@@ -983,6 +983,16 @@ fn a_run_is_not_shown_under_the_agent_that_took_the_name(cx: &mut TestAppContext
         let agents = browser.active_agents().unwrap();
         agents.registration_id("worker").as_deref() == Some(ANOTHER)
     });
+    // By the second of these reads the first has failed, and the run was kept.
+    for _ in 0..2 {
+        core.wait_for_request(core.request_cursor(), "GET", "/api/runs");
+    }
+    vcx.run_until_parked();
+    let kept = window.read_with(&vcx, |browser, _| {
+        let runs = browser.active_agents().unwrap().runs_of(SHOWN);
+        runs.active().len()
+    });
+    assert_eq!(kept.unwrap(), 1);
     assert!(!painted(&mut vcx), "another agent's");
 
     list_review(&core, ANOTHER);

@@ -588,6 +588,58 @@ mod gpui_tests {
         harness.close(&mut vcx);
     }
 
+    /// The team list and the roster are read apart, so either can be the first to
+    /// have another agent under a name. Its runs wait until both mean the same one.
+    #[gpui::test]
+    fn a_run_is_listed_only_under_the_agent_that_started_it(cx: &mut TestAppContext) {
+        const VIEW: &str = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
+        let (harness, mut vcx) = Harness::start("np-run-taken", busy_lead_snapshot(vec![]), cx);
+        harness.agents.set_activity(
+            "lead",
+            crate::desktop::agent_status::Activity {
+                reviews: vec![agent_groups::Review {
+                    reviewer: "reviewer".into(),
+                    effort: None,
+                    running: true,
+                    review: true,
+                    view: Some(VIEW.into()),
+                }],
+            },
+        );
+        harness
+            .window
+            .update(&mut vcx, |pane, _, _| {
+                pane.expanded.insert("lead".into());
+                for (listed, live, shown) in [
+                    (Some("first"), Some("first"), true),
+                    (Some("second"), Some("first"), false),
+                    (Some("second"), Some("second"), true),
+                    (Some("second"), Some("third"), false),
+                    // An older Core names no registration.
+                    (None, Some("third"), true),
+                    (Some("second"), None, true),
+                ] {
+                    let members = &mut pane.team.as_mut().unwrap().members;
+                    let lead = members.iter_mut().find(|member| member.name == "lead");
+                    let lead = lead.unwrap();
+                    lead.registration_id = listed.map(str::to_owned);
+                    lead.machine = Some(agent_interface_roster::Machine {
+                        id: "machine-elsewhere".into(),
+                        name: "other".into(),
+                    });
+                    let mut snapshot = busy_lead_snapshot(vec![]);
+                    let lead = snapshot.details.entry("lead".into()).or_default();
+                    lead.registration_id = live.map(str::to_owned);
+                    harness.agents.update(snapshot);
+                    let keys: Vec<_> = pane.choices().iter().map(row_key).collect();
+                    let run = keys.iter().any(|key| key.contains(VIEW));
+                    assert_eq!(run, shown, "{listed:?}, {live:?}: {keys:?}");
+                }
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
     /// A row is chosen by its agent, not by the name alone.
     #[gpui::test]
     fn an_agent_that_took_the_name_is_not_opened_from_the_row_chosen_before(
