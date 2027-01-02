@@ -225,6 +225,10 @@ fn a_picked_up_code_comes_into_sight_in_a_short_window(cx: &mut gpui::TestAppCon
     harness
         .visual
         .simulate_click(send.center(), gpui::Modifiers::none());
+    // Too low for that question too, or it would stand at its top anyway.
+    harness
+        .visual
+        .simulate_resize(gpui::size(px(640.), px(200.)));
     harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
     visible.set(true);
     harness.visual.run_until_parked();
