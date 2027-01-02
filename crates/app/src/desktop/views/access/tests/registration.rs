@@ -777,7 +777,7 @@ fn a_site_goes_only_to_the_agent_its_menu_showed(cx: &mut gpui::TestAppContext) 
         .read_with(&h.visual, |pane, cx| {
             assert_eq!(
                 refused(pane, DEFAULT_ID, cx),
-                Some("worker was replaced. The site was not given. Choose again.")
+                Some("worker was removed or replaced. The site was not given. Choose again.")
             );
         })
         .unwrap();

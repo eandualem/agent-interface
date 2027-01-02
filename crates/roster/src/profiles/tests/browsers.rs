@@ -315,7 +315,7 @@ fn an_agent_added_to_a_site_goes_with_its_registration_to_a_home_that_takes_it()
     let requests = server.join().unwrap();
     let bodies: Vec<Value> = requests
         .iter()
-        .filter(|request| request.starts_with("put "))
+        .filter(|request| request.starts_with("PUT "))
         .map(|request| serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap())
         .collect();
     let by_name = json!({

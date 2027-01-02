@@ -490,9 +490,10 @@ fn words(change: &BrowserChange, failure: &Failure) -> String {
             let who = were_replaced(&refused.agents);
             format!("{who} Choose again and press Done.")
         }
-        (BrowserChange::Site(..), Failure::Refused(refused)) if replaced(refused) => {
-            let who = were_replaced(&refused.agents);
-            format!("{who} The site was not given. Choose again.")
+        // Core says the same of an agent that is gone without another.
+        (BrowserChange::Site(.., Some(added)), Failure::Refused(refused)) if replaced(refused) => {
+            let who = &added.name;
+            format!("{who} was removed or replaced. The site was not given. Choose again.")
         }
         (_, failure) if not_known(failure) => NOT_KNOWN.to_owned(),
         (_, failure) => access_refusal(failure.clone()),
