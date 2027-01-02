@@ -205,6 +205,9 @@ fn a_stopped_core_that_is_too_old_says_how_to_update_it(cx: &mut TestAppContext)
     second_check(&mut vcx);
     let too_old = too_old(&machine);
     assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
+    click("core-reason-copy", &mut vcx);
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_ref(), Some(&too_old));
     // Try again looks at it again.
     click("start-core", &mut vcx);
     assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
@@ -214,6 +217,23 @@ fn a_stopped_core_that_is_too_old_says_how_to_update_it(cx: &mut TestAppContext)
     click("start-core", &mut vcx);
     wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
     assert_eq!(machine.actions(), ["start_service"]);
+    close_browser(window, &mut vcx);
+}
+
+/// Under AGENTS, where the panel is narrow.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn why_core_is_not_started_is_copied_under_agents(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    assert!(!shows("core-reason-copy", &mut vcx));
+    machine.write("version", "agent-interface 0.5.8\n");
+    click("start-core", &mut vcx);
+    measure_notice(&mut vcx);
+    click("core-reason-copy", &mut vcx);
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(too_old(&machine)));
     close_browser(window, &mut vcx);
 }
 

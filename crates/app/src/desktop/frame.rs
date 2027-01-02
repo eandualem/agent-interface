@@ -102,6 +102,7 @@ impl Browser {
                     ui::empty_state(ui::empty_tile("unplug", c.selected, c.text_2), title, note)
                         .when_some(reason, |state, reason| state.child(ui::group_note(reason)))
                         .children(service.as_ref().and_then(|notice| notice.button()))
+                        .children(service.as_ref().and_then(|notice| notice.copy()))
                         .when(failure.is_some() && !moving, |state| {
                             state.child(
                                 ui::button(

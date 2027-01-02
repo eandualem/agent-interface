@@ -68,6 +68,16 @@ impl Notice {
         )
     }
 
+    /// Why it failed can hold a command to run, with a long path.
+    pub(in crate::desktop) fn copy(&self) -> Option<Stateful<Div>> {
+        match &self.phase {
+            Phase::Failed(reason) if !self.under_agents => {
+                Some(ui::copy_reason("core-reason-copy", "Copy", reason.clone()))
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::desktop) fn line(&self) -> Div {
         let t = tokens();
         ui::text(
@@ -81,7 +91,15 @@ impl Notice {
             &t.text.body,
         )
         .child(div().w_full().child(self.words().to_owned()))
-        .children(self.button())
+        .children(self.button().map(|button| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(button)
+                .children(self.copy())
+        }))
     }
 }
 
