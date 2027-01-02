@@ -814,7 +814,7 @@ web page hands on is not noted, as its release stays with the page
 apart (`held::PageEscapes`), each other key is a press. The
 guards of first run, the Terms and the profile's screens ask it, and so do Settings,
 the views and the quick view, where Escape held on closes one thing alone, and every
-`NameField` before Enter sends what is in it. An agent takes Escape as the order to
+`NameField` before Enter sends what is in it or Escape leaves it. An agent takes Escape as the order to
 stop, so a terminal gets the repeats of one only where it got the press
 (`Browser::escape_in_terminal`). A release that X lost costs it the next press, as it
 does every guard here. The finder and the profile picker
@@ -1300,7 +1300,8 @@ answer counts only while the session, the numbering of its rows, the pane and wh
 is selected are those it was asked from. Whether the place is in sight is decided
 by the terminal's worker, in the order of the steps. What it finds is a `Selection`, which stays
 on its rows as more output comes. The history of a session that has ended can't be
-read, so there only the last screen is searched. Files are saved
+read, so there only the last screen is searched, in the pane that was pressed last.
+The first screen of another window or session takes back what the bar said. Files are saved
 atomically, and a theme that fails to read leaves Dark in use with the reason
 shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light

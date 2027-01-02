@@ -57,6 +57,13 @@ impl LiveTerminal {
         self.find.as_ref()?.found
     }
 
+    /// Another window or session is shown, in which nothing was looked for yet.
+    pub(super) fn forget_found(&mut self) {
+        if let Some(bar) = &mut self.find {
+            bar.found = None;
+        }
+    }
+
     /// What has the keys while the bar is typed into, if it is open.
     pub fn find_field(&self, cx: &gpui::App) -> Option<FocusHandle> {
         Some(self.find.as_ref()?.field.read(cx).focus.clone())

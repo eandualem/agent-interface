@@ -1443,8 +1443,9 @@ impl LiveTerminal {
             cx.emit(crate::view::Focus);
         })
         .detach();
-        cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
+        cx.subscribe(&view, |terminal, _, _: &crate::view::FirstScreen, cx| {
             cx.emit(Connected);
+            terminal.forget_found();
             // The last session's screen, and what is said of it, are gone.
             cx.notify();
         })

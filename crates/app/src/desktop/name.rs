@@ -629,6 +629,8 @@ impl NameField {
         let before = self.text.value.clone();
         let range = self.text.selection();
         match key.key.as_str() {
+            // Held on from what it closed before, it closes nothing more.
+            "escape" if super::held::is_held(event) => {}
             "escape" => cx.emit(NameEvent::Cancel),
             "enter" => match enter(&self.text, mods) {
                 // Held on from the screen before, it is no word to send what stands here.
