@@ -2815,10 +2815,11 @@ pub(super) fn fold_summary(
             if docker {
                 parts.push("Docker".to_owned());
             }
+            // The list of agents names no sign-in, so that there is none is said
+            // only from the agent's own record, and while that isn't in doubt.
+            let known = access.ssh_known && access.complete();
             match count {
-                // The list of agents names none, so that there is none is said
-                // only from the agent's own record.
-                0 if !access.ssh_known => parts.push("SSH not read yet".to_owned()),
+                0 if !known => parts.push("SSH not read yet".to_owned()),
                 0 => {}
                 1 => parts.push("1 SSH sign-in".to_owned()),
                 n => parts.push(format!("{n} SSH sign-ins")),

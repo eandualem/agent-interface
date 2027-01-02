@@ -193,7 +193,7 @@ fn preserve_safer_statuses(
 fn merge(shown: &mut AgentAccess, mut record: AgentAccess, newer_or_equal: bool) -> bool {
     let stale =
         record.revision < shown.revision || (record.revision == shown.revision && !newer_or_equal);
-    record.ssh_known = record.complete();
+    record.ssh_known = true;
     if !record.complete() {
         if stale {
             shown.mark_incomplete();
@@ -1139,7 +1139,6 @@ impl Model {
                 agent.access.mark_incomplete();
                 agent.access.extras.clear();
                 agent.access.development_access = None;
-                agent.access.ssh_known = false;
                 doubt_swarms(&mut agent.access);
                 let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
                 *entry = (*entry).max(started_seq);

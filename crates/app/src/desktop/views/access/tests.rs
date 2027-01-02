@@ -3427,7 +3427,14 @@ fn what_docker_and_ssh_says_follows_the_record_it_was_read_from() {
     assert_eq!(said(&model), "5 SSH sign-ins");
     model.read_overview(list("first", none(), 6));
     assert_eq!(said(&model), "5 SSH sign-ins");
-    // Another agent under the same name is not the one that was read.
+    // Another agent under the same name is not the one that was read, whether
+    // the list tells of it or, before the list, a record.
+    model.read_overview(list("second", none(), 1));
+    assert_eq!(said(&model), "SSH not read yet");
+    assert!(model.apply_access(record(none(), 1)));
+    assert_eq!(said(&model), "None");
+    model.mark_registration_mismatched("deployer", "second".into(), 0);
+    assert_eq!(said(&model), "SSH not read yet");
     model.read_overview(list("second", none(), 1));
     assert_eq!(said(&model), "SSH not read yet");
 }

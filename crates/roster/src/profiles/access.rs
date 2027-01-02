@@ -1058,8 +1058,9 @@ pub struct AgentAccess {
     /// record and from a Core that lists `swarm_access_running_v1`.
     #[serde(skip)]
     pub swarm_states: SwarmStates,
-    /// Whether its SSH grants are known: only an agent's own record and a
-    /// change's reply name them, so whoever applies one sets this.
+    /// Whether an agent's own record or a change's reply told its SSH grants
+    /// at this revision: nothing else names them, so whoever applies one sets
+    /// this. Of an incomplete record they are not certain.
     #[serde(skip)]
     pub ssh_known: bool,
     /// Whether every part the record needs was read, of its own type.
