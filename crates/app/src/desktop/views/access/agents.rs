@@ -567,7 +567,11 @@ impl Pane {
                 {
                     continue;
                 }
-                let refreshing = self.restart.is_refreshing(agent);
+                // Without Development Access read, what its sandbox opens isn't known.
+                let unread = fold == Fold::Folders
+                    && self.connection.development_access_listed()
+                    && agent.access.development_access.is_none();
+                let refreshing = unread || self.restart.is_refreshing(agent);
                 let Some(mut said) = fold_summary(fold, agent, model, refreshing) else {
                     continue;
                 };
@@ -2764,7 +2768,21 @@ pub(super) fn fold_summary(
                 let runs = runs_summary(agent, refreshing);
                 let sure = runs.tone == Summary::Plain
                     && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
-                let own = sure && access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed;
+                use agent_interface_roster::profiles::access::LaunchState;
+                let stopped = access
+                    .restart_context
+                    .as_deref()
+                    .is_some_and(|ctx| ctx.launch_state == LaunchState::Stopped);
+                // Development Access opens the folders of the tools too.
+                let tools = access.development_access.as_deref().is_some_and(|tools| {
+                    if stopped {
+                        tools.enabled
+                    } else {
+                        tools.live != Some(false)
+                    }
+                });
+                let own =
+                    sure && !tools && access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed;
                 let none = if own {
                     "Only its own folder"
                 } else {

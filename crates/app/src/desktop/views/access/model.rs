@@ -1919,6 +1919,29 @@ mod tests {
         stopped.access.restart_context = Some(stopped_ctx);
         stopped.access.live_mode = None;
         assert_eq!(summary(&stopped), "Only its own folder");
+        // Development Access opens more folders: what runs counts, or the next start
+        // of a stopped agent.
+        for (agent, enabled, live, own) in [
+            (&sandboxed, true, Some(true), false),
+            (&sandboxed, false, Some(true), false),
+            (&sandboxed, false, None, false),
+            (&sandboxed, true, Some(false), true),
+            (&stopped, true, None, false),
+            (&stopped, false, None, true),
+        ] {
+            let mut agent = agent.clone();
+            agent.access.development_access = serde_json::from_value(serde_json::json!({
+                "enabled": enabled,
+                "live": live,
+                "available": true,
+                "note": null,
+                "read_only": ["/tools"],
+                "writable": [],
+            }))
+            .unwrap();
+            let said = summary(&agent);
+            assert_eq!(said == "Only its own folder", own, "{enabled} {live:?}");
+        }
         // Waiting to become sandboxed, with what runs now not named.
         let mut waiting = agent("boxed", None, None, Mode::Sandboxed);
         waiting.access.mode_pending_until_restart = Some(true);
