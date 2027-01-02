@@ -5,7 +5,8 @@
 //! The owner changes it with the routes under that prefix: renaming an
 //! account (`PATCH /{id}`), making it the default (`POST /{id}/make-default`),
 //! pinning an agent to one (`PUT /bindings/{registration_id}`), removing it
-//! (`DELETE /{id}`) and signing in (`/sign-ins`).
+//! (`DELETE /{id}`), signing in (`/sign-ins`) and installing a CLI the
+//! machine lacks (`POST /install`).
 //!
 //! Every change but a sign-in names the `config_revision` it was drawn up
 //! against, and Core refuses it once that has moved on. The stream says only
@@ -85,6 +86,10 @@ pub struct Pool {
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// Core installing the CLI on the machine: under way, or failed when last
+    /// tried. Nothing otherwise, and for a state this version doesn't know.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub install: Option<Install>,
     /// Its accounts; required, like `runtimes`.
     pub items: Vec<Account>,
 }
@@ -106,12 +111,54 @@ impl Pool {
         self.can_sign_in(local) && self.capabilities.renew.supported
     }
 
+    /// Whether the CLI is missing on the machine and Core can install it
+    /// there, or is doing so now.
+    pub fn can_install(&self) -> bool {
+        self.install == Some(Install::Running)
+            || self
+                .capabilities
+                .install
+                .as_ref()
+                .is_some_and(|install| install.supported)
+    }
+
+    /// Whether an account of this CLI can be added from this (`local`) or
+    /// another machine, where it is missing once it is installed.
+    pub fn can_add(&self, local: bool) -> bool {
+        self.can_sign_in(local) || self.can_install()
+    }
+
     /// Whether a sign-in to this CLI may say that the owner can choose a
     /// plan in it. Core offers that for Antigravity alone, and one that
     /// doesn't list it refuses a start that says so.
     pub fn can_choose_plan(&self) -> bool {
         self.runtime == "antigravity" && self.capabilities.plan_choice == Some(true)
     }
+}
+
+/// Where Core stands with installing a CLI on a machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Install {
+    /// Its official installer is being fetched or runs.
+    Running,
+    /// The last try failed.
+    Failed {
+        /// Why, such as `download_failed` or `not_found_after`.
+        #[serde(default)]
+        reason: Option<String>,
+        /// The last lines its installer wrote, when it wrote any.
+        #[serde(default)]
+        detail: Option<String>,
+    },
+}
+
+/// Whether Core can install a CLI on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Installable {
+    /// It is missing there, and Core can.
+    pub supported: bool,
 }
 
 /// What Core can do for a CLI's accounts; a missing one cannot be done.
@@ -141,6 +188,9 @@ pub struct Capabilities {
     /// Whether an account already kept can be signed in to again.
     #[serde(deserialize_with = "renew")]
     pub renew: Renew,
+    /// Whether the CLI can be installed there; none from a Core that can't.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub install: Option<Installable>,
     /// An agent can be pinned to an account.
     pub pin: bool,
     /// What is left can be read.
@@ -303,10 +353,11 @@ pub struct Quota {
     pub groups: Option<Vec<Group>>,
 }
 
-/// Core's answer to being asked to read a machine's accounts again.
+/// Core's answer to being asked to read a machine's accounts again, or to
+/// install a CLI there.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Refreshing {
-    /// The snapshot revision that shows the accounts being checked.
+    /// The snapshot revision that shows what was begun.
     pub revision: u64,
 }
 
@@ -957,6 +1008,10 @@ pub struct Changed {
 /// How long a change that runs nothing long may wait for Core to answer.
 const ACCOUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The same for installing a CLI: Core gives the machine ten seconds to begin
+/// and ten more to report it.
+const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long removing an account may wait: Core checks the login on its
 /// machine, then deletes it, each allowed up to 180 seconds for OpenCode.
 const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(370);
@@ -1021,6 +1076,19 @@ impl Connection {
         let path = accounts_path(machine, "/refresh")?;
         let response = self.account_send("POST", &path, Some(serde_json::json!({})), None)?;
         decode_object(&response.body)
+    }
+
+    /// Ask Core to install `runtime`'s CLI on `machine` with its official
+    /// installer, where [`Pool::can_install`]. Core answers once the machine
+    /// has reported it, with a snapshot revision that shows the try, under way
+    /// or already over; one under way already is not begun again. How it goes
+    /// arrives as a change. Runs on an I/O worker.
+    pub fn install_cli(&self, machine: &str, runtime: &str) -> Result<u64, Failure> {
+        let path = accounts_path(machine, "/install")?;
+        let path = format!("{path}&runtime={}", encode(runtime));
+        let body = Some(serde_json::json!({}));
+        let response = self.account_send_within("POST", &path, body, None, INSTALL_WAIT)?;
+        decode_object::<Refreshing>(&response.body).map(|answer| answer.revision)
     }
 
     /// Pin the agent registered as `registration_id` to the account

@@ -32,7 +32,7 @@ from window import open_window, window_manager
 
 NOW = datetime.now(timezone.utc)
 LOCAL, FAR, MNAME = DEFAULT_MACHINE, "e" * 64, "linux-build-1"
-MODE = dict(view=None, fail=False, empty=False, fresh=False, waiting=False)  # what the provider answers; toggled between shots
+MODE = dict(view=None, fail=False, empty=False, fresh=False, waiting=False, missing=False)  # what the provider answers; toggled between shots
 BROKEN = []  # fixture errors outside a failure mode asked for; any fails the run
 
 
@@ -475,6 +475,13 @@ def accounts(machine, empty):
                 dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[
                     account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2")),
                     account("cx1", "codex", "Codex 1", "w\u2022\u2022\u2022@example.org", week(12.0, 92), by("cx1"))])]
+    if MODE["missing"] and machine == FAR:  # CLIs it lacks: one installing, one that couldn't be, one not asked for
+        lacks = dict(caps, managed=False, managed_modes=[], sign_in=False, remote_sign_in=False, reason="not_installed", remote_sign_in_reason="not_installed",
+                     install=dict(supported=True, reason=None))
+        failed = dict(state="failed", reason="download_failed", detail="curl: (6) Could not resolve host: chatgpt.com")
+        for name, install in (("antigravity", dict(state="running")), ("codex", failed), ("opencode", None)):
+            runtimes = [pool for pool in runtimes if pool["runtime"] != name]
+            runtimes.append(dict(runtime=name, default_account_id=None, capabilities=lacks, install=install, items=[]))
     for pool in runtimes:
         pool.update(auto_switch=None, last_default_switch=None)
         if pool["runtime"] == "claude":
@@ -1048,6 +1055,17 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         ui.resize(W, H)
                     ui.key("Escape")
                 MODE["waiting"] = False
+                MODE["missing"] = True  # CLIs the other machine lacks, and the card of one of them
+                heading = click("Add", tries=5) and ui.wait("SIGN", min_x=280)  # above the machines
+                if heading and click("mac-mini", last=True, min_x=heading["left"] - 10, min_y=heading["top"]) and ui.wait("Install", min_x=280):
+                    shot(v, "install")
+                    ui.resize(640, 420)
+                    shot(v, "install-small")
+                    ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=40)
+                    shot(v, "install-small-end")
+                    ui.resize(W, H)
+                ui.key("Escape")
+                MODE["missing"] = False
 
             def small_github(v):  # the smallest window: the lines whole, the button below its own
                 ui.resize(640, 420)

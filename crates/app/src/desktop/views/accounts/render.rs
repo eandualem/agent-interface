@@ -803,7 +803,7 @@ impl Pane {
                 .into_any_element(),
             );
         }
-        if self.can_sign_in() {
+        if self.can_add() {
             // The picker opens on the machine shown, an unavailable target
             // included.
             let writable = self.chosen != self.local() || self.writable(&self.chosen);
@@ -930,7 +930,7 @@ impl Pane {
     fn pool_section(&self, pool: &Pool, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let label = words::runtime_label(&pool.runtime);
-        let can = self.signs_in(&self.chosen, &pool.runtime);
+        let can = self.adds(&self.chosen, &pool.runtime);
         let add = || {
             let runtime = pool.runtime.clone();
             move |pane: &mut Self,
