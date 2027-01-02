@@ -352,7 +352,9 @@ pub(super) fn wait_until<V: gpui::Render + 'static>(
 
 /// Let `end` end the session shown in `pane`, and wait until the pane has acted
 /// on that. It is heard rather than looked for, as the pane may try again, and
-/// show another session, before anybody looks.
+/// show another session, before anybody looks. What was typed into the ended
+/// session has been sent or refused by then too: its own thread says so, which
+/// a test that moves the clock on must not overtake.
 #[track_caller]
 pub(super) fn end_session(
     window: WindowHandle<Browser>,
@@ -362,15 +364,18 @@ pub(super) fn end_session(
 ) {
     let ended = Rc::new(Cell::new(false));
     let heard = ended.clone();
-    let _listening = window
+    let (view, _listening) = window
         .update(vcx, |browser, _, cx| {
             let view = browser.terminals[pane].read(cx).terminal_view();
             let view = view.expect("the pane shows a session");
-            cx.subscribe(&view, move |_, _, _: &Disconnected, _| heard.set(true))
+            let listening = cx.subscribe(&view, move |_, _, _: &Disconnected, _| heard.set(true));
+            (view, listening)
         })
         .unwrap();
     end();
-    wait_until(vcx, window, |_, _| ended.get());
+    wait_until(vcx, window, |_, cx| {
+        ended.get() && view.read(cx).input_answered()
+    });
 }
 
 pub(super) fn wait_for_browser_loaded(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
