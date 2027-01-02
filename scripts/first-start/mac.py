@@ -49,7 +49,7 @@ class Screen:
         self.front, self.windows = None, []
 
     def look(self, path):
-        """Keep the screen as `path`; the lines of the program in front, from the top, with their places."""
+        """Keep the screen as `path`; the lines of its window in front, from the top, with their places."""
         for _ in range(10):
             subprocess.run(["screencapture", "-x", str(path)], check=True, timeout=30)
             seen = json.loads(asked("look", path))

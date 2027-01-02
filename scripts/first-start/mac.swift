@@ -12,11 +12,13 @@ func fail(_ why: String) -> Never {
     exit(1)
 }
 
-/// The windows as large as one a person works in, from the front.
+/// The windows as large as one a person works in, from the front: also a dialog, which lies on a layer
+/// above them, as the licence of Apple's installer, but not the Dock or the menu bar.
 func windows() -> [Window] {
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     return all.compactMap { window in
-        guard window[kCGWindowLayer as String] as? Int == 0, let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+        guard let layer = window[kCGWindowLayer as String] as? Int, 0...8 ~= layer,
+            let bounds = window[kCGWindowBounds as String] as? NSDictionary,
             let place = CGRect(dictionaryRepresentation: bounds as CFDictionary), place.width >= 200, place.height >= 80
         else { return nil }
         return Window(
@@ -25,28 +27,20 @@ func windows() -> [Window] {
     }
 }
 
-/// Where the program in front has its windows. All of them: one that it closed can still be listed,
-/// in front of the one that is seen, as the question of Apple's installer before its licence.
-func front(of windows: [Window]) -> CGRect? {
-    guard let first = windows.first else { return nil }
-    return windows.filter { $0.pid == first.pid }.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        .reduce(CGRect.null) { $0.union($1) }
-}
-
-/// The lines of the program in front, in points of the screen from its top left. Only its windows are
+/// The lines of the window in front, in points of the screen from its top left. Only that window is
 /// read, and twice as large: small letters are taken for others where the screen is not a Retina one.
-func lines(in path: String, front: CGRect?) throws -> [Line] {
+func lines(in path: String, front: Window?) throws -> [Line] {
     let screen = CGDisplayBounds(CGMainDisplayID())
     guard let picture = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     else { fail("no picture at \(path)") }
     let dots = Double(picture.width) / screen.width, larger = dots < 2 ? 2.0 : 1.0
-    let part = front?.intersection(screen) ?? screen
+    let part = front.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height).intersection(screen) } ?? screen
     let cut = CGRect(x: part.minX * dots, y: part.minY * dots, width: part.width * dots, height: part.height * dots)
     guard let small = picture.cropping(to: cut),
         let canvas = CGContext(
             data: nil, width: Int(cut.width * larger), height: Int(cut.height * larger), bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-    else { fail("the windows in front could not be cut out") }
+    else { fail("the window in front could not be cut out") }
     canvas.interpolationQuality = .high
     canvas.draw(small, in: CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height))
     let request = VNRecognizeTextRequest()
@@ -69,7 +63,7 @@ let given = CommandLine.arguments
 switch given.count > 1 ? given[1] : "" {
 case "look" where given.count == 3:
     let there = windows()
-    FileHandle.standardOutput.write(try JSONEncoder().encode(Seen(windows: there, lines: try lines(in: given[2], front: front(of: there)))))
+    FileHandle.standardOutput.write(try JSONEncoder().encode(Seen(windows: there, lines: try lines(in: given[2], front: there.first))))
 case "windows":
     FileHandle.standardOutput.write(try JSONEncoder().encode(windows()))
 case "click" where given.count == 4:
