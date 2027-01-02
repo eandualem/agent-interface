@@ -254,9 +254,9 @@ pub(super) struct Dialog {
     unreachable: bool,
     /// What went wrong, in the person's words.
     note: Option<String>,
-    /// The last start was refused since another sign-in to the CLI is under
-    /// way: as long as the note says so, the owner can end that one.
-    other: bool,
+    /// The sign-in the last start was refused for, by ID, when Core lists it:
+    /// the owner can end that one, and no later one.
+    other: Option<String>,
     /// The clipboard's text when the paste step was first shown, and at
     /// each change since: only a change is picked up.
     clipboard: Option<Option<String>>,
@@ -613,6 +613,7 @@ impl Dialog {
             held: false,
             unreachable: false,
             note: None,
+            other: None,
             clipboard: None,
             picked: None,
             typing: None,
@@ -966,7 +967,7 @@ impl Dialog {
         self.busy = true;
         self.adopted = false;
         self.note = None;
-        self.other = false;
+        self.other = None;
         self.unsure = false;
         self.stage = Stage::Starting;
         let reply = Reply::asked();
@@ -1003,10 +1004,24 @@ impl Dialog {
                         if entry.runtime == *runtime && !entry.state.ended())
                     })
                 });
-            (result, recovered, unsupported, pending)
+            let other = match (&start, &result) {
+                (Start::New { runtime, .. }, Err(failure)) if under_way_elsewhere(failure) => {
+                    connection
+                        .account_sign_ins(&machine)
+                        .ok()
+                        .and_then(|active| {
+                            active
+                                .into_iter()
+                                .find(|entry| entry.runtime == *runtime && !entry.state.ended())
+                        })
+                        .map(|entry| entry.id)
+                }
+                _ => None,
+            };
+            (result, recovered, unsupported, pending, other)
         });
         cx.spawn(async move |this, cx| {
-            let (started, recovered, unsupported, pending) = started.await;
+            let (started, recovered, unsupported, pending, other) = started.await;
             // Given up with the dialog: whoever did had it cancelled.
             if !reply.take() {
                 return;
@@ -1047,8 +1062,8 @@ impl Dialog {
                             // Recheck the target without adopting or replaying a start.
                             cx.emit(Picked(dialog.machine().to_owned()));
                         }
-                        dialog.other = new && under_way_elsewhere(&failure);
-                        dialog.note = Some(if dialog.other {
+                        dialog.other = other;
+                        dialog.note = Some(if new && under_way_elsewhere(&failure) {
                             words::sign_in_under_way(dialog.runtime.as_deref().unwrap_or_default())
                         } else if pending {
                             "A sign-in is already running on that machine. Check its accounts before trying again.".into()
@@ -1068,36 +1083,33 @@ impl Dialog {
         .detach();
     }
 
-    /// End the sign-in under way that kept this one from starting, then start
-    /// this one. Core runs one at a time for a CLI, so the CLI tells which.
+    /// End the sign-in that kept this one from starting, then start this one.
     fn end_other(&mut self, cx: &mut Context<Self>) {
-        let Some(runtime) = self.runtime.clone() else {
+        let Some(id) = self.other.clone() else {
             return;
         };
-        if !self.other || self.stage != Stage::Choose || !self.can_continue() {
+        if self.stage != Stage::Choose || !self.can_continue() {
             return;
         }
         self.busy = true;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
-        let ended = cx.background_executor().spawn(async move {
-            for active in connection.account_sign_ins(&machine)? {
-                if active.runtime != runtime || active.state.ended() {
-                    continue;
-                }
-                match connection.cancel_account_sign_in(&machine, &active.id) {
-                    Err(failure) if !missing(&failure) => return Err(failure),
-                    _ => {}
-                }
-            }
-            Ok(())
-        });
+        let ended = cx
+            .background_executor()
+            .spawn(async move { connection.cancel_account_sign_in(&machine, &id) });
         cx.spawn(async move |this, cx| {
             let ended = ended.await;
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match ended {
-                    Ok(()) => dialog.continue_in_browser(cx),
-                    Err(failure) => dialog.note = Some(dialog.refusal(failure)),
+                    Err(failure) if !missing(&failure) => {
+                        dialog.note = Some(dialog.refusal(failure));
+                    }
+                    _ => {
+                        // Also where the new one can't start just now.
+                        dialog.other = None;
+                        dialog.note = None;
+                        dialog.continue_in_browser(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -2512,7 +2524,7 @@ impl Dialog {
                 )
                 // Not where no CLI listed can be signed in to: each row says why.
                 .children((!self.read || any).then(|| {
-                    if self.other && self.note.is_some() {
+                    if self.other.is_some() && self.note.is_some() {
                         return ui::button_if(
                             can,
                             "sign-in-end-other",

@@ -1052,7 +1052,7 @@ pub(super) fn sign_in_refusal(failure: Failure, machine: &str, local: bool) -> S
 pub(super) fn sign_in_under_way(runtime: &str) -> String {
     format!(
         "Another sign-in to {} is under way, maybe in another window or from before the app last \
-         closed. End it to start this one; left alone, it ends when it expires.",
+         closed. It ends when it expires.",
         runtime_label(runtime)
     )
 }
