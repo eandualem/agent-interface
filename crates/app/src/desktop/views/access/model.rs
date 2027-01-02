@@ -263,7 +263,8 @@ fn merge_overview(
         // It names the revision it was read at, not the list's newer one.
         record.swarm_access = shown.swarm_access.take();
         record.swarm_states = std::mem::take(&mut shown.swarm_states);
-        record.ssh_known = shown.ssh_known;
+        // A newer revision can be a sign-in the list doesn't name.
+        record.ssh_known = shown.ssh_known && record.revision == shown.revision;
     }
     // Nor does the list carry SSH grants, which only a detail or change reply
     // names. Either raises the revision, so the record is read again.

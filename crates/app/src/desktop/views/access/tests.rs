@@ -3295,11 +3295,13 @@ fn a_slow_record_holds_the_poll_and_a_failed_one_is_read_again(cx: &mut gpui::Te
     h.finish();
 }
 
-/// What the closed row Docker and SSH says of `name`, with its note.
-fn docker_row(model: &model::Model, name: &str) -> (String, Option<String>) {
+/// What the closed row Docker and SSH says of `name`.
+fn docker_row(model: &model::Model, name: &str) -> String {
     let agent = model.agent(name).expect("a listed agent");
     let said = agents::fold_summary(agents::Fold::Docker, agent, model, false).unwrap();
-    (said.value, said.note.map(|(note, _)| note))
+    // A narrow pane cuts a note away first.
+    assert_eq!(said.note, None);
+    said.value
 }
 
 /// The list names no SSH sign-in, so none is claimed from it alone: not while
@@ -3316,7 +3318,7 @@ fn no_ssh_sign_in_is_claimed_until_the_agents_own_record_was_read(cx: &mut gpui:
             })
             .unwrap()
     };
-    let unread = ("Not read yet".to_owned(), None);
+    let unread = "SSH not read yet";
 
     h.core.route("GET", path, FakeReply::raw(500, ""));
     let (answer, gate) = futures::channel::oneshot::channel();
@@ -3347,7 +3349,7 @@ fn no_ssh_sign_in_is_claimed_until_the_agents_own_record_was_read(cx: &mut gpui:
             .and_then(|model| model.agent("reviewer"))
             .is_some_and(|agent| !agent.access.consequences.is_empty())
     });
-    assert_eq!(said(&h), ("None".to_owned(), None), "once it was read");
+    assert_eq!(said(&h), "None", "once it was read");
     h.finish();
 }
 
@@ -3391,34 +3393,38 @@ fn what_docker_and_ssh_says_follows_the_record_it_was_read_from() {
     }]);
     let ssh = detail["execution_access"]["grants"].clone();
     let none = || json!([]);
-    let plain = |value: &str| (value.to_owned(), None);
     let said = |model: &model::Model| docker_row(model, "deployer");
 
     let mut model = model::Model::default();
     model.read_overview(list("first", none(), 1));
-    assert_eq!(said(&model), plain("Not read yet"));
+    assert_eq!(said(&model), "SSH not read yet");
     // What the list does name is said, and what it leaves out beside it.
     model.read_overview(list("first", docker.clone(), 2));
-    let noted = ("Docker".to_owned(), Some("SSH not read yet".to_owned()));
-    assert_eq!(said(&model), noted);
+    assert_eq!(said(&model), "Docker, SSH not read yet");
     // A reply that can't be read, whole or in its grants, tells nothing of them.
     assert!(model.apply_for("deployer", None));
-    assert_eq!(said(&model), noted);
+    assert_eq!(said(&model), "Docker, SSH not read yet");
     assert!(model.apply_access(record(json!("unreadable"), 2)));
-    assert_eq!(said(&model), plain("Not read yet"));
+    assert_eq!(said(&model), "SSH not read yet");
 
     assert!(model.apply_access(record(docker.clone(), 2)));
-    assert_eq!(said(&model), plain("Docker"));
+    assert_eq!(said(&model), "Docker");
     assert!(model.apply_access(record(none(), 3)));
-    assert_eq!(said(&model), plain("None"));
-    // A later list leaves it as read.
+    assert_eq!(said(&model), "None");
+    // A later list leaves it as read, but one with a change since may have a
+    // sign-in to tell of.
+    model.read_overview(list("first", none(), 3));
+    assert_eq!(said(&model), "None");
     model.read_overview(list("first", none(), 4));
-    assert_eq!(said(&model), plain("None"));
+    assert_eq!(said(&model), "SSH not read yet");
+    // Those that were read stay until the record is read again.
     assert!(model.apply_access(record(ssh, 5)));
-    assert_eq!(said(&model), plain("5 SSH sign-ins"));
+    assert_eq!(said(&model), "5 SSH sign-ins");
+    model.read_overview(list("first", none(), 6));
+    assert_eq!(said(&model), "5 SSH sign-ins");
     // Another agent under the same name is not the one that was read.
     model.read_overview(list("second", none(), 1));
-    assert_eq!(said(&model), plain("Not read yet"));
+    assert_eq!(said(&model), "SSH not read yet");
 }
 
 #[test]

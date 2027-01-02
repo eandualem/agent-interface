@@ -2030,8 +2030,8 @@ The **Sandbox** row and the **CAN REACH** card show the agent's own access.
   file is only ever read, so it has no level to change, and is revoked the same
   way. **Add a folder** grants folders only.
 - **Docker and SSH** has the Docker switch and lists each
-  [SSH sign-in](#give-an-agent-ssh-access) separately. Its row says **Not read
-  yet** until the agent's SSH sign-ins are known.
+  [SSH sign-in](#give-an-agent-ssh-access) separately. Its row says **SSH
+  not read yet** until the agent's SSH sign-ins are known.
 - **Approved commands** lists the commands you let this agent run outside its
   sandbox. Each grant shows the tool, resolved path, folder, machine and
   status. An **Active** grant takes effect immediately. If you see
