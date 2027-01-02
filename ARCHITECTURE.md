@@ -1288,7 +1288,7 @@ is looked for only while Command (Control on Linux) is held, in the rows on
 screen. A click opens what the last frame underlined, whatever came since, so it
 is what the person reads: never the target of a hyperlink a program put behind
 other words, letters it hid, or an address cut off or covered by the pane's own
-header, notice or card. tmux gives back a wrapped row as one that ended, so an
+header, notice, tag or card. tmux gives back a wrapped row as one that ended, so an
 address that fills its row goes on in the next one either way. Finding text
 (`view/find.rs`) keeps no index: each letter and each step reads the pane's rows
 anew through `Backend::read_rows`, 500 at a time and off the UI thread, up to the

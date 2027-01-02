@@ -8,7 +8,7 @@ use super::{Grid, hit_pane, selection_point};
 use crate::agent_browser::web_address;
 use agent_interface_term::{Attributes, Screen, Width};
 use agent_interface_tmux::control::PaneId;
-use gpui::{Pixels, Point, Window, px};
+use gpui::{Bounds, Pixels, Point, Window, point, px};
 use std::ops::Range;
 
 /// An address on a screen: what it opens, and the columns it takes in its rows.
@@ -245,8 +245,8 @@ impl Grid {
     }
 
     /// Whether the terminal shows all of `address`: an ended session's screen is
-    /// cut at the right, one under a card at the top, and a header, a notice or
-    /// that card covers rows. What a person opens over a pane is their own.
+    /// cut at the right, one under a card at the top, a header, a notice or
+    /// that card covers rows, and a tag a part of some. What a person opens over a pane is their own.
     fn in_sight(&self, pane: PaneId, address: &Address) -> bool {
         let pane = self.layout.iter().find(|layout| layout.id == pane);
         let (Some(bounds), Some(pane)) = (self.bounds, pane) else {
@@ -260,11 +260,14 @@ impl Grid {
         // Only for what scaling a cell rounds.
         let little = px(0.5);
         address.cells.iter().all(|(row, cols)| {
+            let left = bounds.left() + self.cell.width * f32::from(pane.left + cols.start);
             let right = bounds.left() + self.cell.width * f32::from(pane.left + cols.end);
             let top = bounds.top() + self.cell.height * f32::from(pane.top + row);
+            let part = Bounds::from_corners(point(left, top), point(right, top + self.cell.height));
             right <= bounds.right() + little
                 && top + little >= head
                 && top + self.cell.height <= foot + little
+                && self.tag.is_none_or(|tag| !tag.intersects(&part))
         })
     }
 }
