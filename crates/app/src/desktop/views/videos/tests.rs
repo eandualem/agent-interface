@@ -566,6 +566,38 @@ fn listed(pane: &mut BoundViewHarness, count: usize) {
     });
 }
 
+/// Counts the reads begun from `source`. Core's own requests can't tell them
+/// apart: one that was stopped may still reach it later.
+struct Counted {
+    source: Arc<dyn Source>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Counted {
+    fn ask(&self) -> &dyn Source {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.source.as_ref()
+    }
+}
+
+impl Source for Counted {
+    fn list(
+        &self,
+        query: &Query,
+        before: Option<u64>,
+        limit: usize,
+        cancel: &StreamCancel,
+    ) -> Result<Page, api::Error> {
+        self.ask().list(query, before, limit, cancel)
+    }
+    fn authors(&self, cancel: &StreamCancel) -> Result<api::Authors, api::Error> {
+        self.ask().authors(cancel)
+    }
+    fn still(&self, record: &Record, cancel: &StreamCancel) -> Result<Vec<u8>, api::Error> {
+        self.ask().still(record, cancel)
+    }
+}
+
 #[gpui::test]
 fn leaving_videos_releases_stills_and_reads_all_only_on_return(cx: &mut gpui::TestAppContext) {
     let all = format!("/api/videos?limit={}", api::PAGE_LIMIT);
@@ -578,7 +610,7 @@ fn leaving_videos_releases_stills_and_reads_all_only_on_return(cx: &mut gpui::Te
     listed(&mut pane, 2);
     let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
 
-    // Serve the search with a real still, then let Core record every read.
+    // Serve the search with a real still, then count every read from Core.
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(16, 9)
         .write_to(&mut png, image::ImageFormat::Png)
@@ -597,35 +629,29 @@ fn leaving_videos_releases_stills_and_reads_all_only_on_return(cx: &mut gpui::Te
             && view.reading.is_none()
             && view.reading_authors.is_none()
     });
-    videos.update(&mut pane.visual, |view, _| view.source = core);
+    let core = Arc::new(Counted {
+        source: core,
+        asked: Default::default(),
+    });
+    videos.update(&mut pane.visual, |view, _| view.source = core.clone());
 
-    let since = pane.core.request_cursor();
     pane.update(|pane, _, cx| pane.show_records(ReportQuery::Documents(None, None), cx));
     pane.wait_until(|_, cx| {
         let view = videos.read(cx);
         view.reading.is_none() && view.reading_authors.is_none()
     });
-    let reads: Vec<_> = pane
-        .core
-        .requests()
-        .into_iter()
-        .skip(since)
-        .map(|request| request.path)
-        .filter(|path| path.starts_with("/api/videos"))
-        .collect();
+    let reads = core.asked.load(Ordering::SeqCst);
     let stills = pane.read(|_, cx| videos.read(cx).stills.count());
     assert!(
-        reads.is_empty() && stills.held == 0,
-        "while away: {reads:?}, {stills:?}"
+        reads == 0 && stills.held == 0,
+        "while away: {reads} reads, {stills:?}"
     );
 
-    let since = pane.core.request_cursor();
     pane.update(|pane, window, cx| {
         pane.open_section(Section::Videos, window, cx);
         // Before the first answer, the old search must not be on screen.
         assert!(videos.read(cx).held.records.is_empty());
     });
-    pane.drive_until_request(since, "GET", &all);
     listed(&mut pane, 2);
     drop(videos);
     pane.finish();
