@@ -26,6 +26,7 @@ impl FirstSignIn {
     /// it said so. `snapshot` is the machine's accounts as just read. While
     /// `shown` is false, no page opens and the clipboard is left alone.
     /// `scroll` is what moves the page it stands on.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::desktop) fn new(
         connection: Connection,
         snapshot: &Snapshot,
