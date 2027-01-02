@@ -965,8 +965,7 @@ impl LiveTerminal {
     /// without another try, one whose name is another agent's by now, and one of this
     /// machine after its first failure.
     fn opening(&self) -> bool {
-        let tries = self.connecting || (self.remote_retry && self.maintenance().reconnect);
-        self.awaited && tries && !self.failures.said()
+        self.awaited && (self.connecting || self.remote_retry) && !self.failures.said()
     }
 
     /// An open succeeded, so what its agent's last start came to is over. `answered`

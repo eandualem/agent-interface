@@ -278,6 +278,7 @@ impl BoundRosterSource {
                     lock(&worker_state).applied = Some(Vec::new());
                     let seq = next_read_seq();
                     let read = connection.roster_with_views();
+                    let answered = Instant::now();
                     let away = read
                         .as_ref()
                         .err()
@@ -286,6 +287,9 @@ impl BoundRosterSource {
                         Err(Error::Unavailable) => lost.or(Some(started)),
                         _ => None,
                     };
+                    // They came before this read ended, so while the home was away
+                    // if it was until now.
+                    take_told(&mut book);
                     let (listed, should_wake) = {
                         let mut shown = lock(&worker_state);
                         let applied = shown.applied.take().unwrap_or_default();
@@ -321,7 +325,7 @@ impl BoundRosterSource {
                         }
                         // The pass's first publication already says whether the
                         // runs are too old to show, whatever the roster read did.
-                        book.expire(shown.update.error);
+                        book.expire(shown.update.error, answered);
                         if *book.runs() != shown.update.runs {
                             shown.update.runs = book.runs().clone();
                         }
@@ -393,8 +397,7 @@ impl BoundRosterSource {
                         // At the end too: no list tells of a run that has ended.
                         take_told(&mut book);
                         // A run that waited long can be too old to show already.
-                        let failure = lock(&worker_state).update.error;
-                        book.expire(failure);
+                        book.expire_meanwhile();
                         show_runs(book.runs());
                         history.keep(book.finished_ids(), save);
                         match woken {

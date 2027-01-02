@@ -331,8 +331,9 @@ pub struct Book {
     /// observed, or when the push stream brought the first run of an empty
     /// book: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
-    /// The last failure said that the profile's home is away.
-    away: bool,
+    /// How old the list was when a read first said that the profile's home is away,
+    /// until a pass finds it back: its age stands still meanwhile.
+    away: Option<Duration>,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
     /// IDs of ended runs an earlier start of the app kept, or that couldn't be
@@ -478,6 +479,7 @@ impl Book {
             if self.runs.active.is_empty() {
                 // No list tells the age of an empty book's first run.
                 self.listed_at = Some(came);
+                self.away = self.away.map(|_| Duration::ZERO);
             }
             match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
                 // From before the stop, which a list read had already told of.
@@ -539,28 +541,44 @@ impl Book {
     }
 
     /// Mark the list stale when it is too old to show. The worker calls it
-    /// before a pass publishes anything, and once it took in runs of the push
-    /// stream between two passes, with the roster's `failure` if that stands.
-    pub fn expire(&mut self, failure: Option<Error>) {
-        self.age_at(failure, Instant::now());
+    /// before a pass publishes anything, with the roster's `failure` if it has one
+    /// and when its read was `answered`.
+    pub fn expire(&mut self, failure: Option<Error>, answered: Instant) {
+        self.age_at(failure, answered);
+    }
+
+    /// The same between two passes, once the worker took in runs of the push stream.
+    pub fn expire_meanwhile(&mut self) {
+        self.age_meanwhile_at(Instant::now());
+    }
+
+    /// Nothing was read since the last pass, so a home that was away then, as the
+    /// roster or the list said, still is.
+    fn age_meanwhile_at(&mut self, now: Instant) {
+        if self.away.is_none() {
+            self.age_at(None, now);
+        }
     }
 
     /// The one rule: a book with active runs whose last good list read
     /// followed a roster read 30 seconds or more old is stale; an empty book
     /// never is, and one the push stream filled counts from then. A good list
-    /// read clears it. Evaluated when [`Self::expire`] is called and when a list
-    /// read fails, so every update the worker publishes has `stale` true exactly
-    /// when that rule held then (after a failed list read, when that read
-    /// started).
+    /// read clears it. Evaluated when [`Self::expire`] or [`Self::expire_meanwhile`]
+    /// is called and when a list read fails, so every update the worker publishes
+    /// has `stale` true exactly when that rule held then (after a failed list read,
+    /// when that read started).
     /// While the profile's home is away the roster stays as last read, and the runs
-    /// with it: that time doesn't count towards their age, nor does that until the
-    /// first pass after it, which can come as late as Core said.
+    /// with it: their age stands still from the read that finds it away to the first
+    /// pass after it, which can come as late as Core said.
     fn age_at(&mut self, failure: Option<Error>, now: Instant) {
-        let away = failure.is_some_and(Error::home_is_away);
-        if std::mem::replace(&mut self.away, away) || away {
-            if !self.runs.stale {
-                self.listed_at = self.listed_at.map(|_| now);
-            }
+        if failure.is_some_and(Error::home_is_away) {
+            let listed_at = self.listed_at.unwrap_or(now);
+            self.away
+                .get_or_insert(now.saturating_duration_since(listed_at));
+            return;
+        }
+        if let Some(age) = self.away.take() {
+            self.listed_at = Some(now - age);
             return;
         }
         self.runs.stale = !self.runs.active.is_empty()
