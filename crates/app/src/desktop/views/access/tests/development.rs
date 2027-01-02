@@ -233,6 +233,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         })
         .unwrap();
     let mut releases = releases.into_iter();
+    let mut roster = None;
     h.click(ROW);
     h.visual.run_until_parked();
     // The roster is read again all the time, and any list can start one more
@@ -283,6 +284,11 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
                 assert_eq!(shown.revision, revision);
             })
             .unwrap();
+        if index == 1 && launch_changed {
+            // A list that overtakes the fresh detail too keeps the safer
+            // status, and the one after it rightly asks once more.
+            roster = Some(h.hold_roster());
+        }
         releases.next().unwrap().send(()).unwrap();
         h.visual.run_until_parked();
     }
@@ -295,6 +301,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         h.lines("Saved on. Off in the running session."),
     );
     let reads = h.reads_of_worker(cursor);
+    drop(roster);
     let writable = h
         .window
         .read_with(&h.visual, |pane, _| {
