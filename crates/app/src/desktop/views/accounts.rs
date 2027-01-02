@@ -182,6 +182,9 @@ struct Held {
     /// The revisions Core gave the last change it made; the controls wait
     /// until a snapshot shows them.
     awaiting: Option<Awaiting>,
+    /// How many asks to install a CLI on it wait for Core's answer: the
+    /// controls wait for it too, as what is read meanwhile may not show them.
+    installing: usize,
     /// The configuration revision of the snapshot last drawn, which every
     /// change is sent against: a click lands on the controls drawn.
     drawn: u64,
@@ -207,6 +210,7 @@ impl Held {
             snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
         }) && self.error.is_none()
             && self.awaiting.is_none()
+            && self.installing == 0
     }
 
     /// Whether it is behind a revision Core announced, its quick rereads
@@ -1724,12 +1728,18 @@ impl Pane {
         });
         // Waited for here: the dialog may be closed, or on another machine,
         // before Core answers.
-        let awaited = cx.subscribe(&dialog, |_, _, awaited: &sign_in::Awaited, cx| {
+        let awaited = cx.subscribe(&dialog, |pane, _, awaited: &sign_in::Awaited, cx| {
             let (machine, promised) = (awaited.0.clone(), awaited.1.clone());
+            pane.held.entry(machine.clone()).or_default().installing += 1;
             cx.spawn(async move |pane, cx| {
-                if let Ok(revision) = promised.await {
-                    let _ = pane.update(cx, |pane, cx| pane.announced(&machine, revision, cx));
-                }
+                let promised = promised.await;
+                let _ = pane.update(cx, |pane, cx| {
+                    pane.held.entry(machine.clone()).or_default().installing -= 1;
+                    if let Ok(revision) = promised {
+                        pane.announced(&machine, revision, cx);
+                    }
+                    cx.notify();
+                });
             })
             .detach();
         });

@@ -123,6 +123,14 @@ struct Refused {
     lost_from: Option<u64>,
 }
 
+impl Refused {
+    /// Whether a read of `revision`, where the CLI stands at `now`, leaves it
+    /// to be said. One that shows no try has moved on for something else.
+    fn stands(&self, revision: u64, now: Option<&Installing>) -> bool {
+        now == Some(&Installing::Offered) || self.lost_from.is_none_or(|from| revision <= from)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Stage {
     /// Choosing the machine and the CLI.
@@ -788,10 +796,11 @@ impl Dialog {
             Err(failure) => {
                 let lost_from = lost(&failure).then_some(asked.from);
                 self.installs.remove(&runtime);
+                let why = self.refusal(failure);
+                let refused = Refused { why, lost_from };
                 // Lost, it may have begun: a later read says so then.
-                if lost_from.is_none_or(|from| self.revision <= from) {
-                    let why = self.refusal(failure);
-                    self.refused.insert(runtime, Refused { why, lost_from });
+                if refused.stands(self.revision, install_of(&self.choices, &runtime)) {
+                    self.refused.insert(runtime, refused);
                 }
             }
         }
@@ -913,10 +922,8 @@ impl Dialog {
         let before = std::mem::replace(&mut self.choices, now);
         self.revision = snapshot.revision;
         self.refused.retain(|runtime, refused| {
-            refused
-                .lost_from
-                .is_none_or(|from| snapshot.revision <= from)
-                && install_of(&before, runtime) == install_of(&self.choices, runtime)
+            let now = install_of(&self.choices, runtime);
+            refused.stands(snapshot.revision, now) && install_of(&before, runtime) == now
         });
         // A scoped request stays on that CLI even if the new target lacks it.
         if !self.read && !self.scoped {

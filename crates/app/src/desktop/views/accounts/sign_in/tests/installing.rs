@@ -305,36 +305,90 @@ fn the_machine_picked_is_read_again_though_another_is_shown(cx: &mut gpui::TestA
     harness.finish();
 }
 
-/// Nor is it offered from an older read, in a dialog opened anew or back on it.
+/// Nor is it offered from an older read, in a dialog opened anew or back on it, before
+/// the answer or after.
 #[gpui::test]
-fn an_answer_counts_for_its_machine_though_the_dialog_has_left_it(cx: &mut gpui::TestAppContext) {
+fn an_ask_counts_for_its_machine_though_the_dialog_has_left_it(cx: &mut gpui::TestAppContext) {
     let (mut harness, dialog) = remote_dialog("codex", cx);
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
-    let ask =
-        |harness: &mut BoundViewHarness, revision: u64, leave: &dyn Fn(&mut BoundViewHarness)| {
-            read_again(harness, machine(revision, Value::Null, false));
-            harness.read(|_, cx| assert!(accounts.read(cx).writable(PEER)));
-            let reply = FakeReply::json(202, json!({"revision": revision + 1}));
-            let held = harness.core.enqueue_held("POST", &install_path(), reply);
-            click(harness, INSTALL);
-            held.wait_arrived();
-            leave(harness);
-            held.release();
-            harness.wait_until(|_, cx| accounts.read(cx).held_of(PEER).wanted == revision + 1);
-            harness.read(|_, cx| assert!(!accounts.read(cx).writable(PEER)));
-        };
-    ask(&mut harness, 2, &|harness| {
-        let pick = |dialog: &mut super::super::Dialog, cx: &mut gpui::Context<_>| {
-            dialog.pick(MACHINE.into(), cx);
-            assert_eq!(dialog.machine(), MACHINE);
-        };
-        harness.update(|_, _, cx| dialog.update(cx, pick));
+    let writable =
+        |harness: &BoundViewHarness| harness.read(|_, cx| accounts.read(cx).writable(PEER));
+    let ask = |harness: &mut BoundViewHarness, revision: u64, reply: FakeReply| {
+        read_again(harness, machine(revision, Value::Null, false));
+        assert!(writable(harness));
+        let held = harness.core.enqueue_held("POST", &install_path(), reply);
+        click(harness, INSTALL);
+        held.wait_arrived();
+        held
+    };
+
+    // Another machine picked, and this one again before the answer.
+    let since = harness.core.requests().len();
+    let busy = json!({"detail": {"code": "conflict", "message": "Linux is busy."}});
+    let held = ask(&mut harness, 2, FakeReply::json(409, busy));
+    for to in [MACHINE, PEER] {
+        harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(to.into(), cx)));
+    }
+    read_again(&mut harness, machine(2, Value::Null, false));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            assert!(dialog.installs.is_empty());
+            dialog.install("opencode".into(), cx);
+        });
     });
-    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(PEER.into(), cx)));
-    ask(&mut harness, 4, &|harness| {
-        harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
-        harness.read(|_, cx| assert!(accounts.read(cx).sign_in.is_none()));
-    });
+    assert!(!writable(&harness));
+    held.release();
+    harness.wait_until(|_, cx| accounts.read(cx).writable(PEER));
+    assert_eq!(harness.posts(since), 1);
+
+    // Closed before the answer.
+    let held = ask(
+        &mut harness,
+        3,
+        FakeReply::json(202, json!({"revision": 4})),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.read(|_, cx| assert!(accounts.read(cx).sign_in.is_none()));
+    assert!(!writable(&harness));
+    held.release();
+    harness.wait_until(|_, cx| accounts.read(cx).held_of(PEER).wanted == 4);
+    assert!(!writable(&harness));
+    harness.finish();
+}
+
+/// The machine's accounts move on for other reasons too, as for another CLI installed.
+#[gpui::test]
+fn a_lost_ask_is_told_until_a_read_shows_the_try(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::{Error, runtime_accounts::Failure};
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    for late in [false, true] {
+        let revision = if late { 20 } else { 10 };
+        read_again(&mut harness, machine(revision, Value::Null, false));
+        harness.update(|_, _, cx| {
+            dialog.update(cx, |dialog, _| {
+                let asked = super::super::Asked {
+                    ask: revision,
+                    from: revision,
+                    shown_from: None,
+                };
+                dialog.installs.insert("opencode".into(), asked);
+            })
+        });
+        if late {
+            read_again(&mut harness, machine(revision + 1, Value::Null, false));
+        }
+        harness.update(|_, _, cx| {
+            dialog.update(cx, |dialog, cx| {
+                let answer = Err(Failure::Connection(Error::Unavailable));
+                dialog.install_answered("opencode".into(), revision, answer, cx);
+            })
+        });
+        read_again(&mut harness, machine(revision + 2, Value::Null, false));
+        harness.read(|_, cx| assert!(dialog.read(cx).refused.contains_key("opencode")));
+        let running = json!({"state": "running"});
+        read_again(&mut harness, machine(revision + 3, running, false));
+        harness.read(|_, cx| assert!(dialog.read(cx).refused.is_empty()));
+    }
     harness.finish();
 }
 
