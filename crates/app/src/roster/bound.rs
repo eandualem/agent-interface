@@ -286,6 +286,9 @@ impl BoundRosterSource {
                         Err(Error::Unavailable) => lost.or(Some(started)),
                         _ => None,
                     };
+                    // They came before this read ended, so while the home was away
+                    // if it was until now.
+                    take_told(&mut book);
                     let (listed, should_wake) = {
                         let mut shown = lock(&worker_state);
                         let applied = shown.applied.take().unwrap_or_default();
