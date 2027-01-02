@@ -1396,7 +1396,7 @@ impl Pane {
     }
 
     /// Keep the pane through a profile switch while a sign-in is open,
-    /// a change or dismissal is in flight, a restart is being followed,
+    /// a change, dismissal or install is in flight, a restart is being followed,
     /// or Core's answer has yet to be seen.
     pub(in crate::desktop) fn unfinished(&self) -> bool {
         self.sign_in.is_some()
@@ -1404,6 +1404,7 @@ impl Pane {
             || self.sending.is_some()
             || !self.alerts.dismissing.is_empty()
             || !self.restarts.is_empty()
+            || self.held.values().any(|held| held.installing > 0)
             || self.showing.is_some()
             || self.unseen
     }

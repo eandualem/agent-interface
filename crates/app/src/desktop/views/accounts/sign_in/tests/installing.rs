@@ -346,11 +346,18 @@ fn an_ask_counts_for_its_machine_though_the_dialog_has_left_it(cx: &mut gpui::Te
     // Closed before the answer.
     let promise = ask(&mut harness);
     harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
-    harness.read(|_, cx| assert!(accounts.read(cx).sign_in.is_none()));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.sign_in.is_none() && pane.unfinished());
+    });
     assert!(!writable(&harness));
     promise.send(4).unwrap();
     harness.visual.run_until_parked();
-    harness.read(|_, cx| assert_eq!(accounts.read(cx).held_of(PEER).wanted, 4));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.held_of(PEER).wanted, 4);
+        assert!(!pane.unfinished());
+    });
     assert!(!writable(&harness));
     harness.finish();
 }
