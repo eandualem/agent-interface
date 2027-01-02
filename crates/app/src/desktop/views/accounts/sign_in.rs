@@ -1101,9 +1101,11 @@ impl Dialog {
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match ended {
-                    Err(failure) if !missing(&failure) => {
+                    Err(failure) if lost(&failure) => {
                         dialog.note = Some(dialog.refusal(failure));
                     }
+                    // Cancelled, or over before: were it still under way, the
+                    // start would say so again.
                     _ => {
                         // Also where the new one can't start just now.
                         dialog.other = None;

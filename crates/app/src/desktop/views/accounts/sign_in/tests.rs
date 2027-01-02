@@ -1138,14 +1138,15 @@ fn a_sign_in_left_under_way_is_ended_on_asking_and_then_the_new_one_starts(
     harness.wait_until(|_, cx| adding.read(cx).note.as_deref() == Some("Core is restarting."));
     assert_eq!(changes(&harness), [end(&left)]);
 
-    // It ended by itself and another began since: that one is left alone.
+    // It was completed and another began since: that one is left alone.
     // Held meanwhile, the dialog starts nothing and says nothing outdated.
     harness.core.route(
         "DELETE",
         &left,
         refused(
-            404,
-            json!({"code": "not_found", "message": "No such sign-in."}),
+            409,
+            json!({"code": "conflict", "reason": "already_completed",
+                "message": "This sign-in already completed."}),
         ),
     );
     harness.core.route("GET", &starts, under_way("later"));
