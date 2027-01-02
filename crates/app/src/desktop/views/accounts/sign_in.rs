@@ -199,6 +199,9 @@ pub(super) struct Dialog {
     pub(super) alone: bool,
     /// The first-run guide's keyboard and scroll, also while this child draws.
     pub(super) stops: Option<ui::Stops>,
+    /// Brings a code picked up, with the button that sends it, into sight on
+    /// the page it stands alone on, which the handle scrolls.
+    pub(super) sight: Option<(ui::Reveal, gpui::ScrollHandle)>,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
     /// The agent signed in from its pane, by name: Core picks its account,
@@ -584,6 +587,7 @@ impl Dialog {
             scoped,
             alone: false,
             stops: None,
+            sight: None,
             renewal_account: None,
             agent: None,
             registration_id: None,
@@ -1621,6 +1625,9 @@ impl Dialog {
             .filter(|code| CodeFormat::admits(format, code) && self.page() != Some(*code))
             .map(str::to_owned);
         self.clipboard = Some(text);
+        if let Some((sight, _)) = self.sight.as_ref().filter(|_| self.picked.is_some()) {
+            sight.answered();
+        }
         cx.notify();
     }
 
@@ -2872,9 +2879,15 @@ impl Dialog {
                 let send = code.clone();
                 card = card.child(
                     div()
+                        .relative()
                         .flex()
                         .flex_col()
                         .gap(px(t.space.s6))
+                        .children(
+                            self.sight
+                                .as_ref()
+                                .map(|(sight, scroll)| sight.answer(false, scroll)),
+                        )
                         .child(line(
                             self,
                             cx,
@@ -2904,6 +2917,7 @@ impl Dialog {
                                         "Send code",
                                         Button::Primary,
                                     )
+                                    .debug_selector(|| "sign-in-send-picked".into())
                                     .when(!self.busy, |el| {
                                         el.on_click(cx.listener(move |dialog, _, _, cx| {
                                             dialog.send_code(send.clone(), cx)

@@ -3,7 +3,7 @@
 //! machine, and over once an account is signed in. Nobody is asked who
 //! uses the account, since there is no agent yet.
 use super::sign_in::{Dialog, Ended, FieldClosed, Picked, Place, Spot};
-use crate::desktop::components::Stops;
+use crate::desktop::components::{Reveal, Stops};
 use agent_interface_roster::profiles::{Connection, runtime_accounts::Snapshot};
 use gpui::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*};
 use std::{cell::Cell, rc::Rc};
@@ -25,12 +25,15 @@ impl FirstSignIn {
     /// Sign in to `runtime` on this machine, at once: the button that opened
     /// it said so. `snapshot` is the machine's accounts as just read. While
     /// `shown` is false, no page opens and the clipboard is left alone.
+    /// `scroll` is what moves the page it stands on.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::desktop) fn new(
         connection: Connection,
         snapshot: &Snapshot,
         runtime: String,
         shown: Rc<Cell<bool>>,
         stops: Option<Stops>,
+        scroll: gpui::ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -66,6 +69,7 @@ impl FirstSignIn {
             );
             dialog.alone = true;
             dialog.stops = stops;
+            dialog.sight = Some((Reveal::default(), scroll));
             dialog.continue_in_browser(cx);
             dialog
         });
