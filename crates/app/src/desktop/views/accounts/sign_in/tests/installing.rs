@@ -304,3 +304,64 @@ fn the_machine_picked_is_read_again_though_another_is_shown(cx: &mut gpui::TestA
     assert!(!said(&harness, &dialog).contains("Installing"));
     harness.finish();
 }
+
+/// Nor is it offered from an older read, in a dialog opened anew or back on it.
+#[gpui::test]
+fn an_answer_counts_for_its_machine_though_the_dialog_has_left_it(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let ask =
+        |harness: &mut BoundViewHarness, revision: u64, leave: &dyn Fn(&mut BoundViewHarness)| {
+            read_again(harness, machine(revision, Value::Null, false));
+            harness.read(|_, cx| assert!(accounts.read(cx).writable(PEER)));
+            let reply = FakeReply::json(202, json!({"revision": revision + 1}));
+            let held = harness.core.enqueue_held("POST", &install_path(), reply);
+            click(harness, INSTALL);
+            held.wait_arrived();
+            leave(harness);
+            held.release();
+            harness.wait_until(|_, cx| accounts.read(cx).held_of(PEER).wanted == revision + 1);
+            harness.read(|_, cx| assert!(!accounts.read(cx).writable(PEER)));
+        };
+    ask(&mut harness, 2, &|harness| {
+        let pick = |dialog: &mut super::super::Dialog, cx: &mut gpui::Context<_>| {
+            dialog.pick(MACHINE.into(), cx);
+            assert_eq!(dialog.machine(), MACHINE);
+        };
+        harness.update(|_, _, cx| dialog.update(cx, pick));
+    });
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(PEER.into(), cx)));
+    ask(&mut harness, 4, &|harness| {
+        harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+        harness.read(|_, cx| assert!(accounts.read(cx).sign_in.is_none()));
+    });
+    harness.finish();
+}
+
+/// It would be too old for a dialog that holds on until a newer one, and so would each
+/// after it on a machine slower than the poll.
+#[gpui::test]
+fn a_poll_leaves_a_read_under_way_to_the_dialog(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    read_again(&mut harness, machine(2, Value::Null, false));
+    for tab in [
+        super::super::super::Tab::Accounts,
+        super::super::super::Tab::Agents,
+    ] {
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                pane.chosen = PEER.into();
+                pane.tab = tab;
+                pane.read(PEER.into(), cx);
+                pane.poll(cx);
+                let held = pane.held_of(PEER);
+                assert!(held.reading && !held.again);
+            });
+            dialog.update(cx, |dialog, cx| dialog.hold(cx));
+        });
+        harness.wait_until(|_, cx| !accounts.read(cx).held_of(PEER).reading);
+        harness.read(|_, cx| assert!(!dialog.read(cx).held));
+    }
+    harness.finish();
+}

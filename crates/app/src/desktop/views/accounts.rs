@@ -654,10 +654,14 @@ impl Pane {
         if !self.alerts.reading {
             self.read_alerts(cx);
         }
-        match self.tab {
-            Tab::Agents => self.read_all(cx),
-            Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
-            Tab::Accounts => {}
+        let shown: Vec<String> = match self.tab {
+            Tab::Agents => self.listed().into_iter().map(|m| m.id).collect(),
+            Tab::Accounts => vec![self.machine()],
+        };
+        for machine in shown {
+            if !self.offline(&machine) && !self.held_of(&machine).reading {
+                self.read(machine, cx);
+            }
         }
         // A machine whose alerts changed and whose read has not answered, and
         // the one an open dialog follows; one that left the profile is not
@@ -1718,9 +1722,16 @@ impl Pane {
                 pane.read(machine, cx);
             }
         });
-        // Kept here too: the dialog may be closed before a read shows it.
-        let awaited = cx.subscribe(&dialog, |pane, _, awaited: &sign_in::Awaited, cx| {
-            pane.announced(&awaited.0, awaited.1, cx);
+        // Waited for here: the dialog may be closed, or on another machine,
+        // before Core answers.
+        let awaited = cx.subscribe(&dialog, |_, _, awaited: &sign_in::Awaited, cx| {
+            let (machine, promised) = (awaited.0.clone(), awaited.1.clone());
+            cx.spawn(async move |pane, cx| {
+                if let Ok(revision) = promised.await {
+                    let _ = pane.update(cx, |pane, cx| pane.announced(&machine, revision, cx));
+                }
+            })
+            .detach();
         });
         let keys = cx.subscribe_in(
             &dialog,

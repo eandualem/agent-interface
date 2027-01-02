@@ -6552,7 +6552,8 @@ offered where `capabilities.install.supported` is set. Core's answer gives the
 `revision` from which the snapshot shows it in the CLI's `install` (`running`, or
 `failed` with `reason` and `detail`; none once the CLI is there or nothing was
 tried). Until a read has reached that revision, the dialog itself says that it
-runs, and the pane holds the machine's controls and reads on, as after an event.
+runs, and the pane holds the machine's controls and reads on, as after an event,
+also where the dialog was closed or on another machine before Core answered.
 First-run setup, which may have no Core yet, runs the installers itself
 (`onboarding::install::tool`).
 Usage derives its display copy from the snapshot alone

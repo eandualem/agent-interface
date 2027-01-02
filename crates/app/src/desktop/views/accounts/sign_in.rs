@@ -27,6 +27,7 @@ use agent_interface_roster::profiles::{
         Plan, Pool, SignIn, SignInState, Snapshot, Start, Surface,
     },
 };
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{
     AnyWindowHandle, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
@@ -63,9 +64,10 @@ pub(super) struct FieldClosed(pub gpui::FocusHandle);
 /// sign-in starts: the pane reads it and gives its accounts back.
 pub(super) struct Picked(pub String);
 
-/// The machine whose accounts Core will show, from this revision on, as
-/// changed by what the dialog asked for.
-pub(super) struct Awaited(pub String, pub u64);
+/// The machine the dialog asked Core to change, and the revision its accounts
+/// will show that from, once Core says it. Told at the ask, as the dialog may
+/// be closed or on another machine when the answer comes.
+pub(super) struct Awaited(pub String, pub Shared<oneshot::Receiver<u64>>);
 
 impl EventEmitter<Ended> for Dialog {}
 impl EventEmitter<Awaited> for Dialog {}
@@ -746,9 +748,17 @@ impl Dialog {
         self.note = None;
         self.other = None;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
+        let (promise, promised) = oneshot::channel();
+        cx.emit(Awaited(machine.clone(), promised.shared()));
         let sent = cx.background_executor().spawn({
             let runtime = runtime.clone();
-            async move { connection.install_cli(&machine, &runtime) }
+            async move {
+                let sent = connection.install_cli(&machine, &runtime);
+                if let Ok(revision) = &sent {
+                    let _ = promise.send(*revision);
+                }
+                sent
+            }
         });
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
@@ -774,10 +784,7 @@ impl Dialog {
             return;
         };
         match answer {
-            Ok(revision) => {
-                asked.shown_from = Some(revision);
-                cx.emit(Awaited(self.machine().to_owned(), revision));
-            }
+            Ok(revision) => asked.shown_from = Some(revision),
             Err(failure) => {
                 let lost_from = lost(&failure).then_some(asked.from);
                 self.installs.remove(&runtime);
