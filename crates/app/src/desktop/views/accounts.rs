@@ -11,7 +11,7 @@ use agent_interface_roster::{
         Connection, Error,
         runtime_accounts::{
             Account, AccountEvent, Alert, AlertState, Binding, BindingKind, Failure, Migration,
-            QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot, Written,
+            Pool, QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot, Written,
         },
     },
 };
@@ -182,6 +182,9 @@ struct Held {
     /// The revisions Core gave the last change it made; the controls wait
     /// until a snapshot shows them.
     awaiting: Option<Awaiting>,
+    /// How many asks to install a CLI on it wait for Core's answer: the
+    /// controls wait for it too, as what is read meanwhile may not show them.
+    installing: usize,
     /// The configuration revision of the snapshot last drawn, which every
     /// change is sent against: a click lands on the controls drawn.
     drawn: u64,
@@ -207,6 +210,7 @@ impl Held {
             snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
         }) && self.error.is_none()
             && self.awaiting.is_none()
+            && self.installing == 0
     }
 
     /// Whether it is behind a revision Core announced, its quick rereads
@@ -326,7 +330,7 @@ pub(in crate::desktop) struct Pane {
     /// Whether tracked restarts on offline machines are being polled now.
     polling_offline_restarts: bool,
     /// The sign-in dialog, while open.
-    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
+    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 4])>,
     /// Changes to an account just added, sent one after another once its
     /// machine's snapshot shows the last.
     pinning: Option<Pinning>,
@@ -654,18 +658,30 @@ impl Pane {
         if !self.alerts.reading {
             self.read_alerts(cx);
         }
-        match self.tab {
-            Tab::Agents => self.read_all(cx),
-            Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
-            Tab::Accounts => {}
+        let shown: Vec<String> = match self.tab {
+            Tab::Agents => self.listed().into_iter().map(|m| m.id).collect(),
+            Tab::Accounts => vec![self.machine()],
+        };
+        for machine in shown {
+            if !self.offline(&machine) && !self.held_of(&machine).reading {
+                self.read(machine, cx);
+            }
         }
-        // A machine whose alerts changed and whose read has not answered;
-        // one that left the profile is not read, though still held.
+        // A machine whose alerts changed and whose read has not answered, and
+        // the one an open dialog follows; one that left the profile is not
+        // read, though still held.
+        let followed = self
+            .sign_in
+            .as_ref()
+            .map(|(dialog, _)| dialog.read(cx).machine().to_owned());
         let owed: Vec<String> = self
             .held
             .iter()
             .filter(|(machine, held)| {
-                held.owed() && !held.reading && self.followed(machine) && !self.offline(machine)
+                (held.owed() || followed.as_ref() == Some(*machine))
+                    && !held.reading
+                    && self.followed(machine)
+                    && !self.offline(machine)
             })
             .map(|(machine, _)| machine.clone())
             .collect();
@@ -1380,7 +1396,7 @@ impl Pane {
     }
 
     /// Keep the pane through a profile switch while a sign-in is open,
-    /// a change or dismissal is in flight, a restart is being followed,
+    /// a change, dismissal or install is in flight, a restart is being followed,
     /// or Core's answer has yet to be seen.
     pub(in crate::desktop) fn unfinished(&self) -> bool {
         self.sign_in.is_some()
@@ -1388,22 +1404,35 @@ impl Pane {
             || self.sending.is_some()
             || !self.alerts.dismissing.is_empty()
             || !self.restarts.is_empty()
+            || self.held.values().any(|held| held.installing > 0)
             || self.showing.is_some()
             || self.unseen
     }
 
-    /// The picker can open even if only another machine allows sign-in.
-    pub(in crate::desktop) fn can_sign_in(&self) -> bool {
+    /// The picker can open even if only another machine allows sign-in, or
+    /// can have a CLI installed first.
+    pub(in crate::desktop) fn can_add(&self) -> bool {
         self.listed()
             .iter()
-            .any(|machine| self.sign_in_pool(&machine.id, None))
+            .any(|machine| self.sign_in_pool(&machine.id, None, Pool::can_add))
+    }
+
+    /// Whether an account of `runtime` can be added on `machine`, where the
+    /// dialog may have to install the CLI first.
+    fn adds(&self, machine: &str, runtime: &str) -> bool {
+        self.sign_in_pool(machine, Some(runtime), Pool::can_add)
     }
 
     fn signs_in(&self, machine: &str, runtime: &str) -> bool {
-        self.sign_in_pool(machine, Some(runtime))
+        self.sign_in_pool(machine, Some(runtime), Pool::can_sign_in)
     }
 
-    fn sign_in_pool(&self, machine: &str, runtime: Option<&str>) -> bool {
+    fn sign_in_pool(
+        &self,
+        machine: &str,
+        runtime: Option<&str>,
+        can: fn(&Pool, bool) -> bool,
+    ) -> bool {
         let local = machine == self.local();
         (local || self.remote_available(machine))
             && self
@@ -1412,7 +1441,7 @@ impl Pane {
                 .as_ref()
                 .is_some_and(|snapshot| {
                     snapshot.runtimes.iter().any(|pool| {
-                        runtime.is_none_or(|name| name == pool.runtime) && pool.can_sign_in(local)
+                        runtime.is_none_or(|name| name == pool.runtime) && can(pool, local)
                     })
                 })
     }
@@ -1698,6 +1727,23 @@ impl Pane {
                 pane.read(machine, cx);
             }
         });
+        // Waited for here: the dialog may be closed, or on another machine,
+        // before Core answers.
+        let awaited = cx.subscribe(&dialog, |pane, _, awaited: &sign_in::Awaited, cx| {
+            let (machine, promised) = (awaited.0.clone(), awaited.1.clone());
+            pane.held.entry(machine.clone()).or_default().installing += 1;
+            cx.spawn(async move |pane, cx| {
+                let promised = promised.await;
+                let _ = pane.update(cx, |pane, cx| {
+                    pane.held.entry(machine.clone()).or_default().installing -= 1;
+                    if let Ok(revision) = promised {
+                        pane.announced(&machine, revision, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
         let keys = cx.subscribe_in(
             &dialog,
             window,
@@ -1708,7 +1754,7 @@ impl Pane {
                 }
             },
         );
-        self.sign_in = Some((dialog, [ended, keys, picked]));
+        self.sign_in = Some((dialog, [ended, keys, awaited, picked]));
         cx.notify();
     }
 

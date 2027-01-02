@@ -880,7 +880,8 @@ on its own with the original code and folder.
 Before sending `initialize`, `start_service`, or a fresh `join_profile`, a
 worker runs `agent-interface --version` (`desktop/core_service.rs::too_old`).
 If Core reports a version older than `MINIMUM_CORE`, the app stops before
-sending setup and tells the person to run `agent-interface upgrade`
+sending setup and tells the person to run `upgrade` with that very program, by
+its whole path, as a terminal may find another `agent-interface` or none
 (`desktop/profile_picker.rs::core_too_old`) — directly on the main line for
 `start_service` (`Service::Unserved`) and on the join page, leaving any kept
 request ID intact. On an unreadable, non-zero, or timed-out `--version` answer,
@@ -1288,7 +1289,7 @@ is looked for only while Command (Control on Linux) is held, in the rows on
 screen. A click opens what the last frame underlined, whatever came since, so it
 is what the person reads: never the target of a hyperlink a program put behind
 other words, letters it hid, or an address cut off or covered by the pane's own
-header, notice or card. tmux gives back a wrapped row as one that ended, so an
+header, notice, tag or card. tmux gives back a wrapped row as one that ended, so an
 address that fills its row goes on in the next one either way. Finding text
 (`view/find.rs`) keeps no index: each letter and each step reads the pane's rows
 anew through `Backend::read_rows`, 500 at a time and off the UI thread, up to the
@@ -1348,7 +1349,8 @@ other fields—including setup briefs, secrets, tokens, codes, identities,
 and never reach disk. A discussion about code is keyed by a hash of its worktree's
 Git directory and folder, as text is taken before Core has given it an ID, and its
 drafts lie in a file of their own (`drafts::code_store`), so that an app from before
-them still reads the others. Such a draft also keeps its place: the file's path in the
+them still reads the others. Those about videos do too, for the same reason
+(`drafts::store_of`). A draft about code also keeps its place: the file's path in the
 worktree, the lines, their side and commit, never what stands there. Drafts live
 beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
@@ -3022,11 +3024,13 @@ surfaces missing-document (404) and binding-refusal banners even on periodic
 polls.
 
 Read marks (`desktop::views::seen`) keep opened records beside settings with no
-entry cap in owner-only (`0600`) append-only newline-delimited JSON deltas in
-`seen.log`. Newly opened keys are deduplicated in memory and appended in
-batches on a background writer (prefixed with a newline so any torn prior final
-line stays isolated and ignored on load, and requeued for the next mark if an
-append fails) without rewriting the full set per read. On quit,
+entry cap, combining the `seen.json` entries of older versions with
+owner-only (`0600`) append-only newline-delimited JSON deltas in `seen.log`. A
+mark that stands in `seen.json` is never copied to `seen.log`, so both are read.
+Newly opened keys are deduplicated in memory and appended in batches on a
+background writer (prefixed with a newline so any torn prior final line stays
+isolated and ignored on load, and requeued for the next mark if an append fails)
+without rewriting `seen.json` or the full set per read. On quit,
 `desktop::views::seen::finish_saves` kicks any idle queued marks once and waits
 up to two seconds (the same unmeasured bound `settings::finish_saves` uses) for
 the background writer to finish.
@@ -6546,6 +6550,16 @@ or `#[serde(other)] Unknown`) so unknown values never break the page.
 While Usage is visible the app reads a listed machine's snapshot again on
 any event at a newer revision than it holds, whatever the event says, and
 skips an older one; hidden, it reads in full once shown. An `account.changed` event never closes or completes an open sign-in dialog.
+A CLI missing on a machine is installed by Core there, never by the app, which
+names the CLI alone: `POST /api/runtime-accounts/install?machine=&runtime=`,
+offered where `capabilities.install.supported` is set. Core's answer gives the
+`revision` from which the snapshot shows it in the CLI's `install` (`running`, or
+`failed` with `reason` and `detail`; none once the CLI is there or nothing was
+tried). Until a read has reached that revision, the dialog itself says that it
+runs, and the pane holds the machine's controls and reads on, as after an event,
+also where the dialog was closed or on another machine before Core answered.
+First-run setup, which may have no Core yet, runs the installers itself
+(`onboarding::install::tool`).
 Usage derives its display copy from the snapshot alone
 (`views::accounts::words`): an account not added in Usage says where it
 came from beside its machine; a signed-out account that can't be signed in

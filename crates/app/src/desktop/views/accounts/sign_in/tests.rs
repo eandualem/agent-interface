@@ -6,6 +6,7 @@ use gpui::{ClipboardItem, Entity};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod installing;
 mod plans;
 mod quitting;
 

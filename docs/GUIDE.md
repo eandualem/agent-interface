@@ -5,8 +5,7 @@ and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
 source). Terminal sessions require tmux 3.4 or newer. On a Mac without one, the
 app puts its own in place, at `~/.local/lib/agent-interface-tools/tmux`. If it can't,
 first run says why and offers **Try again**. If first run finds an Agent Interface
-Core older than 0.5.9, it names the version and `agent-interface upgrade` updates
-it. Agents and
+Core older than 0.5.9, it names the version and the command that updates it. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Interface Core; a workspace without a profile holds terminals.
 
@@ -892,7 +891,14 @@ machine, such as running without a sandbox or not reporting usage limits. Check 
 shown in the dialog. The login stays on that machine. You can add an
 account remotely when the target machine reports remote sign-in support for
 that CLI; where it doesn't, the dialog says to sign in on that machine
-itself. The dialog follows whatever step Core asks for on that machine:
+itself. Where a CLI isn't installed on the machine you chose, **Install**
+beside it installs it there, if Agent Interface Core on that machine can. It
+runs the CLI's own official installer as the user Core runs as, so the CLI is there
+for every profile on that machine, and the installer may add a line to that
+user's shell startup file. You can close the dialog meanwhile. Once the CLI is
+there, choose **Continue in browser** to sign in. If it couldn't be installed,
+the dialog says why, shows the last lines the installer wrote and offers **Try
+again**. The dialog follows whatever step Core asks for on that machine:
 either entering a device code on the provider's page, or pasting the code or
 callback address the provider's page gives back and choosing **Send code**
 (if it isn't accepted, the code stays in the field to correct). Remote
@@ -1995,9 +2001,11 @@ with; **Make it ROLE** confirms it.
 
 The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 
-- **Sandbox**: **Sandboxed** keeps it OS-confined to its workspace and its
-  grants; **Unsandboxed** runs it without OS confinement. Choosing the other
-  mode first checks what switching does: it lists why it can't switch, or says
+- **Sandbox**: **Sandboxed** runs it with OS confinement: it reaches its own
+  folders, its grants, the tools that **Development Access** opens, and the
+  folders that its machine opens to all its agents, which are set under Machines
+  and not listed here. **Unsandboxed** runs it without OS confinement.
+  Choosing the other mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.
   A switch takes effect when the agent next starts: while a session started

@@ -4736,7 +4736,7 @@ fn idle_roster_accounts_notify_on_changes_and_visible_refresh_completion(
             let actions = pane.header_actions(cx);
             assert_eq!(
                 actions.len(),
-                1 + usize::from(pane.can_sign_in()),
+                1 + usize::from(pane.can_add()),
                 "Refresh must be offered"
             );
         });

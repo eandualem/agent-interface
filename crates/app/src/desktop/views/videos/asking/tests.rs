@@ -366,6 +366,24 @@ fn a_message_points_at_the_moment_at_which_it_was_begun(cx: &mut TestAppContext)
     desk.harness.finish();
 }
 
+/// Spaces alone are nothing written: what follows them is about what is on screen then.
+#[gpui::test]
+fn spaces_alone_begin_no_message_and_keep_no_moment(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-spaces", cx);
+    desk.keys("c");
+    desk.stand_at(9_200);
+    desk.keys("h space");
+    desk.keys("home delete");
+    assert_eq!(desk.written(), " ");
+    assert!(!desk.has_moment(), "nothing is written any more");
+    desk.stand_at(20_000);
+    desk.keys("h");
+    assert!(desk.has_moment());
+    assert_eq!(desk.ask("here"), moment("7", 20_000, "0:20"));
+    drop(desk.videos);
+    desk.harness.finish();
+}
+
 #[gpui::test]
 fn a_moment_taken_off_stays_off(cx: &mut TestAppContext) {
     let mut desk = Desk::new("video-chat-no-moment", cx);
@@ -395,13 +413,57 @@ fn a_draft_keeps_its_moment_over_a_restart_and_beside_another_version(cx: &mut T
         videos.back(window, cx);
         videos.asking.chats = RetainedConversations::new(RETAINED_CONVERSATION_CAP);
     });
-    drafts::reload_profile_for_test(desk.harness.core.profile_id());
+    let profile = desk.harness.core.profile_id();
+    drafts::reload_profile_for_test(&drafts::store_of(profile, Kind::Video));
     desk.open(9, 2);
     assert_eq!(desk.written(), "hi");
     assert!(desk.has_moment());
     desk.stand_at(20_000);
     assert_eq!(desk.ask("hi there"), moment("7", 9_200, "0:09"));
     drop(desk.videos);
+    desk.harness.finish();
+}
+
+/// An app from before the chats about videos can't read one, and would then read none of
+/// the drafts that lie in the same file.
+#[gpui::test]
+fn what_was_sent_about_a_video_lies_apart_from_the_other_drafts(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-own-file", cx);
+    let profile = desk.harness.core.profile_id().to_owned();
+    let page = drafts::DraftKey::Discussion(drafts::DiscussionKey::Artifact {
+        kind: Kind::Document,
+        id: "1".into(),
+    });
+    let draft = drafts::DraftData::Discussion {
+        text: "About the page".into(),
+        revision_id: None,
+        revision_label: None,
+        recipient: None,
+        dropped_images: Vec::new(),
+        place: None,
+    };
+    desk.update(|_, _, cx| drafts::save_draft(&profile, &page, Some(draft), cx));
+    // It is not known whether the message arrived.
+    let path = format!("{CHAT}/messages");
+    let lost = FakeReply::json(500, json!({"error": "server_error"}));
+    desk.harness.core.enqueue("POST", &path, lost);
+    desk.keys("c");
+    let chat = desk.chat().unwrap();
+    let since = desk.harness.core.requests().len();
+    desk.update(|_, _, cx| chat.update(cx, |chat, cx| chat.submit_draft("It jumps", cx)));
+    desk.harness.drive_until_request(since, "POST", &path);
+
+    let kept = |store: &str| {
+        drafts::reload_profile_for_test(store);
+        std::fs::read_to_string(drafts::profile_file_path_for_test(store).unwrap()).unwrap()
+    };
+    let own = kept(&drafts::store_of(&profile, Kind::Video));
+    assert!(own.contains("It jumps"), "{own}");
+    let others = kept(&profile);
+    assert!(others.contains("About the page"), "{others}");
+    assert!(!others.contains("It jumps"), "{others}");
+    assert_eq!(drafts::unsent_count(&profile), Some(2));
+    drop((chat, desk.videos));
     desk.harness.finish();
 }
 

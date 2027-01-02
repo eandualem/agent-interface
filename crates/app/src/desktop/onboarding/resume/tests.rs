@@ -137,7 +137,7 @@ fn a_failed_profiles_own_reason_goes_before_setups() {
 fn an_older_core_is_not_sent_start_service_and_keeps_any_pending_request() {
     let core = Fake::new();
     core.version("agent-interface 0.5.8\n");
-    let expected = profile_picker::core_too_old("0.5.8");
+    let expected = profile_picker::core_too_old("0.5.8", &core.dir.path().join("agent-interface"));
 
     let mut fresh: Kept = None;
     assert_eq!(

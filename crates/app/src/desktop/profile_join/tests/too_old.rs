@@ -56,13 +56,11 @@ fn it_is_said_and_only_try_again_sends_the_join_once_upgraded(cx: &mut gpui::Tes
     set_version(dir.path(), "agent-interface 0.5.8\n");
     let replies = [approval_required_reply()];
     let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let too_old = profile_picker::core_too_old("0.5.8", client.program());
     let (pane, cx) = cx.add_window_view(|_, cx| page(client, cx));
     join_by_code(&pane, cx);
     pane.read_with(cx, |view, _| {
-        assert_eq!(
-            view.words().unwrap().1.as_ref(),
-            profile_picker::core_too_old("0.5.8")
-        );
+        assert_eq!(view.words().unwrap().1.as_ref(), too_old);
         assert!(view.note.is_none());
         assert!(!view.following.load(Ordering::Acquire));
     });
@@ -72,7 +70,7 @@ fn it_is_said_and_only_try_again_sends_the_join_once_upgraded(cx: &mut gpui::Tes
     );
     press("join-reason-copy", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied, Some(profile_picker::core_too_old("0.5.8")));
+    assert_eq!(copied, Some(too_old));
     assert!(
         read_captured(&capture).is_empty(),
         "an older Core is never sent setup"

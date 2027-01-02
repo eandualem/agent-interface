@@ -1021,10 +1021,12 @@ and two of them, each with when it is the right one and Copy. Check tools again
 stands below.
 
 Errors are `meta` in `attention_text` under the button. Why an install, a start
-or a join failed, or a profile can't be made or opened, has Copy under it
+or a join failed, a stopped Core can't be started from a workspace, or a
+profile can't be made or opened, has Copy under it
 (`components::copy_reason`), or Copy the reason by the buttons where it is the line
 under the title. It is no selection, as the
-page's fields and buttons have the keys. What the Join page asks of a field has
+page's fields and buttons have the keys; only in the notice of a stopped Core
+Tab goes on to it from Try again. What the Join page asks of a field has
 none, nor has a join that was denied, lapsed or cancelled. On the Join page the
 reason Core gives for not taking a join on yet is no error: it is `muted` until
 the person cancels. What this computer lacks for the sandbox shows under the
@@ -1151,6 +1153,14 @@ opened from, then the one it makes. Other workspaces show as they are.
   press what has the keys, which stay there. An open menu keeps Tab to itself.
   Esc closes it before anything else and gives the keys back to its button. While an input method is composing, Tab is its own. The theme's text takes Tab as its indent;
   Shift+Tab leaves it. Only the order of the status row needs the pointer.
+
+**Installing a missing CLI.** In Add an account, a CLI the picked machine lacks
+keeps its row at full strength where Core can install it there, with **Install**
+at the end of the row, or as the card's main button where the dialog was opened
+for that CLI. While it runs the row says so and has no button; after a failure it
+says why, with the installer's last lines in the mono font, and **Try again**.
+One line under the rows says what Install reaches. Once the CLI is there it is
+the one chosen. A CLI that can't be signed in to for another reason stays dimmed.
 
 **Choosing a plan during sign-in.** When an account has more than one plan,
 the sign-in dialog asks after the code, on the same card, headed **Choose a
