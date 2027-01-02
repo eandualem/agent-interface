@@ -1048,6 +1048,15 @@ pub(super) fn sign_in_refusal(failure: Failure, machine: &str, local: bool) -> S
     }
 }
 
+/// Why a sign-in didn't start while another to the same CLI is under way.
+pub(super) fn sign_in_under_way(runtime: &str) -> String {
+    format!(
+        "Another sign-in to {} is under way, maybe in another window or from before the app last \
+         closed. It ends when it expires.",
+        runtime_label(runtime)
+    )
+}
+
 /// The provider's name for the models an alert's limit covers, from the
 /// account as last read; none when it is the account's own or not known.
 pub(super) fn alert_group<'a>(alert: &Alert, snapshot: Option<&'a Snapshot>) -> Option<&'a str> {

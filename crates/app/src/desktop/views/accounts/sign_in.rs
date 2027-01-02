@@ -254,6 +254,9 @@ pub(super) struct Dialog {
     unreachable: bool,
     /// What went wrong, in the person's words.
     note: Option<String>,
+    /// The sign-in the last start was refused for, by ID, when Core lists it:
+    /// the owner can end that one, and no later one.
+    other: Option<String>,
     /// The clipboard's text when the paste step was first shown, and at
     /// each change since: only a change is picked up.
     clipboard: Option<Option<String>>,
@@ -610,6 +613,7 @@ impl Dialog {
             held: false,
             unreachable: false,
             note: None,
+            other: None,
             clipboard: None,
             picked: None,
             typing: None,
@@ -963,6 +967,7 @@ impl Dialog {
         self.busy = true;
         self.adopted = false;
         self.note = None;
+        self.other = None;
         self.unsure = false;
         self.stage = Stage::Starting;
         let reply = Reply::asked();
@@ -999,10 +1004,24 @@ impl Dialog {
                         if entry.runtime == *runtime && !entry.state.ended())
                     })
                 });
-            (result, recovered, unsupported, pending)
+            let other = match (&start, &result) {
+                (Start::New { runtime, .. }, Err(failure)) if under_way_elsewhere(failure) => {
+                    connection
+                        .account_sign_ins(&machine)
+                        .ok()
+                        .and_then(|active| {
+                            active
+                                .into_iter()
+                                .find(|entry| entry.runtime == *runtime && !entry.state.ended())
+                        })
+                        .map(|entry| entry.id)
+                }
+                _ => None,
+            };
+            (result, recovered, unsupported, pending, other)
         });
         cx.spawn(async move |this, cx| {
-            let (started, recovered, unsupported, pending) = started.await;
+            let (started, recovered, unsupported, pending, other) = started.await;
             // Given up with the dialog: whoever did had it cancelled.
             if !reply.take() {
                 return;
@@ -1043,7 +1062,10 @@ impl Dialog {
                             // Recheck the target without adopting or replaying a start.
                             cx.emit(Picked(dialog.machine().to_owned()));
                         }
-                        dialog.note = Some(if pending {
+                        dialog.other = other;
+                        dialog.note = Some(if new && under_way_elsewhere(&failure) {
+                            words::sign_in_under_way(dialog.runtime.as_deref().unwrap_or_default())
+                        } else if pending {
                             "A sign-in is already running on that machine. Check its accounts before trying again.".into()
                         } else if leaving {
                             format!(
@@ -1059,6 +1081,43 @@ impl Dialog {
             });
         })
         .detach();
+    }
+
+    /// End the sign-in that kept this one from starting, then start this one.
+    fn end_other(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.other.clone() else {
+            return;
+        };
+        if self.stage != Stage::Choose || !self.can_continue() {
+            return;
+        }
+        self.busy = true;
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
+        let ended = cx
+            .background_executor()
+            .spawn(async move { connection.cancel_account_sign_in(&machine, &id) });
+        cx.spawn(async move |this, cx| {
+            let ended = ended.await;
+            let _ = this.update(cx, |dialog, cx| {
+                dialog.busy = false;
+                match ended {
+                    Err(failure) if lost(&failure) => {
+                        dialog.note = Some(dialog.refusal(failure));
+                    }
+                    // Cancelled, or over before: were it still under way, the
+                    // start would say so again.
+                    _ => {
+                        // Also where the new one can't start just now.
+                        dialog.other = None;
+                        dialog.note = None;
+                        dialog.continue_in_browser(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Surface Core's refusal message uniformly for local and remote machines.
@@ -2086,10 +2145,13 @@ fn maybe_started(failure: &Failure, start: &Start) -> bool {
     if !matches!(start, Start::Renew { .. }) {
         return false;
     }
-    match failure {
-        Failure::Refused(refusal) if refusal.reason.as_deref() == Some("sign_in_running") => true,
-        _ => lost(failure),
-    }
+    under_way_elsewhere(failure) || lost(failure)
+}
+
+/// Whether Core refused since a sign-in to the CLI is under way already.
+fn under_way_elsewhere(failure: &Failure) -> bool {
+    matches!(failure, Failure::Refused(refusal)
+        if refusal.reason.as_deref() == Some("sign_in_running"))
 }
 
 /// Whether Core's answer was lost or unreadable, or Core answered with an
@@ -2464,6 +2526,20 @@ impl Dialog {
                 )
                 // Not where no CLI listed can be signed in to: each row says why.
                 .children((!self.read || any).then(|| {
+                    if self.other.is_some() && self.note.is_some() {
+                        return ui::button_if(
+                            can,
+                            "sign-in-end-other",
+                            "End it and start again",
+                            Button::Primary,
+                        )
+                        .debug_selector(|| "sign-in-end-other".into())
+                        .when(can, |el| {
+                            el.on_click(ui::fresh_click(
+                                cx.listener(|dialog, _, _, cx| dialog.end_other(cx)),
+                            ))
+                        });
+                    }
                     ui::button_if(
                         can,
                         "sign-in-continue",

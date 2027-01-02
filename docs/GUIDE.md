@@ -927,6 +927,9 @@ Closing the window, or quitting the app, also cancels one this dialog started
 that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:
 choose **Cancel** in the dialog to cancel it.
+If another sign-in to the same CLI is already under way, as after the app was
+killed during one, choose **End it and start again**. Left alone, it ends when
+it expires.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account

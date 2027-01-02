@@ -910,12 +910,12 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     harness.read(|_, cx| {
         let dialog = refused.read(cx);
         assert!(dialog.action().is_none());
-        assert_eq!(dialog.note.as_deref(), Some("Finish the active sign-in."));
+        assert_eq!(dialog.note, Some(words::sign_in_under_way("codex")));
     });
     assert!(
         !harness.core.requests()[since..]
             .iter()
-            .any(|request| request.method == "GET" && request.path.contains("/sign-ins"))
+            .any(|request| request.method == "GET" && request.path.contains("/sign-ins/"))
     );
     harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
@@ -1078,6 +1078,115 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         !harness.core.requests()[since..]
             .iter()
             .any(|request| request.method == "DELETE")
+    );
+    harness.finish();
+}
+
+/// As after the app was killed during a sign-in: Core still holds that one.
+#[gpui::test]
+fn a_sign_in_left_under_way_is_ended_on_asking_and_then_the_new_one_starts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let under_way = |id: &str| {
+        FakeReply::ok(json!({"items": [
+            {"id": "another-cli", "runtime": "claude", "state": "waiting"},
+            {"id": id, "runtime": "codex", "state": "waiting"}
+        ]}))
+    };
+    let refused = |status: u16, detail: Value| FakeReply::json(status, json!({"detail": detail}));
+    let (starts, left, later) = (
+        path("/sign-ins"),
+        path("/sign-ins/left"),
+        path("/sign-ins/later"),
+    );
+    harness.core.route(
+        "POST",
+        &starts,
+        refused(
+            409,
+            json!({"code": "conflict", "reason": "sign_in_running",
+                "message": "Finish the active sign-in."}),
+        ),
+    );
+    harness.core.route("GET", &starts, under_way("left"));
+    harness.core.route(
+        "DELETE",
+        &left,
+        refused(
+            503,
+            json!({"code": "unavailable", "message": "Core is restarting."}),
+        ),
+    );
+    add(&mut harness, &accounts, Some("codex"));
+    let adding = dialog(&harness, &accounts);
+    harness.update(|_, _, cx| adding.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| adding.read(cx).note.is_some());
+    let since = harness.core.requests().len();
+    let changes = |harness: &BoundViewHarness| -> Vec<(String, String)> {
+        harness.core.requests()[since..]
+            .iter()
+            .filter(|request| request.method != "GET")
+            .map(|request| (request.method.clone(), request.path.clone()))
+            .collect()
+    };
+    let end = |path: &String| ("DELETE".to_owned(), path.clone());
+    let start = ("POST".to_owned(), starts.clone());
+
+    // While it can't be ended nothing starts, and it can be asked again.
+    click(&mut harness, "sign-in-end-other");
+    harness.wait_until(|_, cx| adding.read(cx).note.as_deref() == Some("Core is restarting."));
+    assert_eq!(changes(&harness), [end(&left)]);
+
+    // It was completed and another began since: that one is left alone.
+    // Held meanwhile, the dialog starts nothing and says nothing outdated.
+    harness.core.route(
+        "DELETE",
+        &left,
+        refused(
+            409,
+            json!({"code": "conflict", "reason": "already_completed",
+                "message": "This sign-in already completed."}),
+        ),
+    );
+    harness.core.route("GET", &starts, under_way("later"));
+    harness.update(|_, _, cx| {
+        adding.update(cx, |dialog, cx| {
+            dialog.end_other(cx);
+            dialog.held = true;
+        })
+    });
+    harness.wait_until(|_, cx| !adding.read(cx).busy);
+    harness.read(|_, cx| {
+        let dialog = adding.read(cx);
+        assert_eq!((&dialog.note, &dialog.other), (&None, &None));
+    });
+    assert_eq!(changes(&harness), [end(&left), end(&left)]);
+
+    // Only asked again is the later one ended, and the new one starts.
+    harness.update(|_, _, cx| {
+        adding.update(cx, |dialog, cx| {
+            dialog.held = false;
+            dialog.continue_in_browser(cx);
+        })
+    });
+    harness.wait_until(|_, cx| adding.read(cx).other.as_deref() == Some("later"));
+    let new = sign_in("new", "waiting", "none", None);
+    let gone = || FakeReply::raw(204, "");
+    harness.core.route("DELETE", &later, gone());
+    harness.core.route("DELETE", &path("/sign-ins/new"), gone());
+    harness
+        .core
+        .route("GET", &path("/sign-ins/new"), FakeReply::ok(&new));
+    harness.core.route("POST", &starts, FakeReply::ok(new));
+    click(&mut harness, "sign-in-end-other");
+    harness.wait_until(|_, cx| {
+        let action = adding.read(cx).action();
+        action.is_some_and(|action| action.id == "new")
+    });
+    assert_eq!(
+        changes(&harness),
+        [end(&left), end(&left), start.clone(), end(&later), start]
     );
     harness.finish();
 }
