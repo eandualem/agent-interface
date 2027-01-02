@@ -26,7 +26,8 @@ const HIDDEN: Duration = STREAMED;
 /// From the end of one read to one the push stream asks for, as a third of
 /// [`STREAMED`]. Many changes together, or a stream that breaks again and again,
 /// then leave room on a slow line. A person's own action never waits for it, nor
-/// does a restart that the last list does not tell of as it is.
+/// does a restart that the last list does not tell of as it is, nor an agent's new
+/// place or access.
 const APART: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
 /// How long the service may take in a pass to say what it is. The runs and the
 /// next roster wait for that.
@@ -100,7 +101,8 @@ pub struct BoundRosterSource {
 enum Ask {
     /// End.
     Stop,
-    /// Read at once: a person waits for it, or a pane for its agent's restart.
+    /// Read at once: a person waits for it, a pane for its agent's restart, or the
+    /// last list names a machine or a mode that an agent no longer runs on or in.
     Read,
     /// Read, but not within [`APART`] of the last read: the push stream says
     /// that something changed.
@@ -196,8 +198,8 @@ impl BoundRosterSource {
     /// stream is open, and 15 seconds after each while no window shows the
     /// roster ([`Self::set_shown`]). The stream, when the connection has one, changes an
     /// agent's state or wait and the runs at once. A restart that the last list does
-    /// not hold, and the end of one, are read at once. For anything else, and when it
-    /// ends, it asks for a read, which comes at least five seconds after the last
+    /// not hold, the end of one, and a new place or access are read at once. For
+    /// anything else, and when it ends, it asks for a read, which comes at least five seconds after the last
     /// one. What the service says of tmux and then the runs are read after each
     /// roster is published, so states never wait on them. The
     /// connection retains its verified identity and socket for this worker's
@@ -550,6 +552,12 @@ fn watch(
                         Change::Restart { id, under_way } => {
                             let step = if under_way { Ask::Restarting(id) } else { Ask::Read };
                             let _ = refresh.send(step);
+                            return;
+                        }
+                        // A started agent's state and its runs show at once. Only the
+                        // list says in which mode and on which machine.
+                        Change::PlaceOrAccess => {
+                            let _ = refresh.send(Ask::Read);
                             return;
                         }
                         Change::Read => {

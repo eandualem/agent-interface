@@ -1981,8 +1981,10 @@ for a registration the roster doesn't hold or can't be read each ask the roster
 worker for a read. An `agent.access` at a revision the list already holds asks too: the
 revision counts the record's edits, and Core repeats the event when a launch changes what
 the list makes of it, such as the mode a session runs in.
-Such a read begins five seconds after the end of the last one at the earliest
-(`APART`), so that many changes together, or a stream that breaks again and
+A new place or access is read at once: the state and the runs of an agent that was
+started or moved show before that read, and only the list says in which mode it runs and
+on which machine. Any other such read begins five seconds after the end of the last one
+at the earliest (`APART`), so that many changes together, or a stream that breaks again and
 again, don't fill a slow line with whole lists. What a person does
 (`read_now`, a window that shows again) is read at once. So is a restart that the
 last list doesn't tell of as it is: the list has a restart only while it is under
@@ -1990,8 +1992,7 @@ way, a pane asks how it ended only once it has seen it there, and a pane on anot
 machine opens again only after a newer list. So a step of a restart is read at once
 until a list holds that restart, and its end always. While the last list holds any,
 the stream's opening and its end, `resync` and a frame that can't be read
-(`Change::Read`) are read at once too, since the restart may have ended unheard. A new
-place or access never is. A restart that begins and ends between two reads, while the stream is
+(`Change::Read`) are read at once too, since the restart may have ended unheard. A restart that begins and ends between two reads, while the stream is
 down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
