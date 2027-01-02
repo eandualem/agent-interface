@@ -910,7 +910,7 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     harness.read(|_, cx| {
         let dialog = refused.read(cx);
         assert!(dialog.action().is_none());
-        assert_eq!(dialog.note.as_deref(), Some("Finish the active sign-in."));
+        assert_eq!(dialog.note, Some(words::sign_in_under_way("codex")));
     });
     assert!(
         !harness.core.requests()[since..]
@@ -1078,6 +1078,86 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         !harness.core.requests()[since..]
             .iter()
             .any(|request| request.method == "DELETE")
+    );
+    harness.finish();
+}
+
+/// As after the app was killed during a sign-in: Core still holds that one.
+#[gpui::test]
+fn a_sign_in_left_under_way_is_ended_on_asking_and_then_the_new_one_starts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    harness.core.route(
+        "POST",
+        &path("/sign-ins"),
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "sign_in_running",
+                "message": "Finish the active sign-in."
+            }}),
+        ),
+    );
+    harness.core.route(
+        "GET",
+        &path("/sign-ins"),
+        FakeReply::ok(json!({"items": [
+            {"id": "another-cli", "runtime": "claude", "state": "waiting"},
+            {"id": "left", "runtime": "codex", "state": "waiting"}
+        ]})),
+    );
+    harness.core.route(
+        "DELETE",
+        &path("/sign-ins/left"),
+        FakeReply::json(
+            503,
+            json!({"detail": {"code": "unavailable", "message": "Core is restarting."}}),
+        ),
+    );
+    add(&mut harness, &accounts, Some("codex"));
+    let adding = dialog(&harness, &accounts);
+    harness.update(|_, _, cx| adding.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| adding.read(cx).note.is_some());
+    let since = harness.core.requests().len();
+    let changes = |harness: &BoundViewHarness| -> Vec<(String, String)> {
+        harness.core.requests()[since..]
+            .iter()
+            .filter(|request| request.method != "GET")
+            .map(|request| (request.method.clone(), request.path.clone()))
+            .collect()
+    };
+    let end = ("DELETE".to_owned(), path("/sign-ins/left"));
+
+    // While it can't be ended nothing starts, and it can be asked again.
+    click(&mut harness, "sign-in-end-other");
+    harness.wait_until(|_, cx| adding.read(cx).note.as_deref() == Some("Core is restarting."));
+    assert_eq!(changes(&harness), [end.clone()]);
+
+    let new = sign_in("new", "waiting", "none", None);
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/left"), FakeReply::raw(204, ""));
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/new"), FakeReply::raw(204, ""));
+    harness
+        .core
+        .route("GET", &path("/sign-ins/new"), FakeReply::ok(&new));
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(new));
+    click(&mut harness, "sign-in-end-other");
+    harness.wait_until(|_, cx| {
+        adding
+            .read(cx)
+            .action()
+            .is_some_and(|action| action.id == "new")
+    });
+    assert_eq!(
+        changes(&harness),
+        [end.clone(), end, ("POST".to_owned(), path("/sign-ins"))]
     );
     harness.finish();
 }

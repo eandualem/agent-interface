@@ -254,6 +254,9 @@ pub(super) struct Dialog {
     unreachable: bool,
     /// What went wrong, in the person's words.
     note: Option<String>,
+    /// The last start was refused since another sign-in to the CLI is under
+    /// way: as long as the note says so, the owner can end that one.
+    other: bool,
     /// The clipboard's text when the paste step was first shown, and at
     /// each change since: only a change is picked up.
     clipboard: Option<Option<String>>,
@@ -963,6 +966,7 @@ impl Dialog {
         self.busy = true;
         self.adopted = false;
         self.note = None;
+        self.other = false;
         self.unsure = false;
         self.stage = Stage::Starting;
         let reply = Reply::asked();
@@ -1043,7 +1047,10 @@ impl Dialog {
                             // Recheck the target without adopting or replaying a start.
                             cx.emit(Picked(dialog.machine().to_owned()));
                         }
-                        dialog.note = Some(if pending {
+                        dialog.other = new && under_way_elsewhere(&failure);
+                        dialog.note = Some(if dialog.other {
+                            words::sign_in_under_way(dialog.runtime.as_deref().unwrap_or_default())
+                        } else if pending {
                             "A sign-in is already running on that machine. Check its accounts before trying again.".into()
                         } else if leaving {
                             format!(
@@ -1059,6 +1066,44 @@ impl Dialog {
             });
         })
         .detach();
+    }
+
+    /// End the sign-in under way that kept this one from starting, then start
+    /// this one. Core runs one at a time for a CLI, so the CLI tells which.
+    fn end_other(&mut self, cx: &mut Context<Self>) {
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        if !self.other || self.stage != Stage::Choose || !self.can_continue() {
+            return;
+        }
+        self.busy = true;
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
+        let ended = cx.background_executor().spawn(async move {
+            for active in connection.account_sign_ins(&machine)? {
+                if active.runtime != runtime || active.state.ended() {
+                    continue;
+                }
+                match connection.cancel_account_sign_in(&machine, &active.id) {
+                    Err(failure) if !missing(&failure) => return Err(failure),
+                    _ => {}
+                }
+            }
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let ended = ended.await;
+            let _ = this.update(cx, |dialog, cx| {
+                dialog.busy = false;
+                match ended {
+                    Ok(()) => dialog.continue_in_browser(cx),
+                    Err(failure) => dialog.note = Some(dialog.refusal(failure)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Surface Core's refusal message uniformly for local and remote machines.
@@ -2086,10 +2131,13 @@ fn maybe_started(failure: &Failure, start: &Start) -> bool {
     if !matches!(start, Start::Renew { .. }) {
         return false;
     }
-    match failure {
-        Failure::Refused(refusal) if refusal.reason.as_deref() == Some("sign_in_running") => true,
-        _ => lost(failure),
-    }
+    under_way_elsewhere(failure) || lost(failure)
+}
+
+/// Whether Core refused since a sign-in to the CLI is under way already.
+fn under_way_elsewhere(failure: &Failure) -> bool {
+    matches!(failure, Failure::Refused(refusal)
+        if refusal.reason.as_deref() == Some("sign_in_running"))
 }
 
 /// Whether Core's answer was lost or unreadable, or Core answered with an
@@ -2464,6 +2512,18 @@ impl Dialog {
                 )
                 // Not where no CLI listed can be signed in to: each row says why.
                 .children((!self.read || any).then(|| {
+                    if self.other && self.note.is_some() {
+                        return ui::button_if(
+                            can,
+                            "sign-in-end-other",
+                            "End it and start again",
+                            Button::Primary,
+                        )
+                        .debug_selector(|| "sign-in-end-other".into())
+                        .when(can, |el| {
+                            el.on_click(cx.listener(|dialog, _, _, cx| dialog.end_other(cx)))
+                        });
+                    }
                     ui::button_if(
                         can,
                         "sign-in-continue",
