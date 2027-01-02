@@ -69,10 +69,7 @@ fn enabling_development_access_waits_for_restart_and_keeps_command_grants(
         assert_eq!(h.lines(path.as_str().unwrap()), 1);
     }
     assert_eq!(
-        h.lines(
-            "No extra writable folders: it keeps its workspace, private home and temporary \
-             folder."
-        ),
+        h.lines("No extra writable folders: it can write where it could before."),
         1
     );
     let grants = |h: &AccessHarness| {

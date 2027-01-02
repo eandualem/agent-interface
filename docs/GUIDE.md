@@ -2001,9 +2001,11 @@ with; **Make it ROLE** confirms it.
 
 The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 
-- **Sandbox**: **Sandboxed** keeps it OS-confined to its workspace and its
-  grants; **Unsandboxed** runs it without OS confinement. Choosing the other
-  mode first checks what switching does: it lists why it can't switch, or says
+- **Sandbox**: **Sandboxed** runs it with OS confinement: it reaches its own
+  folders, its grants, the tools that **Development Access** opens, and the
+  folders that its machine opens to all its agents, which are set under Machines
+  and not listed here. **Unsandboxed** runs it without OS confinement.
+  Choosing the other mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.
   A switch takes effect when the agent next starts: while a session started

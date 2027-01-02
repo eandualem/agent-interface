@@ -129,8 +129,9 @@ impl Pane {
             )));
         }
         card = card.child(note(
-            "When on, it reads and runs installed tools inside its sandbox, with no access to \
-             personal files, credentials or other agents’ folders outside the listed paths.",
+            "When on, it reads and runs installed tools inside its sandbox. The switch itself \
+             opens no personal files, credentials or other agents’ folders outside the listed \
+             paths.",
         ));
         if !state.read_only.is_empty() {
             card = card.child(note("Read-only from its next start, if on"));
@@ -140,8 +141,7 @@ impl Pane {
         }
         if state.writable.is_empty() {
             card = card.child(note(
-                "No extra writable folders: it keeps its workspace, private home and temporary \
-                 folder.",
+                "No extra writable folders: it can write where it could before.",
             ));
         } else {
             card = card.child(note("Writable too from its next start, if on"));
