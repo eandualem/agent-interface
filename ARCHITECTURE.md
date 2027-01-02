@@ -195,9 +195,10 @@ A state that Core marks as stale stays as it is, with those words beside it
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
 gives its state the same reading, but only while the roster has that registration under
-the name, and a change of the roster alone draws the card anew. Core starts and
-restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
-while the roster has another registration under it. The agents panel and a new pane's
+the name, and a change of the roster alone draws the card anew. While the roster has
+another registration under the name, the card offers no Resume, Start, Restart or Stop:
+Core would refuse them, and an older one, which can't check a start, would start that
+other agent. The agents panel and a new pane's
 list place, fold, order and count each agent by the home's state, and take only its mark
 and its word from `known`. `LiveAgents::offline` alone says which agents are offline:
 those the home calls so, without the ones a swarm brought. Jump and a new pane find them
@@ -271,10 +272,11 @@ roster read before the refusal still lists that agent, so the pane remembers the
 registration refused (`LiveTerminal::refused`) until a roster lists someone else or
 nobody, or a read begun after the refusal lists the agent. Until then no card offers
 to start a stopped agent, as the roster that lists it is the older one and a joined
-machine's service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
-itself, whatever Core refused. If it loses a session that a person opened so before
-a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
-person opens the next one. `blocks_an_open` is the one answer that the retry, the
+machine's service starts whoever has the name. A person's **Open again** meanwhile goes
+by the name alone, and drops an open of the agent before that is still under way. The
+pane never does so by itself, whatever Core refused. If it loses a session that a
+person opened so before a roster named its agent (`Unnamed`), the name can be a third
+agent's, and only a person opens the next one. `blocks_an_open` is the one answer that the retry, the
 roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
 is shown whatever the roster lists, as that is older: an agent just registered may
 not be in it yet. When the pane opened without a known registration (for example

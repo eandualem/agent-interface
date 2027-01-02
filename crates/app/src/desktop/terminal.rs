@@ -919,6 +919,7 @@ impl LiveTerminal {
                 // Open it as soon as it is up, not after an earlier backoff.
                 self.retry = Retry::default();
             }
+            self.card.answered_on = self.hosting(&agent);
             self.launch_result = Some(result);
             self.launch_result_agent = Some(agent);
             self.forget_ended_launch();
@@ -1409,8 +1410,12 @@ impl LiveTerminal {
         let own = self.registration.clone();
         self.choose_listed(cx);
         if own.is_some() && self.registration != own {
-            // The person takes whoever has the name.
+            // The person takes whoever has the name. An open under way is of the agent
+            // before, and so is what the last session left.
             self.let_go_of_the_start();
+            self.task = None;
+            self.connecting = false;
+            self.session_over = true;
         }
         self.awaited |= self.launching || self.launch_worked();
         // An earlier refusal is not this open's answer.
@@ -3079,11 +3084,20 @@ mod tests {
         state: &str,
         registration: &str,
     ) -> crate::desktop::agent_status::LiveAgents {
+        listed_on(core, "other-machine", state, registration)
+    }
+
+    fn listed_on(
+        core: &crate::desktop::tests::FakeCore,
+        machine: &str,
+        state: &str,
+        registration: &str,
+    ) -> crate::desktop::agent_status::LiveAgents {
         let mut running = agent_interface_roster::Snapshot::default();
         let listed = serde_json::json!({ "items": [{
             "name": "worker", "registration_id": registration,
             "runtime": "codex", "state": state, "online": state == "starting",
-            "machine": { "id": "other-machine", "name": "laptop" }
+            "machine": { "id": machine, "name": "laptop" }
         }] });
         running.update(listed.to_string().as_bytes());
         let profile = core.connection().identity().clone();
@@ -3121,6 +3135,95 @@ mod tests {
             assert_eq!(said.as_deref(), Some(EXITED), "{runtime:?}");
             vcx.refresh().unwrap();
             assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+        }
+    }
+
+    /// The roster can place the agent on another machine before Core says why its CLI
+    /// exited there. The pane that follows it keeps that reason. One heard before is of
+    /// the machine that the agent left.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_pane_that_moves_keeps_why_its_agent_did_not_start_there(cx: &mut gpui::TestAppContext) {
+        use agent_interface_roster::lifecycle::Outcome;
+        const OWN: &str = "019a7b201f007a528b136c4d2e9f0a17";
+        for listed_first in [true, false] {
+            let (core, terminal, vcx) = stopped_worker("moved-start", cx);
+            let here = core.connection().identity().installation_id.clone();
+            let at_home = listed_on(&core, &here, "offline", OWN);
+            let away = listed_on(&core, "other-machine", "offline", OWN);
+            terminal.update(vcx, |terminal, cx| {
+                let there = terminal.target.leaf.clone();
+                let attachment = terminal.target.leaf.attachment.as_mut();
+                attachment.unwrap().remote_profile = None;
+                terminal.set_restart(Some(("worker".into(), at_home)), cx);
+                terminal.launching = true;
+                terminal.card.ask(Launch::Resume);
+                if listed_first {
+                    terminal.set_restart(Some(("worker".into(), away.clone())), cx);
+                }
+                let why = Outcome::Refused(EXITED.into());
+                terminal.take_launch_answer("worker".into(), why, cx);
+                assert!(terminal.launch_refused());
+                terminal.set_restart(Some(("worker".into(), away)), cx);
+                terminal.retarget(&there, cx);
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while terminal.read_with(vcx, |terminal, _| terminal.connecting) {
+                assert!(Instant::now() < deadline, "the open did not end");
+                vcx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("resume-agent").is_some());
+            let said = vcx.debug_bounds("terminal-launch-result").is_some();
+            assert_eq!(said, listed_first, "listed there first: {listed_first}");
+        }
+    }
+
+    /// Core can answer a start before the roster lists the agent. A pane of this machine
+    /// that can't open it then says why. Only a session that tmux does not have yet is
+    /// waited for.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_started_agents_pane_on_this_machine_says_why_it_cannot_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::{FakeCore, FakeReply};
+        let tmux = agent_interface_test_support::TmuxServer::start().expect("start tmux server");
+        for (socket, says) in [(Some("/another/profile/tmux"), true), (None, false)] {
+            let core = FakeCore::start_with_tmux("unopened-here", Some(tmux.socket().unwrap()));
+            let (core, terminal, vcx) = stopped_worker_on(core, cx);
+            let started = serde_json::json!({
+                "ok": true, "session": "worker", "already_existed": false, "ready": "ready"
+            });
+            core.route("POST", START, FakeReply::ok(started));
+            terminal.update(vcx, |terminal, cx| {
+                let attachment = terminal.target.leaf.attachment.as_mut().unwrap();
+                attachment.remote_profile = None;
+                attachment.source_socket = socket.map(str::to_owned);
+                terminal.launch(Launch::Resume, terminal.listed_registration(), cx);
+            });
+            launch_settles(&terminal, vcx);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while terminal.read_with(vcx, |terminal, _| terminal.connecting) {
+                assert!(Instant::now() < deadline, "the open did not end");
+                vcx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            terminal.read_with(vcx, |terminal, _| {
+                assert_eq!(terminal.missing, !says, "{:?}", terminal.error);
+            });
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("stopped-card").is_some());
+            let said = vcx.debug_bounds("terminal-launch-result").is_some();
+            assert_eq!(said, says, "{socket:?}");
+            assert_eq!(vcx.debug_bounds("reopen-remote").is_some(), says);
         }
     }
 

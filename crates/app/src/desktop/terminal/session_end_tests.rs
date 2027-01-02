@@ -739,17 +739,24 @@ fn a_new_pane_left_to_a_person_before_it_opens_is_opened_by_one(cx: &mut TestApp
     pane.wait("open that a person asked for", NO_TICK, cx, attached);
 }
 
-/// Core refuses the agent that the pane had before. That is no answer to a person
-/// who chose, while that open was under way, whichever has the name now.
+/// A person can choose whichever has the name now while an open of the agent before is
+/// under way. The pane then opens the one chosen, whatever Core says of the other.
 #[gpui::test]
 fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContext) {
+    const CHOSEN: &str = "The one chosen has no session.";
     let core = FakeCore::start("chosen-meanwhile");
-    core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
-    core.register("worker", Some("another"));
+    core.route_fn("POST", "/api/terminals/open", |open| {
+        if open.json()["expected_registration_id"] == "own" {
+            FakeReply::refused(403, "forbidden", "Not allowed to open the one before.")
+        } else {
+            FakeReply::refused(404, "not_found", CHOSEN)
+        }
+    });
     let profile = core.profile_id().to_owned();
     let pane = show(core, "worker", Some(profile), cx);
-    pane.wait("first open", NO_TICK, cx, attached);
-    let first = pane.view(cx);
+    pane.wait("first open fails", NO_TICK, cx, |terminal, _| {
+        !terminal.connecting
+    });
     pane.terminal.update(cx, |terminal, cx| {
         terminal.registration = Some("own".into());
         terminal.start(cx);
@@ -757,13 +764,13 @@ fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContex
         terminal.reopen_remote(cx);
         assert!(terminal.connecting && terminal.registration.is_none());
     });
-    pane.wait("open of the one chosen", NO_TICK, cx, attached_again(first));
-    let asked = pane.core.requests();
-    let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
-    let expected: Vec<_> = opens
-        .map(|open| open.json().get("expected_registration_id").cloned())
-        .collect();
-    assert_eq!(expected, [None, Some("own".into()), None]);
+    pane.wait("end of the opens", NO_TICK, cx, |terminal, _| {
+        !terminal.connecting
+    });
+    let said = pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.error.clone());
+    assert_eq!(said.as_deref(), Some(CHOSEN));
 }
 
 /// An unchecked open begun before the pane knew its registration is dropped if

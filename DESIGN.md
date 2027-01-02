@@ -251,9 +251,11 @@ extending an existing component to drawing a similar one in a view.
   answer has come yet, on a line of its own in `text_2`; a refusal says **Could not resume** in
   `attention_text` with Core's reason whole on its own line (with **Open
   again** in place of Resume and Start new once the roster lists a remote
-  agent running). A remote agent Core started whose pane cannot open says
-  **Could not open** with the open's error, and offers **Open again** and
-  Detach; one listed stopped again since its start goes back to Stopped.
+  agent running). When Core started the agent but its pane cannot open, the card
+  says **Could not open** with the open's error, and offers **Open again** and
+  Detach; a session that tmux on this machine does not have yet is waited for. Once
+  the roster lists the agent running, the card is gone and the pane itself says why.
+  One listed stopped again since its start goes back to Stopped.
   A terminal notice stands above the card, even when its reason or buttons wrap.
   In a short pane the card scrolls in the space below the notice.
   When the agent's machine can start it in another CLI, Start new has a

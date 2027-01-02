@@ -44,7 +44,7 @@ enum Over {
         resume: bool,
         reason: String,
     },
-    /// Core started it, but its remote pane could not open, saying why.
+    /// Core started it, but its pane could not open, saying why.
     Unopened(String),
 }
 
@@ -63,6 +63,8 @@ pub(super) struct Card {
     /// When it was asked for, in epoch seconds, and since when the roster
     /// listed the agent stopped then.
     asked: Option<(f64, Option<f64>)>,
+    /// The machine that the roster placed the agent on as Core answered it.
+    pub(super) answered_on: Option<String>,
     /// When the age or the wait next reads otherwise, and the redraw then.
     turn: Option<(f64, Task<()>)>,
     /// The CLIs the agent's machine can start it in, `(runtime, name)`,
@@ -158,7 +160,7 @@ impl LiveTerminal {
     }
 
     /// The machine the roster places the agent `name` on.
-    fn hosting(&self, name: &str) -> Option<String> {
+    pub(super) fn hosting(&self, name: &str) -> Option<String> {
         let roster = self.roster.as_ref()?;
         // The roster names no machine for an agent of the connected one.
         match roster.machine(name) {
@@ -198,14 +200,15 @@ impl LiveTerminal {
         // A remote agent the roster lists running, whose pane failed to open.
         let reopens = agent.is_none() && self.target.remote_bound() && ended.error.is_some();
         match (&self.launch_result, launch) {
-            // Its remote pane stopped trying to open, or the service failed at it
-            // several times: say why.
-            (_, Some(_)) if started && self.agent.is_some() && self.target.remote().is_some() => {
-                self.error.clone().map(Over::Unopened)
-            }
+            // Its pane could not open, or the service failed at a remote one several
+            // times: say why. A session that tmux does not have yet is waited for.
             // Once the roster lists it running, the pane's own end says what
             // is wrong, with Open again for a remote one.
-            (_, Some(launch)) if started && self.agent.is_some() => Some(Over::Starting(launch)),
+            (_, Some(launch)) if started && self.agent.is_some() => {
+                let waits = self.missing && self.target.remote().is_none();
+                let why = self.error.clone().filter(|_| !waits);
+                Some(why.map_or(Over::Starting(launch), Over::Unopened))
+            }
             // While the pane offers a launch, or Open again.
             (
                 Some(
