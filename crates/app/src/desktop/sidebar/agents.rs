@@ -718,7 +718,8 @@ impl Browser {
                 };
                 let row_el = ui::text(
                     div()
-                        .id(SharedString::from(id))
+                        .id(SharedString::from(id.clone()))
+                        .debug_selector(|| id)
                         .flex()
                         .flex_shrink_0()
                         .items_center()

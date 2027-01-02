@@ -20,8 +20,9 @@ use super::reconnecting::{
     resolve_the_profile_unseen, show_tab, worker_on_another_machine,
 };
 use super::{
-    SCENARIO_TIMEOUT, close_browser, end_session, focus_terminal_pane, terminal_screen_text,
-    type_terminal_text, wait_for_save, wait_for_terminal_text, wait_until,
+    SCENARIO_TIMEOUT, close_browser, end_session, focus_terminal_pane, open_bound_browser,
+    route_default_core, terminal_screen_text, type_terminal_text, wait_for_save,
+    wait_for_terminal_text, wait_until,
 };
 use crate::{
     desktop::{
@@ -928,5 +929,67 @@ fn a_pane_never_asks_by_the_name_alone_after_a_refusal(cx: &mut TestAppContext) 
     let expected = expected(&core);
     assert!(expected.len() > 3, "it goes on trying");
     assert!(own.is_some() && expected.iter().all(|sent| *sent == own));
+    close_browser(window, &mut vcx);
+}
+
+/// Serve one review under way, started by the worker registered as `registration`,
+/// and give what the agents panel calls its row.
+fn list_review(core: &FakeCore, registration: &str) -> &'static str {
+    let mut runs: Value = serde_json::from_str(include_str!(
+        "../../../../roster/src/profiles/runs/fixtures/runs.json"
+    ))
+    .unwrap();
+    let mut review = runs["items"][0].take();
+    review["agent"] = json!("worker");
+    review["agent_id"] = json!(registration);
+    review["session"] = json!("run-0193a1b2c3d47e5f8a9b0c1d2e3f4a60");
+    runs["items"] = json!([review]);
+    core.route("GET", "/api/runs", FakeReply::ok(runs));
+    "run-/run-0193a1b2c3d47e5f8a9b0c1d2e3f4a60"
+}
+
+/// While the list of runs can't be read, the last one stands for up to half a
+/// minute. The roster can name another agent by then, and the panel does not show
+/// the run as that one's.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_run_is_not_shown_under_the_agent_that_took_the_name(cx: &mut TestAppContext) {
+    let core = FakeCore::start("name-taken-run");
+    route_default_core(&core);
+    core.route(
+        "GET",
+        "/api/agents",
+        worker_listed(&core, "other-machine", "busy", Some(SHOWN)),
+    );
+    let row = list_review(&core, SHOWN);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        let agents = browser.active_agents();
+        agents.is_some_and(|agents| agents.activity("worker").is_some())
+    });
+    let painted = |vcx: &mut VisualTestContext| {
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
+        vcx.debug_bounds(row).is_some()
+    };
+    assert!(painted(&mut vcx), "its own agent's");
+
+    core.route("GET", "/api/runs", FakeReply::raw(503, ""));
+    list_another(&core, ANOTHER);
+    wait_until(&mut vcx, window, |browser, _| {
+        let agents = browser.active_agents().unwrap();
+        agents.registration_id("worker").as_deref() == Some(ANOTHER)
+    });
+    assert!(!painted(&mut vcx), "another agent's");
+
+    list_review(&core, ANOTHER);
+    wait_until(&mut vcx, window, |browser, _| {
+        let agents = browser.active_agents().unwrap();
+        agents.activity("worker").is_some()
+    });
+    assert!(painted(&mut vcx), "one that the other agent started");
     close_browser(window, &mut vcx);
 }

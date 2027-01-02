@@ -1865,6 +1865,47 @@ mod tests {
 
     /// Each read brings what Core says of tmux: the windows are drawn anew only
     /// once that changes.
+    /// A run goes by the registration that started it, where both are known: the
+    /// roster can list another agent under that name while the runs stay as they were.
+    #[test]
+    fn a_kept_run_stays_with_the_agent_that_started_it() {
+        use agent_interface_roster::profiles::runs::Book;
+
+        let identity = origin("profile", "lifecycle");
+        let (own, another) = ("a".repeat(32), "b".repeat(32));
+        let (own, another) = (Some(own.as_str()), Some(another.as_str()));
+        for (started_by, listed, shown) in [
+            (own, own, true),
+            (own, another, false),
+            // An older Core names no registration.
+            (None, another, true),
+            (own, None, true),
+        ] {
+            let run = serde_json::json!({
+                "run_id": "1".repeat(32), "agent_id": started_by, "agent": "worker",
+                "kind": "review", "label": "Review", "state": "running",
+            });
+            let mut book = Book::default();
+            book.apply(
+                serde_json::from_value(run).unwrap(),
+                std::time::Instant::now(),
+            );
+            let agents = LiveAgents::for_identity(identity.clone(), Snapshot::default());
+            // The runs are the same in both updates: only the roster changes.
+            for (registration, shown) in [(started_by, true), (listed, shown)] {
+                let mut update = observation(&identity, "offline");
+                let worker = update.snapshot.details.get_mut("worker").unwrap();
+                worker.registration_id = registration.map(str::to_owned);
+                update.runs = book.runs().clone();
+                agents.update_bound(update);
+                let case = format!("{started_by:?}, {registration:?}");
+                assert_eq!(agents.activity("worker").is_some(), shown, "{case}");
+                let kept = agents.offline_with_reviews();
+                assert_eq!(kept.contains(&"worker".to_owned()), shown, "{case}");
+            }
+        }
+    }
+
     #[test]
     fn what_core_says_of_tmux_is_news_once() {
         let identity = origin("a", "1");
