@@ -1348,7 +1348,8 @@ other fields—including setup briefs, secrets, tokens, codes, identities,
 and never reach disk. A discussion about code is keyed by a hash of its worktree's
 Git directory and folder, as text is taken before Core has given it an ID, and its
 drafts lie in a file of their own (`drafts::code_store`), so that an app from before
-them still reads the others. Such a draft also keeps its place: the file's path in the
+them still reads the others. Those about videos do too, for the same reason
+(`drafts::store_of`). A draft about code also keeps its place: the file's path in the
 worktree, the lines, their side and commit, never what stands there. Drafts live
 beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,

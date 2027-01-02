@@ -17,8 +17,8 @@
 //!
 //! Files live locally beside the desktop settings under `drafts/<hash>.json`
 //! (one atomic `0600` file per `profile_id`, inside a `0700` directory) and
-//! are never synced or sent to Agent Interface Core. Those about code lie in a
-//! file of their own beside the profile's ([`code_store`]).
+//! are never synced or sent to Agent Interface Core. Those about code and those about
+//! videos lie in files of their own beside the profile's ([`code_store`], [`store_of`]).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -2027,11 +2027,12 @@ fn promote_waiting_with(
 }
 
 /// Count of unsent drafts and uncertain/in-flight sends for `profile_id`, those
-/// about code too, or `None` when some of its saved drafts could not be read and
+/// about code and videos too, or `None` when some of its saved drafts could not be read and
 /// the number isn't known.
 pub(in crate::desktop) fn unsent_count(profile_id: &str) -> Option<usize> {
     let mut store = lock_store();
-    [profile_id, code_store(profile_id).as_str()]
+    let video = store_of(profile_id, Kind::Video);
+    [profile_id, code_store(profile_id).as_str(), video.as_str()]
         .into_iter()
         .map(|name| {
             let count = store.unsent_count(name);
@@ -2049,10 +2050,23 @@ pub(in crate::desktop) fn unsent_count(profile_id: &str) -> Option<usize> {
 /// profile's drafts with one of these among them. An ID holds no space, so this is
 /// no profile's; without an ID there is none here either, and nothing is kept.
 pub(in crate::desktop) fn code_store(profile_id: &str) -> String {
+    beside(profile_id, "code")
+}
+
+/// What stands for `profile_id` where its drafts about a `kind` with an ID are kept. Those
+/// about videos have a file of their own, for the same reason as those about code.
+pub(in crate::desktop) fn store_of(profile_id: &str, kind: Kind) -> String {
+    match kind {
+        Kind::Video => beside(profile_id, "video"),
+        _ => profile_id.to_owned(),
+    }
+}
+
+fn beside(profile_id: &str, what: &str) -> String {
     if profile_id.is_empty() {
         return String::new();
     }
-    format!("{profile_id} code")
+    format!("{profile_id} {what}")
 }
 
 /// Bumped on the UI thread whenever local draft state changes, so views bound

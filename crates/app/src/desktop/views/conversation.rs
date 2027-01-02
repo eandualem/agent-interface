@@ -1051,7 +1051,7 @@ impl Conversation {
         }
         let origin = target.connection.identity().clone();
         let draft_binding = DraftBinding {
-            store: origin.profile_id.clone(),
+            store: drafts::store_of(&origin.profile_id, target.kind),
             origin,
             key: DraftKey::Discussion(DiscussionKey::Artifact {
                 kind: target.kind,
@@ -1635,8 +1635,9 @@ impl Conversation {
         revision_label: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let store = drafts::store_of(&origin.profile_id, kind);
         let same_key = self.draft_binding.as_ref().is_some_and(|existing| {
-            existing.store == origin.profile_id
+            existing.store == store
                 && existing.key
                     == DraftKey::Discussion(DiscussionKey::Artifact {
                         kind,
@@ -1644,7 +1645,7 @@ impl Conversation {
                     })
         });
         let binding = DraftBinding {
-            store: origin.profile_id.clone(),
+            store,
             origin,
             key: DraftKey::Discussion(DiscussionKey::Artifact { kind, id }),
             revision_id,
