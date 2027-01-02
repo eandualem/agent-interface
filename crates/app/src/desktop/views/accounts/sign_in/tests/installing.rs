@@ -309,49 +309,48 @@ fn the_machine_picked_is_read_again_though_another_is_shown(cx: &mut gpui::TestA
 /// the answer or after.
 #[gpui::test]
 fn an_ask_counts_for_its_machine_though_the_dialog_has_left_it(cx: &mut gpui::TestAppContext) {
+    use futures::{FutureExt as _, channel::oneshot};
     let (mut harness, dialog) = remote_dialog("codex", cx);
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
     let writable =
         |harness: &BoundViewHarness| harness.read(|_, cx| accounts.read(cx).writable(PEER));
-    let ask = |harness: &mut BoundViewHarness, revision: u64, reply: FakeReply| {
-        read_again(harness, machine(revision, Value::Null, false));
-        assert!(writable(harness));
-        let held = harness.core.enqueue_held("POST", &install_path(), reply);
-        click(harness, INSTALL);
-        held.wait_arrived();
-        held
+    // As `install` tells it. A request held back would hold the test itself.
+    let ask = |harness: &mut BoundViewHarness| {
+        let (promise, promised) = oneshot::channel::<u64>();
+        let awaited = super::super::Awaited(PEER.into(), promised.shared());
+        harness.update(|_, _, cx| dialog.update(cx, |_, cx| cx.emit(awaited)));
+        harness.visual.run_until_parked();
+        promise
     };
+    read_again(&mut harness, machine(2, Value::Null, false));
+    assert!(writable(&harness));
 
-    // Another machine picked, and this one again before the answer.
-    let since = harness.core.requests().len();
-    let busy = json!({"detail": {"code": "conflict", "message": "Linux is busy."}});
-    let held = ask(&mut harness, 2, FakeReply::json(409, busy));
+    // Another machine picked, and this one again before Core refuses.
+    let promise = ask(&mut harness);
     for to in [MACHINE, PEER] {
         harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(to.into(), cx)));
     }
     read_again(&mut harness, machine(2, Value::Null, false));
+    let since = harness.core.requests().len();
     harness.update(|_, _, cx| {
-        dialog.update(cx, |dialog, cx| {
-            assert!(dialog.installs.is_empty());
-            dialog.install("opencode".into(), cx);
-        });
+        dialog.update(cx, |dialog, cx| dialog.install("opencode".into(), cx));
     });
+    assert_eq!(harness.posts(since), 0);
     assert!(!writable(&harness));
-    held.release();
-    harness.wait_until(|_, cx| accounts.read(cx).writable(PEER));
-    assert_eq!(harness.posts(since), 1);
+    drop(promise);
+    harness.visual.run_until_parked();
+    assert!(writable(&harness));
+    read_again(&mut harness, machine(3, Value::Null, false));
+    assert!(harness.visual.debug_bounds(INSTALL).is_some());
 
     // Closed before the answer.
-    let held = ask(
-        &mut harness,
-        3,
-        FakeReply::json(202, json!({"revision": 4})),
-    );
+    let promise = ask(&mut harness);
     harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
     harness.read(|_, cx| assert!(accounts.read(cx).sign_in.is_none()));
     assert!(!writable(&harness));
-    held.release();
-    harness.wait_until(|_, cx| accounts.read(cx).held_of(PEER).wanted == 4);
+    promise.send(4).unwrap();
+    harness.visual.run_until_parked();
+    harness.read(|_, cx| assert_eq!(accounts.read(cx).held_of(PEER).wanted, 4));
     assert!(!writable(&harness));
     harness.finish();
 }
