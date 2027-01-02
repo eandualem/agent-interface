@@ -174,6 +174,13 @@ impl Service {
     }
 }
 
+/// What Enter and Space press in the notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::desktop) enum Selected {
+    Start,
+    Copy,
+}
+
 /// Subscription for the selected workspace alone.
 pub(in crate::desktop) struct Watch {
     pub(super) origin: Origin,
@@ -182,7 +189,9 @@ pub(in crate::desktop) struct Watch {
     _changes: Subscription,
     _interest: Arc<()>,
     pub(super) panel_key: bool,
-    pub(super) selected: bool,
+    pub(super) selected: Option<Selected>,
+    /// The reason that was copied, until the service is tried again.
+    pub(super) copied: Option<String>,
 }
 
 impl Watch {
@@ -274,8 +283,15 @@ impl Browser {
             {
                 return;
             }
+            let origin = watch.origin.clone();
+            if !matches!(service.read(cx).phase, Phase::Failed(_))
+                && let Some(watch) = &mut browser.service_watch
+            {
+                watch.copied = None;
+                // Copy is gone: the button beside it keeps the keys.
+                watch.selected = watch.selected.map(|_| Selected::Start);
+            }
             if service.read(cx).phase == Phase::Returned && browser.cold() {
-                let origin = watch.origin.clone();
                 browser.retry_profile(Some(&origin), cx);
             }
             if matches!(
@@ -302,7 +318,8 @@ impl Browser {
             _changes: changes,
             _interest: interest,
             panel_key: false,
-            selected: false,
+            selected: None,
+            copied: None,
         });
     }
 

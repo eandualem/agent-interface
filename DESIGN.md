@@ -1025,7 +1025,8 @@ or a join failed, a stopped Core can't be started from a workspace, or a
 profile can't be made or opened, has Copy under it
 (`components::copy_reason`), or Copy the reason by the buttons where it is the line
 under the title. It is no selection, as the
-page's fields and buttons have the keys. What the Join page asks of a field has
+page's fields and buttons have the keys; only in the notice of a stopped Core
+Tab goes on to it from Try again. What the Join page asks of a field has
 none, nor has a join that was denied, lapsed or cancelled. On the Join page the
 reason Core gives for not taking a join on yet is no error: it is `muted` until
 the person cancels. What this computer lacks for the sandbox shows under the

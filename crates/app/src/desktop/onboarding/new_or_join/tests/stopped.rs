@@ -237,6 +237,27 @@ fn why_core_is_not_started_is_copied_under_agents(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// Tab goes from Try again to Copy, and then back to the finder.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn why_core_is_not_started_is_copied_with_the_keyboard(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    machine.write("version", "agent-interface 0.5.8\n");
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    focus_panel(&mut vcx);
+    vcx.simulate_keystrokes("tab tab enter");
+    settle(&mut vcx);
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(too_old(&machine)));
+    // Past Copy, and around to Try again.
+    machine.write("version", "agent-interface 0.5.9\n");
+    vcx.simulate_keystrokes("tab tab enter");
+    wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
+    assert_eq!(machine.actions(), ["start_service"]);
+    close_browser(window, &mut vcx);
+}
+
 /// Core can begin its update after the app looked and before setup answers.
 #[cfg(debug_assertions)]
 #[gpui::test]
@@ -617,7 +638,7 @@ fn a_busy_start_keeps_enter_and_space_out_of_the_finder(cx: &mut TestAppContext)
     assert_eq!(machine.actions(), ["start_service"]);
     window
         .update(&mut vcx, |browser, _, cx| {
-            assert!(browser.service_notice(cx).unwrap().selected);
+            assert!(browser.service_notice(cx).unwrap().selected.is_some());
             let (finder, _) = browser.new_panes.values().next().unwrap();
             assert_eq!(finder.read(cx).query_for_test(), "");
         })

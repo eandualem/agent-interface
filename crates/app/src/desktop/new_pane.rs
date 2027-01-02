@@ -444,7 +444,7 @@ impl NewPane {
     ) {
         if let Some(notice) = &mut notice {
             notice.under_agents = panel;
-            if !panel && notice.selected {
+            if !panel && notice.selected.is_some() {
                 self.scroll.scroll_to_bottom();
             }
         }
