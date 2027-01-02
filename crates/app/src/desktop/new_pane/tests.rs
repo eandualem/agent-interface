@@ -531,11 +531,17 @@ mod gpui_tests {
             id: "machine-elsewhere".into(),
             name: "other".into(),
         };
-        let mut snapshot = busy_lead_snapshot(vec![]);
-        snapshot.details.entry("lead".into()).or_default().machine = Some(remote.clone());
+        let placed = |machine: Option<&agent_interface_roster::Machine>| {
+            let mut snapshot = busy_lead_snapshot(vec![]);
+            let lead = snapshot.details.entry("lead".into()).or_default();
+            lead.registration_id = Some("first".into());
+            lead.machine = machine.cloned();
+            snapshot
+        };
+        let snapshot = placed(Some(&remote));
         let (harness, mut vcx) = Harness::start("np-run", snapshot, cx);
         harness.agents.set_activity(
-            "lead",
+            "first",
             crate::desktop::agent_status::Activity {
                 reviews: vec![agent_groups::Review {
                     reviewer: "reviewer".into(),
@@ -550,11 +556,10 @@ mod gpui_tests {
             .window
             .update(&mut vcx, |pane, _, cx| {
                 let team = pane.team.as_mut().unwrap();
-                team.members
-                    .iter_mut()
-                    .find(|m| m.name == "lead")
-                    .unwrap()
-                    .machine = Some(remote);
+                let mut members = team.members.iter_mut();
+                let lead = members.find(|m| m.name == "lead").unwrap();
+                lead.registration_id = Some("first".into());
+                lead.machine = Some(remote.clone());
                 pane.expanded.insert("lead".into());
                 let view_key = |pane: &NewPane| {
                     pane.choices()
@@ -567,7 +572,7 @@ mod gpui_tests {
 
                 // The team poll still says remote. Enter on the old row must
                 // neither reopen that host nor silently attach locally.
-                harness.agents.update(busy_lead_snapshot(vec![]));
+                harness.agents.update(placed(None));
                 pane.activate(cx);
                 let rows = pane.rows();
                 pane.reconcile(&rows, &rows.iter().map(row_key).collect::<Vec<_>>());
@@ -595,7 +600,7 @@ mod gpui_tests {
         const VIEW: &str = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
         let (harness, mut vcx) = Harness::start("np-run-taken", busy_lead_snapshot(vec![]), cx);
         harness.agents.set_activity(
-            "lead",
+            "first",
             crate::desktop::agent_status::Activity {
                 reviews: vec![agent_groups::Review {
                     reviewer: "reviewer".into(),
@@ -613,11 +618,12 @@ mod gpui_tests {
                 for (listed, live, shown) in [
                     (Some("first"), Some("first"), true),
                     (Some("second"), Some("first"), false),
-                    (Some("second"), Some("second"), true),
-                    (Some("second"), Some("third"), false),
-                    // An older Core names no registration.
-                    (None, Some("third"), true),
-                    (Some("second"), None, true),
+                    (Some("first"), Some("second"), false),
+                    (Some("second"), Some("second"), false),
+                    // A session of that name that is no agent's.
+                    (None, Some("first"), false),
+                    (Some("first"), None, false),
+                    (None, None, false),
                 ] {
                     let members = &mut pane.team.as_mut().unwrap().members;
                     let lead = members.iter_mut().find(|member| member.name == "lead");

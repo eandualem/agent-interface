@@ -611,14 +611,12 @@ impl NewPane {
                 .is_some_and(|member| self.origin.remote_profile(member).is_none())
         };
         let local_machine = self.agents.local_machine_id();
-        // This list and the roster the runs go by are read apart: one of them can
-        // already have another agent under the name.
-        let runs_are_its = |name: &str| {
-            let listed = listed_first
-                .get(name)
-                .and_then(|member| member.registration_id.as_deref());
-            let live = self.agents.registration_id(name);
-            listed.is_none_or(|listed| live.is_none_or(|live| live == listed))
+        // This list and the roster that the runs go by are read apart: one of them
+        // can already have another agent under the name.
+        let same_agent = |name: &str| {
+            let listed = listed_first.get(name);
+            listed.and_then(|member| member.registration_id.as_deref())
+                == self.agents.registration_id(name).as_deref()
         };
         let (machines, machines_read) = self.agents.machines();
         let rank = |row: &agent_groups::Row| {
@@ -636,8 +634,7 @@ impl NewPane {
                 reviews: self
                     .agents
                     .activity(name)
-                    // A missed run-list read can outlive the registration.
-                    .filter(|_| self.agents.registered(name) == Some(true) && runs_are_its(name))
+                    .filter(|_| same_agent(name))
                     .map(|activity| activity.reviews.clone())
                     .unwrap_or_default(),
                 // The chooser opens an agent's browsers, not one of their pages.
