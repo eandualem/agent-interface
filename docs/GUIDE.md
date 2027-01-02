@@ -3714,8 +3714,10 @@ one before. If its chat is open, the chat stays and only the video stops. A vide
 stays paused until you play it again. While another window only covers it, it plays
 on. Choosing another section of the pane closes it.
 
-Playing needs an MP4 with H.264 (8-bit, 4:2:0). When a video is stored in another form,
-ask the agent that made it, if it is still there, for such an MP4 in **Chat**. On Linux
+Playing needs an MP4 with H.264 (8-bit, 4:2:0). Agent Interface Core newer than 0.5.9
+refuses any other file when an agent publishes it, and names a command that converts it.
+For a video stored in another form before that, ask the agent that made it, if it is
+still there, for such an MP4 in **Chat**. On Linux
 playing also needs WebKitGTK 2.54.5 or later, which your distribution updates, and a
 GStreamer decoder for H.264. There a video doesn't fill the screen, and it plays on in a
 minimised window. When a video can't be played, for instance because the machine that
