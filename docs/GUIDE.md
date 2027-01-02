@@ -3722,8 +3722,8 @@ one before. If its chat is open, the chat stays and only the video stops. A vide
 stays paused until you play it again. While another window only covers it, it plays
 on. Choosing another section of the pane closes it.
 
-Playing needs an MP4 with H.264 (8-bit, 4:2:0). Agent Interface Core newer than 0.5.9
-refuses any other file when an agent publishes it, and names a command that converts it.
+Playing needs an MP4 with H.264 (8-bit, 4:2:0). Agent Interface Core 0.6.0 and later
+refuse any other file when an agent publishes it, and name a command that converts it.
 For a video stored in another form before that, ask the agent that made it, if it is
 still there, for such an MP4 in **Chat**. On Linux
 playing also needs WebKitGTK 2.54.5 or later, which your distribution updates, and a

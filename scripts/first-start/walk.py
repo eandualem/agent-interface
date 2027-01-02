@@ -302,7 +302,9 @@ class Walk:
         if self.private(lines):
             # Its page shows an address and maybe a code. Neither is kept.
             picture.unlink()
-            words = ["(a sign-in is under way: neither its picture nor its words are kept)"]
+            words = ["(a sign-in may be on the screen: neither its picture nor its words are kept)"]
+            if MAC:
+                words.append(f"In front: {self.screen.front}")
         else:
             picture.replace(file.with_suffix(".png"))
         file.with_suffix(".txt").write_text("".join(f"{line}\n" for line in words))
@@ -324,7 +326,10 @@ class Walk:
         return next((line for line in lines if re.search(pattern, line["text"].strip())), None)
 
     def private(self, lines):
-        """Whether this may be a sign-in's page. The sandbox's commands have addresses of their own."""
+        """Whether this may be a sign-in's page. The sandbox's commands have addresses of their own.
+        On a Mac only the window in front is read, and the picture shows those behind it too."""
+        if MAC and self.core and self.screen.front != "Agent Interface":
+            return True
         return self.line(lines, SIGN_IN) or (self.line(lines, "://") and not self.line(lines, "sandbox"))
 
     def press(self, line, pattern):
@@ -357,15 +362,23 @@ class Walk:
     def apples_tools(self):
         """Go through Apple's installer, from its question to its end. Why the walk ends there, if so."""
         from mac import APPLES, ON, apples_window
-        before, pressed, end = None, [], time.monotonic() + 2400
+        before, pressed, seen = None, [], time.monotonic()
+        end = seen + 2400
         while time.monotonic() < end:
             lines = self.screen.look(self.scratch / "current.png")
             if not (self.screen.front or "").startswith(APPLES):
-                if not apples_window():
-                    return None if pressed else f"Apple's installer did not open. In front is {self.screen.front}"
+                if "Done" in pressed:
+                    return None
+                # The app takes up to five seconds to bring it forward, and one of its windows may go
+                # before the next one comes.
+                if time.monotonic() - seen < 15:
+                    time.sleep(1)
+                    continue
                 # A person sees no way on: the app said that it is there.
-                self.keep("apples-behind", f"Apple's window is behind {self.screen.front}")
-                return "Apple's window is behind the app's"
+                where = "behind" if apples_window() else "gone, or never came"
+                self.keep("apples-not-in-front", f"Apple's installer is {where}. In front is {self.screen.front}")
+                return f"Apple's installer is {where}, after {', '.join(pressed) or 'nothing'} was pressed in it"
+            seen = time.monotonic()
             # Its progress counts down in numbers.
             said = [re.sub(r"[\d.]+", "N", line["text"]) for line in lines]
             if said != before:
@@ -524,6 +537,11 @@ class Walk:
             if known == left:
                 return name, "it says that what was pressed failed"
             if not button:
+                if MAC and name == LAST:
+                    from mac import TOOLS
+                    # By its whole path: the one in /usr/bin would open Apple's window where there is none.
+                    if shell(f"{TOOLS}/usr/bin/git --version", self.out / "git.txt"):
+                        return name, "the app went on without Git: git.txt"
                 return name, None if name == LAST else "the walk knows no way on from here"
             found = self.line(lines, button)
             if not found:
