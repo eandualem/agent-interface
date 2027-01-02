@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Walk a new person's way on a clean Ubuntu, from the public install command to the first agent.
+"""Walk a new person's way on a clean Ubuntu or Mac, from the public install command to the first agent.
 
     walk.py machine OUT     what this machine has before anything is installed
-    walk.py bare OUT        take away the app's libraries, curl, tmux and Git
+    walk.py bare OUT        take away the app's libraries, curl, tmux and Git; on a Mac Apple's tools too
+    walk.py plain OUT       the install command, once and alone: a Mac
     walk.py stopped OUT     the install command there: it stops, and its own command has to be enough
     walk.py libraries OUT   the packages docs/INSTALL.md names first, then the install command
     walk.py start OUT       the installed app, screen after screen
@@ -15,7 +16,7 @@ installer prints it, never as it was read from a picture. At the first agent it 
 does what the app says about the sandbox, and starts the agent, as far as that goes without an
 account: the agent's own terminal, or a sign-in under way. Anything else ends the walk with 1, and
 with the screen it could not leave. A sign-in is kept neither as a picture nor in words, as its
-page shows its address.
+page shows its address. On a Mac it also goes through Apple's own installer, which brings Git.
 
 It installs software and runs commands as root: only for a machine that is thrown away.
 """
@@ -36,11 +37,12 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 USERNS = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+MAC = sys.platform == "darwin"
 ME = pwd.getpwuid(os.getuid())
 CORE = f"{ME.pw_dir}/.local/bin/agent-interface"
-APP = Path(ME.pw_dir) / ".local/lib/agent-interface"
+BUILD = Path(ME.pw_dir) / ("Applications/Agent Interface.app/Contents/Resources" if MAC else ".local/lib/agent-interface") / "BUILD.json"
 # A hosted machine puts many tools on PATH that a new person does not have.
-PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+PATH = "/usr/bin:/bin:/usr/sbin:/sbin" if MAC else "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 RELEASES = "https://github.com/eandualem/agent-interface/releases"
 SESSION = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "TMPDIR")
 
@@ -48,7 +50,7 @@ SESSION = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR
 def environment():
     """What a new person's terminal or desktop has, and nothing of the hosted machine's own."""
     return {"HOME": ME.pw_dir, "USER": ME.pw_name, "LOGNAME": ME.pw_name, "SHELL": ME.pw_shell,
-            "LANG": "C.UTF-8", "PATH": PATH,
+            "LANG": "en_US.UTF-8" if MAC else "C.UTF-8", "PATH": PATH,
             **{name: os.environ[name] for name in SESSION if name in os.environ}}
 
 
@@ -76,8 +78,9 @@ def machine(out):
     names = "tmux git curl wget claude codex agy opencode node bwrap pasta pkexec"
     # Once on the walk's own PATH, and once as the app asks: through the login shell.
     each = f"for each in {names}; do echo \"$each: $(command -v $each || echo none)\"; done"
-    for command in ("uname -a", "cat /etc/os-release", "echo $SHELL; echo $PATH", each, f"$SHELL -lc 'echo $PATH; {each}'",
-                    "sysctl kernel.apparmor_restrict_unprivileged_userns", "systemctl --user is-system-running"):
+    own = ("sw_vers", "csrutil status", "ls -la ~", "ls /usr/local/bin /etc/paths.d") if MAC else (
+        "cat /etc/os-release", "sysctl kernel.apparmor_restrict_unprivileged_userns", "systemctl --user is-system-running")
+    for command in ("uname -a", "echo $SHELL; echo $PATH", each, f"$SHELL -lc 'echo $PATH; {each}'", *own):
         shell(command, log, seconds=60)
     if USERNS.exists() and USERNS.read_text().strip() != "1":
         # Ubuntu ships with it on; a hosted machine may have turned it off.
@@ -91,6 +94,9 @@ def bare(out):
     The guide's other packages stay: the system itself needs some of them, as its boot loader FreeType.
     git-man goes with Git: a hosted machine has a newer one than Ubuntu's, which then can't come back."""
     log = out / "bare.txt"
+    if MAC:
+        import mac
+        return mac.bare(lambda command: shell(command, log))
     for command in ("sudo apt-get update -q", "sudo apt-get install -y -q wget",
                     "sudo apt-get remove -y -q curl git git-man tmux libxkbcommon-x11-0 libwebkit2gtk-4.1-0",
                     "for each in curl tmux git wget; do echo \"$each: $(command -v $each || echo none)\"; done"):
@@ -161,6 +167,12 @@ def stopped(out):
     return installed(shell(documented(INSTALL), log), log)
 
 
+def plain(out):
+    """The install command alone, which is all that the guide asks for on a Mac."""
+    log = out / "install.txt"
+    return installed(shell(documented(INSTALL), log), log)
+
+
 def libraries(out):
     """The guide's own order: its packages first, then the install command, once."""
     log = out / "install.txt"
@@ -187,7 +199,7 @@ def versions():
     """Which app and which Core this is, for the first lines of the steps, and why it is not the
     pair to be walked, if so."""
     try:
-        build = json.loads((APP / "BUILD.json").read_text())
+        build = json.loads(BUILD.read_text())
         version, public = build["version"], released()
         app = f"{version}, commit {build['source']}{' with changes' if build['source_dirty'] else ''}; the latest release is {public}"
         wrong = None if version == public else f"the app is {version}, and the latest release {public}"
@@ -290,7 +302,9 @@ class Walk:
         if self.private(lines):
             # Its page shows an address and maybe a code. Neither is kept.
             picture.unlink()
-            words = ["(a sign-in is under way: neither its picture nor its words are kept)"]
+            words = ["(a sign-in may be on the screen: neither its picture nor its words are kept)"]
+            if MAC:
+                words.append(f"In front: {self.screen.front}")
         else:
             picture.replace(file.with_suffix(".png"))
         file.with_suffix(".txt").write_text("".join(f"{line}\n" for line in words))
@@ -312,7 +326,10 @@ class Walk:
         return next((line for line in lines if re.search(pattern, line["text"].strip())), None)
 
     def private(self, lines):
-        """Whether this may be a sign-in's page. The sandbox's commands have addresses of their own."""
+        """Whether this may be a sign-in's page. The sandbox's commands have addresses of their own.
+        On a Mac only the window in front is read, and the picture shows those behind it too."""
+        if MAC and self.core and self.screen.front != "Agent Interface":
+            return True
         return self.line(lines, SIGN_IN) or (self.line(lines, "://") and not self.line(lines, "sandbox"))
 
     def press(self, line, pattern):
@@ -341,6 +358,42 @@ class Walk:
                 break
             time.sleep(1)
         return lines
+
+    def apples_tools(self):
+        """Go through Apple's installer, from its question to its end. Why the walk ends there, if so."""
+        from mac import APPLES, ON, apples_window
+        before, pressed, missing, end = None, [], None, time.monotonic() + 2400
+        while time.monotonic() < end:
+            lines = self.screen.look(self.scratch / "current.png")
+            if not (self.screen.front or "").startswith(APPLES):
+                if "Done" in pressed:
+                    return None
+                # The app takes up to five seconds to bring it forward, and one of its windows may go
+                # before the next one comes.
+                missing = missing or time.monotonic()
+                if time.monotonic() - missing < 15:
+                    time.sleep(1)
+                    continue
+                # A person sees no way on: the app said that it is there.
+                where = "behind" if apples_window() else "gone, or never came"
+                self.keep("apples-not-in-front", f"Apple's installer is {where}. In front is {self.screen.front}")
+                return f"Apple's installer is {where}, after {', '.join(pressed) or 'nothing'} was pressed in it"
+            missing = None
+            # Its progress counts down in numbers.
+            said = [re.sub(r"[\d.]+", "N", line["text"]) for line in lines]
+            if said != before:
+                before, lines = said, self.keep("apples-installer", "; ".join(said).replace("|", "/")[:300])
+                print("\n".join(f"window: {window}" for window in self.screen.windows), flush=True)
+            # The last one: a licence may have the same words above its buttons.
+            if found := self.line(lines[::-1], ON):
+                button = found["text"].strip()
+                if button in pressed or button == "OK":
+                    return f"Apple's installer doesn't go on: {' / '.join(said)}"
+                pressed.append(button)
+                self.note(f"pressed {button} in Apple's window")
+                self.press(found, ON)
+            time.sleep(3)
+        return f"Apple's installer did not end within 40 minutes: {' / '.join(before or [])}"
 
     def first_agent(self):
         """Install a tool, start the agent, and what the person can do then. Why it ended early, if so."""
@@ -484,6 +537,11 @@ class Walk:
             if known == left:
                 return name, "it says that what was pressed failed"
             if not button:
+                if MAC and name == LAST:
+                    from mac import TOOLS
+                    # By its whole path: the one in /usr/bin would open Apple's window where there is none.
+                    if shell(f"{TOOLS}/usr/bin/git --version", self.out / "git.txt"):
+                        return name, "the app went on without Git: git.txt"
                 return name, None if name == LAST else "the walk knows no way on from here"
             found = self.line(lines, button)
             if not found:
@@ -491,6 +549,8 @@ class Walk:
             self.press(found, button)
             time.sleep(2)
             self.keep(f"{name}-pressed", "2 seconds later")
+            if MAC and name == "tools-missing" and (why := self.apples_tools()):
+                return name, why
             known, left = self.wait(seconds, known), known
         where = left[0] if left else "opened"
         self.keep(f"{where}-stays", "nothing the walk knows came after it")
@@ -498,7 +558,10 @@ class Walk:
 
 
 def start(out):
-    from linux import opened
+    if MAC:
+        from mac import opened
+    else:
+        from linux import opened
     pair, wrong = versions()
     print(pair, flush=True)
     # Beside OUT, not in it: OUT is uploaded also when the job is ended from outside, and what
@@ -509,7 +572,8 @@ def start(out):
     if wrong:
         where, why = "the installed pair", wrong
     else:
-        no_browser(out)
+        if not MAC:
+            no_browser(out)
         try:
             with opened(environment(), scratch) as walk.screen:
                 where, why = walk.go()
@@ -529,7 +593,7 @@ def start(out):
 
 
 if __name__ == "__main__":
-    parts = {part.__name__: part for part in (machine, bare, stopped, libraries, start)}
+    parts = {part.__name__: part for part in (machine, bare, plain, stopped, libraries, start)}
     if len(sys.argv) != 3 or sys.argv[1] not in parts:
         sys.exit(__doc__)
     folder = Path(sys.argv[2]).resolve()

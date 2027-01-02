@@ -10,6 +10,51 @@ permissions:
   contents: read
 
 jobs:
+  # A Mac without Git and Apple's developer tools, which the app has Apple's own installer bring.
+  mac:
+    name: Public release (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        # The system's own, which may take pictures and click here.
+        shell: /bin/bash -eo pipefail {0}
+    env:
+      OUT: ${{ github.workspace }}/first-start
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      # Apple's python3 goes with its tools, and Homebrew's with Homebrew.
+      - name: A Python that stays
+        run: |
+          python=$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.1[2-9]*/*/bin/python3 | sort -V | tail -1)
+          "$python" --version
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+      - name: What the machine has
+        run: '"$PYTHON" -u scripts/first-start/walk.py machine "$OUT"'
+      - name: Without Git, Homebrew and Apple's developer tools
+        run: '"$PYTHON" -u scripts/first-start/walk.py bare "$OUT"'
+      - name: The install command
+        run: '"$PYTHON" -u scripts/first-start/walk.py plain "$OUT"'
+      - name: The app, screen after screen
+        run: '"$PYTHON" -u scripts/first-start/walk.py start "$OUT"'
+      - name: The steps
+        if: always()
+        run: cat "$OUT/steps.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: first-start-${{ matrix.os }}
+          path: first-start/
+          if-no-files-found: error
+          retention-days: 7
+
   walk:
     name: Public release (ubuntu-24.04, ${{ matrix.round }})
     strategy:
