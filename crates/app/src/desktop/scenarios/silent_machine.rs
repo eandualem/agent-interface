@@ -72,6 +72,12 @@ fn assert_not_called_stopped(
     vcx.executor().advance_clock(Duration::from_millis(1_600));
     vcx.run_until_parked();
     assert_eq!(drawn("machine-silent", window, vcx, pane), (true, None));
+    // The terminal knows what lies over it: no address behind that opens.
+    let tag = window.read_with(vcx, |browser, cx| {
+        let view = browser.terminals[pane].read(cx).terminal_view();
+        view.expect("a screen").read(cx).tag_place()
+    });
+    assert_eq!(tag.unwrap(), vcx.debug_bounds("machine-silent"));
     assert!(terminal_screen_text(window, vcx, pane).contains("FIRST_SCREEN"));
 }
 
@@ -135,6 +141,11 @@ fn a_pane_says_that_its_agents_machine_is_out_of_reach_until_it_is_back(cx: &mut
         drawn("machine-silent", window, &mut vcx, &pane),
         (false, None)
     );
+    let tag = window.read_with(&vcx, |browser, cx| {
+        let view = browser.terminals[&pane].read(cx).terminal_view();
+        view.expect("a screen").read(cx).tag_place()
+    });
+    assert_eq!(tag.unwrap(), None);
     close_browser(window, &mut vcx);
 }
 

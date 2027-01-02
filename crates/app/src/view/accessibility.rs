@@ -458,6 +458,7 @@ mod tests {
             underlined: Vec::new(),
             covered_from: None,
             header_foot: None,
+            tag: None,
             paint_cache: GridPaintCache::default(),
             a11y_cache: A11yCache::default(),
         }

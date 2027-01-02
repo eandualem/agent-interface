@@ -2477,7 +2477,11 @@ impl LiveTerminal {
             .when(speaks, |el| el.child(selection::events(cx)))
             // Last, so it paints over the terminal, whose size it leaves alone.
             .children(mark.map(|(id, said)| {
+                let place = self.view.as_ref().map(|view| view.read(cx).tag());
                 div()
+                    .when_some(place, |el, place| {
+                        el.on_children_prepainted(move |drawn, _, _| place(&drawn))
+                    })
                     .absolute()
                     .top(gpui::px(t.space.s8))
                     .left(gpui::px(t.space.s12))

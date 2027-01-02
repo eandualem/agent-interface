@@ -548,6 +548,8 @@ struct Grid {
     covered_from: Option<Pixels>,
     /// Where a header that shows while the pointer is in the pane ends.
     header_foot: Option<Pixels>,
+    /// Where the tag lies that the pane shows over the terminal, such as Restart pending.
+    tag: Option<Bounds<Pixels>>,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -706,6 +708,7 @@ impl TerminalView {
                 underlined: Vec::new(),
                 covered_from: None,
                 header_foot: None,
+                tag: None,
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -1064,6 +1067,11 @@ impl TerminalView {
     /// Whether every input it took has been sent or refused.
     pub(crate) fn input_answered(&self) -> bool {
         self.input_queue.is_idle()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tag_place(&self) -> Option<Bounds<Pixels>> {
+        self.grid.borrow().tag
     }
 
     #[cfg(test)]
@@ -1679,6 +1687,13 @@ impl TerminalView {
         move |drawn| grid.borrow_mut().covered_from = drawn.iter().map(|drawn| drawn.top()).min()
     }
 
+    /// To be told in each frame, as it is laid out, where the tag over the terminal
+    /// lies.
+    pub(crate) fn tag(&self) -> impl Fn(&[Bounds<Pixels>]) + use<> {
+        let grid = Rc::clone(&self.grid);
+        move |drawn| grid.borrow_mut().tag = drawn.first().copied()
+    }
+
     /// Draw anew when another address, or none, is to be underlined.
     pub(crate) fn follow_address(&self, window: &Window, cx: &mut Context<Self>) {
         let grid = self.grid.borrow();
@@ -1963,7 +1978,11 @@ impl Render for TerminalView {
         let panes = self.panes.clone();
         // When the pane keeps room for a card it draws the notice with it.
         let has_card = self.grid.borrow().clear_foot > px(0.);
-        self.grid.borrow_mut().covered_from = None;
+        {
+            let mut grid = self.grid.borrow_mut();
+            grid.covered_from = None;
+            grid.tag = None;
+        }
         let cover = self.cover();
         div()
             .id(("terminal-input", cx.entity_id()))
@@ -5071,6 +5090,37 @@ mod tests {
             vcx.simulate_click(on, held);
             assert_eq!(vcx.opened_url().as_deref(), Some("https://a.dev"));
             assert!(!selects(vcx));
+        }
+
+        /// What follows `a.dev` under the tag could make it another address.
+        #[gpui::test]
+        fn an_address_partly_under_a_tag_opens_nothing(cx: &mut TestAppContext) {
+            let session = TestBackend::with_text(PaneId(1), b"https://a.dev.example.org");
+            let (view, vcx) = mount_terminal(session, cx);
+            bring_to_front(vcx);
+            let held = Modifiers::secondary_key();
+            let (bounds, cell) = view
+                .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                .unwrap();
+            let on = cell_at(&view, vcx, 0., 9.);
+            let lie = |col: f32, vcx: &mut gpui::VisualTestContext| {
+                let place = Bounds::new(
+                    bounds.origin + point(cell.width * col, px(0.)),
+                    size(cell.width * 12., cell.height),
+                );
+                view.read_with(vcx, |view, _| view.tag()(&[place]));
+            };
+            lie(13., vcx);
+            vcx.simulate_mouse_move(on, None, held);
+            vcx.simulate_click(on, held);
+            assert_eq!(vcx.opened_url(), None, "its end is under the tag");
+
+            // Beside one it opens as ever.
+            lie(25., vcx);
+            vcx.simulate_mouse_move(on + point(cell.width, px(0.)), None, held);
+            vcx.simulate_click(on, held);
+            let opened = vcx.opened_url();
+            assert_eq!(opened.as_deref(), Some("https://a.dev.example.org"));
         }
 
         /// They stand close together, as in a list of pull requests.

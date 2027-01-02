@@ -1288,7 +1288,7 @@ is looked for only while Command (Control on Linux) is held, in the rows on
 screen. A click opens what the last frame underlined, whatever came since, so it
 is what the person reads: never the target of a hyperlink a program put behind
 other words, letters it hid, or an address cut off or covered by the pane's own
-header, notice or card. tmux gives back a wrapped row as one that ended, so an
+header, notice, tag or card. tmux gives back a wrapped row as one that ended, so an
 address that fills its row goes on in the next one either way. Finding text
 (`view/find.rs`) keeps no index: each letter and each step reads the pane's rows
 anew through `Backend::read_rows`, 500 at a time and off the UI thread, up to the
@@ -1348,7 +1348,8 @@ other fields—including setup briefs, secrets, tokens, codes, identities,
 and never reach disk. A discussion about code is keyed by a hash of its worktree's
 Git directory and folder, as text is taken before Core has given it an ID, and its
 drafts lie in a file of their own (`drafts::code_store`), so that an app from before
-them still reads the others. Such a draft also keeps its place: the file's path in the
+them still reads the others. Those about videos do too, for the same reason
+(`drafts::store_of`). A draft about code also keeps its place: the file's path in the
 worktree, the lines, their side and commit, never what stands there. Drafts live
 beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
