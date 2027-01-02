@@ -475,6 +475,47 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
     h.finish();
 }
 
+/// The list of browsers can be older than the agent's record.
+#[gpui::test]
+fn an_opened_browsers_row_never_says_none_of_an_agent_that_has_one(cx: &mut gpui::TestAppContext) {
+    const NONE: &str = "access-browsers-none";
+    let mut h = AccessHarness::open_with(cx, "unlisted-browser", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["execution_access"]["grants"] = json!([{
+            "id": "019c0000000070008000000000000021",
+            "grant": {
+                "kind": "browser",
+                "machine": "5f2c9e0d1b7a4e38",
+                "machine_name": "laptop",
+                "browser": "new"
+            },
+            "status": "active_in_launch",
+            "agent_machine": "5f2c9e0d1b7a4e38",
+            "agent_machine_name": "laptop",
+            "granted_at": "2026-11-21T09:05:00Z",
+            "granted_by": null,
+            "status_detail": null
+        }]);
+    });
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.model.as_ref().is_some_and(|model| model.browsers_read)
+    });
+    h.open_fold(agents::Fold::Browsers);
+    assert!(h.visual.debug_bounds(NONE).is_none());
+    let texts = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.selection.borrow().texts())
+        .unwrap();
+    assert!(
+        texts.iter().any(|text| text == "A browser not read yet."),
+        "{texts:?}"
+    );
+
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Browsers);
+    assert!(h.visual.debug_bounds(NONE).is_some());
+    h.finish();
+}
+
 #[gpui::test]
 fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "cap-refused", r#"{"items":[]}"#);

@@ -1875,8 +1875,16 @@ impl Pane {
                 );
                 return card;
             }
+            // Nor of an agent that has one the list does not name yet.
+            let has_one = |entry: &GrantEntry| matches!(entry.grant, Grant::Browser { .. });
+            if model::grants(agent).iter().any(has_one) {
+                let words = selection::text(self, "A browser not read yet.", cx);
+                card = card.child(line(true).text_color(c.muted).child(words));
+                return card;
+            }
             card = card.child(
                 line(true)
+                    .debug_selector(|| "access-browsers-none".into())
                     .pr(px(t.space.s12))
                     .child(ui::icon("globe", t.size.icon, c.muted))
                     .child(div().flex_1().text_color(c.muted).child("No browsers yet."))

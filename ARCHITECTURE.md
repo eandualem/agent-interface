@@ -2424,6 +2424,8 @@ at once, from what is held. What the agents ran comes from `/api/agents`,
 `/api/swarms`, `/api/reviews`, `/api/command-runs` and each browser's
 `/api/browsers/{id}/sessions`, the paged lists followed back for at most
 three pages; a Core that does not serve command runs or browsers has none.
+A review stands in the row of the registration that asked for it, whatever
+either is called now; the other three name their agent by name alone.
 Core keeps a swarm's members only while it runs: until then the strip under
 an agent's line is when those members worked, and after it the swarm's whole
 run. Each part fails by itself: the view draws the rest and says what could
