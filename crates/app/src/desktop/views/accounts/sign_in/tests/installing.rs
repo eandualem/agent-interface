@@ -39,6 +39,11 @@ fn said(harness: &BoundViewHarness, dialog: &Entity<super::super::Dialog>) -> St
     harness.read(|_, cx| dialog.read(cx).selection.borrow().texts().join("\n"))
 }
 
+/// The revision Core said shows the installing of OpenCode just asked for.
+fn shown_from(dialog: &super::super::Dialog) -> Option<u64> {
+    dialog.installs.get("opencode")?.shown_from
+}
+
 const INSTALL: &str = "sign-in-install-opencode";
 
 fn install_path() -> String {
@@ -78,7 +83,7 @@ fn a_missing_cli_is_installed_where_it_is_wanted_and_then_signed_in_to(
         serde_json::from_slice::<Value>(&asked.body).unwrap(),
         json!({})
     );
-    harness.wait_until(|_, cx| dialog.read(cx).installs["opencode"] == Some(4));
+    harness.wait_until(|_, cx| shown_from(dialog.read(cx)) == Some(4));
     read_again(&mut harness, machine(3, Value::Null, false));
     assert!(harness.visual.debug_bounds(INSTALL).is_none());
     let text = said(&harness, &dialog);
@@ -192,9 +197,7 @@ fn a_cli_installed_meanwhile_takes_no_choice_from_the_owner(cx: &mut gpui::TestA
         let reply = FakeReply::json(202, json!({"revision": revision + 1}));
         harness.core.route("POST", &post, reply);
         click(harness, INSTALL);
-        harness.wait_until(|_, cx| {
-            dialog.read(cx).installs.get("opencode") == Some(&Some(revision + 1))
-        });
+        harness.wait_until(|_, cx| shown_from(dialog.read(cx)) == Some(revision + 1));
     };
 
     // Chosen again though it was the one chosen.
@@ -222,5 +225,66 @@ fn a_cli_installed_meanwhile_takes_no_choice_from_the_owner(cx: &mut gpui::TestA
         assert_eq!(dialog.runtime.as_deref(), Some("codex"));
         assert_eq!(dialog.other.as_deref(), Some("left"));
     });
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_late_answer_leaves_what_a_read_showed_and_a_newer_try_alone(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::{Error, runtime_accounts::Failure};
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    read_again(&mut harness, machine(2, Value::Null, false));
+    let lost = |harness: &mut BoundViewHarness, ask: u64| {
+        let answer = Err(Failure::Connection(Error::Unavailable));
+        harness.update(|_, _, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.install_answered("opencode".into(), ask, answer, cx)
+            })
+        });
+        harness.draw();
+    };
+    // Asked for, with the answer still out, and failed before a read saw it run.
+    let asked = |harness: &mut BoundViewHarness, ask: u64| {
+        harness.update(|_, _, cx| {
+            dialog.update(cx, |dialog, _| {
+                let asked = super::super::Asked {
+                    ask,
+                    shown_from: None,
+                };
+                dialog.installs.insert("opencode".into(), asked);
+            })
+        });
+    };
+    let failed = json!({"state": "failed", "reason": "download_failed",
+        "detail": "curl: (6) Could not resolve host: opencode.ai"});
+    asked(&mut harness, 1);
+    read_again(&mut harness, machine(4, failed, false));
+    lost(&mut harness, 1);
+    assert!(said(&harness, &dialog).contains("Could not resolve host"));
+
+    // The same of a try that runs when the first one's answer comes.
+    asked(&mut harness, 2);
+    lost(&mut harness, 1);
+    let text = said(&harness, &dialog);
+    assert!(text.contains("Installing OpenCode on Linux…"), "{text}");
+    harness.finish();
+}
+
+#[gpui::test]
+fn the_machine_picked_is_read_again_though_another_is_shown(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    read_again(&mut harness, machine(2, json!({"state": "running"}), false));
+    harness.read(|_, cx| assert_ne!(accounts.read(cx).chosen, PEER));
+
+    // What said that it is done was lost.
+    let path = remote_path("");
+    let reply = machine(3, Value::Null, true);
+    harness.core.route("GET", &path, reply);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.poll(cx)));
+    harness.drive_until_request(since, "GET", &path);
+    harness.wait_until(|_, cx| !accounts.read(cx).held_of(PEER).reading);
+    harness.draw();
+    assert!(!said(&harness, &dialog).contains("Installing"));
     harness.finish();
 }

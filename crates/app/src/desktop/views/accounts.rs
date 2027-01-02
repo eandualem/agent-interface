@@ -659,13 +659,21 @@ impl Pane {
             Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
             Tab::Accounts => {}
         }
-        // A machine whose alerts changed and whose read has not answered;
-        // one that left the profile is not read, though still held.
+        // A machine whose alerts changed and whose read has not answered, and
+        // the one an open dialog follows; one that left the profile is not
+        // read, though still held.
+        let followed = self
+            .sign_in
+            .as_ref()
+            .map(|(dialog, _)| dialog.read(cx).machine().to_owned());
         let owed: Vec<String> = self
             .held
             .iter()
             .filter(|(machine, held)| {
-                held.owed() && !held.reading && self.followed(machine) && !self.offline(machine)
+                (held.owed() || followed.as_ref() == Some(*machine))
+                    && !held.reading
+                    && self.followed(machine)
+                    && !self.offline(machine)
             })
             .map(|(machine, _)| machine.clone())
             .collect();

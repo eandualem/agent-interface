@@ -92,6 +92,15 @@ enum Installing {
     Failed(Option<String>),
 }
 
+/// One ask to install a CLI, as long as no read shows what became of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Asked {
+    /// Which one: a late answer to an earlier ask says nothing of this one.
+    ask: u64,
+    /// The revision that shows it, once Core has said it.
+    shown_from: Option<u64>,
+}
+
 #[derive(Debug, PartialEq)]
 enum Stage {
     /// Choosing the machine and the CLI.
@@ -205,8 +214,10 @@ pub(super) struct Dialog {
     visible: Rc<Cell<bool>>,
     choices: Vec<Choice>,
     /// The CLIs asked to be installed on the picked machine that no read shows
-    /// yet, with the revision that does, once Core has said it.
-    installs: BTreeMap<String, Option<u64>>,
+    /// yet.
+    installs: BTreeMap<String, Asked>,
+    /// How many times installing was asked for, to tell the asks apart.
+    asks: u64,
     /// Why Core didn't take the last ask to install a CLI, until a read shows
     /// that installing it stands elsewhere.
     refused: BTreeMap<String, String>,
@@ -609,6 +620,7 @@ impl Dialog {
             visible,
             choices: Vec::new(),
             installs: BTreeMap::new(),
+            asks: 0,
             refused: BTreeMap::new(),
             wanted: None,
             runtime,
@@ -698,45 +710,55 @@ impl Dialog {
         {
             return;
         }
-        self.installs.insert(runtime.clone(), None);
+        self.asks += 1;
+        let ask = self.asks;
+        let asked = Asked {
+            ask,
+            shown_from: None,
+        };
+        self.installs.insert(runtime.clone(), asked);
         self.refused.remove(&runtime);
         self.wanted = Some(runtime.clone());
         self.note = None;
         self.other = None;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let sent = cx.background_executor().spawn({
-            let (machine, runtime) = (machine.clone(), runtime.clone());
+            let runtime = runtime.clone();
             async move { connection.install_cli(&machine, &runtime) }
         });
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             let _ = this.update(cx, |dialog, cx| {
-                // Another machine is picked now.
-                if dialog.place.machine != machine {
-                    return;
-                }
-                match sent {
-                    Ok(revision) => {
-                        dialog.installs.insert(runtime, Some(revision));
-                    }
-                    // Lost, it may have begun: the read says so then.
-                    Err(failure) => {
-                        dialog.installs.remove(&runtime);
-                        let waits = dialog.choices.iter().any(|choice| {
-                            choice.runtime == runtime
-                                && !matches!(choice.install, None | Some(Installing::Running))
-                        });
-                        if waits {
-                            let why = dialog.refusal(failure);
-                            dialog.refused.insert(runtime, why);
-                        }
-                    }
-                }
-                cx.emit(Picked(machine));
-                cx.notify();
+                dialog.install_answered(runtime, ask, sent, cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Core's answer to the ask `ask` to install `runtime`. It counts only
+    /// while that ask waits for it: once a read shows what became of it, the
+    /// owner asks again or picks another machine, it says nothing new.
+    fn install_answered(
+        &mut self,
+        runtime: String,
+        ask: u64,
+        answer: Result<u64, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(asked) = self.installs.get_mut(&runtime).filter(|it| it.ask == ask) else {
+            return;
+        };
+        match answer {
+            Ok(revision) => asked.shown_from = Some(revision),
+            // Lost, it may have begun: the read says so then.
+            Err(failure) => {
+                self.installs.remove(&runtime);
+                let why = self.refusal(failure);
+                self.refused.insert(runtime, why);
+            }
+        }
+        cx.emit(Picked(self.machine().to_owned()));
         cx.notify();
     }
 
@@ -861,13 +883,15 @@ impl Dialog {
             self.sync_labels(snapshot);
         }
         self.read = true;
-        // What was asked for is in this read, or a later one shows it.
-        self.installs.retain(|runtime, shown_from| {
-            shown_from.is_none_or(|revision| snapshot.revision < revision)
-                && !snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.runtime == *runtime && pool.install == Some(Install::Running))
+        // What was asked for is in this read, or a later one shows it. Before
+        // Core's answer, that it stands elsewhere than when asked says it.
+        self.installs.retain(|runtime, asked| {
+            let now = install_of(&self.choices, runtime);
+            now != Some(&Installing::Running)
+                && match asked.shown_from {
+                    Some(revision) => snapshot.revision < revision,
+                    None => now == install_of(&before, runtime),
+                }
         });
         if self.stage == Stage::Choose
             && !self.busy
