@@ -406,7 +406,7 @@ fn agent_row(
     let state = status.state;
     let name = member.name.clone();
     let registration = member.registration_id.clone();
-    let busy = pane.team_actions_in_flight.contains(&name);
+    let out = pane.team_actions_in_flight.of(&name);
     let can_act = pane.connection.is_some();
     // An agent can appear in several groups; each row needs its own identity.
     let id = SharedString::from(format!("team-{group}-{name}"));
@@ -422,7 +422,7 @@ fn agent_row(
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
         let (id, key) = (format!("{id}-resume"), format!("{own}-resume"));
-        ui::button_if(!busy, key, "Resume", ui::Button::Quiet)
+        ui::button_if(!out.any(), key, "Resume", ui::Button::Quiet)
             .debug_selector(move || id)
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
@@ -440,8 +440,9 @@ fn agent_row(
         let agent = (name.clone(), registration.clone());
         cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
             cx.stop_propagation();
+            let out = pane.team_actions_in_flight.of(&agent.0);
             if let Some(menu) = &mut pane.team_menu
-                && !pane.team_actions_in_flight.contains(&agent.0)
+                && !(ask && out.holds_stop(pane.agents.runs(&agent.0)))
             {
                 menu.stopping = ask.then(|| agent.clone());
                 cx.notify();
@@ -500,14 +501,14 @@ fn agent_row(
                     );
                 }
                 if can_act {
-                    let entry = |suffix: &str, label: &'static str| {
+                    let entry = |suffix: &str, label: &'static str, busy: bool| {
                         let id = format!("{id}-{suffix}");
                         ui::menu_item_if(!busy, id.clone(), None, label, None)
                             .debug_selector(move || id)
                             .when(busy, |el| el.opacity(0.4))
                     };
                     let item = |suffix: &str, label: &'static str, action| {
-                        entry(suffix, label).on_click(act(action))
+                        entry(suffix, label, out.any()).on_click(act(action))
                     };
                     menu = if state == AgentState::Offline {
                         menu.child(item(
@@ -530,14 +531,16 @@ fn agent_row(
                                 ));
                         }
                         if stopping {
+                            let held = out.holds_question();
                             menu.child(
-                                entry("stop-confirm", "Stop agent")
+                                entry("stop-confirm", "Stop agent", held)
                                     .on_click(ui::fresh_click(act(TeamAgentAction::Stop)))
                                     .text_color(c.attention_text),
                             )
-                            .child(entry("stop-keep", "Keep").on_click(ask(false)))
+                            .child(entry("stop-keep", "Keep", false).on_click(ask(false)))
                         } else {
-                            menu.child(entry("stop", "Stop").on_click(ask(true)))
+                            let held = out.holds_stop(pane.agents.runs(&name));
+                            menu.child(entry("stop", "Stop", held).on_click(ask(true)))
                         }
                     };
                 }
@@ -654,7 +657,7 @@ fn row_event(name: &str, registration: Option<&str>, card: bool) -> Option<ViewE
     view.is_valid().then_some(ViewEvent::OpenBeside(view))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
     use crate::desktop::views::{

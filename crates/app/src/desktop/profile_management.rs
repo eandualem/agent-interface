@@ -359,6 +359,10 @@ pub(super) struct Management {
     error: Option<controller::Error>,
     /// The ⋯ menu is open.
     more: bool,
+    /// That menu, which Tab stays in while it is open.
+    menu: gpui::FocusHandle,
+    /// The button that opens it, which has the keys again once Escape closes it.
+    more_button: Option<gpui::FocusHandle>,
     pub focus: FocusHandle,
 }
 impl EventEmitter<Back> for Management {}
@@ -396,6 +400,8 @@ impl Management {
             busy: true,
             error: None,
             more: false,
+            menu: cx.focus_handle(),
+            more_button: None,
             focus: cx.focus_handle(),
         };
         let ticket = pane.ticket.begin();
@@ -596,6 +602,25 @@ impl Management {
                 .as_ref()
                 .is_some_and(|(setup, _)| !setup.read(cx).finished())
     }
+    /// Whether the menu at the profile's name can be opened: what it has leads to
+    /// another page, and Add agent's form or a start holds this one.
+    fn has_menu(&self) -> bool {
+        !self.busy
+            && self.choices.is_none()
+            && self.setup.is_none()
+            && matches!(self.page, Page::Detail(_))
+    }
+    /// That menu, while it is open.
+    pub(super) fn open_menu(&self) -> Option<&gpui::FocusHandle> {
+        let shown = self.more && self.has_menu();
+        shown.then_some(&self.menu)
+    }
+    /// Close that menu, its button having the keys again.
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.more = false;
+        window.focus(self.more_button.as_ref().unwrap_or(&self.focus), cx);
+        cx.notify();
+    }
     /// Leave the page, unless a change it sent is still to be answered.
     fn back(&mut self, cx: &mut Context<Self>) {
         if self.saving(cx) {
@@ -697,6 +722,7 @@ impl Management {
             return;
         };
         self.ticket.begin();
+        self.more = false;
         let form =
             cx.new(|cx| choices::Form::new(client, directory, profile, "Cancel", window, cx));
         form.update(cx, |form, cx| form.begin_sandbox(cx));
@@ -1617,6 +1643,7 @@ impl Render for Management {
             Page::Detail(profile) => {
                 let item = profile.item();
                 let ready = item.state == State::Ready && !self.busy;
+                self.more_button = ui::button_focus("management-more");
                 body = body.child(
                     div()
                         .flex()
@@ -1640,22 +1667,39 @@ impl Render for Management {
                                         .map(|words| meta(words.into())),
                                 ),
                         )
-                        .child(ui::icon_button("management-more", "ellipsis").on_click(
-                            cx.listener(|pane, _, _, cx| {
-                                pane.more = !pane.more;
-                                cx.notify();
-                            }),
-                        )),
+                        .child({
+                            let ready = self.has_menu();
+                            ui::icon_button_if(ready, "management-more", "ellipsis").when(
+                                ready,
+                                |button| {
+                                    button.on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.more = !pane.more;
+                                        cx.notify();
+                                    }))
+                                },
+                            )
+                        }),
                 );
-                if self.more && !self.busy {
+                if self.open_menu().is_some() {
                     let mut menu = ui::menu();
+                    let idle = !self.saving(cx);
                     if self.controller.is_some() {
                         menu = menu.child(
-                            ui::menu_item("management-history", None, "Saved requests", None)
-                                .on_click(cx.listener(|pane, _, _, cx| {
+                            // The page stays while a change it sent isn't answered.
+                            ui::menu_item_if(
+                                idle,
+                                "management-history",
+                                None,
+                                "Saved requests",
+                                None,
+                            )
+                            .when(!idle, |item| item.text_color(c.faint))
+                            .when(idle, |item| {
+                                item.on_click(cx.listener(|pane, _, _, cx| {
                                     pane.more = false;
                                     pane.history(0, false, cx)
-                                })),
+                                }))
+                            }),
                         );
                     }
                     if self.directory.is_some() {
@@ -1667,7 +1711,13 @@ impl Render for Management {
                                 })),
                         );
                     }
-                    body = body.child(div().flex().justify_end().child(menu));
+                    body = body.child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .track_focus(&self.menu)
+                            .child(menu),
+                    );
                 }
                 if let Some(section) = &self.machines {
                     body = body.child(section.clone());
@@ -1950,6 +2000,12 @@ impl Render for Management {
                     return;
                 }
                 cx.stop_propagation();
+                if crate::desktop::held::is_held(event) {
+                    return;
+                }
+                if pane.open_menu().is_some() {
+                    return pane.close_menu(window, cx);
+                }
                 // Escape closes an open folder or secret field, focused or
                 // not, before it leaves the page; the page then takes focus
                 // back, so the next Escape leaves.

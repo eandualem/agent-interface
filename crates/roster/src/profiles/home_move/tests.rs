@@ -1,9 +1,7 @@
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::profiles::{
-    machines::decode_machines_with_membership, secrets::tests::served, tests::swarm_access::connect,
-};
+use crate::profiles::{machines::decode_machines_with_membership, secrets::tests::served};
 
 const HOME: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 const DESKTOP: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
@@ -42,7 +40,7 @@ fn left(machines: &Json) -> Vec<Option<Vec<HomeCopy>>> {
 }
 
 #[test]
-fn a_home_without_moves_one_that_never_moved_and_a_failure_stay_apart() {
+fn a_home_that_never_moved_and_a_failure_stay_apart() {
     let (connection, server) = served(vec![
         (
             404,
@@ -56,7 +54,7 @@ fn a_home_without_moves_one_that_never_moved_and_a_failure_stay_apart() {
         ),
         (200, json!({})),
     ]);
-    assert_eq!(connection.home_move(), Ok(HomeMoves::Unsupported));
+    assert_eq!(connection.home_move(), Err(Error::Refused(404)));
     assert_eq!(connection.home_move(), Ok(HomeMoves::NoneYet));
     assert_eq!(connection.home_move(), Err(Error::Refused(404)));
     assert_eq!(connection.home_move(), Err(Error::Refused(503)));
@@ -320,11 +318,7 @@ fn a_copy_not_known_is_shown_and_never_deleted_and_a_broken_one_is_left_out_alon
 }
 
 #[test]
-fn an_older_core_lists_no_moves_and_says_nothing_of_copies() {
-    let (_dir, older, _server) = connect("terminal_registration_v1", Vec::new());
-    assert!(!older.home_moves_listed());
-    let (_dir, current, _server) = connect("home_moves_v1", Vec::new());
-    assert!(current.home_moves_listed());
+fn machines_without_home_copies_list_none() {
     let machines = include_str!("../machines/fixtures/machines.json");
     assert_eq!(left(&serde_json::from_str(machines).unwrap()), [None, None]);
 }

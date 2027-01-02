@@ -82,8 +82,8 @@ pub(super) fn apart<T: Send + 'static>(
 }
 
 /// A profile on this computer, its home, and on `desktop`.
-pub(super) fn two_machines(label: &str, capabilities: &[&str]) -> FakeCore {
-    let server = FakeCore::start_listing(label, capabilities);
+pub(super) fn two_machines(label: &str) -> FakeCore {
+    let server = FakeCore::start(label);
     server.route(
         "GET",
         "/api/profile/machines",
@@ -133,21 +133,32 @@ pub(super) fn request_id(request: &RecordedRequest) -> &str {
 }
 
 #[gpui::test]
-fn an_older_core_is_asked_nothing_and_shows_nothing(cx: &mut TestAppContext) {
-    let server = two_machines("move-older", &[]);
+fn a_home_refusing_moves_with_not_found_leaves_moves_unknown_and_offers_no_move_button(
+    cx: &mut TestAppContext,
+) {
+    let server = two_machines("move-older");
+    server.route(
+        "GET",
+        MOVE,
+        FakeReply::refused(404, "not_found", "the API has no such route"),
+    );
     let (section, cx) = page(&server, cx);
-    section.read_with(cx, |section, _| {
-        assert_eq!(section.machine_entries().len(), 2)
+    section.read_with(cx, |section, cx| {
+        assert_eq!(section.machine_entries().len(), 2);
+        assert_eq!(section.home_move.latest, None);
+        assert_eq!(
+            section.copies_before_disconnect(DESKTOP, cx),
+            vec!["desktop may keep copies from a move of the home that can\u{2019}t be seen now."]
+        );
     });
     assert!(cx.debug_bounds("machine-move-home-1").is_none());
-    assert!(sent(&server, "GET", MOVE).is_empty());
 }
 
 /// The person agreed to what the first check found. What they agreed to is no
 /// more, so they read a new check before anything starts.
 #[gpui::test]
 fn a_stale_check_leads_to_a_new_one_and_no_second_start(cx: &mut TestAppContext) {
-    let server = two_machines("move-stale", &["home_moves_v1"]);
+    let server = two_machines("move-stale");
     let refused = FakeReply::json(409, fixture!("error-home-check-stale"));
     server.route("POST", MOVE, refused);
     let (section, cx) = page(&server, cx);
@@ -187,7 +198,7 @@ fn a_stale_check_leads_to_a_new_one_and_no_second_start(cx: &mut TestAppContext)
 fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
     cx: &mut TestAppContext,
 ) {
-    let server = two_machines("move-lost", &["home_moves_v1"]);
+    let server = two_machines("move-lost");
     // An earlier move to the same machine, which says nothing of this one.
     let mut earlier = fixture!("home-move-failed");
     earlier["move"]["move_id"] = json!("019a7e1f4c207b118a203c40d5e6f700");
@@ -246,7 +257,7 @@ fn a_start_without_an_answer_is_repeated_as_it_was_until_a_read_settles_it(
 /// its earlier try left it.
 #[gpui::test]
 fn a_start_that_could_not_be_sent_is_told_and_settles_no_earlier_one(cx: &mut TestAppContext) {
-    let server = two_machines("move-unsent", &["home_moves_v1"]);
+    let server = two_machines("move-unsent");
     let (section, cx) = page(&server, cx);
     let said = Some("The request couldn\u{2019}t be sent. Try again.");
     press("machine-move-home-1", cx);
@@ -316,6 +327,164 @@ fn slow_checks_and_starts_leave_linux_workers_available() {
         free
     });
     assert_eq!(free, [true, true], "checks, starts");
+}
+
+/// The page of a machine whose own service gives `replies` once it has said that it is
+/// disconnected from its home.
+fn member_page<'a>(
+    label: &str,
+    replies: &[(u16, &str)],
+    cx: &'a mut TestAppContext,
+) -> (
+    FakeCore,
+    tempfile::TempDir,
+    Entity<Section>,
+    &'a mut VisualTestContext,
+) {
+    let core = FakeCore::start(label);
+    for path in ["/api/profile/machines", "/api/profile/upgrade"] {
+        core.route("GET", path, FakeReply::raw(503, ""));
+    }
+    core.route("GET", "/api/agents", FakeReply::ok(json!({"items": []})));
+    let machine = core.connection().identity().installation_id.clone();
+    let offline = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+    ));
+    let first = [(200, offline)];
+    let replies = first.iter().chain(replies);
+    let replies = replies.map(|(status, body)| {
+        let mut body: Value = serde_json::from_str(body).unwrap();
+        body["profile_id"] = json!(core.profile_id());
+        body["machine_id"] = json!(machine);
+        (*status, body)
+    });
+    let (dir, service, _) = super::super::flow_tests::serve_local_service(replies.collect());
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(core.profile(), Some(service), cx));
+    cx.run_until_parked();
+    (core, dir, section, cx)
+}
+
+/// Core can take minutes to answer these too, so they go out as [`request`] does.
+#[gpui::test]
+fn continuing_offline_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let continuing = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-offline-continuing.json"
+    ));
+    let (_core, _dir, section, cx) = member_page("offline-apart", &[(200, continuing)], cx);
+    hold_requests();
+    section.update(cx, |section, cx| section.confirm_continue_offline(cx));
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.offline.busy));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, _| {
+        assert!(!section.offline.busy);
+        let status = section.offline.status.as_ref().unwrap();
+        assert!(!status.can_continue_offline());
+    });
+}
+
+#[gpui::test]
+fn leaving_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let preflight = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/machines/fixtures/profile-leave-preflight.json"
+    ));
+    let lost = r#"{"detail": {"code": "internal"}}"#;
+    let (_core, _dir, section, cx) =
+        member_page("leave-apart", &[(200, preflight), (500, lost)], cx);
+    section.update(cx, |section, cx| section.begin_leave(cx));
+    cx.run_until_parked();
+    hold_requests();
+    section.update(cx, |section, cx| section.confirm_leave(cx));
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.leave.busy));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, cx| {
+        assert!(!section.leave.busy);
+        assert!(section.pending_leave(cx).is_some(), "its end is unknown");
+    });
+}
+
+#[gpui::test]
+fn disconnecting_a_machine_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    use super::super::flow_tests::{MEMBER_ID, REGISTRATION, replace_home};
+
+    let (server, _) = replace_home("disconnect-apart", REGISTRATION);
+    let path = format!("/api/profile/machines/{MEMBER_ID}/remove");
+    let refused = FakeReply::refused(409, "conflict", "It is busy.");
+    server.enqueue("POST", &path, refused);
+    let (section, cx) = page(&server, cx);
+    hold_requests();
+    section.update(cx, |section, cx| {
+        section.begin_disconnect(MEMBER_ID.into(), cx);
+        section.confirm_disconnect(cx);
+    });
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.disconnect.busy));
+    send_held();
+    cx.run_until_parked();
+    assert!(!section.read_with(cx, |section, _| section.disconnect.busy));
+    assert_eq!(sent(&server, "POST", &path).len(), 1);
+}
+
+/// A page that can ask whether `builder` can move to another machine.
+fn replace_page<'a>(
+    label: &str,
+    cx: &'a mut TestAppContext,
+) -> (FakeCore, Entity<Section>, &'a mut VisualTestContext) {
+    use super::super::flow_tests::{DEST_MEMBER_ID, REGISTRATION, replace_home};
+
+    let (server, _) = replace_home(label, REGISTRATION);
+    let (section, cx) = page(&server, cx);
+    section.update(cx, |section, cx| section.open_replace(cx));
+    cx.run_until_parked();
+    section.update(cx, |section, cx| {
+        section.select_replace_agent("builder".into(), cx);
+        section.select_replace_destination(DEST_MEMBER_ID.into(), cx);
+    });
+    (server, section, cx)
+}
+
+#[gpui::test]
+fn checking_a_replacement_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let (_server, section, cx) = replace_page("check-apart", cx);
+    hold_requests();
+    section.update(cx, |section, cx| section.run_replace_check(cx));
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.replace.checking));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, _| {
+        assert!(!section.replace.checking);
+        assert!(section.replace.preview.is_some());
+    });
+}
+
+#[gpui::test]
+fn replacing_a_machine_does_not_wait_on_a_gpui_worker(cx: &mut TestAppContext) {
+    let (server, section, cx) = replace_page("replace-apart", cx);
+    section.update(cx, |section, cx| section.run_replace_check(cx));
+    cx.run_until_parked();
+    let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
+    server.enqueue("POST", "/api/agents/builder/replace", lost);
+    hold_requests();
+    section.update(cx, |section, cx| {
+        section.toggle_replace_overlap(cx);
+        section.execute_replace(cx);
+    });
+    cx.run_until_parked();
+    assert!(section.read_with(cx, |section, _| section.replace.executing));
+    send_held();
+    cx.run_until_parked();
+    section.read_with(cx, |section, cx| {
+        assert!(!section.replace.executing);
+        assert!(section.pending_replace(cx).is_some(), "its end is unknown");
+    });
 }
 
 #[test]

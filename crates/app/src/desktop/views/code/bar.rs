@@ -116,5 +116,5 @@ fn button(id: &'static str, icon: &str, words: &'static str) -> gpui::Stateful<g
 }
 
 // `debug_bounds` is recorded only with debug assertions.
-#[cfg(all(test, debug_assertions))]
+#[cfg(all(test, not(feature = "skip-views-tests"), debug_assertions))]
 mod tests;

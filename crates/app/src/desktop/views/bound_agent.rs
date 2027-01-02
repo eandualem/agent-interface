@@ -2,7 +2,7 @@
 
 mod lifecycle;
 
-use super::{Target as Row, agent, list, ui};
+use super::{Target as Row, agent, in_flight::Out, list, ui};
 use crate::desktop::{
     agent_status::{AgentState, LiveAgents, Status},
     design::{colors, tokens},
@@ -201,11 +201,12 @@ pub(super) struct Card {
     /// False while its pane shows a reader over it.
     pub(super) shown: bool,
     removal_error: Option<&'static str>,
-    action_in_flight: bool,
+    in_flight: Out,
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
-    action_notice: Option<String>,
-    /// A start or restart followed through the roster in place of the ordinary notice.
+    /// What came of a background run's stop.
+    run_notice: Option<String>,
+    /// The line of a start, stop or restart, which the roster can take away.
     pub(super) notices: super::Notices,
     /// A background run the person is asking to stop.
     run_stop: agent::RunStop,
@@ -248,15 +249,7 @@ fn should_start_initial_read(can_poll: bool, started: bool, in_flight: bool) -> 
     can_poll && !started && !in_flight
 }
 
-fn take_refresh_reader(
-    reader: &mut Option<Reader>,
-    pending_refresh: &mut bool,
-    can_poll: bool,
-) -> Option<Reader> {
-    if !can_poll {
-        *pending_refresh = false;
-        return None;
-    }
+fn take_refresh_reader(reader: &mut Option<Reader>, pending_refresh: &mut bool) -> Option<Reader> {
     if let Some(reader) = reader.take() {
         *pending_refresh = false;
         Some(reader)
@@ -306,9 +299,9 @@ impl Card {
             removal: Removal::None,
             shown: true,
             removal_error: None,
-            action_in_flight: false,
+            in_flight: Out::default(),
             confirming_stop: false,
-            action_notice: None,
+            run_notice: None,
             notices: Default::default(),
             run_stop: agent::RunStop::None,
             stops_sent: HashSet::new(),
@@ -442,8 +435,7 @@ impl Card {
             let result = work.await;
             let _ = this.update(cx, |card, cx| {
                 card.run_stop = agent::RunStop::None;
-                card.dismiss_notice();
-                card.action_notice = Some(match result {
+                card.run_notice = Some(match result {
                     Ok(stopped) => {
                         // Earlier ones the roster no longer shows unasked go.
                         let runs = card.agents.runs_of(&card.registration);
@@ -571,8 +563,7 @@ impl Card {
         // Restart the poll timer before checking whether a read is already in
         // flight, so waking during an in-flight read still resumes polling.
         self.ensure_polling(cx);
-        let Some(mut reader) =
-            take_refresh_reader(&mut self.reader, &mut self.pending_refresh, true)
+        let Some(mut reader) = take_refresh_reader(&mut self.reader, &mut self.pending_refresh)
         else {
             return;
         };
@@ -713,8 +704,18 @@ impl Card {
     fn draw(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut body = list("bound-agent-card").gap(px(t.space.s8));
-        let tracked = self.notices.iter().next().map(|line| &line.text);
-        if let Some(message) = tracked.or(self.action_notice.as_ref()) {
+        let asked = self.notices.iter().next().map(|line| &line.text);
+        for (message, close, of_run) in [
+            (asked, "bound-agent-notice-dismiss", false),
+            (
+                self.run_notice.as_ref(),
+                "bound-agent-run-notice-dismiss",
+                true,
+            ),
+        ] {
+            let Some(message) = message else {
+                continue;
+            };
             body = body.child(
                 div()
                     .flex()
@@ -727,10 +728,14 @@ impl Card {
                             .child(super::selection::text(self, message, cx)),
                     )
                     .child(
-                        ui::icon_button("bound-agent-notice-dismiss", "x")
-                            .debug_selector(|| "bound-agent-notice-dismiss".into())
-                            .on_click(cx.listener(|card, _, _, cx| {
-                                card.dismiss_notice();
+                        ui::icon_button(close, "x")
+                            .debug_selector(move || close.into())
+                            .on_click(cx.listener(move |card, _, _, cx| {
+                                if of_run {
+                                    card.run_notice = None;
+                                } else {
+                                    card.notices.dismiss(&card.registration);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -745,7 +750,7 @@ impl Card {
         if self.removal == Removal::Confirming {
             body = body
                 .child(ui::group_note(format!(
-                    "Remove {}? Its session stops and it leaves this profile. Your project folder and files stay. Agent Interface Core removes only the skill links it added.",
+                    "Remove {}? Its session stops and it leaves this profile. Its private folder, with its conversations, stays on its machines. Your project folder and files stay too: Agent Interface Core removes only the skill links it added there.",
                     self.name
                 )))
                 .child(
@@ -761,7 +766,7 @@ impl Card {
                 );
         }
         if self.removal == Removal::Done {
-            let done = "This agent was removed from the profile. Your project folder and files stay. Agent Interface Core removed only the skill links it added.";
+            let done = "This agent was removed from the profile. Its private folder stays on its machines. Your project folder and files stay too: Agent Interface Core removed only the skill links it added there.";
             body = body.child(
                 ui::text(div().text_color(c.muted), &t.text.row)
                     .child(super::selection::text(self, done, cx)),
@@ -896,13 +901,14 @@ impl Card {
                         self.removal == Removal::None && self.is_listed() != Some(false)
                     }),
                     |header, agent| {
-                        let ready = !self.action_in_flight;
+                        let ready = !self.in_flight.any();
+                        let may_stop = !self.in_flight.holds_stop(self.agents.runs(&self.name));
                         if self.status(agent).state == AgentState::Offline {
                             header
                                 .child(
                                     ui::segment_if(ready, "bound-agent-resume", "Resume", false)
                                         .debug_selector(|| "bound-agent-resume".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!ready, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
                                                 super::TeamAgentAction::Start { resume: true },
@@ -914,7 +920,7 @@ impl Card {
                                 .child(
                                     ui::segment_if(ready, "bound-agent-start", "Start", false)
                                         .debug_selector(|| "bound-agent-start".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!ready, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
                                                 super::TeamAgentAction::Start { resume: false },
@@ -928,7 +934,7 @@ impl Card {
                                 header.child(
                                     ui::segment_if(ready, "bound-agent-restart", "Restart", false)
                                         .debug_selector(|| "bound-agent-restart".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!ready, |el| el.opacity(0.4))
                                         .tooltip(|_, cx| {
                                             cx.new(|_| ui::Tip::new("Starts a new session")).into()
                                         })
@@ -975,11 +981,12 @@ impl Card {
                                     )
                             } else {
                                 header.child(
-                                    ui::segment_if(ready, "bound-agent-stop", "Stop", false)
+                                    ui::segment_if(may_stop, "bound-agent-stop", "Stop", false)
                                         .debug_selector(|| "bound-agent-stop".into())
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .when(!may_stop, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
-                                            card.confirming_stop = !card.action_in_flight;
+                                            let runs = card.agents.runs(&card.name);
+                                            card.confirming_stop = !card.in_flight.holds_stop(runs);
                                             cx.notify();
                                         }))
                                         .map(ui::keep_double_click),
@@ -992,7 +999,11 @@ impl Card {
                     ui::segment("bound-agent-refresh", "Refresh", false)
                         .debug_selector(|| "bound-agent-refresh".into())
                         .on_click(cx.listener(|card, _, _, cx| {
-                            card.dismiss_notice();
+                            card.run_notice = None;
+                            // The answer to what is still out goes to its line.
+                            if !card.in_flight.any() {
+                                card.notices.dismiss(&card.registration);
+                            }
                             card.refresh(cx);
                             cx.notify();
                         }))
@@ -1016,5 +1027,5 @@ impl Card {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;

@@ -6,26 +6,51 @@
 //! home, never the person's login shell or its files. Nothing in this module
 //! reads host PATH or touches the default tmux server.
 
+#[cfg(not(feature = "skip-shell-tests"))]
 mod access;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod core_terminals;
 #[cfg(debug_assertions)]
+#[cfg(not(feature = "skip-shell-tests"))]
 mod decision_pictures;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod ended_code;
+#[cfg(debug_assertions)]
+#[cfg(not(feature = "skip-shell-tests"))]
+mod find_in_terminal;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod first_open;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod handover;
+#[cfg(not(feature = "skip-shell-tests"))]
+mod held_escape;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod input_and_resize;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod moved_agents;
-pub(in crate::desktop) mod pictures;
+#[cfg(not(feature = "skip-shell-tests"))]
+mod pictures;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod preview_browser;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod reconnecting;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod roster_redraw;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod setup_in_front;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod silent_machine;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod standalone;
+pub(in crate::desktop) mod studio;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod taken_name;
 #[cfg(debug_assertions)]
+#[cfg(not(feature = "skip-shell-tests"))]
 mod upgraded_core;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod waiting_and_profiles;
+#[cfg(not(feature = "skip-shell-tests"))]
 mod workspace_views;
 
 use std::{
@@ -900,7 +925,11 @@ pub(super) fn seed_library(dir: &Path, workspaces: &[(&str, Option<&str>, bool)]
     let cwd = dir.to_string_lossy().into_owned();
     for (idx, (name, profile_id, empty)) in workspaces.iter().enumerate() {
         if idx == 0 {
-            model.rename_workspace(name);
+            let edit = model.edit_workspace_name().expect("initial workspace");
+            assert_eq!(
+                edit.apply(&mut model, name),
+                agent_interface_model::RenameOutcome::Applied
+            );
             model.add_tab(Some("First".into()), cwd.clone(), *empty);
         } else {
             model.add_workspace((*name).to_owned());

@@ -80,10 +80,10 @@ class InstallTests(unittest.TestCase):
         lines = "".join(f"\t{name} ({abi}) => /usr/lib/{name}\n" for name in names)
         self.command("ldconfig", f"cat <<'EOF'\n{len(names)} libs found in cache `/etc/ld.so.cache'\n{lines}EOF")
 
-    def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None):
+    def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None,
+                name="agent-interface-desktop"):
         archive = self.root / "app.tar.gz"
         mac = target.endswith("apple-darwin")
-        name = "agent-interface-desktop"
         root = "Agent Interface.app/Contents" if mac else "agent-interface"
         resources = root + "/Resources" if mac else root
         executable = root + ("/MacOS" if mac else "/bin") + "/" + name
@@ -223,10 +223,28 @@ exec "$@"
         note = "AppArmor restricts unprivileged user namespaces"
         result = self.install(self.sandbox_fixture())
         self.assertIn(note, result.stderr)
+        # This installs the app alone: there is no Core to ask yet.
+        self.assertNotIn("sandbox check", result.stderr)
         self.assertTrue(self.destination.exists())
         self.assertNotIn("sysctl", Path(self.env["TEST_SYSTEM_ACTIONS"]).read_text())
+        # A copy of the person's own of the app is no Core, nor is a link to it,
+        # even beside the marker of a Core that has gone.
+        core = self.home / ".local/bin/agent-interface"
+        core.parent.mkdir(exist_ok=True)
+        core.write_bytes(self.desktop_bin.read_bytes())
+        core.chmod(0o755)
+        self.assertNotIn("sandbox check", self.install(self.package("0.0.1")).stderr)
+        core.unlink()
+        core.symlink_to(self.desktop_bin)
+        marker = core.with_name(".agent-interface-core")
+        marker.write_text("agent-interface core 1\nversion 0.0.1\n")
+        self.assertNotIn("sandbox check", self.install(self.package("0.0.2")).stderr)
+        core.unlink()
+        core.write_text("#!/bin/sh\n")
+        core.chmod(0o755)
+        self.assertIn("sandbox check", self.install(self.package("0.0.3")).stderr)
         (self.root / "restrict-userns").write_text("0\n")
-        self.assertNotIn(note, self.install(self.package("0.0.2")).stderr)
+        self.assertNotIn(note, self.install(self.package("0.0.4")).stderr)
 
     def test_wsl_installs_runtime_and_registers_start_menu_entry(self):
         shortcut = self.wsl()
@@ -700,6 +718,15 @@ esac''')
         self.assertFalse((self.root / "escape").exists())
         self.assertFalse(self.destination.exists())
 
+    def test_an_archive_without_the_app_is_refused_before_anything_changes(self):
+        self.install(self.package("1.0.0"))
+        self.wsl()
+        # Releases before 0.5.0 named their program so.
+        result = self.install(self.package("0.4.2", name="agent-interface"), success=False)
+        self.assertIn("does not contain the app this installer knows", result.stderr)
+        self.assertFalse((self.root / "system-actions").exists())
+        self.assertIn("1.0.0", self.desktop_bin.read_text())
+
     def test_refuse_unmanaged_installation(self):
         self.destination.mkdir(parents=True)
         (self.destination / "mine").write_text("preserve")
@@ -932,8 +959,19 @@ if '--write-out' in args:
         command = self.install(None).stdout.split(said, 1)[1].splitlines()[0]
         ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
         self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
-        self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
+        self.env["PATH"] = f"{self.core_cli.parent}{os.pathsep}{self.env['PATH']}"
         self.assertNotIn(said, self.install(None).stdout)
+
+    def test_core_behind_another_of_its_name_is_named_with_its_whole_path(self):
+        self.core_releases()
+        self.publish_core("0.2.0")
+        self.command("agent-interface", "echo another program")
+        self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
+        said = self.install(None).stdout
+        self.assertIn("this works at once: ", said)
+        command = said.split("this works at once: ", 1)[1].splitlines()[0]
+        ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
 
     def test_core_command_of_the_sandbox_note_works(self):
         self.home_with_every_quote()
@@ -1037,24 +1075,6 @@ if '--write-out' in args:
         self.assertEqual(self.core_downloads(), [])
         self.assertEqual(self.core_version(), "unmanaged")
 
-    def test_linux_drops_only_owned_legacy_gui_link(self):
-        old_link = self.home / ".local/bin/agent-interface"
-        old_link.parent.mkdir(parents=True)
-        old_link.symlink_to(self.destination / "bin/agent-interface")
-        self.install(self.package())
-        self.assertFalse(old_link.exists() or old_link.is_symlink())
-        # A user-created symlink to the private desktop binary is unmanaged and preserved.
-        old_link.symlink_to(self.desktop_bin)
-        self.install(self.package("0.0.1"))
-        self.assertTrue(old_link.is_symlink())
-        self.assertEqual(os.readlink(old_link), str(self.desktop_bin))
-        old_link.unlink()
-        old_link.write_text("#!/bin/sh\necho 'agent-interface 0.5.0'\n")
-        old_link.chmod(0o755)
-        self.install(self.package("0.0.2"))
-        self.assertEqual(old_link.read_text(), "#!/bin/sh\necho 'agent-interface 0.5.0'\n")
-
-
     def test_core_rerun_updates(self):
         self.core_releases()
         self.publish_core("0.2.0")
@@ -1109,38 +1129,6 @@ if '--write-out' in args:
         self.assertNotIn("Rerun the installer", result.stderr)
         self.assertFalse(self.core_cli.exists())
         self.assertEqual(self.core_downloads(), [])
-
-    def test_archive_installs_previous_v042_desktop_layout(self):
-        archive = self.root / "legacy-v042.tar.gz"
-        root = "agent-interface"
-        executable = root + "/bin/agent-interface"
-        files = {
-            root + "/INSTALLER": APP_ID + "\n",
-            root + "/TARGET": "x86_64-unknown-linux-gnu\n",
-            root + "/agent-interface.png": "fixture icon",
-            executable: "#!/bin/sh\n[ \"$1\" != core-install ] || exit 99\necho 'agent-interface 0.4.2'\n",
-        }
-        with tarfile.open(archive, "w:gz") as tar:
-            for name, text in files.items():
-                info = tarfile.TarInfo(name)
-                data = text.encode()
-                info.size = len(data)
-                info.mode = 0o755 if name == executable else 0o644
-                tar.addfile(info, io.BytesIO(data))
-        archive.with_suffix(".gz.sha256").write_text(
-            hashlib.sha256(archive.read_bytes()).hexdigest() + "  legacy-v042.tar.gz\n"
-        )
-        result = self.install(archive)
-        legacy_bin = self.destination / "bin/agent-interface"
-        self.assertTrue(legacy_bin.is_file())
-        launcher_text = self.launcher.read_text()
-        self.assertIn('/bin/agent-interface"\n', launcher_text)
-        self.assertNotIn("agent-interface-desktop", launcher_text)
-        self.assertNotIn("Installing Agent Interface Core", result.stdout)
-        self.assertIn(
-            "Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.",
-            result.stdout,
-        )
 
 
 if __name__ == "__main__":

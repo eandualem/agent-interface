@@ -290,7 +290,12 @@ fn a_joined_profile_is_tried_again_with_enter(cx: &mut TestAppContext) {
     machine.team.unroute("GET", "/api/agents");
     let (view, bound, cx) = alone(&machine, None, cx);
     assert_not_reached(&view, cx);
-    tabs(2, cx);
+    tabs(2, cx); // Try again, Copy the reason
+    press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.is_some_and(|reason| !reason.is_empty()));
+    assert_not_reached(&view, cx);
+    press("tab", cx);
     press("enter", cx);
     assert!(bound.borrow().is_empty());
     assert!(Settings::current().setup_done, "Continue with terminals");
@@ -349,11 +354,13 @@ fn escape_goes_back_once_and_never_gives_a_join_up(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_opens_a_joined_profile_only_when_pressed_anew(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
-    machine.joins(true, &[machine.team(Some(false))]);
-    machine.write("taken", "");
+    machine.write("sandbox.json", &sandbox::lacks().to_string());
     let (_view, bound, cx) = alone(&machine, None, cx);
-    fill_by_keys(&machine.dir.path().join("taken/team"), cx);
-    // From the folder's own field, and held past the end of the join.
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert!(shows("join-retry", cx));
+    machine.joins(true, &[machine.team(Some(false))]);
+    // Held past the end of the join.
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert!(shows("join-go-on", cx));

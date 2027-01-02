@@ -136,11 +136,11 @@ pub(crate) fn save_unreadable(journal: &std::path::Path, key: &str) {
     )
     .unwrap();
     let envelope = Envelope {
-        format: 1,
+        format: 2,
         kind: "lifecycle".into(),
         phase: Phase::Submitted,
         capsule: String::from_utf8(capsule).unwrap(),
-        installation: None,
+        installation: "a".repeat(64),
     };
     journal::Journal::open(journal)
         .unwrap()
@@ -170,75 +170,53 @@ fn a_record_of_an_unknown_version_is_invalid_and_only_forgotten() {
     assert_eq!(fixture.calls(), "");
 }
 
-/// Save a valid pre-cutover (v0.4.2, format 1) lifecycle record with no
-/// installation identifier.
-pub(crate) fn save_legacy_v1(
-    journal: &std::path::Path,
-    request_id: &str,
-    display_name: &str,
-    phase: Phase,
-) -> String {
-    let prepared = Prepared::create(request_id, display_name).unwrap();
+#[test]
+fn format_1_fails_closed_and_other_installation_records_cannot_be_replayed() {
+    let fixture = Fixture::new("");
+    let controller = fixture.controller();
+
+    // 1. Format-1 lifecycle record without installation binding fails closed and can be forgotten.
+    let prepared = Prepared::create("legacy-create-1", "OldWork").unwrap();
     let capsule = super::super::recovery::checkpoint(
         super::super::recovery::Kind::Lifecycle,
         &prepared.checkpoint().unwrap(),
     )
     .unwrap();
-    let envelope = Envelope {
-        format: 1,
-        kind: "lifecycle".into(),
-        phase,
-        capsule: String::from_utf8(capsule).unwrap(),
-        installation: None,
-    };
-    let key = Controller::key(request_id);
-    journal::Journal::open(journal)
+    let legacy_key = Controller::key("legacy-create-1");
+    let raw_v1 = serde_json::json!({
+        "format": 1,
+        "kind": "lifecycle",
+        "phase": "submitted",
+        "capsule": String::from_utf8(capsule).unwrap(),
+    });
+    journal::Journal::open(&fixture.journal)
         .unwrap()
-        .save(&key, None, &serde_json::to_vec(&envelope).unwrap())
+        .save(&legacy_key, None, &serde_json::to_vec(&raw_v1).unwrap())
         .unwrap();
-    key
-}
 
-#[test]
-fn pre_cutover_and_other_installation_records_cannot_be_replayed_and_can_be_forgotten() {
-    let fixture = Fixture::new("");
-    let controller = fixture.controller();
-
-    // 1. Pre-cutover v0.4.2 format-1 Submitted record without installation binding.
-    let legacy_key = save_legacy_v1(
-        &fixture.journal,
-        "legacy-create-1",
-        "OldWork",
-        Phase::Submitted,
-    );
-    let legacy = controller.read(&legacy_key).unwrap();
-    assert!(legacy.historical);
-    assert_eq!(legacy.display_name.as_deref(), Some("OldWork"));
-    assert_eq!(
-        controller.retry(&legacy_key, &|| true),
-        Err(Error::Historical)
-    );
+    assert_eq!(controller.read(&legacy_key), Err(Error::Invalid));
     assert_eq!(
         controller.submit(&legacy_key, &|| true),
-        Err(Error::Historical)
+        Err(Error::Invalid)
     );
+    assert_eq!(controller.retry(&legacy_key, &|| true), Err(Error::Invalid));
     assert_eq!(fixture.calls(), "");
 
-    // Active record in current installation cannot be forgotten as historical.
+    // Active record in current installation stays readable and cannot be forgotten as historical.
     let current = controller
         .enqueue(Prepared::create("current-create-1", "Current").unwrap())
         .unwrap();
     assert!(!current.historical);
+    assert!(controller.read(&current.key).is_ok());
     assert_eq!(
         controller.forget_historical(&current.key, current.revision),
         Err(Error::WrongPhase)
     );
 
-    // Legacy record CAN be forgotten without invoking provider.
-    controller
-        .forget_historical(&legacy_key, legacy.revision)
-        .unwrap();
+    // Format-1 record can be forgotten as unreadable without affecting valid records.
+    controller.forget_unreadable(&legacy_key).unwrap();
     assert_eq!(controller.read(&legacy_key), Err(Error::Missing));
+    assert!(controller.read(&current.key).is_ok());
     assert_eq!(fixture.calls(), "");
 
     // 2. Record created under Core dir A cannot be replayed under Core dir B.
@@ -292,6 +270,10 @@ fn pre_cutover_and_other_installation_records_cannot_be_replayed_and_can_be_forg
         reinit_controller.retry(&current.key, &|| true),
         Err(Error::Historical)
     );
+    reinit_controller
+        .forget_historical(&current.key, after_reinit.revision)
+        .unwrap();
+    assert_eq!(reinit_controller.read(&current.key), Err(Error::Missing));
     assert_eq!(fixture.calls(), "");
 }
 

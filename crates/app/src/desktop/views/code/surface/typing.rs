@@ -17,6 +17,7 @@ use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, Window};
 
 use super::{Heights, Surface, lines::Side};
 use crate::desktop::{
+    held,
     shortcuts::command_modifier,
     views::code::saving::{Choice, strip::Act},
 };
@@ -240,12 +241,12 @@ impl Surface {
         self.saving.forget_unmade(cx);
         let is_used = if self.has_caret() {
             // Held on, it has closed what lay over the text, and does no more.
-            let is_done = event.is_held && key.key == "escape";
+            let is_done = held::is_held(event) && key.key == "escape";
             // The input method uses the keys itself as long as it composes.
             self.marked().is_none() && (is_done || self.key_at_caret(key, cx))
         } else if key.key == "enter" && !key.modifiers.modified() {
             // One that is still held from opening the file asks for nothing.
-            !event.is_held && self.bring_caret_by_key(window, cx)
+            !held::is_held(event) && self.bring_caret_by_key(window, cx)
         } else {
             // What was typed can be taken back also after Escape.
             self.key(key, cx) || self.saving.is_typed() && self.step_by_key(key, cx)

@@ -62,6 +62,8 @@ pub(super) struct Text {
     pub(super) feedback: bool,
     /// A chat message: Enter sends and Shift+Enter starts a new line.
     chat: bool,
+    /// A tab that is pasted stays, though there is only one line.
+    tabs: bool,
 }
 
 /// What Enter does in a field.
@@ -164,7 +166,9 @@ impl Text {
         let inserted: String = text
             .chars()
             .filter(|ch| {
-                ((!ch.is_control()) || (self.feedback && matches!(ch, '\n' | '\t')))
+                ((!ch.is_control())
+                    || (self.feedback && matches!(ch, '\n' | '\t'))
+                    || (self.tabs && *ch == '\t'))
                     && (!self.search
                         || *ch == ' '
                         || !matches!(
@@ -193,6 +197,12 @@ impl Text {
             self.anchor = inserted.start + from_utf16(value, selection.start);
             self.cursor = inserted.start + from_utf16(value, selection.end);
         }
+    }
+
+    /// The one line as it is drawn, byte for byte: a tab has no sign of its own, and is
+    /// as long as a space.
+    fn drawn(&self) -> String {
+        self.value.replace('\t', " ")
     }
 
     pub(super) fn snap(&self, offset: usize) -> usize {
@@ -362,6 +372,11 @@ impl NameField {
         let mut field = Self::filter(window, cx);
         field.bare = true;
         field
+    }
+
+    /// Keep a tab that is pasted, for words that are looked for in code.
+    pub fn keep_tabs(&mut self) {
+        self.text.tabs = true;
     }
 
     /// Select the whole text, so typing replaces it.
@@ -592,7 +607,7 @@ impl NameField {
             return self.text.value.len();
         }
         match (&self.line, self.bounds) {
-            (Some(line), Some(bounds)) if line.text.as_ref() == self.text.value => self
+            (Some(line), Some(bounds)) if *line.text == self.text.drawn() => self
                 .text
                 .snap(line.closest_index_for_x(position.x - bounds.left() + self.scroll)),
             _ => self.text.cursor,
@@ -614,6 +629,8 @@ impl NameField {
         let before = self.text.value.clone();
         let range = self.text.selection();
         match key.key.as_str() {
+            // Held on from what it closed before, it closes nothing more.
+            "escape" if super::held::is_held(event) => {}
             "escape" => cx.emit(NameEvent::Cancel),
             "enter" => match enter(&self.text, mods) {
                 // Held on from the screen before, it is no word to send what stands here.
@@ -712,7 +729,7 @@ impl NameField {
             strikethrough: None,
         };
         let line = window.text_system().shape_line(
-            self.text.value.clone().into(),
+            self.text.drawn().into(),
             style.font_size.to_pixels(window.rem_size()),
             &[run],
             None,
@@ -720,7 +737,15 @@ impl NameField {
         let caret = line.x_for_index(self.text.cursor);
         let caret_width = px(super::design::tokens().size.caret);
         let width = (bounds.size.width - caret_width * 2.0).max(caret_width);
-        self.scroll = self.scroll.min(caret).max(caret - width).max(px(0.));
+        // No room is left behind the text while some of it is out of sight before it, as
+        // after a moment in which the field was narrow.
+        let furthest = line.width - width;
+        self.scroll = self
+            .scroll
+            .min(caret)
+            .max(caret - width)
+            .min(furthest)
+            .max(px(0.));
         let origin = point(bounds.left() - self.scroll, bounds.top());
         let range = self.text.selection();
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
@@ -1009,7 +1034,7 @@ impl EntityInputHandler for NameField {
             ));
         }
         let line = self.line.as_ref()?;
-        if line.text.as_ref() != self.text.value {
+        if *line.text != self.text.drawn() {
             return None;
         }
         let range = self.text.bytes(range);
@@ -1115,7 +1140,11 @@ impl Render for NameField {
                     cx.listener(|field, event, _, cx| field.scroll_wheel(event, cx)),
                 )
             })
-            .track_focus(&self.focus)
+            .track_focus(&super::components::field_focus(
+                &self.focus,
+                self.composing(),
+            ))
+            .map(|field| super::components::stop_field(field, &self.focus))
             .cursor_text()
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|field, _: &super::Copy, window, cx| {
@@ -1446,6 +1475,59 @@ mod tests {
             ))],
         };
         assert!(!holds_images(&mixed_paths));
+    }
+
+    #[gpui::test]
+    fn a_line_scrolls_back_as_soon_as_there_is_room(cx: &mut gpui::TestAppContext) {
+        let (holder, vcx) = cx.add_window_view(|window, cx| Holder {
+            field: cx.new(|cx| NameField::search(window, cx)),
+            width: px(600.),
+            room: None,
+        });
+        let field = holder.read_with(vcx, |holder, _| holder.field.clone());
+        let scrolled = |width: f32, vcx: &mut gpui::VisualTestContext| {
+            holder.update(vcx, |holder, cx| {
+                holder.width = px(width);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            field.read_with(vcx, |field, _| field.scroll)
+        };
+        field.update(vcx, |field, cx| field.set_value("words to look for", cx));
+        assert_eq!(scrolled(600., vcx), px(0.));
+        let narrow = scrolled(60., vcx);
+        assert!(narrow > px(0.), "the caret is not scrolled to");
+        // Some of the text is still out of sight, and no more than has to be.
+        let wider = scrolled(90., vcx);
+        assert!(
+            px(0.) < wider && wider < narrow,
+            "{wider:?} after {narrow:?}"
+        );
+        assert_eq!(scrolled(600., vcx), px(0.), "the text has room");
+    }
+
+    #[gpui::test]
+    fn a_click_finds_its_place_beside_a_tab(cx: &mut gpui::TestAppContext) {
+        let (field, vcx) = cx.add_window_view(|window, cx| {
+            let mut field = NameField::new("", window, cx);
+            field.keep_tabs();
+            field.text.replace(None, "name\tvalue\n", false);
+            field
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        field.read_with(vcx, |field, _| {
+            assert_eq!(field.text.value, "name\tvalue");
+            let line = field.line.as_ref().unwrap();
+            let origin = field.bounds.unwrap().origin;
+            for byte in [0, 2, 5, 10] {
+                let at = origin + point(line.x_for_index(byte) - field.scroll, px(1.));
+                assert_eq!(field.hit(at), byte);
+            }
+        });
     }
 
     #[gpui::test]

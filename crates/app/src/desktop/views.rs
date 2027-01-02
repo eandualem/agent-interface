@@ -13,7 +13,6 @@
 use crate::desktop::components::Scrolling as _;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -39,13 +38,14 @@ use super::{
     menu_actions::stop_stands,
     name::{NameEvent, NameField},
 };
-pub(super) use access::refusal as access_refusal;
+pub(super) use access::{not_sent as access_not_sent, refusal as access_refusal};
 pub(super) use accounts::{
     AccountTip, BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, pane_account, pane_choice,
 };
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
+use in_flight::{Asked, InFlight};
 use source::Source;
 use team_notices::{Notices, Outcome};
 
@@ -64,7 +64,7 @@ mod connections;
 pub(super) use connections::{clock as local_clock, size as byte_size};
 mod decisions;
 #[cfg(all(test, target_os = "linux"))]
-mod dispatch_tests;
+pub(super) mod dispatch_tests;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
@@ -79,6 +79,7 @@ pub(super) use conversation::{
 };
 mod document_list;
 mod documents;
+pub(super) mod in_flight;
 mod inbox;
 mod interactions;
 mod listing;
@@ -96,7 +97,7 @@ pub(super) mod reading;
 mod reports;
 mod reviews;
 pub(super) mod seen;
-mod selection;
+pub(super) mod selection;
 mod share_menu;
 mod sheets;
 mod skills;
@@ -129,8 +130,8 @@ pub(super) fn apart<T: Send + 'static>(
     Some(told)
 }
 
-/// What is said of an agent's start, stop, restart or removal when `apart`
-/// could not begin it.
+/// What is said of an agent's start, stop, restart or removal, of a change in
+/// Access or Usage, or of an order to a browser, when `apart` could not begin it.
 pub(super) const NOT_SENT: &str = "Could not send the request. Nothing was changed.";
 
 /// How many of the newest responses on `page`, read through `identity`'s
@@ -254,6 +255,14 @@ pub(super) enum TeamAgentAction {
 }
 
 impl TeamAgentAction {
+    fn asked(self) -> Asked {
+        match self {
+            Self::Start { .. } => Asked::Start,
+            Self::Stop => Asked::Stop,
+            Self::Restart { .. } => Asked::Restart,
+        }
+    }
+
     /// For a start, whether it resumes the agent's conversation.
     fn resumes(self) -> Option<bool> {
         match self {
@@ -374,13 +383,13 @@ pub(super) struct Open {
 /// What a Reports pane reads: its open record, or else its section's feed.
 /// Another section, such as Plans, reads the record section it would go back
 /// to.
-fn reports_request(reports: &reports::State, streamed: bool) -> Request {
+fn reports_request(reports: &reports::State) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
         // One too large for this app to open is not read; the reader says so,
         // and the pane reads its section as with nothing open.
-        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable(streamed)) => {
+        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
             Request::Document(item.id)
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
@@ -443,7 +452,7 @@ pub(super) struct ViewPane {
     /// closed.
     team_menu: Option<TeamMenu>,
     team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
-    team_actions_in_flight: HashSet<String>,
+    team_actions_in_flight: InFlight<String>,
     /// The Activity view's span and turned rows.
     activity: activity::State,
     /// The width the Activity view's clock row was last drawn at.
@@ -1037,18 +1046,20 @@ impl ViewPane {
         if let Some(sheets) = &self.sheets {
             sheets.update(cx, |sheets, cx| sheets.release_images(cx));
         }
-        for conversation in self.code_chats(cx).cloned().collect::<Vec<_>>() {
+        for conversation in self.other_chats(cx).cloned().collect::<Vec<_>>() {
             conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
         }
     }
 
-    /// The conversations about code that were opened here.
-    fn code_chats<'a>(
+    /// The conversations about code and videos that were opened here.
+    fn other_chats<'a>(
         &self,
         cx: &'a gpui::App,
     ) -> impl Iterator<Item = &'a Entity<conversation::Conversation>> + use<'a> {
         let code = self.code.as_ref().map(|code| code.read(cx));
-        code.into_iter().flat_map(code::Code::chats)
+        let videos = self.videos.as_ref().map(|videos| videos.read(cx));
+        let about_code = code.into_iter().flat_map(code::Code::chats);
+        about_code.chain(videos.into_iter().flat_map(videos::Videos::chats))
     }
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
@@ -1077,7 +1088,7 @@ impl ViewPane {
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).has_retained_conversations(cx))
             || self
-                .code_chats(cx)
+                .other_chats(cx)
                 .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
             || self
                 .accounts
@@ -1130,6 +1141,13 @@ impl ViewPane {
             Shown::Videos => self.list_videos(cx),
             Shown::Records => {}
         }
+        // An open video's too, also over the Document that opened it.
+        if let Some(videos) = &self.videos {
+            videos.update(cx, |videos, cx| {
+                videos.wake_chat(cx);
+                videos.follow_versions(cx);
+            });
+        }
         // The open record's conversation, which polls every few seconds.
         if let Some(conversation) = &self.conversation
             && !conversation_refreshed
@@ -1158,7 +1176,7 @@ impl ViewPane {
         documents::wake(self, cx);
     }
 
-    /// Whether a conversation shown here, the open record's or an
+    /// Whether a conversation shown here, the open record's or video's, an
     /// interaction's or a workbook's, or a decision shows an image over the
     /// whole window, above which no native page may draw.
     pub fn covers_window(&self, cx: &gpui::App) -> bool {
@@ -1175,6 +1193,11 @@ impl ViewPane {
                 .sheets
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).covers_window(cx))
+            || self
+                .videos
+                .as_ref()
+                .and_then(|videos| videos.read(cx).chat())
+                .is_some_and(|conversation| conversation.read(cx).covers_window())
     }
 
     /// Hide its page while something is over it; returns whether the page
@@ -1191,7 +1214,11 @@ impl ViewPane {
             .share
             .clone()
             .is_some_and(|share| share.update(cx, |share, cx| share.dismiss(cx)));
-        documents::close_menu(self, cx) || share
+        let versions = self
+            .videos
+            .clone()
+            .is_some_and(|videos| videos.update(cx, |videos, cx| videos.close_versions(cx)));
+        documents::close_menu(self, cx) || share || versions
     }
 
     #[cfg(test)]
@@ -1207,6 +1234,19 @@ impl ViewPane {
                 .share
                 .as_ref()
                 .is_some_and(|share| share.read(cx).is_open())
+    }
+
+    /// A page stands here that answers what it is asked as a test says.
+    #[cfg(test)]
+    pub(super) fn stand_in_page_for_test(&self) {
+        self.documents.surface.borrow_mut().figure_calls = Some(Default::default());
+    }
+
+    /// The page is gone, as after its process ended.
+    #[cfg(test)]
+    pub(super) fn lose_page_for_test(&self, cx: &mut Context<Self>) {
+        self.documents.surface.borrow_mut().clear();
+        cx.notify();
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1270,6 +1310,22 @@ impl ViewPane {
     #[cfg(test)]
     pub(super) fn tip_for_test(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.documents.surface.borrow().placing.tip
+    }
+
+    /// Open the bar that finds text in the Document or the file of Code shown. Whether
+    /// one is.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code) {
+            return code.update(cx, |code, cx| code.open_find(window, cx));
+        }
+        documents::find::open(self, window, cx)
+    }
+
+    /// Whether what is typed goes into that bar.
+    pub fn finds(&self, window: &Window, cx: &gpui::App) -> bool {
+        let code = self.code.as_ref().filter(|_| self.shown == Shown::Code);
+        documents::find::has_keys(self, window, cx)
+            || code.is_some_and(|code| code.read(cx).finds(window, cx))
     }
 
     pub fn focus_native(&self) {
@@ -1420,7 +1476,7 @@ impl ViewPane {
             team_menu: None,
             team_menu_dismissed: None,
             team_notices: Notices::default(),
-            team_actions_in_flight: HashSet::new(),
+            team_actions_in_flight: InFlight::default(),
             activity: activity::State::default(),
             axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
@@ -1938,12 +1994,7 @@ impl ViewPane {
             ViewKind::Activity => Request::Activity(self.activity.span()),
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
-            ViewKind::Reports => reports_request(
-                &self.reports,
-                self.connection
-                    .as_ref()
-                    .is_some_and(Connection::document_streams_listed),
-            ),
+            ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             ViewKind::Usage => unreachable!("usage reads through its accounts pane"),
@@ -2360,8 +2411,12 @@ impl ViewPane {
             .clone()
             .filter(|connection| self.agents.belongs_to(connection.identity()))?;
         if self.videos.is_none() {
-            let source = Arc::new(agent_interface_roster::videos::Client::bound(connection));
-            let videos = cx.new(|cx| videos::Videos::new(source, window, cx));
+            let client = agent_interface_roster::videos::Client::bound(connection.clone());
+            let (agents, visible) = (self.agents.clone(), self.visible.clone());
+            let videos = cx.new(|cx| {
+                videos::Videos::new(Arc::new(client), window, cx)
+                    .asking_through(connection, agents, visible)
+            });
             self.video = videos.read(cx).placing.clone();
             self._search
                 .push(cx.observe(&videos, |_, _, cx| cx.notify()));
@@ -2888,7 +2943,7 @@ impl ViewPane {
     }
 
     /// Whether leaving would lose work: a conversation's draft or message
-    /// not yet delivered, a document's, a workbook's or one about code.
+    /// not yet delivered, a document's, a workbook's or one about code or a video.
     fn unfinished(&self, cx: &gpui::App) -> bool {
         self.conversations
             .values()
@@ -2898,7 +2953,7 @@ impl ViewPane {
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).unfinished(cx))
             || self
-                .code_chats(cx)
+                .other_chats(cx)
                 .any(|conversation| conversation.read(cx).unfinished(cx))
     }
 
@@ -3250,7 +3305,8 @@ impl ViewPane {
         {
             return true;
         }
-        if let Some(videos) = self.videos.as_ref().filter(|_| self.shown == Shown::Videos)
+        // Also one opened from the Document that is under it.
+        if let Some(videos) = self.videos_shown(cx)
             && videos.update(cx, |videos, cx| videos.notice_key(key, cx))
         {
             return true;
@@ -3336,11 +3392,14 @@ impl ViewPane {
             .clone()
             .filter(|videos| videos.read(cx).opened().is_some())
         {
-            if key.key != "escape" {
-                return false;
-            }
-            videos.update(cx, |videos, cx| videos.back(window, cx));
-            return true;
+            return videos.update(cx, |videos, cx| {
+                let used = videos.open_key(key, window, cx);
+                if !used && key.key == "escape" {
+                    videos.back(window, cx);
+                    return true;
+                }
+                used
+            });
         }
         // An open menu of the reader's bar takes the reader's keys: Escape
         // closes it, and the rest wait until it is closed.
@@ -3376,6 +3435,9 @@ impl ViewPane {
                 }
                 _ => {}
             }
+        }
+        if key.key == "escape" && documents::find::escape(self, window, cx) {
+            return true;
         }
         if self.reports.open.is_some() && key.key == "escape" {
             self.close_record(window, cx);
@@ -3467,7 +3529,11 @@ impl ViewPane {
         {
             return;
         }
-        if !self.team_actions_in_flight.insert(name.clone()) {
+        let runs = self.agents.runs(&name);
+        if !self
+            .team_actions_in_flight
+            .begin(name.clone(), action.asked(), runs)
+        {
             return;
         }
         self.team_notices.ask(&name, known, action);
@@ -3491,7 +3557,7 @@ impl ViewPane {
             let (outcome, at) = work.await;
             drop(slow);
             let _ = this.update(cx, |pane, cx| {
-                pane.team_actions_in_flight.remove(&name);
+                pane.team_actions_in_flight.end(&name, action.asked());
                 pane.team_notices.answer(&name, action, outcome, at);
                 // Its line goes with a read that begins now, and the next one
                 // can be 15 seconds away.
@@ -3725,7 +3791,9 @@ impl ViewPane {
                         title,
                         writer,
                         names: None,
-                        controls: reader_bar::controls(),
+                        controls: videos.update(cx, |videos, cx| {
+                            videos.bar_controls(&self.documents.room, cx)
+                        }),
                     };
                     reader_bar::frame(self, reader, videos, cx)
                 }
@@ -3844,7 +3912,7 @@ impl ViewPane {
         let body = loop {
             self.selection.borrow_mut().begin();
             let body = if documents::selected(self).is_some() {
-                documents::reader(self, cx)
+                documents::reader(self, window, cx)
             } else {
                 match &data {
                     None if self.view.kind == ViewKind::Reports
@@ -4156,9 +4224,9 @@ mod tests {
         });
         let mut documents = documents::State::default();
         documents.loaded = Some(metadata);
-        assert_eq!(reports_request(&reports, false), Request::Document(7));
-        // One too large for the legacy route is not read on an older Core,
-        // opens on the streamed route, and stays unread when it is a share.
+        assert_eq!(reports_request(&reports), Request::Document(7));
+        // A large document opens on the streamed route, and stays unread when
+        // it is a share.
         if let Some(ReportItem {
             content: ReportContent::Document(large),
             ..
@@ -4166,11 +4234,7 @@ mod tests {
         {
             large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         }
-        assert_eq!(
-            reports_request(&reports, false),
-            Request::Decisions(reports.waiting.request())
-        );
-        assert_eq!(reports_request(&reports, true), Request::Document(7));
+        assert_eq!(reports_request(&reports), Request::Document(7));
         if let Some(ReportItem {
             content: ReportContent::Document(large),
             ..
@@ -4179,7 +4243,7 @@ mod tests {
             large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
         }
         assert_eq!(
-            reports_request(&reports, true),
+            reports_request(&reports),
             Request::Decisions(reports.waiting.request())
         );
         // Over the Documents list, it reads every document, whatever agent
@@ -4187,13 +4251,13 @@ mod tests {
         reports.query = views::ReportQuery::Documents(None, None);
         reports.agent = Some("worker".into());
         assert_eq!(
-            reports_request(&reports, false),
+            reports_request(&reports),
             Request::Reports(views::ReportQuery::Documents(None, None), None)
         );
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
-        assert_ne!(reports_request(&reports, false), Request::Document(7));
+        assert_ne!(reports_request(&reports), Request::Document(7));
     }
 
     #[gpui::test]

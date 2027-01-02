@@ -34,7 +34,6 @@ use self::{
 use super::{
     components as ui,
     design::{colors, tokens},
-    own_tmux,
     profile_management::{
         Open,
         flow::{self, Flow},
@@ -67,14 +66,14 @@ pub fn first_run(preferences: &Settings) -> bool {
     !preferences.setup_done || preferences.setup_profile.is_some()
 }
 
-/// Whether an existing user upgraded from a pre-0.5.0 release (`setup_done` is
-/// already true, no unfinished setup profile is pending, and Agent Interface
-/// Core setup has not yet completed or been verified running).
+/// Whether first run is behind this person and no profile is known, as after the
+/// last one was removed: no unfinished setup is pending, and Agent Interface Core
+/// setup has not completed or been verified running since.
 pub fn needs_core_setup(preferences: &Settings) -> bool {
     preferences.setup_done && !preferences.setup_core && preferences.setup_profile.is_none()
 }
 
-/// What a pre-0.5.0 upgrade check should do once [`Probe::run`] finishes.
+/// What the check for a missing profile should do once [`Probe::run`] finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CoreUpgradeAction {
     /// Agent Interface Core is already serving a profile: record completion silently.
@@ -100,8 +99,8 @@ pub(super) fn core_upgrade_action(probe: &Probe, has_pending_setup: bool) -> Cor
     }
 }
 
-/// Record that Agent Interface Core is already running for an upgraded user,
-/// preserving all existing preferences and layouts.
+/// Record that Agent Interface Core is already running, preserving all
+/// existing preferences and layouts.
 pub(super) fn mark_core_ready() {
     remember(|settings| {
         settings.setup_core = true;
@@ -737,8 +736,7 @@ impl Onboarding {
         if probe.client().is_none() {
             return Some(NeedsScreen::CoreMissing);
         }
-        let says_it =
-            matches!(self.service, Service::Unserved(_)) || reason == own_tmux::CORE_TOO_OLD;
+        let says_it = matches!(self.service, Service::Unserved(_));
         let line = match &probe.core {
             Core::Outdated(note) => Some(note.clone()),
             _ => says_it.then(|| reason.clone()),
@@ -1208,13 +1206,19 @@ impl Onboarding {
         match screen {
             NeedsScreen::BindFailed => Some(Self::binding_screen(main, cx)),
             NeedsScreen::OpenFailed { reason, .. } => {
+                let copy = reason_copy("Copy the reason", reason);
                 let body = ui::setup_card(
-                    div().w_full().flex().flex_col().child(Self::main_button(
-                        ui::setup_button("open-again", "Try again", true, false)
-                            .debug_selector(|| "open-again".into()),
-                        main,
-                        cx,
-                    )),
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(Self::main_button(
+                            ui::setup_button("open-again", "Try again", true, false)
+                                .debug_selector(|| "open-again".into()),
+                            main,
+                            cx,
+                        ))
+                        .child(copy),
                 )
                 .child(
                     ui::setup_actions().justify_end().child(
@@ -1242,6 +1246,7 @@ impl Onboarding {
                 let again = ui::setup_button("own-tmux-again", label, true, busy)
                     .debug_selector(|| "own-tmux-again".into());
                 let again = Self::main_button(again, main, cx);
+                let copy = reason_copy("Copy", &reason);
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1249,6 +1254,7 @@ impl Onboarding {
                         .flex_col()
                         .child(again)
                         .child(note(reason.into(), true))
+                        .child(copy)
                         .when(brew, |card| card.child(self.brew_tmux(cx))),
                 )
                 .into_any_element();
@@ -1306,7 +1312,8 @@ impl Onboarding {
                                 false,
                             )),
                             Some(Installing::Failed(reason)) => {
-                                Some(note(reason.clone().into(), true))
+                                let copy = reason_copy("Copy", reason);
+                                Some(note(reason.clone().into(), true).child(copy))
                             }
                             None => Some(note(
                                 "If you’ve already installed it, choose Check again.".into(),
@@ -1388,6 +1395,12 @@ impl Onboarding {
                             main,
                             cx,
                         ))
+                        // Open, the details have it.
+                        .children(
+                            line.as_deref()
+                                .filter(|_| !self.details)
+                                .map(|line| reason_copy("Copy the reason", line)),
+                        )
                         .when(self.details, |body| {
                             body.child(
                                 div().pt(px(t.space.s10)).child(
@@ -1399,11 +1412,15 @@ impl Onboarding {
                                             .bg(c.field)
                                             .border(px(t.size.hairline))
                                             .border_color(c.line)
-                                            .text_color(c.muted)
-                                            .font_family(t.font.mono.clone()),
+                                            .text_color(c.muted),
                                         &t.text.meta,
                                     )
-                                    .child(reason),
+                                    .child(
+                                        div()
+                                            .font_family(t.font.mono.clone())
+                                            .child(reason.clone()),
+                                    )
+                                    .child(reason_copy("Copy", &reason)),
                                 ),
                             )
                         }),
@@ -1453,6 +1470,19 @@ impl Onboarding {
             }
         }
     }
+}
+
+/// The Copy of why something failed, under what says it.
+fn reason_copy(label: &'static str, reason: &str) -> gpui::Div {
+    div()
+        .pt(px(tokens().space.s6))
+        .flex()
+        .justify_center()
+        .child(ui::copy_reason(
+            "first-reason-copy",
+            label,
+            reason.to_owned(),
+        ))
 }
 
 impl Render for Onboarding {
@@ -1813,9 +1843,11 @@ fn size_steps(row: gpui::Div) -> gpui::Div {
     // At the end of the sizes a step still keeps the keys it has: they would
     // fall to the screen, whose main button the next Enter would press.
     let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
-        ui::stop_quiet(div().id(id))
+        div()
+            .id(id)
             .size(px(t.size.revision_step))
             .rounded(px(t.radius.icon_button))
+            .map(ui::stop_quiet)
             .flex()
             .items_center()
             .justify_center()
@@ -1877,7 +1909,7 @@ fn set_up(
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_core(core, &probe.path_env, request, name, probe.tmux.as_deref())
+    install::initialize_core(core, &probe.path_env, request, name)
         .map_err(failure)?
         .ok_or_else(|| {
             "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
@@ -1944,7 +1976,7 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
     names
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
     use std::{
@@ -1960,11 +1992,11 @@ mod tests {
         preferences.intro_seen = true;
         assert!(first_run(&preferences));
         assert!(!needs_core_setup(&preferences));
-        // Pre-0.5.0 settings file: done = true without core = true triggers Core upgrade check.
+        // done = true without core = true, as after the last profile was removed, triggers the check.
         preferences = Settings::parse("[setup]\nintro_seen = true\ndone = true\n");
         assert!(!first_run(&preferences));
         assert!(needs_core_setup(&preferences));
-        // Opening stage skips the intro animation for an upgraded user.
+        // Opening stage skips the intro animation then.
         assert_eq!(
             opening_stage(&preferences, || panic!("reduce_motion must not be queried")),
             Stage::Needs
@@ -2216,16 +2248,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_core_too_old_for_the_apps_tmux_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
+    fn a_core_too_old_is_named_in_the_line(cx: &mut gpui::TestAppContext) {
         let found = vec![
             ("git", PathBuf::from("/usr/bin/git")),
             ("agent-interface", PathBuf::from("/usr/bin/agent-interface")),
         ];
         let tmux = Some(PathBuf::from("/usr/bin/tmux"));
         let probe = Probe::for_test("/usr/bin", found, tmux, Core::ListUnavailable);
+        let expected = crate::desktop::profile_picker::core_too_old("0.5.8");
         let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
         onboarding.update(cx, |view, cx| {
-            view.service = Service::Failed(own_tmux::CORE_TOO_OLD.into());
+            view.service = Service::Unserved(expected.clone());
             // A later check takes nothing away while the service is as it was.
             view.apply_probe(probe, cx);
             assert!(matches!(
@@ -2233,7 +2266,7 @@ mod tests {
                 Some(NeedsScreen::ServiceFailed {
                     line: Some(note),
                     ..
-                }) if note == own_tmux::CORE_TOO_OLD
+                }) if note == expected
             ));
         });
     }

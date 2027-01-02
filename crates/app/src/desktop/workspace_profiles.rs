@@ -1525,7 +1525,7 @@ impl Browser {
         self.attach_onboarding(onboarding, first_run, window, cx);
     }
 
-    /// For an existing user upgrading from a pre-0.5.0 release, check in the
+    /// Where first run is done and no profile is known, check in the
     /// background whether Agent Interface Core is already running; if the Core
     /// CLI is installed but not yet initialized, open the Core setup flow while
     /// preserving all existing preferences and workspace layouts.

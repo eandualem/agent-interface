@@ -76,7 +76,7 @@ fn under_way(section: &Entity<Section>, cx: &mut VisualTestContext) -> bool {
 #[gpui::test]
 fn a_move_is_followed_until_the_page_knows_its_new_home(cx: &mut TestAppContext) {
     let label = "follow";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let going = from_here(label, fixture!("home-move"));
     server.route("GET", MOVE, FakeReply::ok(going));
     let (section, vcx) = page(&server, cx);
@@ -128,7 +128,7 @@ fn a_move_is_followed_until_the_page_knows_its_new_home(cx: &mut TestAppContext)
 #[gpui::test]
 fn after_a_move_the_open_page_of_the_old_home_can_still_replace(cx: &mut TestAppContext) {
     let label = "moved-offline";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let going = from_here(label, fixture!("home-move"));
     server.route("GET", MOVE, FakeReply::ok(going));
     let here = format!("machine-{label}");
@@ -174,7 +174,7 @@ fn after_a_move_the_open_page_of_the_old_home_can_still_replace(cx: &mut TestApp
 #[gpui::test]
 fn a_member_names_the_new_home_after_a_move_between_two_others(cx: &mut TestAppContext) {
     for (label, listed) in [("watching", true), ("watching-unlisted", false)] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let mut joined = server.identity_json();
         joined["home"] = json!(false);
         server.route("GET", PROFILE, FakeReply::ok(joined));
@@ -230,7 +230,7 @@ fn a_member_names_the_new_home_after_a_move_between_two_others(cx: &mut TestAppC
 #[gpui::test]
 fn a_page_opened_in_the_pause_cancels_the_move_and_connects_afterwards(cx: &mut TestAppContext) {
     let label = "pause-cancel";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     in_the_pause(&server);
     let pause = from_here(label, fixture!("home-move-pause"));
     server.route("GET", MOVE, FakeReply::ok(pause));
@@ -285,7 +285,7 @@ fn a_page_opened_in_the_pause_cancels_the_move_and_connects_afterwards(cx: &mut 
 #[gpui::test]
 fn a_page_opened_in_the_pause_settles_a_start_by_what_it_reads(cx: &mut TestAppContext) {
     let label = "pause-start";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     in_the_pause(&server);
     let start = Sent {
         in_flight: false,
@@ -322,7 +322,7 @@ fn a_page_opened_in_the_pause_settles_a_start_by_what_it_reads(cx: &mut TestAppC
 #[gpui::test]
 fn a_move_this_page_never_saw_leaves_no_offer_on_the_old_home(cx: &mut TestAppContext) {
     let label = "unseen";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (section, cx) = page(&server, cx);
     press("machine-move-home-1", cx);
     assert!(cx.debug_bounds("home-move-start").is_some());
@@ -361,7 +361,7 @@ fn an_ended_move_settles_a_start_not_known_only_if_the_home_left(cx: &mut TestAp
         ("others-left", "left", true),
         ("known-before", "before", false),
     ] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
         server.enqueue("POST", MOVE, lost);
         let ended = match name {
@@ -410,7 +410,7 @@ fn an_ended_move_settles_a_start_not_known_only_if_the_home_left(cx: &mut TestAp
 #[gpui::test]
 fn a_move_first_read_once_it_is_done_brings_the_new_home(cx: &mut TestAppContext) {
     let label = "unseen-start";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (section, cx) = page(&server, cx);
     press("machine-move-home-1", cx);
     let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
@@ -439,7 +439,7 @@ fn a_move_first_read_once_it_is_done_brings_the_new_home(cx: &mut TestAppContext
 #[gpui::test]
 fn a_member_asks_until_the_list_names_the_new_home(cx: &mut TestAppContext) {
     for (label, told) in [("member-told", true), ("member-untold", false)] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let mut joined = server.identity_json();
         joined["home"] = json!(false);
         server.route("GET", PROFILE, FakeReply::ok(joined));
@@ -511,7 +511,7 @@ fn seen_from_the_new_home(label: &str, moved: bool, copies: Option<Value>) -> Fa
 #[gpui::test]
 fn the_new_home_asks_until_the_old_one_has_reported_its_copies(cx: &mut TestAppContext) {
     for (label, reports) in [("copy-late", true), ("copy-never", false)] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let mut joined = server.identity_json();
         joined["home"] = json!(false);
         server.route("GET", PROFILE, FakeReply::ok(joined));
@@ -560,7 +560,7 @@ fn a_page_opened_just_after_a_move_catches_up_by_itself(cx: &mut TestAppContext)
         ("opened-behind", false, 0),
         ("opened-ahead", true, -1),
     ] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let done = ended_before(minutes, to_here(label, fixture!("home-move-done")));
         let copy = json!({"move_id": done["move"]["move_id"], "kind": "before_move", "bytes": 5});
         server.route("GET", MOVE, FakeReply::ok(done));
@@ -586,7 +586,7 @@ fn a_page_opened_after_a_move_with_nothing_to_come_is_at_rest(cx: &mut TestAppCo
         ("opened-reported", 0, Some(json!([]))),
         ("opened-later", 60, None),
     ] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let done = to_here(label, fixture!("home-move-done"));
         server.route("GET", MOVE, FakeReply::ok(ended_before(minutes, done)));
         let machines = seen_from_the_new_home(label, true, copies);
@@ -604,7 +604,7 @@ fn a_page_opened_after_a_move_with_nothing_to_come_is_at_rest(cx: &mut TestAppCo
 #[gpui::test]
 fn a_failed_move_leaves_no_machine_listed_as_offline(cx: &mut TestAppContext) {
     let label = "failed-here";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let mut joined = server.identity_json();
     joined["home"] = json!(false);
     server.route("GET", PROFILE, FakeReply::ok(joined));
@@ -647,7 +647,7 @@ fn a_failed_move_leaves_no_machine_listed_as_offline(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_page_opened_in_the_pause_follows_a_move_first_read_as_ended(cx: &mut TestAppContext) {
     let label = "pause-ended";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     in_the_pause(&server);
     let done = from_here(label, fixture!("home-move-done"));
     server.route("GET", MOVE, FakeReply::ok(done));
@@ -685,7 +685,7 @@ fn a_page_opened_in_the_pause_follows_a_move_first_read_as_ended(cx: &mut TestAp
 #[gpui::test]
 fn a_list_slower_than_the_reads_is_shown(cx: &mut TestAppContext) {
     let label = "slow-list";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (section, cx) = page(&server, cx);
     server.route("GET", MACHINES, now_at_desktop(label));
     let lists = || sent(&server, "GET", MACHINES).len();
@@ -717,7 +717,7 @@ fn a_list_slower_than_the_reads_is_shown(cx: &mut TestAppContext) {
 #[gpui::test]
 fn after_the_pause_a_core_that_restarted_meanwhile_is_asked_again(cx: &mut TestAppContext) {
     for (label, others) in [("raced", false), ("raced-other", true)] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         in_the_pause(&server);
         let pause = from_here(label, fixture!("home-move-pause"));
         server.route("GET", MOVE, FakeReply::ok(pause));
@@ -771,7 +771,7 @@ fn away_socket(server: &FakeCore) -> std::path::PathBuf {
 }
 
 fn locked_after_the_pause(label: &str, gone: bool, cx: &mut TestAppContext) {
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     in_the_pause(&server);
     let pause = from_here(label, fixture!("home-move-pause"));
     server.route("GET", MOVE, FakeReply::ok(pause));
@@ -808,7 +808,7 @@ fn locked_after_the_pause(label: &str, gone: bool, cx: &mut TestAppContext) {
 #[gpui::test]
 fn after_the_pause_a_core_without_a_socket_is_waited_for(cx: &mut TestAppContext) {
     let label = "pause-restart";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     in_the_pause(&server);
     let pause = from_here(label, fixture!("home-move-pause"));
     server.route("GET", MOVE, FakeReply::ok(pause));
@@ -908,7 +908,7 @@ fn no_agents() -> FakeReply {
 #[gpui::test]
 fn a_page_at_rest_learns_of_a_move_begun_elsewhere(cx: &mut TestAppContext) {
     let label = "at-rest";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let dir = tempfile::tempdir().unwrap();
     let (_pane, section, cx) = at_rest(label, &server, &dir, cx);
 
@@ -941,7 +941,7 @@ fn a_page_at_rest_learns_of_a_move_begun_elsewhere(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_page_at_rest_learns_of_a_move_whose_pause_no_read_met(cx: &mut TestAppContext) {
     let label = "pause-unmet";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let dir = tempfile::tempdir().unwrap();
     let (pane, section, cx) = at_rest(label, &server, &dir, cx);
 
@@ -981,7 +981,7 @@ fn a_refused_press_leads_to_the_move_that_refused_it(cx: &mut TestAppContext) {
         ("delete-moving", delete, moving()),
         ("delete-active", delete, active()),
     ] {
-        let server = two_machines(label, &["home_moves_v1"]);
+        let server = two_machines(label);
         let copy = json!({"move_id": "019a7e1f4c207b118a203c40d5e6f700",
                           "kind": "before_move", "bytes": 5});
         let here = format!("machine-{label}");
@@ -1028,7 +1028,7 @@ fn a_refused_press_leads_to_the_move_that_refused_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn only_the_move_that_was_shown_is_cancelled(cx: &mut TestAppContext) {
     let label = "cancel-other";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let going = from_here(label, fixture!("home-move"));
     server.route("GET", MOVE, FakeReply::ok(going));
     let (section, cx) = page(&server, cx);
@@ -1044,7 +1044,7 @@ fn only_the_move_that_was_shown_is_cancelled(cx: &mut TestAppContext) {
 /// after it fails: a question asked before that isn't left open.
 #[gpui::test]
 fn a_question_closes_when_only_the_profile_says_that_the_home_moves(cx: &mut TestAppContext) {
-    let server = two_machines("said-once", &["home_moves_v1"]);
+    let server = two_machines("said-once");
     let (section, cx) = page(&server, cx);
     press("machine-move-home-1", cx);
     assert!(cx.debug_bounds("home-move-start").is_some());
@@ -1060,7 +1060,7 @@ fn a_question_closes_when_only_the_profile_says_that_the_home_moves(cx: &mut Tes
 /// The profile's agents say that the home moves, and the read right after that fails.
 #[gpui::test]
 fn a_question_closes_when_only_the_agents_say_that_the_home_moves(cx: &mut TestAppContext) {
-    let server = two_machines("said-by-agents", &["home_moves_v1"]);
+    let server = two_machines("said-by-agents");
     let (section, cx) = page(&server, cx);
     press("machine-move-home-1", cx);
     assert!(cx.debug_bounds("home-move-start").is_some());
@@ -1076,7 +1076,7 @@ fn a_question_closes_when_only_the_agents_say_that_the_home_moves(cx: &mut TestA
 #[gpui::test]
 fn a_start_on_its_way_is_settled_by_its_own_answer_alone(cx: &mut TestAppContext) {
     let label = "on-its-way";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let (section, cx) = page(&server, cx);
     let start = Sent::first(super::super::Start {
         machine: DESKTOP.into(),
@@ -1133,7 +1133,7 @@ fn a_start_on_its_way_is_settled_by_its_own_answer_alone(cx: &mut TestAppContext
 #[gpui::test]
 fn a_move_to_a_third_machine_takes_the_place_of_a_start_not_known(cx: &mut TestAppContext) {
     let label = "third";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let lost = FakeReply::json(500, json!({"detail": {"code": "internal", "message": ""}}));
     server.enqueue("POST", MOVE, lost);
     let (section, cx) = page(&server, cx);
@@ -1161,7 +1161,7 @@ fn a_move_to_a_third_machine_takes_the_place_of_a_start_not_known(cx: &mut TestA
 
 #[gpui::test]
 fn another_machine_follows_the_move_and_neither_starts_nor_cancels_one(cx: &mut TestAppContext) {
-    let server = two_machines("elsewhere", &["home_moves_v1"]);
+    let server = two_machines("elsewhere");
     let mut joined = server.identity_json();
     joined["home"] = json!(false);
     server.route("GET", PROFILE, FakeReply::ok(joined));
@@ -1186,7 +1186,7 @@ fn another_machine_follows_the_move_and_neither_starts_nor_cancels_one(cx: &mut 
 #[gpui::test]
 fn the_move_is_read_while_it_is_being_cancelled(cx: &mut TestAppContext) {
     let label = "cancelling";
-    let server = two_machines(label, &["home_moves_v1"]);
+    let server = two_machines(label);
     let going = from_here(label, fixture!("home-move"));
     server.route("GET", MOVE, FakeReply::ok(going.clone()));
     let (section, cx) = page(&server, cx);

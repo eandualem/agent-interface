@@ -101,6 +101,8 @@ pub struct Screen {
     pub(crate) top: usize,
     /// The number of the oldest retained row.
     pub(crate) first: usize,
+    /// The number after the newest row's.
+    pub(crate) end: usize,
     pub(crate) history_epoch: u64,
 }
 
@@ -114,6 +116,7 @@ impl PartialEq for Screen {
             && self.mouse_input == other.mouse_input
             && self.top == other.top
             && self.first == other.first
+            && self.end == other.end
             && self.history_epoch == other.history_epoch
     }
 }
@@ -268,6 +271,11 @@ impl Screen {
         self.first
     }
 
+    /// The number after that of the newest row, which is on the live screen.
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
     /// Changes when retained row numbers are invalidated by history loss or
     /// switching screen buffers.
     pub fn history_epoch(&self) -> u64 {
@@ -335,6 +343,7 @@ impl Screen {
         self.mouse_input = false;
         self.top = 0;
         self.first = 0;
+        self.end = 0;
     }
 
     /// Adds the next cell, after the cells already pushed.

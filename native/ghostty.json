@@ -1,7 +1,9 @@
 {
   "commit": "a887df42c56f6de86c0fe6da9c4eeca37931e083",
-  "patch_sha256": "6fc9030a37aade69ebd904d91b9e4768a3ad5f1999f3cb59898a2b19d28a4291",
+  "patch_sha256": "f354c620b99aee84c62661c3bd1ef5519d9176fda54bea708709971c796be661",
   "files": {
+    "build.zig": "b5116c38fe77e0d8256e441596bf53eb6f788f1ca6d2b6340911dda843dbf9b0",
+    "pkg/highway/build.zig": "c56c8db2a15387f73b4528d752cc4dd8191fb7d773904b55b082adac85df0ccc",
     "src/terminal/PageList.zig": "e99d1826c40f363c1f68466a8a282afc8a3b722b16e550a3af8598865d3e79c8",
     "src/terminal/Screen.zig": "9cee3da72a2153c7dc3b98cb0d480cad03be25615b9b24f740eecb34e91e47d0",
     "src/terminal/Terminal.zig": "f33a16683432ebeffb82aadc649d2537aa6b702102279e359b0e9f1f08044a7c",

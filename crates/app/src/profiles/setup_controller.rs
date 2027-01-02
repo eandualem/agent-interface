@@ -19,8 +19,9 @@ pub enum Phase {
 /// Fixed diagnostics never include request bodies, provider prose or paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Invalid or unsupported stored envelope. It holds back every new
-    /// request until it is forgotten.
+    /// Invalid or unsupported stored envelope. A damaged or newer-schema record
+    /// holds back every new request until it is forgotten; an earlier-schema
+    /// record is skipped by setup scans and remains unreadable until forgotten.
     Invalid,
     /// No record exists under this key.
     Missing,
@@ -69,19 +70,15 @@ pub struct Snapshot {
     pub first_result: Option<Event>,
     /// Latest durable cancellation result, absent during an unknown cancel attempt.
     pub cancellation_result: Option<Event>,
-    /// True for historical records saved under an earlier setup schema; they
-    /// stay readable and forgettable without blocking or replaying on schema 4.
-    pub legacy: bool,
 }
 impl Snapshot {
     /// Whether this request has nothing further to do.
     pub fn closed(&self) -> bool {
-        self.legacy
-            || closed(
-                self.phase,
-                self.first_result.as_ref(),
-                self.cancellation_result.as_ref(),
-            )
+        closed(
+            self.phase,
+            self.first_result.as_ref(),
+            self.cancellation_result.as_ref(),
+        )
     }
 }
 
@@ -148,11 +145,10 @@ impl Stored {
             runtime: self.setup.runtime(),
             first_result: self.first.clone(),
             cancellation_result: self.cancel.clone(),
-            legacy: self.setup.is_legacy(),
         }
     }
     fn closed(&self) -> bool {
-        self.setup.is_legacy() || closed(self.phase, self.first.as_ref(), self.cancel.as_ref())
+        closed(self.phase, self.first.as_ref(), self.cancel.as_ref())
     }
 }
 
@@ -180,12 +176,10 @@ impl Controller {
     /// journal-wide admission check refuses a new request while one for the
     /// same profile is open, whatever agent it adds: a profile has one first
     /// agent, and an open request may still make it.
-    /// Invalid records fail closed.
+    /// Earlier-schema records are skipped; damaged or newer-schema records fail
+    /// closed.
     /// The scan has a bounded record count and an eight-second read budget.
     pub fn enqueue(&self, prepared: Prepared) -> Result<Snapshot, Error> {
-        if prepared.is_legacy() {
-            return Err(Error::Invalid);
-        }
         let setup = Setup::new(&self.client, prepared);
         let key = Self::key(setup.request_id());
         let bytes = encode(Phase::Prepared, &setup, None, None)?;
@@ -194,7 +188,9 @@ impl Controller {
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Client(super::Error::TimedOut));
             }
-            let (_, existing) = inspect(&record)?;
+            let Some((_, existing)) = inspect_record(&record)? else {
+                return Ok(());
+            };
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Client(super::Error::TimedOut));
             }
@@ -225,8 +221,9 @@ impl Controller {
     }
 
     /// Read open requests for one profile, to point at them from new choices.
-    /// Any unreadable record or interrupted scan fails closed. This is only an
-    /// observation; `enqueue` repeats admission under the journal lock.
+    /// Earlier-schema records are skipped; any damaged or newer-schema record
+    /// or interrupted scan fails closed. This is only an observation; `enqueue`
+    /// repeats admission under the journal lock.
     pub fn pending(
         &self,
         profile_id: &str,
@@ -242,7 +239,9 @@ impl Controller {
                 return Err(Error::Client(super::Error::TimedOut));
             }
             let record = self.journal.read_durable(&key)?.ok_or(Error::Missing)?;
-            let (_, snapshot) = inspect(&record)?;
+            let Some((_, snapshot)) = inspect_record(&record)? else {
+                continue;
+            };
             if snapshot.profile_id == profile_id && !snapshot.closed() {
                 pending.push(snapshot);
             }
@@ -335,9 +334,6 @@ impl Controller {
         mut emit: impl FnMut(Progress),
     ) -> Result<Event, Error> {
         let mut stored = self.load(key)?;
-        if stored.setup.is_legacy() {
-            return Err(Error::RetryRefused);
-        }
         if stored.closed() {
             return Err(Error::Completed);
         }
@@ -421,13 +417,15 @@ impl Controller {
 }
 
 // Validate the existing format-1 capsule and outcomes without constructing an
-// executor. Admission uses only this durable metadata. A request or outcome
-// the model refuses cannot be validated, and so can be forgotten.
-fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
+// executor. Admission and pending scans skip well-formed earlier-schema
+// checkpoints while failing closed on damaged or newer-schema records.
+fn inspect_record(record: &journal::Record) -> Result<Option<(Envelope, Snapshot)>, Error> {
     let envelope: Envelope =
         serde_json::from_slice(record.payload()).map_err(|_| Error::Invalid)?;
     if envelope.format != 1
         || envelope.kind != "setup"
+        || (envelope.phase == Phase::Prepared
+            && (envelope.first.is_some() || envelope.cancel.is_some()))
         || serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)? != record.payload()
     {
         return Err(Error::Invalid);
@@ -435,12 +433,19 @@ fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
     let state = super::recovery::restore_checkpoint(
         super::recovery::Kind::Setup,
         envelope.capsule.as_bytes(),
-    )?;
-    let prepared = Prepared::restore(&state).map_err(|_| Error::Invalid)?;
-    if Controller::key(prepared.request_id()) != record.id()
-        || (envelope.phase == Phase::Prepared
-            && (envelope.first.is_some() || envelope.cancel.is_some()))
-    {
+    )
+    .map_err(|_| Error::Invalid)?;
+    let prepared = match Prepared::restore(&state) {
+        Ok(prepared) => prepared,
+        Err(_) => {
+            let id = Prepared::earlier_schema_request_id(&state).ok_or(Error::Invalid)?;
+            if Controller::key(&id) != record.id() {
+                return Err(Error::Invalid);
+            }
+            return Ok(None);
+        }
+    };
+    if Controller::key(prepared.request_id()) != record.id() {
         return Err(Error::Invalid);
     }
     let outcome = |action, bytes: &String| {
@@ -466,9 +471,12 @@ fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
             .as_ref()
             .map(|bytes| outcome(Action::CancelFirstAgent, bytes))
             .transpose()?,
-        legacy: prepared.is_legacy(),
     };
-    Ok((envelope, snapshot))
+    Ok(Some((envelope, snapshot)))
+}
+
+fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
+    inspect_record(record)?.ok_or(Error::Invalid)
 }
 
 enum Invocation {

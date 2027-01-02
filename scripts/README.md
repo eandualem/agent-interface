@@ -26,6 +26,7 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | `pictures/draw.sh` | On Linux, draws the app's views from the debug build under Xvfb in Dark and Light, or in the bundled themes `THEMES` names, several at once, each in a folder of its own. `shell.py`, `held.py`, `silent.py`, `first.py`, `unserved.py`, `join.py`, `moves.py`, `unused.py`, `library.py`, `views.py`, `writing.py` and `notices.py` hold the sample data and the steps; `change.py` compares a view after a change of theme with the same view started in that theme; `window.py` drives the window and `chrome.py` stands in for a browser. |
 | `tests/test_install.py` | Tests `install.sh` with inert archives in private home folders. Cargo builds the Core installer fixture once with a test release key. |
 | `tests/test_sweep_target.py` | Tests which artifacts `sweep_target.py` keeps. |
+| `tests/test_halves.py` | Checks that each half of the app's tests, as CI compiles them on macOS, leaves out only tests of the other. |
 
 Run the script tests with:
 

@@ -755,6 +755,17 @@ pub fn ls_excludes_config(
         .unwrap_or_default()
 }
 
+/// Parse NUL-delimited paths from `git ls-files -z`.
+pub(crate) fn parse_ls_files(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| String::from_utf8_lossy(entry).into_owned())
+        // Entries ending in `/` are nested repositories: leave them out.
+        .filter(|path| !path.ends_with('/'))
+        .collect()
+}
+
 /// `git`, with no inherited Git environment to choose another repository,
 /// index or configuration.
 fn git_alone() -> Command {

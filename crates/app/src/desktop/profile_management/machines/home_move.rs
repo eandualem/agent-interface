@@ -187,11 +187,8 @@ impl Section {
     fn home_at_rest(&self, cx: &App) -> bool {
         self.connection
             .as_ref()
-            .is_some_and(|connection| connection.home() && connection.home_moves_listed())
-            && matches!(
-                self.home_move.latest,
-                Some(HomeMoves::NoneYet | HomeMoves::Latest(_))
-            )
+            .is_some_and(|connection| connection.home())
+            && self.home_move.latest.is_some()
             && self.home_move.under_way().is_none()
             && !self.home_move.following
             && self.pending_start(cx).is_none()
@@ -488,12 +485,13 @@ impl Section {
 }
 
 /// Send a request that Core can take minutes to answer. It has a thread of its own,
-/// so GPUI's workers stay free also when the person gave it up.
-fn request<T: Send + 'static, E: From<ActionError> + Send + 'static>(
+/// so GPUI's workers stay free also when the person gave it up. The other pages of
+/// Machines send theirs through it too.
+pub(super) fn request<T: Send + 'static, E: From<ActionError> + Send + 'static>(
     executor: &BackgroundExecutor,
     send: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Task<Result<T, E>> {
-    let Some(answer) = apart("home-move", send) else {
+    let Some(answer) = apart("machine-request", send) else {
         // It never began, which says nothing of an earlier try.
         let unsent = "The request couldn\u{2019}t be sent. Try again.";
         return Task::ready(Err(ActionError::HomeUnreachable(unsent.into()).into()));

@@ -24,7 +24,7 @@ use std::{rc::Rc, time::Duration};
 mod banner;
 mod card;
 pub(super) mod copy;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;
 
 pub use banner::{asks_for_code, band};

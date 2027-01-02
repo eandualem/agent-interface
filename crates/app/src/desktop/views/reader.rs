@@ -31,8 +31,9 @@ pub(super) enum Text<'a> {
 pub(super) struct Page<'a> {
     /// Where the back button returns to, such as "Skills".
     pub back: String,
-    /// The document's name, beside the back button.
-    pub name: String,
+    /// The document's [`name`], beside the back button: made before the
+    /// rest of the page, as text is copied in the order it is made.
+    pub name: Div,
     /// Its place in the list that opened it, and that list's length.
     pub at: Option<usize>,
     pub count: usize,
@@ -63,13 +64,14 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
     let words = |text: &str, cx: &mut Context<ViewPane>| {
         (!text.trim().is_empty()).then(|| markdown::render(&markdown::document(text), pane, cx))
     };
+    // Made in the order they stand, as text is copied in the order it is made.
     let before = words(frame.before, cx);
-    let after = words(frame.after, cx);
     let place = ui::callout(
         ui::Callout::Follows,
         None,
         selection::text(pane, frame.place, cx),
     );
+    let after = words(frame.after, cx);
     div()
         .w_full()
         .flex()
@@ -175,7 +177,7 @@ pub(super) fn render(
                         },
                     )),
                 )
-                .child(name(&page.name, pane, cx)),
+                .child(page.name),
         )
         .child(controls);
     let content: AnyElement = match page.text {
@@ -239,7 +241,7 @@ pub(super) fn render(
 
 /// A document's name over or beside it, on one line that ends in an
 /// ellipsis where it does not fit.
-fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
+pub(super) fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
     let (t, c) = (tokens(), colors());
     let line = div()
         .min_w_0()
@@ -251,9 +253,14 @@ fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
     ui::text(line, &t.text.group_title).child(selection::text(pane, name, cx))
 }
 
+/// What closes the document beside a quick view's list, made only once its
+/// text is, as text is copied in the order it is made.
+pub(super) type Foot<'a> = Box<dyn FnOnce(&mut Context<ViewPane>) -> Option<Div> + 'a>;
+
 /// The document open beside a quick view's list.
 pub(super) struct Side<'a> {
-    pub name: String,
+    /// Its [`name`], made before the rest, as a [`Page`]'s.
+    pub name: Div,
     /// What can be done with it, before Copy, such as Edit.
     pub actions: Option<Div>,
     /// Whom it reaches: a word, then pills.
@@ -263,7 +270,7 @@ pub(super) struct Side<'a> {
     pub text: Text<'a>,
     pub frame: Option<Frame<'a>>,
     /// What closes it, such as Delete for a policy of the owner's own.
-    pub foot: Option<Div>,
+    pub foot: Option<Foot<'a>>,
 }
 
 /// A quick view's list `width` wide, with its rule, beside `side`.
@@ -445,7 +452,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .gap_x(px(t.space.s12))
         .gap_y(px(t.space.s6))
         .min_h(px(t.size.row))
-        .child(name(&side.name, pane, cx))
+        .child(side.name)
         .child(controls);
     let content: AnyElement = match side.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
@@ -470,6 +477,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                 .into_any_element(),
         },
     };
+    let foot = side.foot.and_then(|foot| foot(cx));
     // Prose stops where it reads well; what fills the side, such as an
     // editor, takes all of it.
     let content = if fills {
@@ -521,7 +529,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .pb(px(t.space.s28))
         .children(side.lead.map(|lead| div().mb(px(t.space.s18)).child(lead)))
         .child(content)
-        .children(side.foot.map(|foot| {
+        .children(foot.map(|foot| {
             ui::text(
                 div()
                     .mt(px(t.space.s24))

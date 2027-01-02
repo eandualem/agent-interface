@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::desktop::{
-    profile_management::Management,
+    profile_management::{Management, setup::tests::until_page_answered},
     tests::{FakeCore, FakeReply, allow_external_wakes, click_unanswered},
 };
 use gpui::{Modifiers, VisualTestContext};
@@ -147,6 +147,7 @@ impl<'a> Adds<'a> {
     }
 
     fn settle(&mut self) {
+        until_page_answered(self.cx, &self.page);
         for _ in 0..3 {
             self.cx.run_until_parked();
             self.cx.refresh().unwrap();
@@ -330,6 +331,18 @@ fn after_a_refused_start_the_computer_is_asked_again(cx: &mut gpui::TestAppConte
     adds.click("sandbox-mend");
     assert!(!adds.shows("sandbox-help"));
     assert_eq!(adds.failure(), said);
+}
+
+#[gpui::test]
+fn why_an_agent_was_not_added_is_copied_whole(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    adds.starts();
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+    assert!(adds.shows("setup-failure-copy"), "nothing copies it");
+    adds.click("setup-failure-copy");
+    let copied = adds.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(REFUSED));
+    assert_eq!(adds.failure().as_deref(), Some(REFUSED), "it stays");
 }
 
 /// The restart's button leaves `left` standing, and the person starts instead:

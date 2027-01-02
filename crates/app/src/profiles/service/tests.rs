@@ -28,11 +28,11 @@ fn an_upgrade_including_an_unfamiliar_phase_blocks_start_until_it_ends() {
     ] {
         let record = json!({"upgrade": {
             "id": "019b5a00-0000-7000-8000-000000000001", "phase": phase,
-            "from_version": "0.5.6", "to_version": "0.5.7",
+            "from_version": "0.5.9", "to_version": "0.5.10",
             "started_at": "2026-12-26T07:40:00Z", "ended_at": null, "reason": null
         }});
         assert_eq!(
-            check("0.5.7", &format!("echo '{record}'")),
+            check("0.5.10", &format!("echo '{record}'")),
             expected,
             "{phase}"
         );
@@ -42,24 +42,28 @@ fn an_upgrade_including_an_unfamiliar_phase_blocks_start_until_it_ends() {
 #[test]
 fn only_explicit_no_upgrade_from_a_supported_command_permits_start() {
     let none = r#"echo '{"upgrade":null}'"#;
-    assert_eq!(check("0.5.6", none), Stopped);
-    for unsupported in ["0.5.5", "0.5.6-rc.1", "unknown"] {
-        assert_eq!(check(unsupported, none), Unknown);
+    assert_eq!(check("0.5.9", none), Stopped);
+    for older in ["0.5.8", "0.5.9-rc.1"] {
+        assert_eq!(check(older, none), TooOld(older.into()));
     }
+    assert_eq!(check("0.5.8", "exit 1"), TooOld("0.5.8".into()));
+    let updating = r#"echo '{"upgrade":{"id":"upgrade","phase":"swapping","from_version":"0.5.8","to_version":"0.5.9"}}'"#;
+    assert_eq!(check("0.5.8", updating), Updating);
+    assert_eq!(check("unknown", none), Unknown);
     for unreadable in [
         "exit 1",
         "echo '{}'",
         "echo broken",
         r#"echo '{"upgrade":{}}'"#,
     ] {
-        assert_eq!(check("0.5.7", unreadable), Unknown);
+        assert_eq!(check("0.5.10", unreadable), Unknown);
     }
 }
 
 #[test]
 fn a_silent_upgrade_command_times_out_without_offering_start() {
     let began = Instant::now();
-    assert_eq!(check("0.5.7", "exec sleep 60"), Unknown);
+    assert_eq!(check("0.5.10", "exec sleep 60"), Unknown);
     assert!(began.elapsed() < Duration::from_secs(15));
 }
 
@@ -68,7 +72,7 @@ fn version_and_upgrade_share_one_deadline() {
     let stub = Stub::new(
         r#"sleep 3
 case "$1" in
-  --version) echo 'agent-interface 0.5.7' ;;
+  --version) echo 'agent-interface 0.5.10' ;;
   upgrade) echo '{"upgrade":null}' ;;
 esac"#,
     );

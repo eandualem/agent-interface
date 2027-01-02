@@ -29,6 +29,7 @@ mod core_service;
 mod design;
 mod earlier_folders;
 mod ended_code;
+mod find_bar;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
@@ -484,7 +485,9 @@ struct AgentMenu {
     /// Whether it may be started though nobody knows if it runs.
     may_start_unheard: bool,
     machine: Option<String>,
-    in_flight: bool,
+    in_flight: views::in_flight::Out,
+    /// Whether the agent was known to run as the menu was opened.
+    runs: bool,
     /// Stop was chosen and waits to be confirmed.
     confirming_stop: bool,
 }
@@ -529,6 +532,9 @@ struct Browser {
     profile_client_loading: bool,
     service_watch: Option<core_service::Watch>,
     service_press: Option<String>,
+    /// The last press of Escape went to the terminal with the keys. Only then do
+    /// its repeats: an agent takes Escape as the order to stop.
+    escape_in_terminal: bool,
     profile_picker_requested: bool,
     /// The requested picker chooses this workspace's profile instead of
     /// making a new workspace.
@@ -716,11 +722,11 @@ struct Browser {
     folded_agents: std::collections::HashSet<String>,
     /// Swarms, by initiator and name, folded under their open initiator.
     collapsed_swarms: std::collections::HashSet<String>,
-    /// In-flight Start/Stop/Restart actions keyed by connection and agent name.
-    agent_actions_in_flight:
-        std::collections::HashSet<(agent_interface_roster::profiles::ConnectionKey, String)>,
-    /// Restarts asked for in the agent menu, the newest last, until each has ended.
-    restarts: Vec<Rc<menu_actions::MenuRestart>>,
+    /// Pending menu starts, stops and restarts by profile ID and agent name.
+    agent_actions_in_flight: views::in_flight::InFlight<(String, String)>,
+    /// What was asked for in the agent menu, the newest last: a start or stop until
+    /// Core answers it, a restart until it has ended.
+    under_way: Vec<Rc<menu_actions::UnderWay>>,
     /// Swarms seen running, by workspace and swarm name, with their server
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.
@@ -813,6 +819,9 @@ struct Browser {
     window_save: Option<Task<()>>,
     /// The window opens maximized, as it was left, once it is on screen.
     maximize_when_shown: bool,
+    /// The interface size changed while the window filled the screen or was
+    /// hidden: it grows to its least size once it is restored and shown.
+    least_size_waits: bool,
     /// This window's last unmaximized size, saved with it when maximized.
     unmaximized_size: Option<(u32, u32)>,
     /// The agent whose browser each empty pane shows. Kept only in memory:

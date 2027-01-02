@@ -169,7 +169,6 @@ if [ "$platform" = apple-darwin ]; then
     destination="$parent/Agent Interface.app"
     payload='Agent Interface.app'
     executable=Contents/MacOS/agent-interface-desktop
-    legacy_executable=Contents/MacOS/agent-interface
     marker=Contents/Resources/INSTALLER
 else
     getconf GNU_LIBC_VERSION >/dev/null 2>&1 || fail 'This build requires glibc Linux (not musl).'
@@ -177,7 +176,6 @@ else
     destination=$parent/agent-interface
     payload=agent-interface
     executable=bin/agent-interface-desktop
-    legacy_executable=bin/agent-interface
     marker=INSTALLER
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     case $data in /*) ;; *) fail 'XDG_DATA_HOME must be an absolute path.';; esac
@@ -406,16 +404,10 @@ prepared=$staging/$payload
 [ -f "$prepared/$marker" ] && [ "$(cat "$prepared/$marker")" = io.github.eandualem.agent-interface ] ||
     fail 'Invalid installation marker.'
 [ "$(cat "$prepared/$(dirname "$marker")/TARGET")" = "$target" ] || fail 'The archive is for a different platform.'
+[ -f "$prepared/$executable" ] && [ -x "$prepared/$executable" ] ||
+    fail 'The archive does not contain the app this installer knows. Releases before 0.5.0 are no longer supported.'
 if [ "$platform" = apple-darwin ]; then
     codesign --verify --strict "$prepared" || fail 'App signature verification failed.'
-fi
-# Recognize pre-0.5.0 archives (which shipped `agent-interface` instead of
-# `agent-interface-desktop`) so installing a previous release stays working
-# without invoking 0.5.0 Core installer commands against it.
-legacy_desktop=false
-if [ ! -e "$prepared/$executable" ] && [ -f "$prepared/$legacy_executable" ]; then
-    executable=$legacy_executable
-    legacy_desktop=true
 fi
 if [ -n "$wsl_launcher" ]; then
     printf '%s\n' 'Preparing WSL runtime packages and Windows Start menu entry. sudo may ask for your Linux password.'
@@ -546,12 +538,14 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
-# How this terminal finds Core's command: by its name, or else by its whole path.
+# How this terminal finds Core's command: by its name, or else by its whole path,
+# also where the name finds another program first.
 core_command() {
-    case ":${PATH:-}:" in
-        *":$HOME/.local/bin:"*) printf agent-interface ;;
-        *) printf "'%s'" "$(printf '%s' "$HOME/.local/bin/agent-interface" | sed "s/'/'\\\\''/g")" ;;
-    esac
+    if [ "$(command -v agent-interface)" = "$HOME/.local/bin/agent-interface" ]; then
+        printf agent-interface
+    else
+        printf "'%s'" "$(printf '%s' "$HOME/.local/bin/agent-interface" | sed "s/'/'\\\\''/g")"
+    fi
 }
 
 # Say why agents may not start here. Only a note: it changes nothing.
@@ -559,18 +553,15 @@ note_agent_sandbox() {
     [ "$platform" = unknown-linux-gnu ] || return 0
     [ -d /sys/kernel/security/apparmor ] || return 0
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
-    printf '\n%s\n  %s sandbox check\n' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide, and check with:' "$(core_command)" >&2
-}
-
-# Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.
-drop_owned_gui_link() {
-    [ "$platform" = unknown-linux-gnu ] || return 0
-    old_link=$HOME/.local/bin/agent-interface
-    if [ -L "$old_link" ]; then
-        link_target=$(readlink "$old_link" 2>/dev/null || true)
-        if [ "$link_target" = "$destination/bin/agent-interface" ]; then
-            rm -f "$old_link"
-        fi
+    printf '\n%s' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide' >&2
+    # Core brings the check, and it is not here after --archive or a failed download.
+    # Its installer leaves a marker beside a regular file. Anything else there is
+    # the person's own, maybe the app.
+    placed_core=$HOME/.local/bin/agent-interface
+    if [ -f "$HOME/.local/bin/.agent-interface-core" ] && [ ! -L "$placed_core" ] && [ -f "$placed_core" ] && [ -x "$placed_core" ]; then
+        printf ', and check with:\n  %s sandbox check\n' "$(core_command)" >&2
+    else
+        printf '.\n' >&2
     fi
 }
 
@@ -639,19 +630,14 @@ install_core() {
     if version=$("$app" core-install install --target "$target" "$manifest" "$manifest.minisig" "$core/$name"); then
         printf 'Installed Agent Interface Core %s in %s\n' "$version" "$placed"
         [ "$(core_command)" = agent-interface ] ||
-            printf 'Your terminal does not find agent-interface by its name; this works at once: %s doctor\n' "$(core_command)"
+            printf 'Your terminal does not find this agent-interface by its name; this works at once: %s doctor\n' "$(core_command)"
     else
         printf '%s\n' "$retry" >&2
     fi
 }
 app_kept=true
-if [ "$legacy_desktop" = false ]; then
-    drop_owned_gui_link
-    install_core || :
-    note_agent_sandbox
-else
-    printf '\n%s\n' 'Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.'
-fi
+install_core || :
+note_agent_sandbox
 
 }
 main "$@"

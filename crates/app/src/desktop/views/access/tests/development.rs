@@ -69,10 +69,7 @@ fn enabling_development_access_waits_for_restart_and_keeps_command_grants(
         assert_eq!(h.lines(path.as_str().unwrap()), 1);
     }
     assert_eq!(
-        h.lines(
-            "No extra writable folders: it keeps its workspace, private home and temporary \
-             folder."
-        ),
+        h.lines("No extra writable folders: it can write where it could before."),
         1
     );
     let grants = |h: &AccessHarness| {
@@ -161,7 +158,9 @@ fn repeated_lists_cannot_keep_an_incomplete_record_read_only(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn a_record_that_names_no_registration_restores_no_incomplete_one(cx: &mut gpui::TestAppContext) {
+fn an_overtaken_record_that_names_no_registration_restores_no_incomplete_one(
+    cx: &mut gpui::TestAppContext,
+) {
     repeated_lists(cx, DuringVerification::NamesNoRegistration);
 }
 
@@ -231,9 +230,13 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         })
         .unwrap();
     let mut releases = releases.into_iter();
+    let mut roster = None;
     h.click(ROW);
     h.visual.run_until_parked();
-    for (index, release) in releases.by_ref().take(3).enumerate() {
+    // The roster is read again all the time, and any list can start one more
+    // read. Its gate stays here, closed: a read nothing overtakes restores the
+    // record, whatever it names.
+    for index in 0..held.min(3) {
         if !h
             .window
             .read_with(&h.visual, |pane, _| pane.records_reading.contains("worker"))
@@ -278,7 +281,12 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
                 assert_eq!(shown.revision, revision);
             })
             .unwrap();
-        release.send(()).unwrap();
+        if index == 1 && launch_changed {
+            // A list that overtakes the fresh detail too keeps the safer
+            // status, and the one after it rightly asks once more.
+            roster = Some(h.hold_roster());
+        }
+        releases.next().unwrap().send(()).unwrap();
         h.visual.run_until_parked();
     }
     if launch_changed {
@@ -290,6 +298,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
         h.lines("Saved on. Off in the running session."),
     );
     let reads = h.reads_of_worker(cursor);
+    drop(roster);
     let writable = h
         .window
         .read_with(&h.visual, |pane, _| {

@@ -230,21 +230,14 @@ impl LiveTerminal {
     }
 
     /// Core opened nothing, as the name is no longer that of the agent registered
-    /// as `sent`. That is no answer to a person who chose whichever has the name
-    /// while the open was under way: the pane goes on to that one.
+    /// as `sent`.
     pub(super) fn lose_the_name(&mut self, sent: Option<String>, cx: &mut Context<Self>) {
         self.failures = Failures::default();
-        let chosen = self.registration != sent;
         self.refused = sent.map(|registration| Refused {
             registration,
             at: Instant::now(),
             answered: None,
         });
-        if chosen {
-            self.session_over = true;
-            self.start(cx);
-            return;
-        }
         self.error = Some(self.no_longer_registered());
         self.error_is_end = false;
         self.leave_the_name(cx);
@@ -429,14 +422,30 @@ impl LiveTerminal {
             && self.placed_here(agents, name) != Some(false)
             && self.is_own(agents, name)
             && !self.blocks_an_open();
+        // What was started here is up. Core answers the start only once the CLI is at
+        // its prompt, and the pane does not wait for that.
+        let came_up = running && self.launching && !self.came_up;
+        self.came_up |= running;
+        // From then on the roster says what became of the start, but for why it failed:
+        // that it worked is news while the agent runs, that nobody knows is none. A read
+        // from before the pane's last open counts as well: it lists the agent no less.
+        let worked = seen.running_since(None) && self.launch_worked();
+        if self.came_up && !worked && !self.launch_refused() && self.launch_result.is_some() {
+            self.launch_result = None;
+            self.launch_result_agent = None;
+            self.redraw(cx);
+        }
         if running == self.running {
             return;
         }
         self.running = running;
         self.awaited = running;
-        if running && self.remote_restarting {
-            self.error = None;
-            self.error_is_end = false;
+        if running && (self.remote_restarting || came_up) {
+            // The card of a start stands over the last end until the pane is open.
+            if !self.launching && !self.launch_worked() {
+                self.error = None;
+                self.error_is_end = false;
+            }
             self.retry = Retry::default();
             self.start(cx);
             self.redraw(cx);
@@ -458,8 +467,13 @@ impl LiveTerminal {
         self.socket = None;
         self.access = None;
         self.default_size = None;
-        self.launch_result = None;
-        self.launch_result_agent = None;
+        // Why a start failed is news here if the roster had placed the agent here by then.
+        let to = leaf.attachment.as_ref();
+        let here = to.and_then(|to| self.hosting(&to.session));
+        if !self.launch_refused() || here.is_none() || here != self.card.answered_on {
+            self.launch_result = None;
+            self.launch_result_agent = None;
+        }
         self.retry = Retry::default();
         self.running = false;
         self.gone = None;

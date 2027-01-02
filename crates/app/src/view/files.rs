@@ -1,7 +1,10 @@
 //! Terminal file input. The live terminal identifies the destination. The
 //! background worker never chooses another pane or follows a new connection.
 
-use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard, unsent_in};
+use super::{
+    Input, NAME_NOT_PASTED, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard,
+    until_clicked,
+};
 use agent_interface_roster::profiles::{
     AddError, Connection, Error,
     files::{Bytes, LIMIT, NotDropped},
@@ -175,6 +178,8 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        // Also of an image, which a local terminal is not given.
+        self.end_earlier_paste(cx);
         if let Some(paths) = clipboard::copied_paths(&item) {
             self.receive_paths(pane, paths, cx);
             return;
@@ -202,8 +207,13 @@ impl TerminalView {
             return false;
         }
         match self.destination(cx) {
-            Route::Local => clipboard::paths(paths)
-                .is_some_and(|text| self.send_input(pane, Input::Paste(text), cx)),
+            Route::Local => match clipboard::paths(paths) {
+                Some(text) => self.send_input(pane, Input::Paste(text), cx),
+                None => {
+                    self.refuse_paste(NAME_NOT_PASTED, cx);
+                    false
+                }
+            },
             route => self.transfer(
                 pane,
                 route,
@@ -223,6 +233,7 @@ impl TerminalView {
         if self.panes().read_only() || self.ended() {
             return false;
         }
+        self.end_earlier_paste(cx);
         let Route::Upload {
             ref connection,
             ref agent,
@@ -306,27 +317,21 @@ impl TerminalView {
             }
             let _ = this.update(cx, |view, cx| {
                 view.transferring = false;
-                // What the view itself said of typed input stays, as of a key
-                // refused meanwhile. What the session answered is not kept: that
-                // is said beside this only until its next answer.
-                let mut typed = unsent_in(view.input_rejection.as_deref());
                 view.take_update();
                 if view.ended()
+                    || view.input_queue.sender.is_none()
                     || !view.grid.borrow().screens.contains_key(&pane)
                     || !route.same_upload(&view.destination(cx))
                 {
                     errors.push(NOT_PASTED.into());
                 } else if let Some(text) = clipboard::paths(&paths)
-                    && !view.send_input(pane, Input::Paste(text), cx)
+                    && !view.queue_input(pane, Input::Paste(text), cx)
                 {
-                    // Refused as a key is, or there was no room for it.
-                    match unsent_in(view.input_rejection.as_deref()) {
-                        Some(refused) => typed = Some(refused),
-                        None => errors.extend(view.input_rejection.take()),
-                    }
+                    // What was said of a key before it may stand for its reason.
+                    errors.push("No paths were pasted.".into());
                 }
-                let files = (!errors.is_empty()).then(|| errors.join(" · "));
-                view.say_undelivered(typed, files.as_deref());
+                view.input_rejection =
+                    (!errors.is_empty()).then(|| until_clicked(&errors.join(" · ")));
                 cx.notify();
             });
         })

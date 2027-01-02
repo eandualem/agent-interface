@@ -24,27 +24,29 @@ use super::{file::Target, saving::Saving};
 use crate::desktop::{Copy, SelectAll, design::tokens, zoom};
 
 mod back;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod bench;
 mod caret;
 mod element;
 mod fold;
+mod found;
 mod input;
 mod jobs;
 mod lines;
 mod next;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, not(feature = "skip-views-tests"), target_os = "macos"))]
 mod pictures;
 mod seen;
 mod select;
 mod steps;
 mod switch;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 mod typing;
 mod widths;
 mod wrap;
 
+pub(super) use found::Asked;
 pub(super) use next::Next;
 
 /// What the view of a file tells the one that holds it.
@@ -117,6 +119,12 @@ pub(super) struct Surface {
     removed: Option<Range<usize>>,
     /// `None` for a reader.
     caret: Option<caret::Caret>,
+    /// What is selected was found, and each frame has it in sight and in no fold until
+    /// the person scrolls or does something else. This is how far sideways the view was
+    /// as it was found: where a pane is narrow for a moment, it goes back to that.
+    found: Option<f64>,
+    /// See [`Surface::touched`].
+    touched: usize,
     drag: Option<select::Drag>,
     /// The file after this one.
     next: Option<Next>,
@@ -175,6 +183,8 @@ impl Surface {
             last: Frame::default(),
             removed: None,
             caret: None,
+            found: None,
+            touched: 0,
             drag: None,
             next: None,
             past_edge: None,
@@ -279,17 +289,19 @@ impl Surface {
         let (before, most) = (self.across, self.last.across);
         self.across = (before.min(most) + right).clamp(0.0, most);
         if before != self.across {
+            self.leave_found();
             cx.notify();
         }
     }
 
     /// Stand as far sideways as the view of the same file that this one is to
-    /// replace. The first frame then waits for the longest line as well. Where
-    /// lines are broken, [`Surface::go_to_line`] then goes to the screen line
-    /// that one starts at, and not only to the line.
+    /// replace, with the same selected. The first frame then waits for the longest
+    /// line as well. Where lines are broken, [`Surface::go_to_line`] then goes to the
+    /// screen line that one starts at, and not only to the line.
     pub(super) fn stand_beside(&mut self, before: &Self) {
         self.across = before.across.min(before.last.across);
         self.beside = Some(before.first_place());
+        self.select_as(before);
         if let (Some(wrap), Some(before)) = (&mut self.wrap, &before.wrap) {
             wrap.go_on_from(before);
         }
@@ -330,6 +342,7 @@ impl Surface {
         // A trackpad glides on past an end, and a frame draws all around us.
         if before != *self.open.place() {
             (self.wanted, self.stepped, self.switched) = (None, None, None);
+            self.leave_found();
             cx.notify();
         }
     }

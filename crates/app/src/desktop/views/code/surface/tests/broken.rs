@@ -330,7 +330,10 @@ fn long_line() -> String {
 }
 
 /// A file in a window of its own whose lines are broken to fit, drawn once.
-fn shown_wrapped(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
+pub(super) fn shown_wrapped(
+    open: Open,
+    cx: &mut TestAppContext,
+) -> (Entity<Surface>, &mut VisualTestContext) {
     shown_as(|cx| Surface::new(open, cx).wrapped(cx), cx)
 }
 

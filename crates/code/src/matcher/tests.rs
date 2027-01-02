@@ -54,6 +54,10 @@ fn lines_are_counted_and_put_together_over_pieces() {
     ];
     assert_eq!(find(&plain("two"), &chunks), expected);
     assert_eq!(find(&plain("two"), &[&chunks.concat()]), expected);
+
+    let (matcher, mut all) = (Matcher::new(&plain("two")).unwrap(), Vec::new());
+    matcher.marks(chunks.into_iter(), &later(), |mark| all.push(mark));
+    assert_eq!(all, [5..8, 9..12, 19..22]);
 }
 
 #[test]

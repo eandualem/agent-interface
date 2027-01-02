@@ -14,7 +14,7 @@ use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{Category, PolicyLibrary, Scope, Source, SourceKind};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
-use super::{Target, ViewPane, markdown, mono, reader, selection};
+use super::{Target, ViewPane, markdown, reader, selection};
 use crate::desktop::{
     components::{self as ui, Tone},
     design::{colors, tokens},
@@ -51,10 +51,10 @@ fn words(scope: &Scope) -> String {
 }
 
 /// One scope as a pill: everyone on the neutral fill, a tag in the accent
-/// tint, a role or a swarm in outline.
-fn pill(scope: &Scope) -> Div {
-    ui::tag(
-        words(scope),
+/// tint, a role or a swarm in outline. `said` makes its words.
+fn pill<E: IntoElement>(scope: &Scope, said: impl Fn(&str) -> E) -> Div {
+    ui::tag_with(
+        said(&words(scope)),
         match scope {
             Scope::All | Scope::Persistent => Tone::Plain,
             Scope::Tag(_) => Tone::Tag,
@@ -64,12 +64,16 @@ fn pill(scope: &Scope) -> Div {
 }
 
 /// Who a source reaches, as the pills on its row: `every agent`,
-/// `role main`, `tag X`; for an amendment, its runtime or model.
-pub(super) fn scope(source: &Source) -> Div {
+/// `role main`, `tag X`; for an amendment, its runtime or model. `said`
+/// makes their words: selectable, or plain on a row that opens on a click.
+pub(super) fn scope<E: IntoElement>(source: &Source, said: impl Fn(&str) -> E) -> Div {
     let pills = div().flex().gap(px(tokens().space.s4));
     match source.kind {
-        SourceKind::Base => pills.child(ui::tag("every agent", Tone::Plain)),
-        SourceKind::Setup => pills.child(ui::tag("a new profile's first agent", Tone::Quiet)),
+        SourceKind::Base => pills.child(ui::tag_with(said("every agent"), Tone::Plain)),
+        SourceKind::Setup => pills.child(ui::tag_with(
+            said("a new profile's first agent"),
+            Tone::Quiet,
+        )),
         // An amendment's runtime or model, and a kind this version does not
         // know, say their scope words as the service wrote them.
         SourceKind::Amendment | SourceKind::Unknown => pills.children(
@@ -77,14 +81,14 @@ pub(super) fn scope(source: &Source) -> Div {
                 .scope
                 .split(", ")
                 .filter(|part| !part.is_empty())
-                .map(|part| ui::tag(part.replacen(':', " ", 1), Tone::Quiet)),
+                .map(|part| ui::tag_with(said(&part.replacen(':', " ", 1)), Tone::Quiet)),
         ),
         SourceKind::Policy => {
             let scopes = Scope::all_of(source);
             if scopes.is_empty() {
-                pills.child(ui::tag("no one", Tone::Quiet))
+                pills.child(ui::tag_with(said("no one"), Tone::Quiet))
             } else {
-                pills.children(scopes.iter().map(pill))
+                pills.children(scopes.iter().map(|scope| pill(scope, &said)))
             }
         }
     }
@@ -472,11 +476,18 @@ fn side(
     let Some(source) = listed else {
         return div().into_any_element();
     };
+    // Its name, when it was written, its text, then its foot: made in the
+    // order they stand, as text is copied in the order it is made.
+    let name = reader::name(&source.name, pane, cx);
     let sources = [source];
-    let mut page = page(&sources, 0, String::new(), false);
+    // Only its text and frame are used.
+    let mut page = page(&sources, 0, String::new(), div(), div(), false);
     if open.bound.is_some() {
         page.text = super::skills::text(open);
     }
+    let said = |words: &str| selection::text(pane, words, cx);
+    // A pill that chooses an audience stays a button under the pointer.
+    let pressed = |words: &str| selection::row_text(pane, words, cx).cursor_pointer();
     let given = match source.kind {
         SourceKind::Policy => {
             let scopes = Scope::all_of(source);
@@ -485,9 +496,9 @@ fn side(
                 .flex_wrap()
                 .items_center()
                 .gap(px(t.space.s6))
-                .child("Given to")
+                .child(said("Given to"))
                 .when(scopes.is_empty(), |el| {
-                    el.child(ui::reach_pill("no one", None))
+                    el.child(ui::reach_pill(said("no one"), None))
                 })
                 .children(scopes.into_iter().map(|scope| {
                     // A tag says how many agents carry it.
@@ -502,9 +513,14 @@ fn side(
                         .id(SharedString::from(format!("given-{}", scope.label())))
                         .debug_selector(move || selector.clone())
                         .cursor_pointer()
-                        .child(ui::reach_pill(reach(&scope), carried))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            if pane.release_policy(window, cx) {
+                        .child(ui::reach_pill(
+                            pressed(&reach(&scope)),
+                            carried.map(|count| pressed(&count).into_any_element()),
+                        ))
+                        .on_click(cx.listener(move |pane, event, window, cx| {
+                            // A drag over its words selects them.
+                            let dragged = pane.selection.borrow().dragged(event);
+                            if !dragged && pane.release_policy(window, cx) {
                                 pane.choose_audience(Some(scope.clone()), cx)
                             }
                         }))
@@ -514,42 +530,22 @@ fn side(
             .flex()
             .items_center()
             .gap(px(t.space.s6))
-            .child("For")
-            .child(scope(source)),
+            .child(said("For"))
+            .child(scope(source, said)),
         SourceKind::Base | SourceKind::Setup => div()
             .flex()
             .items_center()
             .gap(px(t.space.s6))
-            .child("The frame of")
+            .child(said("The frame of"))
             .child(ui::reach_pill(
                 match source.kind {
-                    SourceKind::Base => reach(&Scope::All),
-                    _ => "A new profile's first agent".to_owned(),
+                    SourceKind::Base => said(&reach(&Scope::All)),
+                    _ => said("A new profile's first agent"),
                 },
                 None,
             )),
     };
     let mode = open.policy_mode.as_ref();
-    let (actions, text, foot) = match mode {
-        Some(mode) => (
-            Some(manage::controls(pane, mode, cx)),
-            reader::Text::Shown(manage::content(pane, mode, cx)),
-            None,
-        ),
-        None => {
-            let facts = facts(source);
-            let rest = foot(pane, source, open, cx);
-            let foot = (facts.is_some() || rest.is_some()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s8))
-                    .children(facts.map(|facts| selection::text(pane, &facts, cx)))
-                    .children(rest)
-            });
-            (actions(source, open, cx), page.text, foot)
-        }
-    };
     // An earlier version says when it was written.
     let given = given.children(mode.and_then(manage::stamp).map(|stamp| {
         div()
@@ -558,10 +554,32 @@ fn side(
             .justify_end()
             .child(selection::text(pane, &stamp, cx))
     }));
+    let (actions, text, foot): (_, _, Option<reader::Foot<'_>>) = match mode {
+        Some(mode) => (
+            Some(manage::controls(pane, mode, cx)),
+            reader::Text::Shown(manage::content(pane, mode, cx)),
+            None,
+        ),
+        None => {
+            let foot = move |cx: &mut Context<ViewPane>| {
+                let facts = facts(source).map(|facts| selection::text(pane, &facts, cx));
+                let rest = foot(pane, source, open, cx);
+                (facts.is_some() || rest.is_some()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s8))
+                        .children(facts)
+                        .children(rest)
+                })
+            };
+            (actions(source, open, cx), page.text, Some(Box::new(foot)))
+        }
+    };
     super::reader::side(
         pane,
         super::reader::Side {
-            name: source.name.to_string(),
+            name,
             actions,
             given,
             lead: None,
@@ -617,7 +635,9 @@ pub(super) fn body(
             .or_else(|| at.map(|at| all[at]));
         if let Some(source) = listed {
             let sources = [source];
-            let mut displayed = page(&sources, 0, "Policies".into(), false);
+            let name = reader::name(&source.name, pane, cx);
+            let card = card(pane, source, false, cx);
+            let mut displayed = page(&sources, 0, "Policies".into(), name, card, false);
             displayed.at = at.filter(|at| *at < policies);
             displayed.count = policies;
             if open.bound.is_some() {
@@ -656,7 +676,7 @@ fn index(
                 .items_center()
                 .gap(px(t.space.s6))
                 .when(source.kind == SourceKind::Amendment, |facts| {
-                    facts.child("for").child(scope(source))
+                    facts.child("for").child(scope(source, str::to_owned))
                 })
                 .children(scopes.iter().map(|scope| match scope {
                     // A tag says how many agents carry it.
@@ -671,7 +691,7 @@ fn index(
                             Tone::Tag,
                         )
                     }
-                    _ => pill(scope),
+                    _ => pill(scope, str::to_owned),
                 }))
                 .when(source.built_in, |facts| {
                     facts.child(div().text_color(c.faint).child("built in"))
@@ -918,17 +938,19 @@ fn removal(
     )
 }
 
-/// The policy at `at` of `sources` as a reader page, returning to `back`.
-/// Whether it applies is one agent's fact, so only `one_agent` says it.
-pub(super) fn page<'a>(
-    sources: &[&'a Source],
-    at: usize,
-    back: String,
+/// What a policy's page says over its text: where it is kept, whom it
+/// reaches and how long it is. Whether it applies is one agent's fact, so
+/// only `one_agent` says it. Made only for a page that shows it, as text is
+/// copied once it is made.
+pub(super) fn card(
+    pane: &ViewPane,
+    source: &Source,
     one_agent: bool,
-) -> reader::Page<'a> {
+    cx: &Context<ViewPane>,
+) -> Div {
     let (t, c) = (tokens(), colors());
-    let source = sources[at];
-    let card = ui::info_card().child(
+    let said = |words: &str| selection::text(pane, words, cx);
+    ui::info_card().child(
         div()
             .flex()
             .flex_wrap()
@@ -938,23 +960,37 @@ pub(super) fn page<'a>(
             .text_color(c.muted)
             // A source without a file carries its name as its path.
             .when(source.file().is_some(), |facts| {
-                facts.child(mono(source.path.to_string()).text_color(c.text_2))
+                facts.child(ui::mono_with(said(&source.path)).text_color(c.text_2))
             })
-            .child(scope(source))
+            .child(scope(source, said))
             .when(one_agent, |facts| {
-                facts.child(if source.applied {
+                facts.child(said(if source.applied {
                     "applied at the next start"
                 } else {
                     "not applied"
-                })
+                }))
             })
             .when(source.size.tokens > 0, |facts| {
-                facts.child(format!("about {} tokens", super::count(source.size.tokens)))
+                let tokens = super::count(source.size.tokens);
+                facts.child(said(&format!("about {tokens} tokens")))
             }),
-    );
+    )
+}
+
+/// The policy at `at` of `sources` as a reader page, returning to `back`,
+/// with its `name` and its [`card`].
+pub(super) fn page<'a>(
+    sources: &[&'a Source],
+    at: usize,
+    back: String,
+    name: Div,
+    card: Div,
+    one_agent: bool,
+) -> reader::Page<'a> {
+    let source = sources[at];
     reader::Page {
         back,
-        name: source.name.to_string(),
+        name,
         at: Some(at),
         count: sources.len(),
         card,
@@ -1103,6 +1139,93 @@ mod tests {
             Some(content.to_owned())
         );
         harness.finish();
+    }
+
+    /// A brief, where the place its policies take is marked between its own
+    /// words; a policy given to no one; an amendment. In both layouts.
+    #[gpui::test]
+    fn a_brief_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+        let mut harness = BoundViewHarness::open(
+            "policies-brief",
+            View::of(ViewKind::Policies),
+            |core| {
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({ "items": [{ "name": "builder" }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/agents/builder/instructions",
+                    FakeReply::ok(json!({ "sources": [{
+                        "name": "base",
+                        "kind": "base",
+                        "path": "/work/templates/base.md",
+                        "scope": "base",
+                        "applied": true,
+                        "text": "Before them.\n\n{shared_policy}\n\nAfter them.\n",
+                        "size": { "bytes": 43, "tokens": 11 }
+                    }] })),
+                );
+                core.route(
+                    "GET",
+                    "/api/policies",
+                    FakeReply::ok(json!({
+                        "items": [
+                            { "name": "main-policy", "scopes": ["role:main"] },
+                            { "name": "unread-policy", "scopes": [] }
+                        ]
+                    })),
+                );
+                core.route(
+                    "GET",
+                    "/api/amendments",
+                    FakeReply::ok(amendments_fixture()),
+                );
+                core.route(
+                    "GET",
+                    "/api/amendments/claude-relayed",
+                    FakeReply::ok(json!({
+                        "name": "claude-relayed",
+                        "runtime": "claude",
+                        "text": "Relay the message as it is."
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
+        let path = "/work/templates/base.md";
+        let copied = [path, "unread-policy", "{amendment:claude-relayed}"].map(|path| {
+            harness.update(|pane, _, cx| pane.open(Target::Policy(path.into()), cx));
+            harness.wait_until(|pane, _| pane.open.as_ref().is_some_and(|o| o.text.is_some()));
+            harness.copy_both()
+        });
+        harness.finish();
+        let brief = "Before them.\n\nAn agent's policies go here\n\nAfter them.";
+        let unread = "This policy has no provider snapshot available.";
+        let relayed = "Relay the message as it is.";
+        assert_eq!(
+            copied,
+            [
+                [
+                    format!(
+                        "base\n\nThe frame of\n\nEvery agent\n\n{brief}\n\n\
+                         {path} · about 11 tokens"
+                    ),
+                    format!("base\n\n{path}\n\nevery agent\n\nabout 11 tokens\n\n{brief}"),
+                ],
+                [
+                    format!("unread-policy\n\nGiven to\n\nno one\n\n{unread}"),
+                    format!("unread-policy\n\nno one\n\n{unread}"),
+                ],
+                [
+                    format!("claude-relayed\n\nFor\n\nruntime claude\n\n{relayed}\n\nbuilt in"),
+                    format!("claude-relayed\n\nruntime claude\n\n{relayed}"),
+                ],
+            ],
+            "each side by side, then in one column"
+        );
     }
 
     #[gpui::test]

@@ -62,7 +62,7 @@ pub(super) fn carry_on(
         shown.is_ok_and(|profile| profile.item().home == Some(false))
     };
     let open = |kept: &mut Kept| -> Result<Carried, Stopped> {
-        let bind = reach(probe, &client, kept, saved).map_err(|service| (service, true))?;
+        let bind = reach(&client, kept, saved).map_err(|service| (service, true))?;
         Ok(Carried::Joined(Box::new(bind)))
     };
     let Some(id) = saved.filter(|&id| !joined && !elsewhere(id)) else {
@@ -83,22 +83,17 @@ pub(super) fn carry_on(
 
 /// Wait until the joined profile answers here, then connect to it. Without its
 /// ID it is the one this computer isn't the home of.
-fn reach(
-    probe: &Probe,
-    client: &Client,
-    kept: &mut Kept,
-    id: Option<&str>,
-) -> Result<FirstBind, Service> {
+fn reach(client: &Client, kept: &mut Kept, id: Option<&str>) -> Result<FirstBind, Service> {
     let deadline = Instant::now() + SERVICE_WAIT;
     let mut started = false;
     loop {
         let reason = match client.list(&|| true) {
             // Core answers, and neither a start nor waiting changes this.
-            Err(error @ Error::Profile(ProfileError::Earlier | ProfileError::Unsupported)) => {
+            Err(error @ Error::Profile(ProfileError::Unsupported)) => {
                 return Err(Service::Failed(message(&error).into()));
             }
             Err(_) if !started => {
-                start_service(probe, client, kept)?;
+                start_service(client, kept)?;
                 started = true;
                 continue;
             }
@@ -243,7 +238,13 @@ impl Onboarding {
         };
         let again = ui::setup_button("joined-again", "Try again", true, false)
             .debug_selector(|| "joined-again".into());
-        let body = ui::setup_card(Self::main_button(again, main, cx)).child(
+        let again = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(Self::main_button(again, main, cx))
+            .child(super::reason_copy("Copy the reason", reason));
+        let body = ui::setup_card(again).child(
             ui::setup_actions().gap(px(tokens().space.s20)).child(
                 ui::text_action("joined-terminals", "Continue with terminals")
                     .debug_selector(|| "joined-terminals".into())

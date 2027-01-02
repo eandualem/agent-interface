@@ -1,6 +1,6 @@
 //! A pane opens its terminal by its agent's name, which can be another agent's by
-//! then before any roster says so. A Core that lists `terminal_registration_v1`
-//! checks whose name it is before it opens anything.
+//! then before any roster says so. Core checks whose name it is before it opens
+//! anything.
 
 use std::{
     cell::Cell,
@@ -35,8 +35,6 @@ use crate::{
     },
 };
 
-pub(super) const CHECKS: &[&str] = &["terminal_registration_v1"];
-pub(super) const CHECKS_NOTHING: &[&str] = &[];
 pub(super) const ANOTHER: &str = "another-registration";
 const THIRD: &str = "019a7b201f007a528b136c4d2e9f0a99";
 pub(super) const NO_LONGER: &str = "This pane's agent is no longer registered as worker.";
@@ -82,7 +80,7 @@ impl Lost {
     /// the roster read after the one under way says. "a" is typed while the pane
     /// opens its terminal again.
     fn once_the_name_is(now: Option<&str>, label: &str, cx: &mut TestAppContext) -> Self {
-        let core = FakeCore::start_listing(label, CHECKS);
+        let core = FakeCore::start(label);
         let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
         print_older_lines(&core, window, &mut vcx, &pane);
         focus_terminal_pane(window, &mut vcx, &pane);
@@ -390,7 +388,7 @@ fn wait_for_a_draw(
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_pane_offers_no_start_of_an_agent_that_lost_its_name(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("name-lost-stopped", CHECKS);
+    let core = FakeCore::start("name-lost-stopped");
     let (_dir, window, mut vcx, pane, read) = refused_once_stopped(&core, cx);
     assert!(!drawn("stopped-card", window, &mut vcx, &pane).0);
     assert!(drawn("reopen-remote", window, &mut vcx, &pane).0);
@@ -491,7 +489,7 @@ fn a_resume_names_the_agent_that_the_card_is_of(cx: &mut TestAppContext) {
         agents.update(stopped_as(THIRD));
     });
     let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
-    let sent = json!({ "resume": true, "wait": false, "expected_registration_id": SHOWN });
+    let sent = json!({ "resume": true, "wait": true, "expected_registration_id": SHOWN });
     assert_eq!(request.json(), sent);
     close_browser(window, &mut vcx);
 }
@@ -504,7 +502,7 @@ fn a_resume_names_the_agent_that_the_card_is_of(cx: &mut TestAppContext) {
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_pane_opens_whom_an_older_core_started(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("resume-older", CHECKS);
+    let core = FakeCore::start("resume-older");
     let started = json!({
         "ok": true, "session": "worker", "already_existed": false, "ready": "not_waited"
     });
@@ -515,7 +513,7 @@ fn a_pane_opens_whom_an_older_core_started(cx: &mut TestAppContext) {
         agents.update(stopped_as(THIRD));
     });
     let request = super::wait_for_request(&core, &mut vcx, since, "POST", START);
-    assert_eq!(request.json(), json!({ "resume": true, "wait": false }));
+    assert_eq!(request.json(), json!({ "resume": true, "wait": true }));
     wait_until(&mut vcx, window, |_, _| {
         expected(&core).last().unwrap().as_deref() == Some(THIRD)
     });
@@ -532,7 +530,7 @@ fn a_pane_opens_whom_an_older_core_started(cx: &mut TestAppContext) {
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_pane_says_why_open_again_failed_until_a_newer_roster_lists_its_agent(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("name-lost-open-again", CHECKS);
+    let core = FakeCore::start("name-lost-open-again");
     let (_dir, window, mut vcx, pane, read) = refused_once_stopped(&core, cx);
     press_open_again(&mut vcx);
     wait_until(&mut vcx, window, |browser, cx| {
@@ -572,7 +570,7 @@ fn a_pane_says_why_open_again_failed_until_a_newer_roster_lists_its_agent(cx: &m
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_pane_shows_its_stopped_agent_that_has_the_name_again(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("name-returned-stopped", CHECKS);
+    let core = FakeCore::start("name-returned-stopped");
     let (_dir, window, mut vcx, pane, read) = refused_once_stopped(&core, cx);
     let opens = terminal_opens(&core);
     core.register("worker", listed(window, &vcx).as_deref());
@@ -866,42 +864,6 @@ fn only_a_read_begun_after_the_refusal_gives_an_agent_its_name_back(cx: &mut Tes
     close_browser(lost.window, &mut lost.vcx);
 }
 
-/// An older Core opens whichever session has the name. While nobody is listed under
-/// it, that may be another agent's: the pane drops it once, and leaves it to a
-/// person.
-#[gpui::test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "debug_bounds is recorded only with debug assertions"
-)]
-fn a_pane_tries_a_session_that_may_be_anothers_only_once(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("name-unchecked-forgotten", CHECKS_NOTHING);
-    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
-    unlist_worker(&core);
-    wait_until(&mut vcx, window, |browser, _| {
-        browser.active_agents().unwrap().absent("worker")
-    });
-    core.enable_remote_terminal("worker", "type", 80, 20, b"SOMEONE_ELSE".to_vec());
-    let opens = terminal_opens(&core);
-    end_session(window, &mut vcx, &pane, || {
-        core.end_remote_terminal("connection_lost");
-    });
-    pass_a_minute(&mut vcx);
-    assert_eq!(terminal_opens(&core), opens + 1);
-    assert!(!drawn("reconnecting", window, &mut vcx, &pane).0);
-    assert!(!terminal_screen_text(window, &vcx, &pane).contains("SOMEONE_ELSE"));
-
-    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
-    press_open_again(&mut vcx);
-    wait_until(&mut vcx, window, |browser, cx| {
-        let terminal = browser.terminals[&pane].read(cx);
-        terminal.error().is_none() && !terminal.is_connecting()
-    });
-    let screen = terminal_screen_text(window, &vcx, &pane);
-    assert!(!screen.contains("FIRST_SCREEN"), "{screen:?}");
-    close_browser(window, &mut vcx);
-}
-
 /// While no roster can be read, a person's Open again goes by the name alone, as
 /// Core would refuse the pane's own agent once more.
 #[gpui::test]
@@ -937,29 +899,26 @@ fn a_person_opens_the_agent_that_took_the_name_while_no_roster_can_be_read(
     close_browser(lost.window, &mut lost.vcx);
 }
 
-/// A pane names its agent to a Core that checks it, and to no other: an older one is
-/// asked as before.
+/// A pane names the agent it expects on every open and reconnect.
 #[gpui::test]
-fn a_pane_names_the_agent_it_expects_only_to_a_core_that_checks_it(cx: &mut TestAppContext) {
-    for (label, capabilities) in [("name-checked", CHECKS), ("name-unchecked", CHECKS_NOTHING)] {
-        let core = FakeCore::start_listing(label, capabilities);
-        let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
-        let own = listed(window, &vcx).filter(|_| !capabilities.is_empty());
-        core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
-        end_session(window, &mut vcx, &pane, || {
-            core.end_remote_terminal("connection_lost");
-        });
-        wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
-        assert_eq!(expected(&core), [own.clone(), own], "{label}");
-        close_browser(window, &mut vcx);
-    }
+fn a_pane_names_the_agent_it_expects(cx: &mut TestAppContext) {
+    let core = FakeCore::start("name-checked");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let own = listed(window, &vcx);
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(expected(&core), [own.clone(), own]);
+    close_browser(window, &mut vcx);
 }
 
 /// However often the agent's machine cannot open it, the pane goes on naming its
 /// agent.
 #[gpui::test]
 fn a_pane_never_asks_by_the_name_alone_after_a_refusal(cx: &mut TestAppContext) {
-    let core = FakeCore::start_listing("name-insisted", CHECKS);
+    let core = FakeCore::start("name-insisted");
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let own = listed(window, &vcx);
     let busy = FakeReply::refused(503, "unavailable", "The terminal is unavailable.");

@@ -104,9 +104,14 @@ def iso(t):
 
 
 def accounts_body(machine):
-    quota = lambda week, session: dict(state="healthy", week_used_pct=week, week_resets_at=iso(NOW + 3 * 86400 + 7200),
-                                       session_used_pct=session, session_resets_at=iso(NOW + 2 * 3600 + 900),
-                                       observed_at=iso(NOW - 60), fresh=True)
+    def quota(week, session):
+        short, long = iso(NOW + 2 * 3600 + 900), iso(NOW + 3 * 86400 + 7200)
+        windows = [dict(id="session", minutes=300, used_pct=session, resets_at=short),
+                   dict(id="week", minutes=10080, used_pct=week, resets_at=long)]
+        return dict(state="healthy", week_used_pct=week, week_resets_at=long,
+                    session_used_pct=session, session_resets_at=short, groups=[dict(id="default", windows=windows)],
+                    observed_at=iso(NOW - 60), fresh=True)
+
     runtimes = [dict(runtime=runtime, default_account_id=items[0][0],
                      capabilities=dict(managed=True, managed_modes=["sandboxed", "unsandboxed"], sign_in=True,
                                        renew=dict(supported=False, reason=None), pin=True, quota=True, reason=None),
@@ -117,8 +122,11 @@ def accounts_body(machine):
     agents = []
     for name, runtime in [(n, a[0]) for n, a in AGENTS.items()] + [(n, m[0]) for n, m in MEMBERS.items()]:
         on = ON.get(name, ACCOUNTS[runtime][0][0])
+        target = MOVES.get(name, on)
+        pin = target if target != ACCOUNTS[runtime][0][0] else None
         agents.append(dict(agent=name, registration_id="r-" + name, runtime=runtime, mode="sandboxed",
-                           pinned_account_id=None, effective_account_id=on, next_account_id=MOVES.get(name, on),
+                           pinned_account_id=pin, effective_account_id=on, next_account_id=target,
+                           next_account_source="pin" if pin else "default",
                            pending_until_restart=name in MOVES, binding="managed"))
     return dict(schema_version=1, machine=machine, machine_name="linux-build-1", revision=1, config_revision=1,
                 runtimes=runtimes, agents=agents, attention_count=0)
@@ -210,7 +218,7 @@ exit 2
             path = self.path.partition("?")[0]
             status, body = 200, dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
             if path == "/health":
-                body = dict(status="ok", version="0.5.6")
+                body = dict(status="ok", version="0.5.9")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":

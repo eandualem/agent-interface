@@ -18,6 +18,11 @@ fn starting_the_service_during_a_core_upgrade(cx: &mut TestAppContext) {
     assert_eq!(machine.actions(), ["start_service"]);
     assert!(!shows("profile-flow-continue", cx));
     let (_, line, _) = view.update(cx, |view, cx| view.needs(cx).unwrap());
+    // It stands under the title, so nobody has to open the details for it.
+    assert!(shows("first-reason-copy", cx), "nothing copies it");
+    click("first-reason-copy", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(UPDATING));
 
     machine.starts(&[]);
     try_again(&view, &machine, cx);
@@ -26,6 +31,26 @@ fn starting_the_service_during_a_core_upgrade(cx: &mut TestAppContext) {
     let sent = machine.sent();
     assert_eq!(sent[0], sent[1]);
     assert_eq!(line.as_ref(), UPDATING);
+}
+
+#[gpui::test]
+fn why_the_first_profile_was_not_made_is_copied(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[]);
+    updating(&machine, "initialize");
+    let (_library, window, mut cx) = first_run_on(&machine, cx);
+    click("first-new", &mut cx);
+    assert!(!shows("profile-reason-copy", &mut cx), "nothing failed yet");
+    click("profile-flow-continue", &mut cx);
+    assert!(
+        shows("profile-reason-copy", &mut cx),
+        "nothing copies the reason"
+    );
+    click("profile-reason-copy", &mut cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(UPDATING));
+    assert_eq!(machine.actions(), ["initialize"], "a copy sends nothing");
+    close_browser(window, &mut cx);
 }
 
 #[gpui::test]

@@ -277,7 +277,12 @@ fn notice(icon: Option<(&str, Rgba)>, line: impl Into<SharedString>) -> Div {
 }
 
 fn check_again(cx: &mut Context<Pro>) -> impl IntoElement + use<> {
-    ui::button("pro-check-again", "Check again", ui::Button::Quiet)
+    check_again_as("pro-check-again", cx)
+}
+
+/// Another Check again on a page that can have both, under an ID of its own.
+fn check_again_as(id: &'static str, cx: &mut Context<Pro>) -> impl IntoElement + use<> {
+    ui::button(id, "Check again", ui::Button::Quiet)
         .on_click(cx.listener(|page, _, _, cx| page.refresh(cx)))
 }
 
@@ -523,7 +528,7 @@ impl Render for Pro {
         if let Some(stale) = stale {
             body = body
                 .child(ui::group_note(stale))
-                .child(div().child(check_again(cx)));
+                .child(div().child(check_again_as("pro-check-stale", cx)));
         }
         // Every card under the plan spans the page, as the plan card does.
         body.children(

@@ -29,6 +29,7 @@ use super::{
 
 mod back;
 mod broken;
+mod found;
 mod typing;
 
 const HEIGHTS: Heights = Heights {
@@ -975,6 +976,20 @@ fn a_step_back_from_within_a_change_goes_to_its_start(cx: &mut TestAppContext) {
     // Scrolling moves the reader on as well.
     wheel(0.0, 5000.0, cx);
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 1, of: 2 }]);
+}
+
+#[gpui::test]
+fn a_step_shows_the_start_of_the_lines(cx: &mut TestAppContext) {
+    let (long, lines) = ("x".repeat(500) + "\n", "use one;\n".repeat(50));
+    let base = Text::new(&format!("{long}{lines}{lines}{lines}"));
+    let text = Text::new(&format!("{long}{lines}call();\n{lines}call();\n{lines}"));
+    let (surface, cx) = shown(compared(base, text, Mode::Whole), cx);
+    for name in ["f7", "f7", "shift-f7"] {
+        wheel(1e6, 0.0, cx);
+        assert!(drawn_at(&surface, cx) > 0.0);
+        key(name, &surface, cx);
+        assert_eq!(drawn_at(&surface, cx), 0.0, "{name}");
+    }
 }
 
 #[gpui::test]

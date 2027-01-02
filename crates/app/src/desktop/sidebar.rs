@@ -20,7 +20,7 @@ mod browser_rows;
 mod rail;
 mod roster;
 mod sections;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;
 mod tmux_line;
 

@@ -179,9 +179,10 @@ agent-interface sandbox check
 ```
 
 It names each missing thing, says why it is needed and, on Ubuntu 24.04 and on
-26.04 or later, gives one command that adds it. It runs nothing itself. A stock
-Ubuntu 24.04 can need all three: a newer kernel, an AppArmor profile that lets
-`agent-interface` make user namespaces, and a newer passt than Ubuntu's own.
+26.04 or later, gives one command that adds it where it knows one. It runs
+nothing itself. A stock Ubuntu 24.04 can need all three: a newer kernel, an
+AppArmor profile that lets `agent-interface` make user namespaces, and a newer
+passt than Ubuntu's own.
 
 AppArmor restricts user namespaces on Ubuntu 23.10 and newer, and the installer
 says so when it finds this, but changes nothing. The profile gives the right to
@@ -287,9 +288,10 @@ then finishes with the app installed, leaves any Agent Interface Core already
 installed as it is, and says Agent Interface Core was not installed or not
 updated.
 
-If your terminal does not look for programs in `~/.local/bin`, the installer
-gives the whole path, `~/.local/bin/agent-interface`, which works at once. It
-changes no shell's settings. Ubuntu looks there from the next time you log in.
+If your terminal does not look for programs in `~/.local/bin`, or finds another
+`agent-interface` first, the installer gives the whole path,
+`~/.local/bin/agent-interface`, which works at once. It changes no shell's
+settings. Ubuntu looks there from the next time you log in.
 
 Agent Interface Core keeps its data in its own PostgreSQL server, which comes
 with it and starts with its service; there is no database to install or set up.
@@ -363,94 +365,8 @@ checks the replacement before updating its own installation. Layouts and
 settings in the app's own folders, `${XDG_DATA_HOME:-~/.local/share}/agent-interface`
 and `${XDG_CONFIG_HOME:-~/.config}/agent-interface` on macOS and Linux alike, are
 preserved. It refuses to overwrite an installation it does not recognize; move
-that installation yourself if you want to replace it.
-
-When updating from `0.4.x` to `0.5.0`, the online installer installs Agent
-Interface Core (`~/.local/bin/agent-interface` on Linux, or
-`~/Applications/Agent Interface Core.app` and the CLI under its data folder on
-macOS) using its new data folder
-(`${XDG_DATA_HOME:-~/.local/share}/agent-interface-core` or
-`$AGENT_INTERFACE_CORE_DIR`) without stopping or modifying an earlier service.
-Earlier Agent Backbone profiles and agents are not migrated automatically;
-they stay untouched in their existing folder.
-On first launch after updating, when Agent Interface Core is installed and not
-already running, Agent Interface preserves your layouts and settings and opens
-setup so you can initialize Agent Interface Core's service and create or adopt a
-profile (or choose **Skip for now** / **Continue with terminals** and select
-**Set up Agent Interface Core** later in **New workspace** or **Settings →
-Profiles**). If Agent
-Interface Core is not installed (for example after an `--archive` update or if
-the Core download did not complete), Agent Interface opens your existing
-workspace directly.
-
-Once you no longer need the earlier Agent Backbone installation from Agent
-Interface `0.4.x`, stop its service (`backbone service uninstall`, or
-`backbone down` if started with `backbone up --detach`) and remove
-`~/.local/bin/backbone`, on macOS `~/Applications/Agent Backbone.app` and the
-CLI target the link leads to, the installer marker
-`~/.local/bin/.agent-interface-backbone`, and the licence files
-`${XDG_DATA_HOME:-~/.local/share}/agent-backbone/LICENSE` and
-`THIRD-PARTY-NOTICES`. Its data folder
-(`${XDG_DATA_HOME:-~/.local/share}/backbone` or `$BACKBONE_DIR`) stays intact
-unless you remove it yourself.
-
-### Migrating an earlier tmux-workspaces library
-
-If your library still lives in the earlier tmux-workspaces folder, start Agent
-Interface without a library argument. When both new folders are absent, the
-Terms screen shows the earlier library it found. Choose an option, then
-**Accept** to apply it.
-
-- **Move folders** moves the whole library folder and its accompanying
-  tmux-workspaces settings folder to the Agent Interface locations shown below.
-- **Open library in place** keeps the earlier library as your default on future
-  launches. Agent Interface starts with its own settings.
-- **Not now** starts a new library with the app's own settings. You can open
-  the earlier library later with **Open Library…**.
-
-The app uses `TMUX_WORKSPACES_DATA_DIR` when nonempty, otherwise
-`${XDG_DATA_HOME:-~/.local/share}/tmux-workspaces`. If the custom folder also
-contains unrelated files or is on another filesystem, choose **Open library
-in place**. An explicit `--data-dir` or `AGENT_INTERFACE_DATA_DIR` takes
-precedence over the saved choice and skips the offer.
-
-If the app reports an interrupted move, it shows where it found the library.
-Continue the move to bring over the earlier settings. **Use moved library with
-fresh settings** is available when the library has moved and the destination
-for settings is vacant. **Cancel remaining move and quit** clears the pending
-choice. Folders already moved stay where they are. Reopen the app to use the
-folders now on disk.
-
-To move dedicated folders manually **before first launch**, quit the apps using
-them. For a custom library, check that the whole folder belongs to the library.
-These commands require both Agent Interface destinations to be vacant.
-
-```sh
-data=${XDG_DATA_HOME:-$HOME/.local/share} config=${XDG_CONFIG_HOME:-$HOME/.config}
-old=${TMUX_WORKSPACES_DATA_DIR:-$data/tmux-workspaces}
-if [ ! -e "$config/agent-interface" ] && [ ! -L "$config/agent-interface" ] &&
-   [ ! -e "$data/agent-interface" ] && [ ! -L "$data/agent-interface" ] &&
-   [ -f "$old/layouts.db" ]; then
-    if mkdir -p "$data" && mv -n "$old" "$data/agent-interface" &&
-       [ -d "$config/tmux-workspaces" ] &&
-       [ ! -e "$config/agent-interface" ] && [ ! -L "$config/agent-interface" ]; then
-        mv -n "$config/tmux-workspaces" "$config/agent-interface"
-    fi
-fi
-```
-
-**After choosing Open library in place**, the app remembers the exact earlier
-path. To move that library later, quit the apps using it, move the whole
-dedicated library folder to the vacant `$data/agent-interface` location, and
-verify that `layouts.db` is there. Keep your existing configuration folder.
-Before reopening, move `$config/agent-interface/earlier-folder-acceptance.json`
-to a safe place outside that configuration folder. This clears the saved library
-choice and returns default launches to the Agent Interface data folder.
-The next launch asks for Terms acceptance if it was recorded only in that file.
-To use a different location, set `AGENT_INTERFACE_DATA_DIR` to its absolute
-path in the app's launch environment, or supply `--data-dir` on each launch.
-If the configured data and settings folders coincide and the destination is
-already occupied, use one of these overrides.
+that installation yourself if you want to replace it. Updating from `0.4.x`
+requires installing `0.5.9` first.
 
 If shells were running before a manual move, use
 `--data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER` to recover them.
@@ -460,7 +376,10 @@ for the platform-specific commands.
 You can open a library in another folder with **Open Library…** (Command-O, or
 Ctrl+Shift+O on Linux), **Open another** in Settings, `--data-dir` or
 `AGENT_INTERFACE_DATA_DIR`. These change only the library folder; settings stay
-in the configuration folder above.
+in the configuration folder above. If you previously chose **Open library in
+place**, moving
+`${XDG_CONFIG_HOME:-~/.config}/agent-interface/earlier-folder-acceptance.json`
+aside returns default launches to the Agent Interface data folder.
 
 The installer retains one archive in a hidden download cache so interrupted
 installs and repeated attempts can reuse it. Include that cache when removing

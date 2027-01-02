@@ -10,6 +10,8 @@ mod idle;
 #[cfg(debug_assertions)]
 mod orders;
 #[cfg(debug_assertions)]
+mod registration;
+#[cfg(debug_assertions)]
 mod swarms;
 #[cfg(debug_assertions)]
 mod tools;
@@ -372,6 +374,7 @@ fn selecting_an_agent_resets_open_menus_draft_state_and_notice(cx: &mut gpui::Te
             pane.notice = Some(Notice {
                 text: "stale notice".into(),
                 refused: true,
+                revocation_for: None,
             });
         })
         .unwrap();
@@ -497,7 +500,7 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("reviewer".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("reviewer"), Capability::Docker, true),
                 cx,
             );
         })
@@ -525,6 +528,7 @@ fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui:
                 Some(Notice {
                     text: "Only the profile's owner can change this.".into(),
                     refused: true,
+                    revocation_for: None,
                 })
             );
             let reviewer = pane
@@ -550,7 +554,7 @@ fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppCo
     h.core.route("GET", defaults, moving);
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
         })
         .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
@@ -570,6 +574,36 @@ fn a_role_weighed_while_the_home_moves_says_so_in_words(cx: &mut gpui::TestAppCo
     h.finish();
 }
 
+/// Nothing is changed before the role is confirmed, so a failed read of what it
+/// starts with is not called a change.
+#[gpui::test]
+fn a_role_whose_start_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "role-unread", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Role);
+    let defaults = "/api/roles/coordinator/defaults";
+    h.core
+        .route("GET", defaults, FakeReply::raw(200, "not json"));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let placing = pane.placing.as_ref();
+        placing.is_some_and(|placing| placing.defaults.is_some())
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let read = pane.placing.as_ref().unwrap().defaults.as_ref().unwrap();
+            let said = read.as_ref().unwrap_err();
+            assert!(said.contains("could not be read"), "{said}");
+            assert!(said.contains("The role was not changed"), "{said}");
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "role-place", r#"{"items":[]}"#);
@@ -586,7 +620,7 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
         })
         .unwrap();
     drive_until_request(
@@ -630,7 +664,7 @@ fn role_placement_closes_panel_after_confirming_put_place(cx: &mut gpui::TestApp
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, None),
+                Change::Place(pane.chosen("reviewer"), Role::Coordinator, None),
                 cx,
             );
         })
@@ -695,7 +729,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_place("reviewer".into(), Role::Coordinator, cx);
+            pane.start_place(pane.chosen("reviewer"), Role::Coordinator, cx);
         })
         .unwrap();
     drive_until_request(
@@ -732,7 +766,7 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-role".into(),
-                Change::Place("reviewer".into(), Role::Coordinator, None),
+                Change::Place(pane.chosen("reviewer"), Role::Coordinator, None),
                 cx,
             );
         })
@@ -758,11 +792,50 @@ fn role_placement_refusal_keeps_panel_open_with_refusal_notice(cx: &mut gpui::Te
                 Some(Notice {
                     text: "Not allowed: an agent can't appoint or manage an agent of its own role or above.".into(),
                     refused: true,
+                    revocation_for: None,
                 })
             );
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// Nothing is switched before it is confirmed, so a failed read of what the
+/// switch does is not called a change, nor is one that a moving home refused.
+/// Core's own reason stays.
+#[gpui::test]
+fn a_switch_whose_effect_cannot_be_read_is_not_called_a_change(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "mode-unread", r#"{"items":[]}"#);
+    h.select("reviewer");
+    h.open_fold(agents::Fold::Runs);
+    let preflight = "/api/agents/reviewer/mode/preflight?mode=unsandboxed";
+    let refused = FakeReply::refused(403, "forbidden", "Only the owner may ask.");
+    let moving = FakeReply::refused(503, "home_moving", "The home is moving.");
+    let unread = Error::HomeMoving { retry_after: 1 }.home_unread().unwrap();
+    for (reply, expected) in [
+        (FakeReply::raw(200, "not json"), "The mode was not changed"),
+        (refused, "Only the owner may ask."),
+        (moving, unread),
+    ] {
+        h.core.route("GET", preflight, reply);
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.start_switch(pane.chosen("reviewer"), Mode::Unsandboxed, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            let switching = pane.switching.as_ref();
+            switching.is_some_and(|switching| switching.preflight.is_some())
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let read = pane.switching.as_ref().unwrap().preflight.as_ref().unwrap();
+                let said = read.as_ref().unwrap_err();
+                assert!(said.contains(expected), "{said}");
+            })
+            .unwrap();
+    }
     h.finish();
 }
 
@@ -789,7 +862,7 @@ fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppCont
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.start_switch("reviewer".into(), Mode::Unsandboxed, cx);
+            pane.start_switch(pane.chosen("reviewer"), Mode::Unsandboxed, cx);
         })
         .unwrap();
     drive_until_request(
@@ -836,7 +909,7 @@ fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppCont
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-mode".into(),
-                Change::Mode("reviewer".into(), Mode::Unsandboxed),
+                Change::Mode(pane.chosen("reviewer"), Mode::Unsandboxed),
                 cx,
             );
         })
@@ -869,6 +942,7 @@ fn mode_switch_clears_panel_with_session_reset_notice(cx: &mut gpui::TestAppCont
                 Some(Notice {
                     text: "CLI session reset for unsandboxed launch.".into(),
                     refused: false,
+                    revocation_for: None,
                 })
             );
         })
@@ -921,7 +995,7 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-skip-prompts".into(),
-                Change::SkipPrompts("reviewer".into(), true),
+                Change::SkipPrompts(pane.chosen("reviewer"), true),
                 cx,
             );
         })
@@ -953,6 +1027,7 @@ fn skip_prompts_toggle_sends_put_with_warning_notice(cx: &mut gpui::TestAppConte
                 Some(Notice {
                     text: "Permission prompts are disabled for reviewer.".into(),
                     refused: false,
+                    revocation_for: None,
                 })
             );
         })
@@ -1351,6 +1426,7 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
                 Some(Notice {
                     text: "Revocation pending: Active launch holds this grant.".into(),
                     refused: false,
+                    revocation_for: Some("worker".into()),
                 })
             );
             let worker = pane
@@ -1630,7 +1706,7 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-scope-agent-remove-reviewer".into(),
-                Change::ScopeAgent("worker".into(), "reviewer".into(), false),
+                Change::ScopeAgent(pane.chosen("worker"), pane.chosen("reviewer"), false),
                 cx,
             );
         })
@@ -1724,7 +1800,7 @@ fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-github-default".into(),
-                Change::GitHub("worker".into(), None),
+                Change::GitHub(pane.chosen("worker"), None),
                 cx,
             );
             // Registered again under its name while the change is sent.
@@ -1796,7 +1872,7 @@ fn clearing_github_identity_override_sends_delete_restoring_default(cx: &mut gpu
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-github-default".into(),
-                Change::GitHub("worker".into(), None),
+                Change::GitHub(pane.chosen("worker"), None),
                 cx,
             );
         })
@@ -2409,7 +2485,7 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
             pane.browsing.pending_browser_user = Some(("youtube".into(), "reviewer".into()));
             pane.send(
                 "access-browser-user-add-reviewer".into(),
-                Change::Grant("reviewer".into(), grant),
+                Change::Grant(pane.chosen("reviewer"), grant),
                 cx,
             );
         })
@@ -3014,6 +3090,36 @@ fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpu
     h.finish();
 }
 
+/// Core took the change, and only its answer can't be read.
+#[gpui::test]
+fn a_change_whose_answer_cannot_be_read_is_not_said_to_be_unsent(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "change-unread", r#"{"items":[]}"#);
+    h.core.enqueue(
+        "PUT",
+        "/api/agents/worker/capabilities/docker",
+        FakeReply::raw(200, "not json"),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
+                cx,
+            );
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let said = &pane.notice.as_ref().unwrap().text;
+            assert!(said.contains("may not have been made"), "{said}");
+        })
+        .unwrap();
+    h.finish();
+}
+
 /// A status line no HTTP client can read: the change was sent, and its
 /// answer is lost.
 fn unanswered() -> FakeReply {
@@ -3048,7 +3154,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
             assert!(writable(pane, "worker") && writable(pane, "reviewer"));
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("worker".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
                 cx,
             );
             // Nothing else is sent meanwhile, and every control shows it.
@@ -3264,11 +3370,10 @@ impl AccessHarness {
     /// Open Access on its GitHub tab, with `setup` as the App's setup reply.
     fn open_github(cx: &mut gpui::TestAppContext, label: &str, setup: FakeReply) -> Self {
         let mut h = Self::open(cx, label, r#"{"items":[]}"#);
-        h.core.route(
-            "GET",
-            "/api/github/identity",
-            FakeReply::raw(200, GITHUB_IDENTITY_FIXTURE),
-        );
+        let mut identity: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+        identity["sign_in_available"] = json!(true);
+        h.core
+            .route("GET", "/api/github/identity", FakeReply::ok(identity));
         h.core.route("GET", "/api/github/bot-setup", setup);
         h.window
             .update(&mut h.visual, |pane, window, cx| {
@@ -4044,6 +4149,7 @@ fn copying_a_github_notice_takes_precedence_over_the_child_selection(
             pane.notice = Some(Notice {
                 text: "Check the installation".into(),
                 refused: true,
+                revocation_for: None,
             });
             cx.notify();
         })
@@ -4497,15 +4603,15 @@ fn a_member_machine_is_sent_to_the_home(cx: &mut gpui::TestAppContext) {
 fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-sign-in", FakeReply::raw(404, ""));
     // A token is stored, so signing in asks before replacing it.
+    let mut stored_identity: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    ))
+    .unwrap();
+    stored_identity["sign_in_available"] = json!(true);
     h.core.route(
         "GET",
         "/api/github/identity",
-        FakeReply::raw(
-            200,
-            include_str!(
-                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
-            ),
-        ),
+        FakeReply::ok(stored_identity),
     );
     // A stored token is replaced only once the person says so.
     h.core.enqueue(
@@ -5719,9 +5825,7 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
 }
 
 #[gpui::test]
-fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_setting(
-    cx: &mut gpui::TestAppContext,
-) {
+fn github_oauth_hides_only_on_missing_client_setting_when_available(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-oauth-gating", FakeReply::raw(404, ""));
     h.github(|github, _| assert!(github.sign_in_off.is_none()));
     #[cfg(debug_assertions)]
@@ -5755,13 +5859,31 @@ fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_sett
     }
 
     // Confirmed unavailable + github.oauth_client_id hides OAuth while keeping Paste a token.
+    // On Core 0.5.9, missing github.oauth_client_id also makes the follow-up identity read
+    // report sign_in_available = false; drain the previous read before switching the route.
+    h.wait_github(|github| !github.reading());
+    let mut unavailable_identity: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+    unavailable_identity["sign_in_available"] = json!(false);
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::ok(unavailable_identity),
+    );
     h.core.enqueue(
         "POST",
         "/api/github/sign-in",
         FakeReply::raw(503, github_fixture!("github-signin-client-missing.json")),
     );
     h.github(|github, cx| github.sign_in(false, cx));
-    h.wait_github(|github| github.sign_in_off.is_some());
+    h.wait_github(|github| {
+        !github.reading()
+            && github
+                .read
+                .as_ref()
+                .and_then(|read| read.identity.as_ref())
+                .is_some_and(|identity| identity.sign_in_available == Some(false))
+    });
+    h.github(|github, _| assert!(github.sign_in_off.is_some()));
     #[cfg(debug_assertions)]
     {
         assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
@@ -6233,7 +6355,7 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
         restart::CardKind::ContextInvalid
     );
 
-    // Absent restart_context (older Core) -> Hidden.
+    // Absent restart_context -> Hidden.
     let mut legacy_json: Value = serde_json::from_str(RUNNING).unwrap();
     legacy_json
         .as_object_mut()
@@ -6336,8 +6458,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
             .is_some_and(|n| n.contains("without asking") && n.contains("will turn off"))
     );
 
-    // Cleared restart_context after a stale/lost/terminal outcome still honors known live
-    // skip-prompts evidence (never treats live=true, saved=false as legacy "asks before running").
+    // Cleared restart_context (even when live skip-prompts fields remain) fails closed as unknown.
     let mut cleared_ctx = reverse_val.clone();
     cleared_ctx
         .as_object_mut()
@@ -6345,8 +6466,23 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         .remove("restart_context");
     let cleared_agent = agent_from(&cleared_ctx);
     assert_eq!(
+        words(agents::runs_summary(&cleared_agent, false)),
+        "Unsandboxed · asks on next start, live state unknown"
+    );
+    assert_eq!(
         words(agents::runs_summary(&cleared_agent, true)),
-        "Unsandboxed · runs commands without asking now, asks on next start"
+        "Unsandboxed · asks on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::confinement_mode_copy(&cleared_agent, false),
+        (
+            "Next start",
+            "From its next start, runs without OS confinement.".into()
+        )
+    );
+    assert_eq!(
+        agents::skip_prompts_state_note(&cleared_agent.access, false),
+        Some("Whether the running launch has this setting is not known.")
     );
 
     // Unknown launch fixture: explicitly unknown, confinement uses Next start phrasing.
@@ -6370,6 +6506,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let stopped = agent_from(&stopped_val);
     let summary = words(agents::runs_summary(&stopped, false));
     assert_eq!(summary, "Sandboxed · next start");
+    assert_eq!(agents::mode_state_note(&stopped.access, false), None);
     let (label, desc) = agents::confinement_mode_copy(&stopped, false);
     assert_eq!(label, "Next start");
     assert!(desc.starts_with("From its next start"));
@@ -6404,6 +6541,10 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let summary = words(agents::runs_summary(&mode_switch, false));
     assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
     assert_eq!(
+        agents::mode_state_note(&mode_switch.access, false).as_deref(),
+        Some("Running sandboxed, unsandboxed from next start.")
+    );
+    assert_eq!(
         agents::confinement_mode_copy(&mode_switch, false).0,
         "Next start"
     );
@@ -6411,23 +6552,58 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         restart::classify(&mode_switch, None, false, false),
         restart::CardKind::Choices
     );
-
-    // Legacy record from an older Core (omitting restart_context and new live skip fields)
-    // preserves legacy wording, while refreshing=true stays unknown.
-    let mut legacy_val = running_val;
-    let legacy_obj = legacy_val.as_object_mut().unwrap();
-    legacy_obj.remove("restart_context");
-    legacy_obj.remove("live_unsandboxed_skip_prompts");
-    legacy_obj.remove("skip_prompts_pending_until_restart");
-    let legacy = agent_from(&legacy_val);
-    let summary = words(agents::runs_summary(&legacy, false));
-    assert_eq!(summary, "Unsandboxed · runs commands without asking");
+    // While refreshing, even a pending mode switch fails closed to unknown.
     assert_eq!(
-        agents::confinement_mode_copy(&legacy, false),
-        ("Mode", "Runs without OS confinement.".into())
+        words(agents::runs_summary(&mode_switch, true)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
     );
-    let summary = words(agents::runs_summary(&legacy, true));
-    assert!(summary.contains("live state unknown"));
+    assert_eq!(
+        agents::mode_state_note(&mode_switch.access, true).as_deref(),
+        Some("Whether the running launch has this mode is not known.")
+    );
+    // Removing restart_context from a pending mode switch also fails closed to unknown.
+    let mut mode_switch_no_ctx_val = mode_switch_val.clone();
+    mode_switch_no_ctx_val
+        .as_object_mut()
+        .unwrap()
+        .remove("restart_context");
+    let mode_switch_no_ctx = agent_from(&mode_switch_no_ctx_val);
+    assert_eq!(
+        words(agents::runs_summary(&mode_switch_no_ctx, false)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::mode_state_note(&mode_switch_no_ctx.access, false).as_deref(),
+        Some("Whether the running launch has this mode is not known.")
+    );
+
+    // Record omitting restart_context and live skip fields fails closed as unknown
+    // whether refreshing is false or true.
+    let mut missing_ctx_val = running_val;
+    let missing_ctx_obj = missing_ctx_val.as_object_mut().unwrap();
+    missing_ctx_obj.remove("restart_context");
+    missing_ctx_obj.remove("live_unsandboxed_skip_prompts");
+    missing_ctx_obj.remove("skip_prompts_pending_until_restart");
+    let missing_ctx = agent_from(&missing_ctx_val);
+    assert_eq!(
+        words(agents::runs_summary(&missing_ctx, false)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
+    assert_eq!(
+        agents::confinement_mode_copy(&missing_ctx, false),
+        (
+            "Next start",
+            "From its next start, runs without OS confinement.".into()
+        )
+    );
+    assert_eq!(
+        agents::skip_prompts_state_note(&missing_ctx.access, false),
+        Some("Whether the running launch has this setting is not known.")
+    );
+    assert_eq!(
+        words(agents::runs_summary(&missing_ctx, true)),
+        "Unsandboxed · skips prompts on next start, live state unknown"
+    );
 }
 
 const RESTART_REG_ID: &str = "019c0000000070008000000000000101";
@@ -7182,8 +7358,8 @@ fn revocation_preserved_across_denied_detail_then_clears_and_drops_stale_notice(
             pane.notice = Some(Notice {
                 text: "Revocation pending: stopping launch.".into(),
                 refused: false,
+                revocation_for: Some("worker".into()),
             });
-            pane.revocation_notice_agent = Some("worker".into());
         })
         .unwrap();
 
@@ -7383,9 +7559,10 @@ fn github_sign_in_availability_and_token_guidance_follow_core_fixtures() {
 
     assert!(github::offers_sign_in(Some(&available), None));
     assert!(!github::offers_sign_in(Some(&unavailable), None));
-    // Missing sign_in_available means unknown, not false: keep legacy fallback.
-    assert!(github::offers_sign_in(Some(&legacy), None));
+    // Missing sign_in_available means unknown: fail closed and do not offer sign-in.
+    assert!(!github::offers_sign_in(Some(&legacy), None));
     assert!(!github::offers_sign_in(Some(&legacy), Some("disabled")));
+    assert!(!github::offers_sign_in(None, None));
 
     // Legacy identity without token guidance does not invent hard-coded lists.
     assert!(github::token_guidance_rows(&legacy).is_empty());
@@ -7442,7 +7619,41 @@ fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow
     let available = include_str!(
         "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-available.json"
     );
+    let missing = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    );
     let mut h = AccessHarness::open_github(cx, "github-signin-guard", FakeReply::raw(404, ""));
+    // Missing sign_in_available (None) also hides and guards device-flow sign-in and clears replacing_token.
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, missing));
+    h.github(|github, cx| {
+        github.replacing_token = Some("existing".into());
+        github.read(cx);
+    });
+    h.wait_github(|github| {
+        github.replacing_token.is_none()
+            && github
+                .read
+                .as_ref()
+                .and_then(|r| r.identity.as_ref())
+                .is_some_and(|i| i.sign_in_available.is_none())
+    });
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| {
+        let identity = github.read.as_ref().and_then(|r| r.identity.as_ref());
+        assert!(!github::offers_sign_in(
+            identity,
+            github.sign_in_off.as_deref()
+        ));
+        github.sign_in(false, cx);
+        assert!(!github.sending);
+    });
+    assert!(
+        !h.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/api/github/sign-in")
+    );
+
     h.core.route(
         "GET",
         "/api/github/identity",
@@ -7504,6 +7715,27 @@ fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow
                 .as_ref()
                 .and_then(|r| r.identity.as_ref())
                 .is_some_and(|i| i.sign_in_available == Some(true))
+    });
+
+    // Absent identity (404 on /api/github/identity while /api/github/bot-setup succeeds)
+    // clears replacing_token so the confirmation does not linger with a no-op button.
+    h.core.route(
+        "GET",
+        "/api/github/bot-setup",
+        FakeReply::raw(200, github_fixture!("github-bot-setup-failed.json")),
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(404, ""));
+    h.github(|github, cx| {
+        github.replacing_token = Some("existing".into());
+        github.read(cx);
+    });
+    h.wait_github(|github| {
+        github.replacing_token.is_none()
+            && github
+                .read
+                .as_ref()
+                .is_some_and(|r| r.identity.is_none() && r.setup.is_some())
     });
     h.finish();
 }

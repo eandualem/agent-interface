@@ -1142,6 +1142,17 @@ mod view_tests {
                 .detach();
             })
             .unwrap();
+        // Opened from a link there is no workbook to show them in.
+        draw_window(&mut harness.visual);
+        let chip = harness.visual.debug_bounds("conversation-changed");
+        assert!(chip.is_none(), "a button that does nothing");
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.shows_places = true;
+                cx.notify();
+            })
+            .unwrap();
         draw_window(&mut harness.visual);
         let chip = harness
             .visual
@@ -3090,7 +3101,7 @@ mod view_tests {
                         "next_before_id": null
                     })),
                 );
-                core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                core.route_document(41, &doc);
                 core.route(
                     "GET",
                     &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
@@ -3398,8 +3409,8 @@ mod view_tests {
                         "next_before_id": null
                     })),
                 );
-                core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
-                core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                core.route_document(42, &rev42);
+                core.route_document(41, &rev41);
                 core.route(
                     "GET",
                     &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
@@ -7440,8 +7451,8 @@ fn more_cells_than_a_message_points_at_hold_send_and_say_so(cx: &mut gpui::TestA
             row_ids: (0..rows).map(|row| row.to_string()).collect(),
             column_ids: (0..10).map(|column| column.to_string()).collect(),
         }),
-        code: None,
         label: Some("Runs!A1:J11".into()),
+        ..stored::Anchor::default()
     };
     window
         .update(cx, |c, _, cx| {

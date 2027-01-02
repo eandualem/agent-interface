@@ -89,6 +89,9 @@ impl File {
             Side::Current => first.saturating_sub(1),
             Side::Base => 0,
         };
+        if let Some(view) = self.shown.as_ref().filter(|view| self.is_open(view)) {
+            view.surface.update(cx, |surface, _| surface.touch());
+        }
         self.go_to_line(line, cx);
         self.pointed = Some(place.clone());
         self.go_to_pointed(cx);

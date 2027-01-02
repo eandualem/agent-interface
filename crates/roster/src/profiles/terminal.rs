@@ -18,6 +18,11 @@ const CARRIER: &str = "agent-interface-terminal-v1";
 const FRAME: usize = 65536;
 const CHUNK: usize = 32768;
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The profile's services and machines, which only its home can answer.
+const SERVICES: &str = "/api/status/services";
+/// The first version of a home that tells a machine that it is stopping, and not
+/// that the machine was removed.
+const TELLS_STOPPING: semver::Version = semver::Version::new(0, 5, 6);
 
 /// Final state of a run view, whether its host closed it or it expired
 /// while the pane was disconnected.
@@ -282,17 +287,17 @@ impl Connection {
     /// check does: a service that restarted since still serves the profile.
     /// Core grants access on the host. Run views require a watch grant.
     ///
-    /// A machine that is stopping refuses an open as if the one that asks had
-    /// been removed from the profile. Told so by the home, that one ends all its
-    /// agents and leaves. So away from the home a terminal is asked for only
-    /// after a read that the home has just answered, whoever wants it. That
-    /// makes it unlikely to meet a home that is stopping, not impossible.
+    /// A machine with a Core older than 0.5.6 that is stopping refuses an open
+    /// as if the one that asks had been removed from the profile. Told so by the
+    /// home, that one ends all its agents and leaves. So away from such a home a
+    /// terminal is asked for only after a read that the home has just answered,
+    /// whoever wants it. That makes it unlikely to meet a home that is stopping,
+    /// not impossible.
     ///
-    /// The name may be another agent's by now. So a service that lists
-    /// `terminal_registration_v1` right before this open is told the
+    /// The name may be another agent's by now. So the service is told the
     /// `registration` that the caller expects, if it knows one, and refuses any
-    /// other with `registration_changed` before it opens anything. No other
-    /// service checks it, and the name of a run's view is never given again.
+    /// other with `registration_changed` before it opens anything. The name of
+    /// a run's view is never given again, so it carries none.
     ///
     /// A typing grant gives the session `size`, in columns and rows. Without
     /// one that a terminal can have, it is 80 x 24.
@@ -311,7 +316,7 @@ impl Connection {
         };
         let service = verify()?;
         let at_home = service.home;
-        let checked = service.terminal_registration_listed && !super::runs::is_view(agent);
+        let checked = !super::runs::is_view(agent);
         // Saved panes can outlive a run's retained output. Recheck the
         // exact view before every upgrade, including after a lost stream.
         if let Some(id) = super::runs::view_id(agent) {
@@ -323,11 +328,9 @@ impl Connection {
                 Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
             }
         }
-        let agents = if at_home {
-            None
-        } else {
-            Some(self.hear_from_home()?)
-        };
+        if !at_home {
+            self.hear_from_home()?;
+        }
         let (cols, rows) = size
             .filter(|(cols, rows)| valid_dimensions(*cols, *rows))
             .unwrap_or((80, 24));
@@ -342,9 +345,7 @@ impl Connection {
                 // Nobody removes the home, and nobody else removes a machine. So
                 // it is the agent's machine that is stopping.
                 if refusal_code(&error) == Some("machine_removed")
-                    && agents
-                        .as_deref()
-                        .is_none_or(|agents| self.runs_away_from_the_home(agent, agents))
+                    && (at_home || self.runs_away_from_the_home(agent))
                 {
                     io::Error::new(
                         io::ErrorKind::HostUnreachable,
@@ -360,10 +361,15 @@ impl Connection {
         Ok((stream, writer, close))
     }
 
-    /// Read the list of agents, which only the profile's home can answer, now. A
-    /// home that is stopping refuses it for most of that time.
-    fn hear_from_home(&self) -> io::Result<Vec<u8>> {
-        self.response("/api/agents", None, crate::RESPONSE_LIMIT)
+    /// Have the home answer now, unless it is known to be at [`TELLS_STOPPING`]
+    /// or newer. A home that is stopping refuses the read for most of that time.
+    /// What it says of its version spares every later open the read.
+    fn hear_from_home(&self) -> io::Result<()> {
+        if self.answers.home_tells_stopping() {
+            return Ok(());
+        }
+        let machines = self
+            .response(SERVICES, None, crate::RESPONSE_LIMIT)
             .and_then(|response| super::successful(&response).map(|()| response.body))
             .map_err(|error| match error {
                 // Asked again, it would say the same for ever.
@@ -372,26 +378,40 @@ impl Connection {
                     io::ErrorKind::HostUnreachable,
                     "Cannot reach the profile's home.",
                 ),
-            })
+            })?;
+        let version = home_of(&machines)
+            .and_then(|home| home.version)
+            .and_then(|version| semver::Version::parse(&version).ok());
+        if version.is_some_and(|version| version >= TELLS_STOPPING) {
+            self.answers.note_home_tells_stopping();
+        }
+        Ok(())
     }
 
     /// Whether `agent` is known to run on another machine than the profile's
-    /// home, by `agents`, the list the home has just given. No list has a run's
-    /// view.
-    fn runs_away_from_the_home(&self, agent: &str, agents: &[u8]) -> bool {
-        let listed = crate::decode(agents).and_then(|(_, mut details)| details.remove(agent));
+    /// home, by what the home says now. No list has a run's view.
+    fn runs_away_from_the_home(&self, agent: &str) -> bool {
+        let read = |path| {
+            self.response(path, None, crate::RESPONSE_LIMIT)
+                .ok()
+                .filter(|response| super::successful(response).is_ok())
+                .map(|response| response.body)
+        };
+        let listed = read("/api/agents")
+            .and_then(|agents| crate::decode(&agents))
+            .and_then(|(_, mut details)| details.remove(agent));
         let Some(machine) = listed.and_then(|details| details.machine) else {
             return false;
         };
-        let machines = self
-            .response("/api/status/services", None, crate::RESPONSE_LIMIT)
-            .ok()
-            .filter(|response| super::successful(response).is_ok())
-            .and_then(|response| crate::decode_machines(&response.body));
-        let mut machines = machines.into_iter().flatten();
-        let home = machines.find(|machine| machine.home == Some(true));
+        let home = read(SERVICES).and_then(|machines| home_of(&machines));
         home.is_some_and(|home| home.id != machine.id)
     }
+}
+
+/// The profile's home among the machines that a read of [`SERVICES`] lists.
+fn home_of(services: &[u8]) -> Option<crate::ProfileMachine> {
+    let mut machines = crate::decode_machines(services)?.into_iter();
+    machines.find(|machine| machine.home == Some(true))
 }
 
 /// A connection that closed or was cancelled before the terminal opened is a

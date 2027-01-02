@@ -5,7 +5,10 @@ use super::{
     keys::{fill_by_keys, press, tabs},
     *,
 };
-use crate::desktop::{own_tmux::NO_TMUX, profile_join};
+use crate::desktop::profile_join;
+
+/// What Core says where it finds no tmux.
+const NO_TMUX: &str = "tmux is not on PATH. Install tmux 3.4 or later and try again.";
 
 /// Stands for tmux: no computer that runs this has a program of the name.
 const TOOL: &str = "first-run-test-tmux";
@@ -92,8 +95,8 @@ fn a_join_begun_anew_goes_through(back: bool, cx: &mut TestAppContext) {
     assert_eq!(machine.stopped(), stopped("join_profile"));
 
     machine.a_tmux_comes();
-    // Past Try again to Cancel, and on to Back.
-    tabs(if back { 3 } else { 2 }, cx);
+    // Past Try again to Cancel, and on past the reason's Copy to Back.
+    tabs(if back { 4 } else { 2 }, cx);
     press("enter", cx);
     if back {
         assert_asked(cx);

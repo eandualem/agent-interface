@@ -219,6 +219,8 @@ struct RouteKey {
 
 impl RouteKey {
     fn new(method: &str, path: &str) -> Self {
+        // The roster asks for the running swarms only: one route answers both lists.
+        let path = path.split("?ended_since=").next().unwrap_or(path);
         Self {
             method: method.to_ascii_uppercase(),
             path: path.to_owned(),
@@ -335,7 +337,7 @@ impl PeerStreams {
 
 /// Route-table HTTP-over-Unix-socket fake Agent Interface Core server for desktop tests.
 ///
-/// Automatically serves `GET /health`, `GET /api/profile`, and default 404
+/// Automatically serves `GET /health`, `GET /api/profile`, the same home, and default 404
 /// `GET /api/stream*` unless explicitly routed, enqueued, or enabled via
 /// [`Self::enable_peer_stream`]. Default boilerplate replies are excluded from
 /// [`Self::requests`], whereas an enabled held peer stream and unmatched 404
@@ -424,7 +426,6 @@ impl FakeCore {
             peer_streams: Arc::clone(&peer_streams),
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
-            checks_registration: capabilities.contains(&"terminal_registration_v1"),
             identity_body: identity.to_string(),
             health_body: json!({
                 "version": MINIMUM_CORE.to_string(),
@@ -560,8 +561,8 @@ impl FakeCore {
     }
 
     /// From now on the name `agent` is that of the agent registered as
-    /// `registration`, or nobody's. One that lists `terminal_registration_v1`
-    /// refuses an open that expects another, as Core does.
+    /// `registration`, or nobody's. Opens expecting another registration are
+    /// refused with `registration_changed`, as Core does.
     pub fn register(&self, agent: &str, registration: Option<&str>) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         let registration = registration.map(str::to_owned);
@@ -603,6 +604,42 @@ impl FakeCore {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state.route_fns.remove(&key);
         state.routes.insert(key, reply);
+    }
+
+    /// Route a streamed Document revision (`GET /api/documents/{id}/manifest?limit=200`
+    /// and `GET /api/documents/{id}/html`) from a document fixture JSON object.
+    /// Also routes `GET /api/documents/{id}` when `origin` is present (peer share).
+    pub fn route_document(&self, id: u64, doc: impl std::borrow::Borrow<serde_json::Value>) {
+        let doc = doc.borrow();
+        let html = doc["html"].as_str().unwrap_or_default().as_bytes().to_vec();
+        let mut record = doc.clone();
+        if let Some(map) = record.as_object_mut() {
+            map.remove("html");
+            map.remove("assets");
+            map.entry("assets_count")
+                .or_insert_with(|| serde_json::json!(0));
+            map.entry("assets_bytes")
+                .or_insert_with(|| serde_json::json!(0));
+        }
+        let manifest = serde_json::json!({
+            "record": record,
+            "media": [],
+            "assets": [],
+            "next_after": null,
+        });
+        self.route(
+            "GET",
+            &format!("/api/documents/{id}/manifest?limit=200"),
+            FakeReply::ok(manifest),
+        );
+        self.route(
+            "GET",
+            &format!("/api/documents/{id}/html"),
+            FakeReply::bytes(html),
+        );
+        if doc.get("origin").is_some_and(|v| !v.is_null()) {
+            self.route("GET", &format!("/api/documents/{id}"), FakeReply::ok(doc));
+        }
     }
 
     /// Take the standing reply of [`Self::route`] away again.
@@ -859,7 +896,6 @@ struct ServeContext {
     peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
-    checks_registration: bool,
     identity_body: String,
     health_body: String,
 }
@@ -965,7 +1001,6 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         let key = RouteKey::new(&recorded.method, &recorded.path);
         let opens = key.method == "POST" && key.path == "/api/terminals/open";
         let changed = opens
-            && ctx.checks_registration
             && serde_json::from_slice::<serde_json::Value>(&recorded.body).is_ok_and(|open| {
                 let named = open["agent"].as_str().and_then(|a| state.registered.get(a));
                 let expected = open["expected_registration_id"].as_str();
@@ -1029,7 +1064,9 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             .map(|(_, _, r)| r.clone())
         {
             (Action::Reply(prefix_reply), false)
-        } else if key.method == "GET" && key.path == "/api/profile" {
+        } else if key.method == "GET"
+            && matches!(key.path.as_str(), "/api/profile" | "/api/profile/home")
+        {
             (Action::Reply(FakeReply::raw(200, identity_body)), true)
         } else if key.method == "GET" && key.path == "/health" {
             (Action::Reply(FakeReply::raw(200, health_body)), true)
@@ -1138,11 +1175,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             let payload = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{screen}"
             );
-            let _ = stream.write_all(payload.as_bytes());
-            let _ = stream.flush();
+            // Written beside the requests: the app asks who answers before it reads
+            // on, and a long screen waits for that where the socket holds little.
             if let Ok(handle) = std::thread::Builder::new()
                 .name("fake-remote-terminal".into())
                 .spawn(move || {
+                    let _ = stream.write_all(payload.as_bytes());
+                    let _ = stream.flush();
                     let mut reader = BufReader::new(stream);
                     let mut line = String::new();
                     while let Ok(n) = reader.read_line(&mut line) {
@@ -1453,7 +1492,11 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
         .unwrap()
         .model_mut()
         .choose_tab(&second);
-    saved.rename_workspace("Updated workspace");
+    let edit = saved.edit_workspace_name().unwrap();
+    assert_eq!(
+        edit.apply(&mut saved, "Updated workspace"),
+        agent_interface_model::RenameOutcome::Applied
+    );
     browser.apply(Update {
         document: Some(base.with_model(&saved, path).unwrap()),
         error: None,

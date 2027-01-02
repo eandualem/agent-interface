@@ -6,6 +6,7 @@ use super::{
     selection::{self, Selectable, Selection},
     tokens, ui,
 };
+use crate::desktop::held;
 use gpui::{
     ClipboardItem, Context, Div, Entity, Render, SharedString, Subscription, Window, canvas, div,
     prelude::*, px,
@@ -723,7 +724,7 @@ impl Render for Pane {
                     && matches!(pane.menu, Menu::None)
                     && pane.live.form.is_none();
                 match key.key.as_str() {
-                    "escape" if event.is_held => {}
+                    "escape" if held::is_held(event) => {}
                     // A name not saved closes before anything else.
                     "escape" if pane.renaming_open() => {
                         cx.stop_propagation();

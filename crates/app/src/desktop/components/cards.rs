@@ -2,14 +2,16 @@
 
 use crate::desktop::components::Scrolling as _;
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashSet,
+    rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use gpui::{
-    Animation, AnimationExt, Bounds, BoxShadow, Div, Pixels, Rgba, SharedString, Stateful,
-    Transformation, TransformationMatrix, Window, div, percentage, point, prelude::*, px, size,
+    Animation, AnimationExt, App, Bounds, BoxShadow, ClipboardItem, Div, Entity, Pixels, Rgba,
+    SharedString, Stateful, Transformation, TransformationMatrix, Window, div, percentage, point,
+    prelude::*, px, size,
 };
 
 use super::super::design::{colors, tokens};
@@ -891,12 +893,68 @@ pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) 
     text_action_if(true, id, label)
 }
 
+/// A [`text_action`] that copies `reason`, why something failed, for the person
+/// to pass on. Once copied it says so, until another reason stands there or it
+/// is drawn no more.
+pub fn copy_reason(
+    id: &'static str,
+    label: &'static str,
+    reason: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let reason = reason.into();
+    let copied = Rc::default();
+    let shown = CopyLabel {
+        label,
+        reason: reason.clone(),
+        copied: Rc::clone(&copied),
+    };
+    text_action_frame(true, id)
+        .child(shown)
+        .debug_selector(move || id.into())
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(reason.to_string()));
+            if let Some(copied) = copied.get() {
+                copied.update(cx, |copied, cx| {
+                    *copied = Some(reason.clone());
+                    cx.notify();
+                });
+            }
+        })
+}
+
+/// What [`copy_reason`] says. It keeps what was copied from one frame to the
+/// next, and hands that to the action's click, as only what is being drawn can
+/// keep anything.
+#[derive(gpui::IntoElement)]
+struct CopyLabel {
+    label: &'static str,
+    reason: SharedString,
+    copied: Rc<OnceCell<Entity<Option<SharedString>>>>,
+}
+
+impl RenderOnce for CopyLabel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let copied = window.use_keyed_state("copied", cx, |_, _| None::<SharedString>);
+        let done = copied.read(cx).as_ref() == Some(&self.reason);
+        if !done && copied.read(cx).is_some() {
+            copied.update(cx, |copied, _| *copied = None);
+        }
+        let _ = self.copied.set(copied);
+        div().child(if done { "Copied" } else { self.label })
+    }
+}
+
 /// A [`text_action`] that is `ready` or not, as [`button_if`].
 pub fn text_action_if(
     ready: bool,
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
+    text_action_frame(ready, id).child(label.into())
+}
+
+/// A [`text_action_if`] without its words.
+fn text_action_frame(ready: bool, id: impl Into<SharedString>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let action = text(
         div()
@@ -922,8 +980,7 @@ pub fn text_action_if(
             }),
         &t.text.meta,
     );
-    let action = if ready { stop_quiet(action) } else { action };
-    action.child(label.into())
+    if ready { stop_quiet(action) } else { action }
 }
 
 /// A primary button that is working: the label stays at full contrast, a

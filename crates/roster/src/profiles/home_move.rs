@@ -34,8 +34,6 @@ const ASK: Duration = Duration::from_secs(2);
 /// What the profile's home says of moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeMoves {
-    /// It knows no moves: it is older than them.
-    Unsupported,
     /// None has begun yet.
     NoneYet,
     /// The latest, which stays after it ended until the next one begins.
@@ -431,7 +429,7 @@ fn unwritten(response: &local::Response) -> ActionError {
 
 impl Connection {
     /// Whether this machine is the profile's home. Core says so anew on each of
-    /// its runs, as [`Self::document_streams_listed`] is kept.
+    /// its runs, as [`Self::reviews_listed`] is kept.
     pub fn home(&self) -> bool {
         self.answers.said().home
     }
@@ -442,22 +440,10 @@ impl Connection {
         HomeAway::ask(&self.socket, &self.identity.profile_id, error)
     }
 
-    /// How the latest move of the home stands. A joined machine asks its home,
-    /// so one that is older than moves is [`HomeMoves::Unsupported`] even where
-    /// [`Self::home_moves_listed`]. Any other failure says nothing of moves.
-    /// Runs on an I/O worker.
+    /// How the latest move of the home stands. Any failure, including 404,
+    /// leaves moves unknown. Runs on an I/O worker.
     pub fn home_move(&self) -> Result<HomeMoves, Error> {
-        #[derive(Deserialize)]
-        struct Detail {
-            code: String,
-        }
         let response = self.response(MOVE, None, RESPONSE_LIMIT)?;
-        if response.status == 404
-            && serde_json::from_slice::<crate::DetailBody<Detail>>(&response.body)
-                .is_ok_and(|refusal| refusal.detail.code == "not_found")
-        {
-            return Ok(HomeMoves::Unsupported);
-        }
         successful(&response)?;
         let status: Status = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
         Ok(status.movement.map_or(HomeMoves::NoneYet, |movement| {

@@ -545,3 +545,104 @@ fn roster_and_run_reads_drop_non_rfc3339_stop_timestamps() {
     assert!(!valid_rfc3339("2026-11-10T10:16:60Z"));
     assert!(!valid_rfc3339("2026-12-31T23:59:60+01:00"));
 }
+
+/// A run the push stream gives shows at once and ends once: a frame from before its
+/// end, which the list had already told of, doesn't bring it back.
+#[test]
+fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
+    let run = |id: &str, state: &str| Run {
+        run_id: id.into(),
+        state: state.into(),
+        ..serde_json::from_value(fixture("run")).unwrap()
+    };
+    // BUILD ended before this start of the app and is not read back yet.
+    let mut book = Book::recalling(vec![BUILD.into()]);
+    let at = Instant::now();
+    // The list the book followed before is long past.
+    book.listed_at = Some(at);
+    let later = at + 2 * STALE;
+    book.apply(run(BUILD, "running"), later);
+    assert!(book.runs().active().is_empty(), "it has ended");
+    book.apply(run(REVIEW, "queued"), later);
+    book.apply(run(REVIEW, "running"), later);
+    assert_eq!(ids(book.runs().active()), [REVIEW]);
+    book.apply(run(REVIEW, "queued"), later);
+    assert_eq!(book.runs().active()[0].state, "running");
+    book.age_at(None, later);
+    assert!(!book.runs().stale, "its age counts from the frame");
+    // A list that holds it again has more to say than a lookup that is still due.
+    book.recalled.push(REVIEW.into());
+    // Nor does a frame from before a stop take back that it was asked for.
+    let mut asked = run(REVIEW, "running");
+    asked.stop_requested_at = Some("2026-11-10T10:16:00Z".into());
+    book.apply(asked.clone(), later);
+    book.apply(run(REVIEW, "running"), later);
+    assert_eq!(book.runs().active(), [asked]);
+    // More frames don't make up for a list that can't be read.
+    book.apply(run(THIRD, "running"), later + STALE);
+    book.age_at(None, later + STALE);
+    assert!(book.runs().stale);
+
+    for id in [REVIEW, THIRD, BUILD] {
+        book.apply(run(id, "finished"), later + STALE);
+    }
+    assert!(!book.runs().stale, "an empty book is never too old");
+    book.apply(run(REVIEW, "running"), later + STALE);
+    assert!(book.runs().active().is_empty());
+    assert_eq!(ids(book.runs().finished()), [THIRD, BUILD, REVIEW]);
+    assert!(book.recalled.is_empty(), "BUILD needs no read of its own");
+    assert_eq!(book.finished_ids(), [THIRD, REVIEW, BUILD]);
+}
+
+/// Runs that can't be listed don't look current for longer because the profile's home
+/// was away for a while: their age only stands still meanwhile.
+#[test]
+fn runs_are_as_old_after_the_home_was_away_as_before() {
+    let run = |id: &str, state: &str| Run {
+        run_id: id.into(),
+        state: state.into(),
+        ..serde_json::from_value(fixture("run")).unwrap()
+    };
+    let second = Duration::from_secs(1);
+    let at = Instant::now();
+    let (left, back) = (at + 20 * second, at + 80 * second);
+    for pushed_meanwhile in [false, true] {
+        let mut book = Book::default();
+        let away = || Some(Error::HomeMoving { retry_after: 10 });
+        book.apply(run(REVIEW, "running"), at);
+        if pushed_meanwhile {
+            book.apply(run(REVIEW, "finished"), left);
+        }
+        book.age_at(away(), left);
+        for waited in [STALE, STALE + second] {
+            book.age_meanwhile_at(left + waited);
+            assert!(!book.runs().stale, "no read said that it is back");
+        }
+        book.age_at(away(), left + STALE + second);
+        if pushed_meanwhile {
+            // It came during that read, and is taken in after it.
+            book.apply(run(BUILD, "running"), left + STALE);
+        }
+        book.age_at(None, back);
+        assert!(!book.runs().stale, "their own list comes after the roster");
+        let left_to_show = if pushed_meanwhile { STALE } else { 10 * second };
+        book.age_at(Some(Error::Unavailable), back + left_to_show - second);
+        assert!(!book.runs().stale, "pushed: {pushed_meanwhile}, too early");
+        book.age_at(Some(Error::Unavailable), back + left_to_show);
+        assert!(book.runs().stale, "pushed: {pushed_meanwhile}, too late");
+    }
+}
+
+/// A worker whose source went while it took in what the stream told asks for nothing.
+#[test]
+fn a_book_reads_no_list_once_its_source_is_gone() {
+    let (connection, server) = served(Vec::new());
+    let mut book = Book::default();
+    let run = serde_json::from_value(fixture("run")).unwrap();
+    book.apply(run, Instant::now());
+    assert_eq!(ids(book.runs().active()), [REVIEW]);
+    let gone = book.list_for(&connection, None, true, &|| false);
+    assert!(!gone.missed(), "a request was made");
+    assert_eq!(ids(book.runs().active()), [REVIEW]);
+    server.join().unwrap();
+}

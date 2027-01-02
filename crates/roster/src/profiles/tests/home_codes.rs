@@ -57,6 +57,11 @@ fn any_route_can_say_that_the_home_moves() {
         assert_eq!(binding_refusal_for(status, body.as_bytes()), Some(error));
         assert!(error.nothing_was_taken());
     }
+    for (said, retry_after) in [(0, 1), (u64::MAX, 3_600)] {
+        let body = json!({"detail": {"code": "home_moving", "retry_after": said}}).to_string();
+        let moving = Some(Error::HomeMoving { retry_after });
+        assert_eq!(binding_refusal_for(503, body.as_bytes()), moving);
+    }
     // The same status with another code is what it was.
     let busy = br#"{"detail":{"code":"unavailable","message":"busy"}}"#;
     assert_eq!(binding_refusal_for(503, busy), None);
@@ -138,9 +143,11 @@ fn a_roster_whose_home_goes_away_while_it_is_read_is_not_read_in_part() {
                 for _ in 0..4 {
                     let (mut stream, request) = next_request(&listener);
                     let (status, body) = match request.split(' ').nth(1).unwrap() {
-                        path if path == refused => (status, body.to_owned()),
+                        path if path.starts_with(refused) => (status, body.to_owned()),
                         "/api/agents" => (200, json!({"items": []}).to_string()),
-                        "/api/swarms" => (200, json!({"items": []}).to_string()),
+                        path if path.starts_with("/api/swarms") => {
+                            (200, json!({"items": []}).to_string())
+                        }
                         "/api/status/services" => (200, json!({"machines": []}).to_string()),
                         _ => (200, json!({"state": "dnd", "set_at": null}).to_string()),
                     };
@@ -195,7 +202,7 @@ fn a_change_with_a_reason_of_its_own_is_refused_and_not_unknown() {
     refused("access", |connection| {
         kept(
             connection
-                .set_mode("worker", access::Mode::Sandboxed)
+                .set_mode(&chosen("worker"), access::Mode::Sandboxed)
                 .unwrap_err(),
         )
     });

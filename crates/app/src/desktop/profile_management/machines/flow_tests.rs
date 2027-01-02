@@ -21,8 +21,10 @@ use super::{
 use crate::desktop::tests::{FakeCore, FakeReply};
 
 const HOME_ID: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
-const MEMBER_ID: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
-const DEST_MEMBER_ID: &str = "2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b";
+pub(super) const MEMBER_ID: &str =
+    "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
+pub(super) const DEST_MEMBER_ID: &str =
+    "2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b";
 pub(super) const GEN_1: &str = "019a7e1f4c207b118a203c40d5e6f701";
 const GEN_4: &str = "019a7e1f4c207b118a203c40d5e6f704";
 
@@ -1428,7 +1430,7 @@ fn dropped_view_settlement_updates_globals_for_replace_and_leave(cx: &mut gpui::
 
 /// A Home with `builder` on MEMBER_ID and `studio` as another member, and the
 /// check Core answers for moving `builder` there.
-fn replace_home(name: &str, registration: &str) -> (FakeCore, Json) {
+pub(super) fn replace_home(name: &str, registration: &str) -> (FakeCore, Json) {
     let server = FakeCore::start(name);
     let local_id = server.connection().identity().installation_id.clone();
     server.route(
@@ -1471,7 +1473,7 @@ fn replace_home(name: &str, registration: &str) -> (FakeCore, Json) {
     (server, checked)
 }
 
-const REGISTRATION: &str = "1234567890abcdef1234567890abcdef";
+pub(super) const REGISTRATION: &str = "1234567890abcdef1234567890abcdef";
 
 #[gpui::test]
 fn a_replace_answer_outlives_the_page_that_asked(cx: &mut gpui::TestAppContext) {

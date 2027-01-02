@@ -10,6 +10,7 @@ pub(crate) struct Reply {
     pub(crate) prefix: bool,
     pub(crate) status: u16,
     pub(crate) body: Value,
+    pub(crate) raw: Option<Vec<u8>>,
     pub(crate) delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// The client stops waiting for this delayed reply, which may then find
     /// the connection closed.
@@ -29,6 +30,7 @@ impl Reply {
             prefix: false,
             status: 200,
             body,
+            raw: None,
             delay: None,
             abandoned: false,
             replace: false,
@@ -162,8 +164,13 @@ pub(crate) fn provider_with_tmux(
             if replies.peek().is_some_and(|next| next.replace) {
                 listener = unix_http::replace_socket(listener, &socket).unwrap();
             }
-            let body = reply.body.to_string();
-            let written = unix_http::write_response(&mut stream, reply.status, &body);
+            let written = if let Some(raw) = &reply.raw {
+                let sha = format!("{:x}", Sha256::digest(raw));
+                unix_http::write_bytes(&mut stream, reply.status, Some(&sha), raw)
+            } else {
+                let body = reply.body.to_string();
+                unix_http::write_response(&mut stream, reply.status, &body)
+            };
             // An abandoned reply's client may have closed.
             if let Err(error) = written {
                 assert!(
@@ -194,6 +201,34 @@ fn document(label: &str) -> Value {
         "created_at":"2026-11-02T10:00:00Z","content_bytes":html.len(),
         "content_sha256":format!("{:x}",Sha256::digest(html.as_bytes())),
         "html":html,"supersedes_id":null,"superseded_by":null})
+}
+
+fn document_replies(label: &str) -> [Reply; 2] {
+    let mut record = document(label);
+    let html = record
+        .as_object_mut()
+        .unwrap()
+        .remove("html")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    record["assets_count"] = json!(0);
+    record["assets_bytes"] = json!(0);
+    let manifest = json!({
+        "record": record,
+        "media": [],
+        "assets": [],
+        "next_after": null,
+    });
+    [
+        Reply::ok("/api/documents/7/manifest?limit=200", manifest),
+        Reply {
+            raw: Some(html),
+            ..Reply::ok("/api/documents/7/html", Value::Null)
+        },
+    ]
 }
 
 #[test]
@@ -260,14 +295,13 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                 json!({"items":[older],"has_more":false}),
             ));
         }
-        replies.extend([
-            Reply::ok("/api/responses/7", record(label)),
-            Reply::ok("/api/documents/7", document(label)),
-        ]);
+        replies.push(Reply::ok("/api/responses/7", record(label)));
+        replies.extend(document_replies(label));
         replies
     };
     let (_dir_a, a, server_a) = provider("a", replies("a"));
     let (_dir_b, b, server_b) = provider("b", replies("b"));
+    let staging = tempfile::tempdir().unwrap();
     for (query, _, _) in feeds {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
             let request = Request::Reports(query.clone(), Some("worker".into()));
@@ -291,7 +325,8 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     }
     for request in [Request::Response(7), Request::Document(7)] {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
-            let read = content::read(connection, &request, &|| true);
+            let read =
+                content::read_knowing(connection, &request, None, Some(staging.path()), &|| true);
             assert_eq!(&read.identity, connection.identity());
             assert!(format!("{:?}", read.result.unwrap()).contains(&format!("sentinel-{label}")));
         }
@@ -315,10 +350,17 @@ fn replacement_refusals_survive_pagination_and_document_fetch() {
                 json!({"items":[document("a")],"has_more":true,"next_before_id":7}),
             ),
             Reply::refusal("/api/documents?limit=100&before_id=7", "binding_required"),
-            Reply::refusal("/api/documents/7", "binding_mismatch"),
+            Reply::refusal("/api/documents/7/manifest?limit=200", "binding_mismatch"),
             Reply {
                 status: 404,
-                ..Reply::ok("/api/documents/7", json!({}))
+                ..Reply::ok("/api/documents/7/manifest?limit=200", json!({}))
+            },
+            Reply {
+                status: 404,
+                ..Reply::ok(
+                    "/api/documents/7/manifest?limit=200",
+                    json!({"detail": {"reason": "missing"}}),
+                )
             },
         ],
     );
@@ -340,7 +382,13 @@ fn replacement_refusals_survive_pagination_and_document_fetch() {
     assert_eq!(
         content::read(&connection, &Request::Document(7), &|| true).result,
         Err(content::Error::Content(
-            "This document revision is no longer available from Agent Interface Core."
+            agent_interface_roster::views::DOCUMENT_MISSING
+        ))
+    );
+    assert_eq!(
+        content::read(&connection, &Request::Document(7), &|| true).result,
+        Err(content::Error::Content(
+            agent_interface_roster::views::DOCUMENT_NOT_FOUND
         ))
     );
     server.join().unwrap();
@@ -354,24 +402,25 @@ fn a_document_refused_while_the_home_moves_is_read_once_it_is_back() {
     let moving = || Reply {
         status: 503,
         ..Reply::ok(
-            "/api/documents/7",
+            "/api/documents/7/manifest?limit=200",
             json!({"detail":{"code":"home_moving","message":"The home is moving."}}),
         )
     };
     let restarting = Reply {
         drop_reply: true,
-        ..Reply::ok("/api/documents/7", Value::Null)
+        ..Reply::ok("/api/documents/7/manifest?limit=200", Value::Null)
     };
-    let read = Reply::ok("/api/documents/7", document("moved"));
-    let replies = vec![moving(), moving(), restarting, read];
+    let mut replies = vec![moving(), moving(), restarting];
+    replies.extend(document_replies("moved"));
     let (_dir, connection, server) = provider("moved", replies);
+    let staging = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
     let source = BoundContentSource::start(
         connection,
         Request::Document(7),
         Duration::from_millis(50),
         true,
-        None,
+        Some(staging.path().to_path_buf()),
         move || {
             let _ = tx.send(());
         },
@@ -393,16 +442,17 @@ fn a_document_refused_while_the_home_moves_is_read_once_it_is_back() {
 fn a_document_core_did_not_answer_for_waits_for_the_person() {
     let lost = Reply {
         drop_reply: true,
-        ..Reply::ok("/api/documents/7", Value::Null)
+        ..Reply::ok("/api/documents/7/manifest?limit=200", Value::Null)
     };
     let (_dir, connection, server) = provider("lost", vec![lost]);
+    let staging = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
     let source = BoundContentSource::start(
         connection,
         Request::Document(7),
         Duration::from_millis(20),
         true,
-        None,
+        Some(staging.path().to_path_buf()),
         move || {
             let _ = tx.send(());
         },

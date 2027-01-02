@@ -192,16 +192,22 @@ impl Browser {
                    label: &'static str,
                    danger: bool,
                    action: AgentAction| {
-            let color = if agent.in_flight {
+            // Its terminal opens also while Core has yet to answer a request.
+            let waits = match action {
+                AgentAction::OpenTerminal => false,
+                AgentAction::Stop => agent.in_flight.holds_question(),
+                AgentAction::Start { .. } | AgentAction::Restart { .. } => agent.in_flight.any(),
+            };
+            let color = if waits {
                 c.faint
             } else if danger {
                 c.attention_text
             } else {
                 c.muted
             };
-            let item = ui::menu_item_if(!agent.in_flight, id, mark(icon_name, color), label, None)
+            let item = ui::menu_item_if(!waits, id, mark(icon_name, color), label, None)
                 .debug_selector(move || id.into());
-            if agent.in_flight {
+            if waits {
                 menu.child(item.text_color(c.faint))
             } else {
                 let ticket = ticket.clone();
@@ -289,13 +295,10 @@ impl Browser {
                         .on_click(ask(false)),
                 );
             } else {
-                let color = if agent.in_flight {
-                    c.faint
-                } else {
-                    c.attention_text
-                };
+                let waits = agent.in_flight.holds_stop(agent.runs);
+                let color = if waits { c.faint } else { c.attention_text };
                 let stop = ui::menu_item_if(
-                    !agent.in_flight,
+                    !waits,
                     "agent-action-stop",
                     mark("square", color),
                     "Stop",
@@ -303,7 +306,7 @@ impl Browser {
                 )
                 .debug_selector(|| "agent-action-stop".into())
                 .text_color(color);
-                menu = menu.child(if agent.in_flight {
+                menu = menu.child(if waits {
                     stop
                 } else {
                     stop.on_click(ask(true))

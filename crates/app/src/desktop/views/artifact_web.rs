@@ -17,6 +17,9 @@ use super::web_placing::{LinuxXErrorTrap, dispatch};
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) use super::web_placing::{dispatch::window_shown, window_of_focused_page};
 pub(in crate::desktop) use super::web_placing::{forget_cards, note_card};
+#[cfg(target_os = "linux")]
+use crate::desktop::held;
+use crate::view::find::Step;
 
 /// One replacement or insertion applied to a Document's original HTML bytes
 /// when assembling a WebView reply.
@@ -373,8 +376,12 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
+    /// The scripts asked of the page, each with its answer to give: a test's page
+    /// has no view.
     #[cfg(test)]
-    pub figure_calls: Option<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<String>>>>,
+    #[allow(clippy::type_complexity)]
+    pub figure_calls:
+        Option<std::cell::RefCell<Vec<(String, futures::channel::oneshot::Sender<String>)>>>,
     /// Its view and where that stands.
     pub placing: Placing,
     /// The page zoom, including any difference between GPUI and GTK display scale.
@@ -421,7 +428,7 @@ impl Surface {
             #[cfg(test)]
             if let Some(calls) = &self.figure_calls {
                 let (send, receive) = futures::channel::oneshot::channel();
-                calls.borrow_mut().push(send);
+                calls.borrow_mut().push((script.to_owned(), send));
                 return Some(receive);
             }
             let view = self.placing.view()?;
@@ -442,6 +449,21 @@ impl Surface {
             let _ = (expected_generation, script);
             None
         }
+    }
+
+    /// Have the page show a place where `text` stands, selected, and answer whether
+    /// there is one. Nothing is asked of a page that is not shown.
+    pub fn find(
+        &self,
+        text: &str,
+        step: Step,
+    ) -> Option<futures::channel::oneshot::Receiver<String>> {
+        let (back, here) = (step == Step::Above, step == Step::Here);
+        let text = crate::code_figures::js_string(text);
+        self.eval_figure_with_callback(
+            self.page_generation,
+            &format!("window.{FIND_NAME}({text},{back},{here})"),
+        )
     }
 
     /// Scroll the page to its heading `index`, counted among its `h1` to
@@ -678,6 +700,10 @@ impl Surface {
         theme: &std::rc::Rc<str>,
         on_notice: impl Fn(Notice) + 'static,
     ) -> Result<Option<u64>, (u64, String)> {
+        #[cfg(test)]
+        if self.figure_calls.is_some() {
+            return Ok(None);
+        }
         // A page keeps the policy it was served with: for another, it is
         // made again.
         if self.policy != Some(policy) {
@@ -802,6 +828,7 @@ impl Surface {
                         }
                     })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                let builder = builder.with_initialization_script(find_script());
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
                 let builder = if let Some(script) = reader {
@@ -817,29 +844,10 @@ impl Surface {
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
                 #[cfg(target_os = "linux")]
-                on_unused_escape(&view, {
-                    let handle = window.window_handle();
-                    let context = cx.to_async();
-                    let parked = self.placing.parked();
-                    move || {
-                        let parked = parked.clone();
-                        // The app may close this view, so only after WebKit's
-                        // own call; a late key must not act on another tab.
-                        context
-                            .spawn(async move |cx| {
-                                if !parked.get() {
-                                    let escape = gpui::Keystroke {
-                                        key: "escape".into(),
-                                        ..Default::default()
-                                    };
-                                    let _ = handle.update(cx, |_, window, cx| {
-                                        window.dispatch_keystroke(escape, cx)
-                                    });
-                                }
-                            })
-                            .detach();
-                    }
-                });
+                on_unused_escape(
+                    &view,
+                    linux_escape(self.placing.parked(), self.placing.focused(), window, cx),
+                );
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -860,10 +868,7 @@ impl Surface {
             self.theme = Some(theme.clone());
             self.placing.settle(&place);
             let now_shown = self.placing.has_live_view();
-            Ok(
-                (figure_script.is_some() && !created && !was_shown && now_shown)
-                    .then_some(self.page_generation),
-            )
+            Ok((!created && !was_shown && now_shown).then_some(self.page_generation))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -970,19 +975,61 @@ pub(super) fn linux_sandbox_error() -> Option<String> {
 
 /// Gives `window` a key pressed in a page, and tells whether it had a use for it.
 #[cfg(target_os = "linux")]
-pub(super) fn linux_dispatch(
+pub(in crate::desktop) fn linux_dispatch(
     window: &Window,
     cx: &gpui::App,
 ) -> impl Fn(gpui::Keystroke) -> bool + use<> {
     let handle = window.window_handle();
     let context = std::cell::RefCell::new(cx.to_async());
-    move |key| {
-        handle
-            .update(&mut *context.borrow_mut(), |_, window, cx| {
-                window.dispatch_keystroke(key, cx)
+    move |key| key_from_page(handle, key, false, &mut context.borrow_mut())
+}
+
+/// Gives `window` each Escape that a page of it has no use for, told whether it is a
+/// repeat. A page that is slow to answer hands one on late: it counts only while the page
+/// is not `parked` and still `focused`, or it would act on what came after it.
+#[cfg(target_os = "linux")]
+pub(in crate::desktop) fn linux_escape(
+    parked: std::rc::Rc<std::cell::Cell<bool>>,
+    focused: std::rc::Rc<std::cell::Cell<bool>>,
+    window: &Window,
+    cx: &gpui::App,
+) -> impl Fn(bool) + use<> {
+    let handle = window.window_handle();
+    let context = cx.to_async();
+    move |is_held| {
+        let (parked, focused) = (parked.clone(), focused.clone());
+        // The app may close the page's view, so only after WebKit's own call.
+        context
+            .spawn(async move |cx| {
+                if !parked.get() && focused.get() {
+                    let escape = gpui::Keystroke {
+                        key: "escape".into(),
+                        ..Default::default()
+                    };
+                    key_from_page(handle, escape, is_held, cx);
+                }
             })
-            .unwrap_or(false)
+            .detach();
     }
+}
+
+/// Gives the window of `handle` a key from a page of it, `is_held` if it is a repeat, and
+/// tells whether the window had a use for it. It acts in the pane of that page.
+#[cfg(target_os = "linux")]
+fn key_from_page(
+    handle: gpui::AnyWindowHandle,
+    key: gpui::Keystroke,
+    is_held: bool,
+    cx: &mut gpui::AsyncApp,
+) -> bool {
+    handle
+        .update(cx, |root, window, cx| {
+            if let Ok(browser) = root.downcast::<crate::desktop::Browser>() {
+                browser.update(cx, |browser, cx| browser.choose_pressed_page(window, cx));
+            }
+            held::from_page(key, is_held, window, cx)
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -1083,6 +1130,26 @@ fn show_what_is_drawn(native: &webkit2gtk::WebView) {
     });
 }
 
+/// What the page's own code can't take away: it may well have a function named `find`.
+const FIND_NAME: &str = "__agentInterfaceFind";
+
+/// Runs at a page's start. WebKit's own search selects what it finds and scrolls
+/// there, past the page's end on at its beginning. Its words are compared as a
+/// reader sees them, whatever marks up their letters; capitals make no difference.
+/// A search for what is typed stays at the place shown while that still fits.
+fn find_script() -> String {
+    format!(
+        "{{
+  const find = window.find.bind(window), selected = document.getSelection.bind(document);
+  Object.defineProperty(window, '{FIND_NAME}', {{ value: (text, back, here) => {{
+    const selection = selected();
+    if (here && selection.rangeCount) selection.collapseToStart();
+    return text !== '' && find(text, false, back, true);
+  }} }});
+}}"
+    )
+}
+
 /// Runs at a page's start, before any listener of its own. WebKit closes an
 /// open dialog or popover on Escape but calls the key unused, so
 /// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
@@ -1102,11 +1169,12 @@ const DIALOG_KEEPS_ESCAPE: &str = "{
 
 /// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
 /// pressed page has the keyboard, and with it the key that leads back out of
-/// it. An Escape that ended a word of an input method is not one of them. WebKit
+/// it. It is told whether that is a repeat of an Escape held on. An Escape that ended a
+/// word of an input method is not one of them. WebKit
 /// passes one its page did not use to the view's parent, inside a call of its
 /// own: `on_escape` must not drop the view.
 #[cfg(target_os = "linux")]
-fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
+fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn(bool) + 'static) {
     use gtk::gdk::{ModifierType as M, keys::constants::Escape};
     use gtk::prelude::WidgetExt;
     use webkit2gtk::{InputMethodContextExt, WebViewExt};
@@ -1133,6 +1201,32 @@ fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
             written.set(Some(at));
         });
     }
+    let escapes = std::rc::Rc::new(std::cell::RefCell::new(held::PageEscapes::default()));
+    view.connect_key_press_event({
+        let escapes = escapes.clone();
+        move |_, event| {
+            if event.keyval() == Escape {
+                escapes.borrow_mut().press(event.time());
+            }
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    view.connect_key_release_event({
+        let escapes = escapes.clone();
+        move |_, event| {
+            if event.keyval() == Escape {
+                escapes.borrow_mut().let_go(event.time());
+            }
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    view.connect_focus_in_event({
+        let escapes = escapes.clone();
+        move |_, _| {
+            escapes.borrow_mut().arrived();
+            gtk::glib::Propagation::Proceed
+        }
+    });
     parent.connect_key_press_event(move |_, event| {
         let modifiers =
             M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
@@ -1142,8 +1236,9 @@ fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
         let ended_a_word = written
             .take()
             .is_some_and(|at| at.wrapping_sub(event.time()) as i32 >= 0);
+        let is_held = escapes.borrow_mut().was_held(event.time());
         if !ended_a_word {
-            on_escape();
+            on_escape(is_held);
         }
         gtk::glib::Propagation::Stop
     });

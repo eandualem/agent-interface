@@ -310,6 +310,71 @@ fn a_video_put_away_while_it_opens_stands_there_paused(cx: &mut TestAppContext) 
     }
 }
 
+/// The page tells it a few times a second, which must not draw the pane anew.
+#[gpui::test]
+fn a_video_tells_its_moment_and_draws_nothing_for_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    // The list is read as the window is first drawn, and its answer draws too.
+    until(cx, "the list", |cx| {
+        let read = |videos: &Videos, _: &_| videos.next == super::super::Next::End;
+        videos.read_with(cx, read).unwrap()
+    });
+    let moment = |cx: &mut TestAppContext| videos.read_with(cx, |v, _| v.moment()).unwrap();
+    assert_eq!(moment(cx), None);
+    open(cx, videos, "boats");
+    assert_eq!(moment(cx), Some((1, 0)));
+    videos.update(cx, |videos, _, _| videos.ready()).unwrap();
+    cx.run_until_parked();
+
+    let draws = Rc::new(Cell::new(0));
+    let counter = draws.clone();
+    let entity = videos.root(cx).unwrap();
+    let _seen = cx.update(|cx| cx.observe(&entity, move |_, _| counter.set(counter.get() + 1)));
+    // The last is past the 1,000 ms that Core names.
+    for (seconds, at_ms) in [(0.4564, 456), (0.25, 250), (1.02, 1_000)] {
+        videos
+            .update(cx, |videos, window, cx| {
+                videos.heard(Told::Said(page::Word::At(seconds)), window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(moment(cx), Some((1, at_ms)), "{seconds}");
+    }
+    assert_eq!(draws.get(), 0);
+}
+
+#[gpui::test]
+fn a_video_moved_before_its_page_is_ready_stands_there_paused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    open(cx, videos, "boats");
+    videos
+        .update(cx, |videos, window, cx| {
+            let begins = |videos: &Videos| videos.player().unwrap().begins();
+            assert_eq!(begins(videos).as_deref(), Some(page::PLAY));
+            videos.stand_at(700);
+            // What the page says of its start doesn't undo it.
+            videos.heard(Told::Said(page::Word::At(0.)), window, cx);
+            assert_eq!(videos.moment(), Some((1, 700)));
+            let script = begins(videos).unwrap();
+            assert!(script.contains("video.currentTime = 0.7;"), "{script}");
+            assert!(script.contains("video.pause()"), "{script}");
+            videos.ready();
+            videos.heard(Told::Said(page::Word::At(0.7)), window, cx);
+            assert_eq!(videos.moment(), Some((1, 700)));
+
+            // Never past its end; at its start it only doesn't begin.
+            videos.stand_at(5_000);
+            assert_eq!(videos.moment(), Some((1, 1_000)));
+            videos.stand_at(0);
+            assert_eq!(begins(videos), None);
+        })
+        .unwrap();
+}
+
 /// A second more or less may be a rounding.
 #[gpui::test]
 fn a_video_the_system_takes_to_be_of_another_length_is_not_played(cx: &mut TestAppContext) {
@@ -340,15 +405,24 @@ fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppCon
     cx.executor().allow_parking();
     let files = Arc::new(Files::default());
     let videos = window(cx, &files, true);
-    videos
-        .update(cx, |videos, window, cx| {
-            videos.open(record("a kite", "video/webm"), true, window, cx)
-        })
-        .unwrap();
-    assert_eq!(
-        shown(cx, videos),
-        Shown::Words("Only MP4 videos can be played here".into())
-    );
+    for (agent_name, why) in [
+        (None, "Only MP4 videos can be played here"),
+        (
+            Some("north".to_owned()),
+            "Only MP4 videos can be played here. Ask for one with H.264 in Chat",
+        ),
+    ] {
+        let kite = Record {
+            agent_name,
+            ..(*record("a kite", "video/webm")).clone()
+        };
+        videos
+            .update(cx, |videos, window, cx| {
+                videos.open(Arc::new(kite), true, window, cx)
+            })
+            .unwrap();
+        assert_eq!(shown(cx, videos), Shown::Words(why.into()));
+    }
     let without = window(cx, &files, false);
     open(cx, without, "boats");
     assert_eq!(shown(cx, without), Shown::Words("It lacks a player".into()));
@@ -496,6 +570,50 @@ fn opens_as_a_card_does(label: &str, revision: Option<u64>, cx: &mut TestAppCont
     pane.finish();
 }
 
+/// Its list hears no news then, by which a listed one knows that it is on screen.
+#[gpui::test]
+fn a_moment_of_another_version_opens_over_the_document_too(cx: &mut TestAppContext) {
+    let version = |id| Record {
+        id,
+        video_id: BOATS.into(),
+        sha256: "a".repeat(64),
+        ..(*record("boats", "video/mp4")).clone()
+    };
+    let label = "videos-moment-document";
+    let mut pane = BoundViewHarness::open_section(label, Section::Documents, |_| (), cx);
+    let video = format!("/api/videos/{BOATS}");
+    let none = || FakeReply::ok(serde_json::json!({}));
+    let _files = [7, 9].map(|id| {
+        let file = format!("{video}/revisions/{id}/file");
+        pane.core.enqueue_held("HEAD", &file, none())
+    });
+    let page = Page {
+        items: vec![version(7)],
+        ..Page::default()
+    };
+    let page = FakeReply::ok(serde_json::to_value(page).unwrap());
+    let path = format!("{video}/revisions?limit=1&before_id=8");
+    pane.core.route("GET", &path, page);
+    let videos = pane.update(|pane, window, cx| {
+        let videos = pane.videos(window, cx).unwrap();
+        videos.update(cx, |videos, _| videos.lacks = None);
+        pane.open_card_for_test(version(9), window, cx);
+        videos
+    });
+    pane.draw();
+    pane.update(|_, window, cx| {
+        videos.update(cx, |videos, cx| {
+            videos.show_version(BOATS, 7, Some(700), window, cx)
+        });
+    });
+    pane.wait_until(|_, cx| videos.read(cx).moment() == Some((7, 700)));
+    assert_eq!(starts(&pane, &videos), Some(false));
+    let listed = pane.read(|_, cx| videos.read(cx).open.as_ref().unwrap().listed);
+    assert!(!listed, "back to the Document");
+    drop(videos);
+    pane.finish();
+}
+
 /// Neither its record nor its file can be read then: why is said, as only the
 /// person opens it again.
 #[gpui::test]
@@ -586,6 +704,59 @@ fn why_a_video_is_not_shown_wraps_in_a_slim_pane(cx: &mut TestAppContext) {
     assert!(line.size.height > gpui::px(30.), "one row: {line:?}");
     drop(videos);
     pane.finish();
+}
+
+/// A person can hand it on, as to the agent that made the video, whether it was
+/// opened in the list or from a Document.
+#[gpui::test]
+fn why_a_video_is_not_shown_can_be_copied(cx: &mut TestAppContext) {
+    let why = "It lacks a player";
+    let copy = gpui::Keystroke::parse("secondary-c").unwrap();
+    let mut wrong = Vec::new();
+    for listed in [true, false] {
+        let label = format!("videos-copied-{listed}");
+        let mut pane = BoundViewHarness::open_section(&label, Section::Documents, |_| {}, cx);
+        pane.update(|pane, window, cx| {
+            if listed {
+                pane.open_section(Section::Videos, window, cx);
+            }
+            let videos = pane.videos(window, cx).unwrap();
+            videos.update(cx, |videos, cx| {
+                videos.lacks = Some(why.into());
+                videos.open(record("boats", "video/mp4"), listed, window, cx);
+            });
+        });
+        pane.draw();
+        let line = pane.visual.debug_bounds("list-nothing").unwrap();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        let from = gpui::point(line.left() + gpui::px(1.), line.center().y);
+        let to = gpui::point(line.right() + gpui::px(20.), line.center().y);
+        pane.visual.simulate_mouse_down(from, left, none);
+        pane.visual.simulate_mouse_move(to, left, none);
+        pane.visual.simulate_mouse_up(to, left, none);
+        pane.draw();
+        // Where the video has the keys, and where the pane around it does.
+        for has_keys in [true, false] {
+            let before = gpui::ClipboardItem::new_string("before".into());
+            pane.visual.write_to_clipboard(before);
+            if has_keys {
+                pane.update(|pane, window, cx| {
+                    let videos = pane.videos.clone().unwrap();
+                    window.focus(&videos.read(cx).focus.clone(), cx);
+                });
+                pane.visual.simulate_keystrokes("secondary-c");
+            } else {
+                pane.update(|pane, window, cx| pane.key(&copy, window, cx));
+            }
+            let copied = pane.visual.read_from_clipboard();
+            let copied = copied.and_then(|item| item.text());
+            if copied.as_deref() != Some(why) {
+                wrong.push((listed, has_keys, copied));
+            }
+        }
+        pane.finish();
+    }
+    assert!(wrong.is_empty(), "listed, has the keys, copied: {wrong:?}");
 }
 
 #[gpui::test]

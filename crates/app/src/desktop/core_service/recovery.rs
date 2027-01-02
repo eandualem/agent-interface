@@ -105,7 +105,7 @@ impl Service {
                     break;
                 }
                 let _ = this.update(cx, |service, cx| {
-                    let next = match result {
+                    let next = match &result {
                         Availability::Listening => {
                             service.kept = None;
                             Phase::Returned
@@ -113,6 +113,10 @@ impl Service {
                         Availability::Stopped if offered => return,
                         Availability::Stopped if missed => Phase::Ready,
                         Availability::Updating => Phase::Updating,
+                        // Try again looks at it anew, once it was updated.
+                        Availability::TooOld(version) => {
+                            Phase::Failed(crate::desktop::profile_picker::core_too_old(version))
+                        }
                         _ => Phase::Checking,
                     };
                     // Core can stop and return between two looks, after the lookup

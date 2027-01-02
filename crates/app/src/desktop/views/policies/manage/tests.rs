@@ -329,6 +329,39 @@ fn a_changed_draft_asks_before_a_row_audience_or_pill_replaces_it(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn dragging_over_an_audience_selects_its_words_and_a_click_chooses_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(cx);
+    h.update(|pane, _, cx| pane.choose_audience(None, cx));
+    h.draw();
+    let pill = "policy-given-role reviewer";
+    let from = h.visual.debug_bounds(pill).unwrap().center();
+    let to = from + gpui::point(px(20.), px(0.));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.visual.simulate_mouse_down(from, left, none);
+    h.visual.simulate_mouse_move(to, left, none);
+    h.visual.simulate_mouse_up(to, left, none);
+    h.draw();
+    let after = |pane: &ViewPane| {
+        let selected = pane.selection.borrow().has_selection();
+        (selected, pane.audience.clone())
+    };
+    let dragged = h.read(|pane, _| after(pane));
+    click(&mut h, pill);
+    let clicked = h.read(|pane, _| after(pane));
+    h.finish();
+    assert!(
+        dragged == (true, None),
+        "a drag selects and chooses nothing"
+    );
+    assert!(
+        clicked == (false, Some(Scope::of("role:reviewer"))),
+        "a click chooses the audience"
+    );
+}
+
+#[gpui::test]
 fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     edit(&mut h);
@@ -370,4 +403,83 @@ fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpu
     );
     h.wait_until(|pane, _| current(pane, "6", DEFAULT));
     h.finish();
+}
+
+/// In every mode: its name, whom it is given to, when an earlier version was
+/// written, its text, and what closes it last; in one column that stands
+/// above the text, and only while it is read.
+#[gpui::test]
+fn a_policy_is_copied_in_the_order_it_stands(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    let read = h.copy_both();
+    edit(&mut h);
+    let edited = h.copy_both();
+    let policy = revision(&h.core, "5", DRAFT);
+    h.core.route("PUT", &path(), FakeReply::ok(policy));
+    click(&mut h, "policy-save");
+    h.wait_until(|pane, _| current(pane, "5", DRAFT));
+    h.update(|pane, _, cx| pane.ask_removal(true, cx));
+    let asked = h.copy_both();
+    h.core.route(
+        "GET",
+        &format!("{}/versions?limit=25", path()),
+        FakeReply::ok(json!({"items":[
+            {"revision_id":"5","label":"v5","changed_by":"owner","created_at":"2026-11-10T12:10:00Z"},
+            {"revision_id":"4","label":"v4","changed_by":"owner","created_at":"2026-11-10T12:05:00Z"}
+        ],"has_more":false})),
+    );
+    h.update(|pane, _, cx| {
+        pane.ask_removal(false, cx);
+        pane.policy_versions(None, None, cx);
+    });
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::History(history)) if history.page.is_some())
+    });
+    let versions = h.copy_both();
+    h.update(|pane, _, cx| pane.policy_versions(None, Some("4".into()), cx));
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::History(history)) if history.selected.is_some())
+    });
+    let version = h.copy_both();
+    h.finish();
+
+    let (now, at) = (
+        written("2026-11-10T12:10:00Z"),
+        written("2026-11-10T12:05:00Z"),
+    );
+    let notice = "Reviewers only. Changes apply to independent reviews requested after you save, \
+        and to reviewer sessions started after you save.";
+    let question = "Replace this policy's text with Agent Interface Core's default? Earlier \
+        versions stay readable.";
+    let (text, draft) = (
+        "Reviews\n\nCheck the change.",
+        "Reviews\n\nCheck the change and its tests.",
+    );
+    let given = "role-reviewer\n\nGiven to\n\nreviewers";
+    let both = |rest: String| {
+        [
+            format!("{given}\n\n{rest}"),
+            format!("role-reviewer\n\n{rest}"),
+        ]
+    };
+    assert_eq!(
+        [read, edited, asked, versions, version],
+        [
+            [
+                format!("{given}\n\n{text}\n\nbuilt in\n\n{notice}"),
+                format!("role-reviewer\n\nreviewers\n\n{notice}\n\n{text}"),
+            ],
+            both(notice.into()),
+            [
+                format!("{given}\n\n{draft}\n\n{notice}\n\n{question}"),
+                format!("role-reviewer\n\nreviewers\n\n{notice}\n\n{question}\n\n{draft}"),
+            ],
+            both(format!("{now}\n\nowner\n\n{at}\n\nowner")),
+            both(format!("{at}\n\n{text}")),
+        ],
+        "read, edited, its removal asked, its versions, an earlier one: \
+         side by side, then in one column"
+    );
 }

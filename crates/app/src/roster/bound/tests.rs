@@ -2,7 +2,6 @@ use super::*;
 use agent_interface_roster::profiles::Profile;
 use agent_interface_test_support::unix_http;
 use serde_json::json;
-use std::time::Instant;
 
 /// The version check each connection makes first.
 fn health() -> String {
@@ -59,11 +58,11 @@ fn provider(
             // The swarm, services and presence reads after each roster are
             // answered without counting, and name the same profile as every
             // request.
-            let swarms = request.starts_with("get /api/swarms ");
+            let swarms = request.starts_with("get /api/swarms?");
             let services = request.starts_with("get /api/status/services ");
             let presence = request.starts_with("get /api/presence ");
             let target = if swarms {
-                "/api/swarms"
+                "/api/swarms?ended_since=9999-12-31t23:59:59z"
             } else if services {
                 "/api/status/services"
             } else if presence {
@@ -218,8 +217,8 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
     assert!(next_b.snapshot.observed_at > first_b.snapshot.observed_at);
     // Stop before releasing the final callbacks, so a third poll cannot race
     // teardown after the fixture providers have finished serving responses.
-    source_a.stop.send(true).unwrap();
-    source_b.stop.send(true).unwrap();
+    source_a.asks.send(Ask::Stop).unwrap();
+    source_b.asks.send(Ask::Stop).unwrap();
     drop(resume_a);
     drop(resume_b);
     drop(source_a);
@@ -442,7 +441,8 @@ fn what_core_says_of_tmux_follows_the_roster_and_holds_nothing_up() {
     let fits = json!({
         "healthy": true,
         "components": {"home": {"healthy": true}, "journal": {"healthy": true}, "service": {"healthy": true}},
-        "version": "0.5.6", "started": "2026-12-24T23:37:12.743784488Z"
+        "version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+        "started": "2026-12-24T23:37:12.743784488Z"
     });
     let said = Some("The tmux server here is of another version.".to_owned());
     let mut differs = fits.clone();
@@ -459,4 +459,391 @@ fn what_core_says_of_tmux_follows_the_roster_and_holds_nothing_up() {
     // The service goes first: the worker may wait for what it says of its health.
     drop(answer);
     drop(source);
+}
+
+/// A run `id` of the agent `worker`, in `state`.
+fn run(id: u8, state: &str) -> serde_json::Value {
+    json!({
+        "run_id": format!("{id:032x}"), "agent_id": "a".repeat(32), "agent": "worker",
+        "kind": "test", "label": "cargo test", "state": state,
+        "finished_at": (state == "finished").then_some("2026-11-10T10:21:47Z"),
+    })
+}
+
+/// A person's ask is answered at once and the stream's only at its time. No ask
+/// that came with runs is lost.
+#[test]
+fn a_persons_ask_is_read_at_once_and_the_streams_waits() {
+    let far = Duration::from_secs(600);
+    let (asks, asked) = mpsc::channel();
+    let start = Instant::now();
+
+    asks.send(Ask::ReadSoon).unwrap();
+    asks.send(Ask::Read).unwrap();
+    let mut due = start + far;
+    assert_eq!(wait(&asked, &mut due, start + far, &[]), Woken::Read);
+
+    let soonest = Instant::now() + Duration::from_millis(300);
+    asks.send(Ask::ReadSoon).unwrap();
+    asks.send(Ask::ReadSoon).unwrap();
+    let mut due = start + far;
+    assert_eq!(wait(&asked, &mut due, soonest, &[]), Woken::Read);
+    assert!(Instant::now() >= soonest);
+    // One that is due earlier is not put off.
+    asks.send(Ask::ReadSoon).unwrap();
+    let mut due = Instant::now();
+    assert_eq!(wait(&asked, &mut due, start + far, &[]), Woken::Read);
+
+    // Runs that go on coming put off no read: it is due with the first of them.
+    for (last, woken) in [(Ask::Read, Woken::Read), (Ask::ReadSoon, Woken::Runs)] {
+        for ask in [Ask::Runs, last, Ask::Runs] {
+            asks.send(ask).unwrap();
+        }
+        let mut due = start + far;
+        assert_eq!(wait(&asked, &mut due, start + far / 2, &[]), woken);
+        if woken == Woken::Runs {
+            assert_eq!(due, start + far / 2, "the ask is not lost");
+        }
+    }
+
+    asks.send(Ask::Read).unwrap();
+    asks.send(Ask::Stop).unwrap();
+    assert_eq!(wait(&asked, &mut due, start + far, &[]), Woken::Stop);
+}
+
+/// What the stream tells of restart 7, or may have missed of it, is read at once
+/// unless the last list tells of it as it is.
+#[test]
+fn a_restart_the_last_list_does_not_tell_of_is_read_at_once() {
+    let far = Duration::from_secs(600);
+    let (listed, other, unnumbered) = ([Some(7)], [Some(6)], [None]);
+    let cases: [(Ask, &[Option<u64>], bool); 7] = [
+        (Ask::Restarting(7), &[], true),
+        (Ask::Restarting(7), &other, true),
+        (Ask::Restarting(7), &unnumbered, true),
+        (Ask::Restarting(7), &listed, false),
+        (Ask::Missed, &[], false),
+        (Ask::Missed, &listed, true),
+        (Ask::Missed, &unnumbered, true),
+    ];
+    for (ask, restarts, at_once) in cases {
+        let (asks, asked) = mpsc::channel();
+        let start = Instant::now();
+        asks.send(ask).unwrap();
+        // So that the wait ends if the read is not due.
+        asks.send(Ask::Runs).unwrap();
+        let mut due = start + 2 * far;
+        let woken = wait(&asked, &mut due, start + far, restarts);
+        let expected = if at_once { Woken::Read } else { Woken::Runs };
+        assert_eq!(woken, expected, "{restarts:?}");
+        assert_eq!(due == start + far, !at_once, "{restarts:?}");
+    }
+}
+
+/// What a service with a push stream was asked for, in order.
+enum Asked {
+    Stream(std::os::unix::net::UnixStream),
+    /// Whether the answer is held, see [`Served::hold`].
+    Agents(bool),
+    Runs,
+}
+
+/// What a test has the service of [`streaming`] do.
+#[derive(Default)]
+struct Served {
+    /// The next read of the agents takes it, and is not answered until the test
+    /// lets go of the other end.
+    hold: Mutex<Option<mpsc::Receiver<()>>>,
+    /// The runs it lists. Without them that read fails.
+    runs: Mutex<Option<Vec<serde_json::Value>>>,
+}
+
+/// A service whose agent `worker` has access revision 3, which hands over its push
+/// stream and tells of each list read.
+fn streaming(seen: mpsc::Sender<Asked>) -> (tempfile::TempDir, Profile, Arc<Served>) {
+    let served = Arc::new(Served::default());
+    let answers = Arc::clone(&served);
+    let directory = tempfile::tempdir().unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
+    let profile = profile("stream", &path);
+    thread::spawn(move || {
+        while let Ok(mut stream) = unix_http::accept(&listener, Duration::from_secs(30), "request")
+        {
+            let Ok(request) = unix_http::read_headers(&mut stream) else {
+                continue;
+            };
+            let target = request.split(' ').nth(1).unwrap();
+            let (status, body) = match target.split('?').next().unwrap() {
+                "/api/stream" => {
+                    use std::io::Write;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                    write!(stream, "{head}event: hello\ndata: {{}}\n\n").unwrap();
+                    let _ = seen.send(Asked::Stream(stream));
+                    continue;
+                }
+                "/health" => (200, health()),
+                "/api/profile" => (
+                    200,
+                    json!({
+                        "protocol_version": 2,
+                        "profile_id": "profile-stream", "instance_id": "instance-stream",
+                        "machine": {"id": "machine-stream"}
+                    })
+                    .to_string(),
+                ),
+                "/api/agents" => {
+                    let hold = lock(&answers.hold).take();
+                    let _ = seen.send(Asked::Agents(hold.is_some()));
+                    if let Some(hold) = hold {
+                        let _ = hold.recv();
+                    }
+                    let worker = json!({
+                        "name": "worker", "state": "busy", "superior": null, "access_revision": 3
+                    });
+                    (200, json!({ "items": [worker] }).to_string())
+                }
+                "/api/runs" => {
+                    let _ = seen.send(Asked::Runs);
+                    match &*lock(&answers.runs) {
+                        Some(runs) => (200, json!({ "items": runs }).to_string()),
+                        None => (500, "{}".into()),
+                    }
+                }
+                "/api/swarms" => (200, r#"{"items":[]}"#.into()),
+                "/api/status/services" => (200, r#"{"machines":[]}"#.into()),
+                _ => (404, "{}".into()),
+            };
+            let _ = unix_http::write_response(&mut stream, status, &body);
+        }
+    });
+    (directory, profile, served)
+}
+
+/// The push stream that the service was asked for, whatever else was before it.
+fn opened(asked: &mpsc::Receiver<Asked>) -> std::os::unix::net::UnixStream {
+    loop {
+        if let Asked::Stream(opened) = asked.recv_timeout(Duration::from_secs(10)).unwrap() {
+            return opened;
+        }
+    }
+}
+
+fn push(mut stream: &std::os::unix::net::UnixStream, kind: &str, data: serde_json::Value) {
+    use std::io::Write;
+    write!(stream, "event: {kind}\ndata: {data}\n\n").unwrap();
+}
+
+/// The next update that is shown for which `holds` is true.
+fn shown(
+    source: &BoundRosterSource,
+    woken: &mpsc::Receiver<()>,
+    holds: impl Fn(&BoundRosterUpdate) -> bool,
+) -> BoundRosterUpdate {
+    loop {
+        if let Some(update) = source.take_update().filter(&holds) {
+            return update;
+        }
+        woken.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+
+/// What each frame asks of the polling worker.
+#[test]
+fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, _) = streaming(seen);
+    let connection = profile.connect().unwrap();
+    let (snapshot, views) = connection.roster_with_views().unwrap();
+    let access = &views.access.as_ref().unwrap().agents[0];
+    assert_eq!(
+        (access.name.as_str(), access.access.revision),
+        ("worker", 3)
+    );
+    let state = Arc::new(Mutex::new(Shown {
+        update: BoundRosterUpdate {
+            identity: connection.identity().clone(),
+            snapshot,
+            listing: Some(Listing {
+                seq: 1,
+                views: Ok(Arc::new(views)),
+            }),
+            error: None,
+            away: None,
+            runs: Runs::default(),
+            tmux_mismatch: None,
+            core_run: connection.core_run(),
+        },
+        pending: false,
+        applied: None,
+        told: Vec::new(),
+    }));
+    let (asks, came) = mpsc::channel();
+    let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(Box::new(|| {})));
+    let open = Arc::new(AtomicBool::new(false));
+    let (cancel, worker) = watch(connection, asks, Arc::clone(&state), wake, open).unwrap();
+    let stream = opened(&asked);
+    let next = || came.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(next(), Ask::Missed), "the stream opened");
+
+    let step = |status: &str| json!({"id": 7, "status": status});
+    push(&stream, "run.changed", json!({"run": run(1, "finished")}));
+    assert!(matches!(next(), Ask::Runs));
+    assert_eq!(lock(&state).told.len(), 1);
+    push(&stream, "agent.restart", step("pending"));
+    assert!(matches!(next(), Ask::Restarting(7)));
+    push(&stream, "agent.restart", step("failed"));
+    assert!(matches!(next(), Ask::Read), "the restart has ended");
+    // The list has this revision: what a launch makes of the record changed.
+    for kind in ["agent.place", "agent.access", "agent.access"] {
+        push(&stream, kind, json!({"agent": "worker", "revision": 3}));
+        assert!(matches!(next(), Ask::Read), "{kind}");
+    }
+    push(&stream, "resync", json!({}));
+    assert!(matches!(next(), Ask::Missed), "events were missed");
+    drop(stream);
+    assert!(matches!(next(), Ask::Missed), "the stream ended");
+    cancel.stop();
+    worker.thread().unpark();
+    worker.join().unwrap();
+}
+
+/// A run the stream told of while a pass was under way is older than the list that
+/// the pass then reads, and one that ended is taken in although the source stops.
+#[test]
+fn runs_told_during_a_pass_give_way_to_its_list_and_are_not_lost_at_a_stop() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, served) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let stream = opened(&asked);
+    shown(&source, &woken, |update| {
+        update.snapshot.details.contains_key("worker")
+    });
+    // The run `told` comes while the agents are read. The stream's worker takes
+    // one frame after the other, so it has the run once the browser shows.
+    let during_a_pass = |told: serde_json::Value, browser: &str| {
+        let (held, hold) = mpsc::channel::<()>();
+        *lock(&served.hold) = Some(hold);
+        source.read_now();
+        // Passes before the held one may still be told of.
+        let long = Duration::from_secs(10);
+        while !matches!(asked.recv_timeout(long).unwrap(), Asked::Agents(true)) {}
+        push(&stream, "run.changed", json!({ "run": told }));
+        let opened = json!({"agent": "worker", "session": browser, "open": true});
+        push(&stream, "agent.browser.changed", opened);
+        shown(&source, &woken, |update| {
+            let details = &update.snapshot.details["worker"];
+            (details.browser.as_ref()).is_some_and(|open| open.session == browser)
+        });
+        held
+    };
+
+    *lock(&served.runs) = Some(vec![run(1, "running")]);
+    let held = during_a_pass(run(1, "queued"), "first");
+    drop(held);
+    let list = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(list, Asked::Runs));
+    // All that was told before this one is taken in with it.
+    push(&stream, "run.changed", json!({"run": run(2, "finished")}));
+    let update = shown(&source, &woken, |update| update.runs.finished().len() == 1);
+    assert_eq!(update.runs.active()[0].state, "running");
+
+    // As dropping it does: the pass reads no list, and the worker ends after it.
+    let held = during_a_pass(run(3, "finished"), "second");
+    source.polling.store(false, Ordering::Relaxed);
+    source.asks.send(Ask::Stop).unwrap();
+    drop(held);
+    shown(&source, &woken, |update| update.runs.finished().len() == 2);
+    drop(source);
+}
+
+/// A source that goes begins no read, whatever still asks for one: its stream does
+/// as it ends. What the stream told of is taken in all the same.
+#[test]
+fn a_source_that_goes_begins_no_read() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, _) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let stream = opened(&asked);
+    shown(&source, &woken, |update| {
+        update.snapshot.details.contains_key("worker")
+    });
+    let tell = |id: u8| {
+        push(&stream, "run.changed", json!({"run": run(id, "finished")}));
+        shown(&source, &woken, |update| {
+            update.runs.finished().len() == usize::from(id)
+        });
+    };
+    // As dropping it does. With the first run taken in, a read that was under way
+    // has ended.
+    source.polling.store(false, Ordering::Relaxed);
+    tell(1);
+    while asked.try_recv().is_ok() {}
+    source.read_now();
+    tell(2);
+    drop(source);
+    assert!(asked.try_iter().next().is_none());
+}
+
+/// A run the stream told of is as old as its frame, however long the worker left it
+/// waiting. One that waited too long is never shown as one that goes on now.
+#[test]
+fn a_run_that_waited_too_long_is_not_shown_as_current() {
+    let (seen, asked) = mpsc::channel();
+    let (_directory, profile, _) = streaming(seen);
+    let (wake, woken) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let stream = opened(&asked);
+    // As dropping the source does: no further pass begins. With the first run taken
+    // in, one under way takes in no more, so only the wait after it can tell the age.
+    source.polling.store(false, Ordering::Relaxed);
+    push(&stream, "run.changed", json!({"run": run(2, "finished")}));
+    shown(&source, &woken, |update| update.runs.finished().len() == 1);
+    let long_ago = Instant::now() - Duration::from_secs(30);
+    let told = serde_json::from_value(run(1, "running")).unwrap();
+    lock(&source.state).told.push((told, long_ago));
+    source.asks.send(Ask::Runs).unwrap();
+    let update = shown(&source, &woken, |update| !update.runs.active().is_empty());
+    assert!(update.runs.stale);
+}
+
+/// A save that failed is tried again after the next read of the roster, not at each
+/// wake before it, and a run that ended meanwhile is saved at once.
+#[test]
+fn a_failed_save_waits_for_the_next_read() {
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut history = History {
+        known: Vec::new(),
+        kept: Vec::new(),
+        failed: None,
+    };
+    let keep = |history: &mut History, kept: &[&str], saves: bool| {
+        let mut tried = false;
+        history.keep(ids(kept), |_, _| {
+            tried = true;
+            if saves {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        });
+        tried
+    };
+    assert!(keep(&mut history, &["a"], false));
+    assert!(!keep(&mut history, &["a"], true), "before the next read");
+    assert!(keep(&mut history, &["b", "a"], false), "another run ended");
+    // As the worker does with each read.
+    history.failed = None;
+    assert!(keep(&mut history, &["b", "a"], true));
+    assert!(!keep(&mut history, &["b", "a"], true), "it is saved");
 }

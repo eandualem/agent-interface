@@ -3,11 +3,9 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CliStrategy, CodeFormat,
-        Failure, Group, HandoffState, Migration, MigrationAction, MigrationState,
-        NextAccountSource, NextAction, Origin, Outcome, Pool, Quota, QuotaState, SaveSkipped,
-        Share, SignIn, SignInSession, SignInState, Snapshot, Strategy, StrategyOrigin, Target,
-        Trigger, Unavailable, Window,
+        Account, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group, Install,
+        Migration, MigrationAction, MigrationState, NextAccountSource, NextAction, Origin, Outcome,
+        Pool, Quota, QuotaState, Share, SignIn, SignInSession, SignInState, Snapshot, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -21,7 +19,7 @@ const ORDER: [&str; 4] = ["antigravity", "claude", "codex", "opencode"];
 pub(super) const LOW_LEFT: f64 = 10.0;
 
 /// The ID of the quota group that is the account's own, over every model.
-const OWN_GROUP: &str = "default";
+pub(super) const OWN_GROUP: &str = "default";
 
 /// The snapshot's CLIs in the tabs' order; ones this version doesn't know
 /// follow in Core's order.
@@ -115,16 +113,7 @@ pub(super) fn session_left(quota: &Quota) -> Left {
 /// The session and week of the group an account is read by, with what is
 /// left of each and when it resets; a window switched off is left out.
 pub(super) fn windows(quota: &Quota) -> Vec<(&'static str, Left, Option<&str>)> {
-    let Some(groups) = &quota.groups else {
-        return vec![
-            (
-                "Session",
-                session_left(quota),
-                quota.session_resets_at.as_deref(),
-            ),
-            ("Week", week_left(quota), quota.week_resets_at.as_deref()),
-        ];
-    };
+    let groups = quota.groups.as_deref().unwrap_or_default();
     let Some(at) = tightest(quota).at else {
         return Vec::new();
     };
@@ -200,7 +189,7 @@ fn period(window: &Window) -> Cow<'_, str> {
 pub(super) struct Tight<'a> {
     /// That window as the week's fields, with one more of its group as
     /// the session's: `beside` names it.
-    pub quota: Cow<'a, Quota>,
+    pub quota: Quota,
     /// The provider's name for the window's group, when it has one.
     pub group: Option<&'a str>,
     /// That group's place among the reported ones; none when no window
@@ -329,43 +318,9 @@ pub(super) fn limit_alerted(
 /// stopped work, since that is what the warning is about, and of spent
 /// windows the one whose reset frees the account first; otherwise the
 /// week, or the longest open window without one. A window the provider has
-/// switched off is never read: nothing in it counts. A Core that sends
-/// the week and the session alone is read the same way, as one group of
-/// the two.
+/// switched off is never read.
 pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
-    fn own(quota: Cow<'_, Quota>) -> Tight<'_> {
-        Tight {
-            quota,
-            group: None,
-            at: None,
-            period: "week".into(),
-        }
-    }
-    let alone;
-    let groups = match &quota.groups {
-        Some(groups) => groups.as_slice(),
-        None => {
-            alone = [Group {
-                windows: vec![
-                    Window {
-                        id: "session".into(),
-                        used_pct: quota.session_used_pct,
-                        resets_at: quota.session_resets_at.clone(),
-                        ..Window::default()
-                    },
-                    Window {
-                        id: "week".into(),
-                        minutes: Some(10080),
-                        used_pct: quota.week_used_pct,
-                        resets_at: quota.week_resets_at.clone(),
-                        ..Window::default()
-                    },
-                ],
-                ..Group::default()
-            }];
-            alone.as_slice()
-        }
-    };
+    let groups = quota.groups.as_deref().unwrap_or_default();
     let open = |window: &&Window| !window.disabled && window.used_pct.is_some();
     let left = |window: &Window| window.left().unwrap_or(100.0);
     let counted = counted(quota, groups);
@@ -407,17 +362,19 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
             .or_else(|| windows().max_by_key(|window| window.minutes))?;
         Some((at, window))
     };
-    let Some((at, window)) = worst.or_else(usual) else {
-        // No window with a figure: a week or a session alone keeps its reset.
-        if quota.groups.is_none() && !unproven {
-            return own(Cow::Borrowed(quota));
-        }
-        let mut read = quota.clone();
-        (read.week_used_pct, read.week_resets_at) = (None, None);
-        (read.session_used_pct, read.session_resets_at) = (None, None);
-        return own(Cow::Owned(read));
+    let mut read = Quota {
+        state: quota.state,
+        fresh: quota.fresh,
+        ..Quota::default()
     };
-    let mut read = quota.clone();
+    let Some((at, window)) = worst.or_else(usual) else {
+        return Tight {
+            quota: read,
+            group: None,
+            at: None,
+            period: "week".into(),
+        };
+    };
     read.week_used_pct = window.used_pct;
     read.week_resets_at = window.resets_at.clone().filter(|_| !unproven);
     let beside = if window.id == "session" {
@@ -433,13 +390,10 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     read.session_used_pct = other.and_then(|other| other.used_pct);
     read.session_resets_at = other.and_then(|other| other.resets_at.clone());
     Tight {
-        quota: Cow::Owned(read),
-        group: quota
-            .groups
-            .as_ref()
-            .and_then(|groups| groups[at].label.as_deref()),
+        quota: read,
+        group: groups[at].label.as_deref(),
         at: Some(at),
-        period: period(window).into_owned().into(),
+        period: period(window),
     }
 }
 
@@ -496,12 +450,8 @@ pub(super) fn under(account: &Account, reported: bool) -> Option<String> {
     let lead = if quota.checking {
         // What is drawn meanwhile is the reading before it.
         Some("Checking what is left…".to_owned())
-    } else if let Some(why) = unavailable(account).filter(|_| reported) {
-        Some(why)
-    } else if quota.groups.is_none() && week_only_reported(quota) {
-        return Some("Only weekly data is reported.".into());
     } else {
-        None
+        unavailable(account).filter(|_| reported)
     };
     match (lead, checked) {
         (Some(lead), Some(checked)) => Some(format!("{lead} {checked}")),
@@ -586,28 +536,13 @@ fn unreported(quota: &Quota) -> bool {
     quota.unavailable_reason.as_deref() == Some("provider_unsupported")
 }
 
-/// The session window is drawn: it has a reading or a reset.
-pub(super) fn has_session(quota: &Quota) -> bool {
-    quota.session_left().is_some() || quota.session_resets_at.is_some()
-}
-
-/// The week window is drawn: it has a reading or a reset.
-pub(super) fn has_week(quota: &Quota) -> bool {
-    quota.week_left().is_some() || quota.week_resets_at.is_some()
-}
-
-/// Only the week is reported: it was just read and the session has neither
-/// a reading nor a reset. Not a claim about the subscription, whose session
-/// reading may have expired while the week's stays fresh.
-pub(super) fn week_only_reported(quota: &Quota) -> bool {
-    quota.fresh && has_week(quota) && !has_session(quota)
-}
-
 /// What is left on an account whose provider reports no window, said once
 /// instead of an empty tile.
 pub(super) fn nothing_reported(account: &Account) -> String {
     if let Some(why) = unavailable(account) {
         why
+    } else if account.quota.groups.is_none() {
+        "Usage is unavailable for this account.".into()
     } else if account.quota.observed_at.is_none() {
         "What is left on this account hasn't been read yet.".into()
     } else {
@@ -778,29 +713,6 @@ pub(super) fn share_note(
     (twice && !here).then_some("no longer registered here")
 }
 
-/// Whether an agent's own rule is said on its row rather than left to its
-/// account's menu: one set for it alone, one that needs the person (its
-/// target can't be moved to, or an automatic action is under way, failed or
-/// skipped saving), and, from a Core that names no origin, any rule that
-/// acts, since nothing says it is only its CLI's.
-pub(super) fn own_rule_shown(own: &AgentStrategy) -> bool {
-    let acting = own.handoff.as_ref().is_some_and(|handoff| {
-        matches!(
-            handoff.state,
-            HandoffState::Saving | HandoffState::Starting | HandoffState::Failed
-        ) || handoff.save_skipped.is_some()
-    });
-    match own.origin {
-        Some(StrategyOrigin::Agent) => true,
-        Some(StrategyOrigin::Cli | StrategyOrigin::Default) => {
-            own.target_unavailable.is_some() || acting
-        }
-        Some(StrategyOrigin::Unknown) | None => {
-            own.strategy != Strategy::NotifyOnly || own.target_unavailable.is_some() || acting
-        }
-    }
-}
-
 /// Whether Core recorded no use this week by the agent on any account of
 /// its CLI. A share Core could not measure is use, of an unknown size.
 pub(super) fn unused_this_week(binding: &Binding, pool: &Pool) -> bool {
@@ -968,6 +880,10 @@ pub(super) fn sign_in_reason(pool: &Pool, name: &str, local: bool) -> Option<Str
 /// Core's reason, or the CLI and the machine alone when a Core too old to
 /// give one is asked.
 pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
+    // It is missing, whatever else Core says of a sign-in from here.
+    if pool.can_install() {
+        return reason_words("not_installed", pool, &on_machine(name, local));
+    }
     sign_in_reason(pool, name, local)
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
 }
@@ -997,6 +913,19 @@ pub(in crate::desktop) fn start_blocked(pool: &Pool, updates: bool) -> String {
     }
 }
 
+/// Core is installing a CLI `on` a machine.
+pub(super) fn installing(runtime: &str, on: &str) -> String {
+    format!("Installing {} on {on}…", runtime_label(runtime))
+}
+
+/// What Install does, beside it: for more than the profile it is asked from.
+pub(super) fn install_reach(name: &str, local: bool) -> String {
+    format!(
+        "Install runs the CLI’s own installer, for every profile on {}.",
+        on_machine(name, local)
+    )
+}
+
 /// An account of `runtime`, or of any CLI, can't be added on a machine,
 /// and Core gives no reason.
 pub(super) fn no_sign_in(runtime: Option<&str>, name: &str, local: bool) -> String {
@@ -1015,7 +944,22 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
     let cli = runtime_label(&pool.runtime);
     let caps = &pool.capabilities;
     match code {
-        "not_installed" => format!("{cli} isn’t installed on {on}."),
+        "not_installed" => match &pool.install {
+            Some(Install::Running) => installing(&pool.runtime, on),
+            Some(Install::Failed { reason, .. }) => format!(
+                "{cli} couldn’t be installed on {on}: {}.",
+                match reason.as_deref() {
+                    Some("download_failed") => "its installer couldn’t be downloaded",
+                    Some("timed_out") => "it took too long and was stopped",
+                    Some("interrupted") => "Agent Interface Core stopped before it was done",
+                    Some("not_found_after") => {
+                        "its installer finished, but Agent Interface Core doesn’t find it"
+                    }
+                    _ => "its installer failed",
+                }
+            ),
+            None => format!("{cli} isn’t installed on {on}."),
+        },
         "unsupported_version" => match (
             caps.installed_version.as_deref(),
             caps.minimum_version.as_deref(),
@@ -1136,6 +1080,15 @@ pub(super) fn sign_in_refusal(failure: Failure, machine: &str, local: bool) -> S
     }
 }
 
+/// Why a sign-in didn't start while another to the same CLI is under way.
+pub(super) fn sign_in_under_way(runtime: &str) -> String {
+    format!(
+        "Another sign-in to {} is under way, maybe in another window or from before the app last \
+         closed. It ends when it expires.",
+        runtime_label(runtime)
+    )
+}
+
 /// The provider's name for the models an alert's limit covers, from the
 /// account as last read; none when it is the account's own or not known.
 pub(super) fn alert_group<'a>(alert: &Alert, snapshot: Option<&'a Snapshot>) -> Option<&'a str> {
@@ -1193,309 +1146,6 @@ pub(super) fn alert(alert: &Alert, group: Option<&str>, machine: &str, local: bo
         text.push_str(&format!(" Used by {}.", named(&agents)));
     }
     text
-}
-
-/// What the Agents tab says when the agents' strategies couldn't be read.
-pub(super) const STRATEGIES_UNREAD: &str = "Agent Interface Core didn\u{2019}t say what each agent \
-     does when its account gives out, so none is shown here.";
-
-/// When a strategy acts: "at 90% used or when nothing is left", or that
-/// it never does, with no condition set.
-pub(super) fn strategy_when(trigger: &Trigger) -> String {
-    let conditions: Vec<String> = [
-        trigger.used_pct.map(|pct| format!("at {pct}% used")),
-        trigger.exhausted.then(|| "when nothing is left".to_owned()),
-        trigger
-            .expired_login
-            .then(|| "when its login has ended".to_owned()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if conditions.is_empty() {
-        "never: no condition is set".into()
-    } else {
-        conditions.join(" or ")
-    }
-}
-
-/// A grace as the strategy menu says it.
-pub(super) fn grace(seconds: u32) -> String {
-    match seconds {
-        0 => "None".into(),
-        60 => "1 minute".into(),
-        seconds if seconds % 60 == 0 => format!("{} minutes", seconds / 60),
-        seconds => format!("{seconds} seconds"),
-    }
-}
-
-/// The strategy menu's choice of a model Core does not list for a move to
-/// another CLI's account: the one in force, when the strategy names one.
-pub(super) fn other_model(runtime: &str, label: &str, model: Option<&str>) -> String {
-    let place = format!("Move to {} \u{b7} {label}", runtime_label(runtime));
-    match model {
-        Some(model) => format!("{place} (other model: {model})"),
-        None => format!("{place} (other model\u{2026})"),
-    }
-}
-
-/// The line over the field naming that model.
-pub(super) fn model_prompt(runtime: &str, label: &str) -> String {
-    format!(
-        "Model to run on {} \u{b7} {label}, as its CLI names it",
-        runtime_label(runtime)
-    )
-}
-
-/// The most characters a model typed for a move may have.
-pub(super) const MODEL_LIMIT: usize = 1024;
-
-/// What the pane says of a longer one, which is not saved.
-pub(super) const MODEL_LONG: &str = "That model name is too long. Check what was pasted.";
-
-/// What the pane says while a model typed can't be saved yet.
-pub(super) const MODEL_WAITS: &str =
-    "The strategies are updating. Save the model again in a moment.";
-
-/// What the pane says when the account a typed model is for can't take the
-/// move any more.
-pub(super) const MODEL_TARGET_GONE: &str =
-    "That account can't take the move now. The model you typed is still here.";
-
-fn strategy_target(strategy: &Strategy, target: Option<&Target>) -> String {
-    target.map_or_else(
-        || "another account".to_owned(),
-        |target| match (strategy, target.model.as_deref()) {
-            (Strategy::SwitchCli { .. }, Some(model)) => format!(
-                "{} \u{b7} {} ({model})",
-                runtime_label(&target.runtime),
-                target.label
-            ),
-            (Strategy::SwitchCli { .. }, None) => {
-                format!("{} \u{b7} {}", runtime_label(&target.runtime), target.label)
-            }
-            _ => target.label.clone(),
-        },
-    )
-}
-
-fn unavailable_note(why: Unavailable) -> &'static str {
-    match why {
-        Unavailable::SignedOut => " \u{b7} can\u{2019}t move there now: it is signed out",
-        Unavailable::Retiring => " \u{b7} can\u{2019}t move there now: it is being removed",
-        Unavailable::NotManaged => {
-            " \u{b7} can\u{2019}t move there now: Agent Interface Core doesn\u{2019}t keep it"
-        }
-        Unavailable::Removed => " \u{b7} can\u{2019}t move there: it was removed",
-        Unavailable::CliChanged => {
-            " \u{b7} can\u{2019}t move there: it runs another CLI now, so choose again"
-        }
-        Unavailable::CurrentAccount => {
-            " \u{b7} can\u{2019}t move there: it is on that account already"
-        }
-        Unavailable::Exhausted => " \u{b7} can\u{2019}t move there now: it has nothing left",
-        Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
-    }
-}
-
-/// What an agent does when its account gives out, on its row: what, where
-/// to and when, its effective origin when Core names one, then why it can't
-/// move there now and how a move, or a stop, under way or last made stands.
-/// One done says nothing, unless the agent's work was not saved first: it
-/// stays the last made after the agent is started again.
-pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
-    let mut text = match &entry.strategy {
-        Strategy::NotifyOnly => "If its account gives out: only tells you".into(),
-        Strategy::StopAndWait => format!("Stops and waits {}", strategy_when(&entry.trigger)),
-        Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
-            format!(
-                "Moves to {} {}",
-                strategy_target(&entry.strategy, entry.target.as_ref()),
-                strategy_when(&entry.trigger)
-            )
-        }
-    };
-    text.push_str(match entry.origin {
-        Some(StrategyOrigin::Agent) => " \u{b7} set for this agent",
-        Some(StrategyOrigin::Cli) => " \u{b7} from CLI setting",
-        Some(StrategyOrigin::Default) => " \u{b7} default",
-        Some(StrategyOrigin::Unknown) | None => "",
-    });
-    if let Some(why) = entry.target_unavailable {
-        text.push_str(unavailable_note(why));
-    }
-    // Core gives a stop the states of a move and doesn't say which it is.
-    // Changing the strategy ends one still saving but not one starting, so
-    // from there on it may be the strategy before this one that acts.
-    let stops = entry.strategy == Strategy::StopAndWait;
-    let skipped = entry.handoff.as_ref().and_then(|handoff| {
-        let acted = matches!(
-            handoff.state,
-            HandoffState::Starting | HandoffState::Done | HandoffState::Failed
-        );
-        handoff.save_skipped.filter(|_| acted)
-    });
-    text.push_str(match entry.handoff.as_ref().map(|handoff| handoff.state) {
-        Some(HandoffState::Saving) if stops => " \u{b7} saving its work to stop now",
-        Some(HandoffState::Saving) => " \u{b7} saving its work to move now",
-        Some(HandoffState::Starting) => " \u{b7} taking action now",
-        Some(HandoffState::Failed) => " \u{b7} its last automatic action failed",
-        // Done says nothing, unless the agent's work was not saved first.
-        Some(HandoffState::Done) if skipped.is_some() => {
-            " \u{b7} its last automatic action was made"
-        }
-        Some(HandoffState::Done | HandoffState::Unknown) | None => "",
-    });
-    if let Some(why) = skipped {
-        text.push_str(" without saving its work first");
-        if why == SaveSkipped::ProviderBlocked {
-            text.push_str(", as its provider had already blocked it");
-        }
-    }
-    text
-}
-
-/// What a CLI does on a machine when an account gives out: action, target/model,
-/// conditions, grace, and unavailability. Never infers or prints a "default"
-/// label, because an unset/cleared managed CLI row and an explicit notify row
-/// can look identical on the wire.
-pub(super) fn cli_strategy_line(entry: &CliStrategy) -> String {
-    let mut text = match &entry.strategy {
-        Strategy::NotifyOnly => "If an account gives out: only tells you".into(),
-        Strategy::StopAndWait => format!("Stops and waits {}", strategy_when(&entry.trigger)),
-        Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
-            format!(
-                "Moves to {} {}",
-                strategy_target(&entry.strategy, entry.target.as_ref()),
-                strategy_when(&entry.trigger)
-            )
-        }
-    };
-    if entry.strategy != Strategy::NotifyOnly {
-        if entry.grace_seconds == 0 {
-            text.push_str(" \u{b7} no time to save work first");
-        } else {
-            text.push_str(&format!(
-                " \u{b7} {} to save work first",
-                grace(entry.grace_seconds)
-            ));
-        }
-    }
-    if let Some(why) = entry.target_unavailable {
-        text.push_str(unavailable_note(why));
-    }
-    text
-}
-
-/// Why a CLI strategy row on an offline machine is read-only.
-pub(super) fn cli_offline_readonly(machine: &str) -> String {
-    format!("Read-only while {machine} is offline.")
-}
-
-/// What the pane says for a strategy Core did not save. Core's refusals
-/// are answered from what each carries: the strategy as it stands, the
-/// bounds of what was out of range, or where the agent can move. Core
-/// refuses a model the CLI can't start with as it does an account the
-/// agent can't move to: with the account `asked` for still among those,
-/// it is most likely the model that was refused. Not for certain: an agent
-/// that came to run that CLI itself (`moved_cli`, when its row says so and
-/// the move asked for is the one it had)
-/// can't move there as to another CLI whatever the model, so that is said
-/// instead, and the model's sentence still offers choosing the move
-/// again.
-pub(super) fn strategy_refusal(
-    failure: Failure,
-    agent: &str,
-    asked: &Strategy,
-    moved_cli: bool,
-) -> String {
-    strategy_refusal_inner(failure, agent, asked, moved_cli, None)
-}
-
-/// What the pane says for a per-CLI strategy Core did not save.
-pub(super) fn cli_strategy_refusal(
-    failure: Failure,
-    source_runtime: &str,
-    asked: &Strategy,
-) -> String {
-    strategy_refusal_inner(
-        failure,
-        runtime_label(source_runtime),
-        asked,
-        false,
-        Some(source_runtime),
-    )
-}
-
-fn strategy_refusal_inner(
-    failure: Failure,
-    subject: &str,
-    asked: &Strategy,
-    moved_cli: bool,
-    source_runtime: Option<&str>,
-) -> String {
-    let refused = match failure {
-        Failure::Refused(refused) => refused,
-        other => return refusal(other, None),
-    };
-    let said = match refused.reason.as_deref() {
-        Some("stale_revision") => Some(format!(
-            "{subject}\u{2019}s strategy changed since it was shown, so nothing was saved. Showing \
-             it as it is now."
-        )),
-        Some("out_of_range") => match (refused.field.as_deref(), refused.min, refused.max) {
-            (Some("grace_seconds"), Some(min), Some(max)) => Some(format!(
-                "The time {subject} gets to save its work must be from {min} to {max} seconds. \
-                 Nothing was saved."
-            )),
-            (Some("trigger.used_pct"), Some(min), Some(max)) => Some(format!(
-                "The percentage used must be from {min} to {max}. Nothing was saved."
-            )),
-            _ => None,
-        },
-        Some("target_not_valid") => {
-            let names: Vec<&str> = refused
-                .valid_targets
-                .iter()
-                .map(|target| target.label.as_str())
-                .collect();
-            let model = match asked {
-                Strategy::SwitchCli {
-                    runtime,
-                    model,
-                    target_account_id,
-                } if source_runtime.is_none_or(|source| source != runtime) => refused
-                    .valid_targets
-                    .iter()
-                    .find(|target| target.account_id == *target_account_id)
-                    .map(|target| (model, target)),
-                _ => None,
-            };
-            Some(if moved_cli {
-                format!(
-                    "{subject} runs another CLI now than its move was set for, so nothing was \
-                     saved. Choose where it moves again."
-                )
-            } else if let Some((model, target)) = model {
-                format!(
-                    "{subject} can\u{2019}t run the model {model} on {} \u{b7} {}, so nothing was \
-                     saved. Choose another model, or choose where it moves again.",
-                    runtime_label(&target.runtime),
-                    target.label
-                )
-            } else if names.is_empty() {
-                format!("{subject} has no account it can move to now. Nothing was saved.")
-            } else {
-                format!(
-                    "{subject} can\u{2019}t move to that account now, so nothing was saved. It can \
-                     move to: {}.",
-                    names.join(", ")
-                )
-            })
-        }
-        _ => None,
-    };
-    said.unwrap_or_else(|| refusal(Failure::Refused(refused), None))
 }
 
 /// A few names, so a notice stays short enough to leave the controls in
@@ -1929,6 +1579,8 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
         (format!("Same as {agent}"), target.to_owned())
     } else if let Some(id) = pinned {
         (label(snapshot, id).to_owned(), "Fixed".to_owned())
+    } else if binding.next_account_source != Some(NextAccountSource::Default) {
+        ("Source unknown".to_owned(), target.to_owned())
     } else if let Some(id) = default {
         ("Use default".to_owned(), label(snapshot, id).to_owned())
     } else {
@@ -1941,7 +1593,12 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
     let moves = match binding.binding {
         BindingKind::Stopped => Some(format!("Stopped · Next start · {target}")),
         BindingKind::Managed if running.is_some() => {
-            (running != next || (!inherited && next != pinned.or(default))).then(|| {
+            let expected = match binding.next_account_source {
+                Some(NextAccountSource::Default) => default,
+                Some(NextAccountSource::Pin) => pinned,
+                _ => next,
+            };
+            (running != next || next != expected).then(|| {
                 let now = running.map_or("Unknown", |id| label(snapshot, id));
                 format!("Running · {now} · Next start · {target}")
             })
@@ -1961,12 +1618,12 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
 /// whether the agent would inherit an account or follow the CLI default.
 pub(super) fn follow_choice(binding: &Binding, pool: &Pool, snapshot: &Snapshot) -> String {
     match binding.next_account_source {
-        Some(NextAccountSource::Pin) => "No fixed account".to_owned(),
+        None | Some(NextAccountSource::Pin) => "No fixed account".to_owned(),
         Some(NextAccountSource::SwarmInitiator) => {
             let cell = agent_cell(binding, snapshot);
             format!("{} · {}", cell.primary, cell.secondary)
         }
-        _ => pool.default_account_id.as_deref().map_or_else(
+        Some(NextAccountSource::Default) => pool.default_account_id.as_deref().map_or_else(
             || "Use default (none set)".to_owned(),
             |id| format!("Use default · {}", label(snapshot, id)),
         ),
@@ -2177,6 +1834,8 @@ fn no_figure(account: &Account) -> &'static str {
         "Checking\u{2026}"
     } else if failed(quota) {
         "Not read"
+    } else if quota.groups.is_none() {
+        "Usage unavailable"
     } else if quota.observed_at.is_none() && !unreported(quota) {
         "Not read yet"
     } else {
@@ -2186,62 +1845,32 @@ fn no_figure(account: &Account) -> &'static str {
 
 /// An account's lines on the Accounts tab: one for each quota group Core
 /// reports, more where a group has several windows of a kind; one line
-/// saying why where there is no window. A Core that sends the week and the
-/// session alone gives one line of the two.
+/// saying why where there is no window.
 pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
     let quota = &account.quota;
+    let groups = quota.groups.as_deref().unwrap_or_default();
     if quota.state == QuotaState::SignedOut {
         // Only the week as last known, faded.
-        let week = quota.week_left().map(|left| Reading {
-            figure: format!("{}%", left.round() as i64),
-            fraction: Some((left / 100.0) as f32),
-            level: Level::Stale,
-            tip: format!(
-                "This week \u{b7} {}% left \u{b7} {}",
-                left.round() as i64,
-                last_known(quota)
-            ),
-        });
+        let week = groups
+            .first()
+            .and_then(|group| group.windows.iter().find(|w| w.id == "week" && !w.disabled))
+            .and_then(Window::left)
+            .map(|left| Reading {
+                figure: format!("{}%", left.round() as i64),
+                fraction: Some((left / 100.0) as f32),
+                level: Level::Stale,
+                tip: format!(
+                    "This week \u{b7} {}% left \u{b7} {}",
+                    left.round() as i64,
+                    last_known(quota)
+                ),
+            });
         return vec![Line {
             group: "Signed out".into(),
             week,
             ..Line::default()
         }];
     }
-    let alone;
-    let groups = match &quota.groups {
-        Some(groups) => groups.as_slice(),
-        None => {
-            let own = |id: &str, minutes, used_pct, resets_at: &Option<String>| Window {
-                id: id.into(),
-                minutes,
-                used_pct,
-                resets_at: resets_at.clone(),
-                ..Window::default()
-            };
-            alone = [Group {
-                windows: [
-                    own(
-                        "session",
-                        None,
-                        quota.session_used_pct,
-                        &quota.session_resets_at,
-                    ),
-                    own(
-                        "week",
-                        Some(10080),
-                        quota.week_used_pct,
-                        &quota.week_resets_at,
-                    ),
-                ]
-                .into_iter()
-                .filter(|window| window.used_pct.is_some() || window.resets_at.is_some())
-                .collect(),
-                ..Group::default()
-            }];
-            alone.as_slice()
-        }
-    };
     let mut lines = Vec::new();
     for group in groups {
         let shorts: Vec<&Window> = group.windows.iter().filter(|w| short(w)).collect();
@@ -2302,7 +1931,7 @@ pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
                 .collect::<Vec<_>>()
                 .join(" \u{b7} ");
             lines.push(Line {
-                id: quota.groups.is_some().then(|| group.id.clone()),
+                id: Some(group.id.clone()),
                 group: group_name,
                 group_tip: None,
                 session: session.map(|window| reading(quota, window, now)),
@@ -2322,42 +1951,4 @@ pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
         });
     }
     lines
-}
-
-/// [`strategy_short`] for an agent's row, after how an automatic action under
-/// way or last made stands, so a narrow row cuts the rule before the news; and
-/// whether that needs the person. [`strategy_line`] says the whole of it.
-pub(super) fn strategy_row(entry: &AgentStrategy) -> (String, bool) {
-    let rule = strategy_short(&entry.strategy, entry.target.as_ref());
-    let handoff = entry.handoff.as_ref();
-    let state = handoff.map(|handoff| handoff.state);
-    let news = match state {
-        Some(HandoffState::Saving) => "Saving its work",
-        Some(HandoffState::Starting) => "Taking action",
-        Some(HandoffState::Failed) => "Last action failed",
-        Some(HandoffState::Done)
-            if handoff.is_some_and(|handoff| handoff.save_skipped.is_some()) =>
-        {
-            "Work not saved"
-        }
-        Some(HandoffState::Done | HandoffState::Unknown) | None => "",
-    };
-    let attention = entry.target_unavailable.is_some() || state == Some(HandoffState::Failed);
-    if news.is_empty() {
-        (rule, attention)
-    } else {
-        (format!("{news} \u{b7} {rule}"), attention)
-    }
-}
-
-/// What a CLI or an agent does when its account runs out, in a few words
-/// for a select: "Tell me", "Stop and wait", "Move to Claude Code 3".
-pub(super) fn strategy_short(strategy: &Strategy, target: Option<&Target>) -> String {
-    match strategy {
-        Strategy::NotifyOnly => "Tell me".into(),
-        Strategy::StopAndWait => "Stop and wait".into(),
-        Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
-            format!("Move to {}", strategy_target(strategy, target))
-        }
-    }
 }

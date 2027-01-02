@@ -11,7 +11,6 @@ fn snapshot() -> Snapshot {
         request_id: "request-a".into(),
         first_result: None,
         cancellation_result: None,
-        legacy: false,
     }
 }
 fn event(s: &Snapshot) -> Event {
@@ -232,13 +231,17 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     let taken = serde_json::json!({"detail": {"code": "conflict", "message": "guide is taken"}});
     let moving = serde_json::json!({"detail": {"code": "home_moving",
         "message": "the profile's home is moving", "retry_after": 30}});
+    let changed = serde_json::json!({"detail": {"code": "binding_mismatch",
+        "message": "Profile binding does not match."}});
     let (_directory, profile, server) = served_socket(vec![
         (200, identity),
         (504, unknown),
         (503, moving.clone()),
+        (409, changed.clone()),
         (200, started),
         (409, taken),
         (503, moving),
+        (409, changed),
     ]);
     let first = "019a7c105c407a108b203c40d5e6f708";
     let mut request = Request {
@@ -257,6 +260,13 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
         .home_refusal()
         .unwrap();
     assert_eq!(attempt(&request, true), Answer::Unknown(Some(said.into())));
+    // Nor does a service that changed since. Going back would drop the request,
+    // so the page doesn't ask for that.
+    let Answer::Unknown(Some(since)) = attempt(&request, true) else {
+        panic!("the earlier send has no known result")
+    };
+    assert!(!since.contains("Go back"), "{since}");
+    assert!(since.contains("look for the agent"), "{since}");
     assert_eq!(attempt(&request, true), Answer::Started("guide".into()));
     // A refusal is final: what follows it is a new request with a new ID.
     request.request_id = "019a7c105c407a108b203c40d5e6f709".into();
@@ -264,8 +274,10 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
         attempt(&request, false),
         Answer::Refused("guide is taken".into())
     );
-    // Nor was a first one taken by it.
+    // Nor was a first one taken by either.
     assert_eq!(attempt(&request, false), Answer::Stopped(said.into()));
+    let other = crate::desktop::profile_management::secrets::CHANGED;
+    assert_eq!(attempt(&request, false), Answer::Stopped(other.into()));
     let requests = server.join().unwrap();
     let id = |at: usize| {
         requests[at]
@@ -276,7 +288,46 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     assert_eq!(id(1).as_deref(), Some(first));
     assert_eq!(id(2).as_deref(), Some(first));
     assert_eq!(id(3).as_deref(), Some(first));
-    assert_eq!(id(4).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
+    assert_eq!(id(4).as_deref(), Some(first));
+    assert_eq!(id(5).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
+}
+
+/// Add agent holds no connection: each try reads the profile's entry anew, and
+/// one that names another machine by now, or speaks another protocol, is
+/// refused before anything is sent.
+#[test]
+fn a_service_that_changed_before_a_repeat_is_said_as_one_that_refused_it() {
+    let (directory, profile, server) = served_socket(Vec::new());
+    // Nothing listens from here on: a try that connected would say that the
+    // profile could not be reached.
+    server.join().unwrap();
+    let mut entry = served_identity();
+    entry["state"] = "serving".into();
+    entry["socket"] = serde_json::json!(directory.path().join("api.sock"));
+    entry["tmux_socket"] = "/run/profile/tmux.sock".into();
+    entry["credential_reference"] = serde_json::json!({"type": "socket"});
+    let mut elsewhere = entry.clone();
+    elsewhere["machine"]["id"] = "6f2c9e0d1b7a4e38".into();
+    let mut newer = entry;
+    newer["protocol_version"] = 3.into();
+    let mut request = Request {
+        client: no_client(),
+        connection: None,
+        profile,
+        start: Start::new("guide", std::path::Path::new("/a"), "claude", None, None).unwrap(),
+        create: None,
+        request_id: "019a7c105c407a108b203c40d5e6f708".into(),
+        elsewhere: None,
+    };
+    let other = crate::desktop::profile_management::secrets::CHANGED;
+    for entry in [elsewhere, newer] {
+        request.client = super::super::tests::fake_show_cli(directory.path(), &entry);
+        assert_eq!(attempt(&request, false), Answer::Stopped(other.into()));
+        let Answer::Unknown(Some(since)) = attempt(&request, true) else {
+            panic!("the earlier send has no known result")
+        };
+        assert!(since.contains("look for the agent"), "{since}");
+    }
 }
 
 /// For a request with a connection, which asks none.
@@ -350,7 +401,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
         Some(("Try again", Then::Fresh))
     );
 
-    // Served answer mapping covers started, exited-with-reason, refused, and binding change.
+    // Served answer mapping covers started, exited-with-reason and refused.
     assert_eq!(
         answer(Ok(Started {
             ok: true,
@@ -379,10 +430,6 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
         answer(Err(AddError::Connection(ProfileError::Refused(422)))),
         Answer::Stopped("The profile refused the start (422).".into())
     );
-    assert!(matches!(
-        answer(Err(AddError::Connection(ProfileError::BindingMismatch))),
-        Answer::Stopped(why) if why.contains("service changed")
-    ));
 }
 
 #[test]
@@ -453,6 +500,36 @@ fn progress_matches_rejects_mismatched_stale_and_out_of_order_events() {
     ));
 }
 
+/// Run until the start that `starting` looks at was answered. It has a thread
+/// of its own, so the test's executor can be idle before that.
+#[track_caller]
+fn until_answered(cx: &mut gpui::VisualTestContext, starting: impl Fn(&gpui::App) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if !cx.read(&starting) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start wasn't answered"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// [`until_answered`] for the start that `page` shows, if any.
+#[track_caller]
+pub(in crate::desktop::profile_management) fn until_page_answered(
+    cx: &mut gpui::VisualTestContext,
+    page: &Entity<crate::desktop::profile_management::Management>,
+) {
+    until_answered(cx, |cx| {
+        let setup = page.read(cx).setup.as_ref();
+        setup.is_some_and(|(pane, _)| pane.read(cx).starting())
+    });
+}
+
 fn started_reply(name: &str) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
@@ -468,10 +545,38 @@ fn started_reply(name: &str) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn two_slow_first_agent_starts_leave_linux_workers_available() {
+    use crate::desktop::views::dispatch_tests::two_slow_answers;
+
+    let dir = tempfile::tempdir().unwrap();
+    let answers = two_slow_answers(
+        "POST",
+        |_| "/api/agents/start".into(),
+        |executor, core, name| {
+            let request = Request {
+                client: no_client(),
+                profile: core.profile(),
+                connection: Some(core.connection()),
+                start: Start::new(name, dir.path(), "claude", None, None).unwrap(),
+                create: None,
+                request_id: uuid::Uuid::now_v7().simple().to_string(),
+                elsewhere: None,
+            };
+            dispatch(request, false, executor)
+        },
+    );
+    for answer in answers {
+        assert!(matches!(answer, Answer::Refused(_)), "{answer:?}");
+    }
+}
+
 #[gpui::test]
 fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
     cx: &mut gpui::TestAppContext,
 ) {
+    crate::desktop::tests::allow_external_wakes(cx);
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("fresh-agent");
     let server = crate::desktop::tests::FakeCore::start("setup-start");
@@ -512,7 +617,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
     });
     let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     assert!(folder.is_dir());
     let post = server.wait_for_request(0, "POST", "/api/agents/start");
@@ -531,6 +636,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
 fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_escape(
     cx: &mut gpui::TestAppContext,
 ) {
+    crate::desktop::tests::allow_external_wakes(cx);
     let server = crate::desktop::tests::FakeCore::start("setup-elsewhere");
     server.enqueue(
         "POST",
@@ -574,7 +680,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
     });
     let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     pane.read_with(cx, |view, _| {
         assert!(view.running());
@@ -596,6 +702,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
 
 #[gpui::test]
 fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::TestAppContext) {
+    crate::desktop::tests::allow_external_wakes(cx);
     let dir = tempfile::tempdir().unwrap();
     let server = crate::desktop::tests::FakeCore::start("setup-retry");
     server.enqueue(
@@ -625,7 +732,7 @@ fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::Tes
 
     let (pane, cx) = cx.add_window_view(|_, cx| Pane::served(request, "Back", cx));
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     pane.read_with(cx, |view, _| {
         assert!(!view.running());
@@ -633,7 +740,7 @@ fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::Tes
 
     assert!(pane.update(cx, |view, cx| view.retry(cx)));
     cx.refresh().unwrap();
-    cx.run_until_parked();
+    until_answered(cx, |cx| pane.read(cx).starting());
 
     let requests = server.requests();
     assert_eq!(requests.len(), 2);

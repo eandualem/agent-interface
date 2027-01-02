@@ -12,7 +12,7 @@ use agent_interface_roster::profiles::machines::{
 };
 use gpui::{App, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
-use super::{Section, copy, ui};
+use super::{Section, copy, home_move::request, ui};
 use crate::desktop::{
     design::{colors, tokens},
     name::{NameEvent, NameField},
@@ -397,7 +397,7 @@ impl Section {
                 .map(|(field, _)| field.read(cx).value().trim().to_owned())
                 .filter(|dir| !dir.is_empty())
         });
-        let request = ReplaceCheckRequest::new(to_machine, typed_dir);
+        let check = ReplaceCheckRequest::new(to_machine, typed_dir);
         let check_request_id = uuid::Uuid::now_v7().simple().to_string();
         self.replace.check_generation = self.replace.check_generation.wrapping_add(1);
         let generation = self.replace.check_generation;
@@ -408,9 +408,9 @@ impl Section {
         self.replace.changed_warning = keep_changed_warning;
         self.replace.note = None;
         cx.notify();
-        let work = cx
-            .background_executor()
-            .spawn(async move { connection.replace_check(&agent, &request, &check_request_id) });
+        let work = request(cx.background_executor(), move || {
+            connection.replace_check(&agent, &check, &check_request_id)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             let _ = this.update(cx, |section, cx| {
@@ -584,7 +584,7 @@ impl Section {
         cx.notify();
         let req = pending.clone();
         let profile_id = self.profile_id.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = request(cx.background_executor(), move || {
             connection.replace_execute(&req.agent, &req.execute, &req.request_id)
         });
         cx.spawn(async move |this, cx| {

@@ -59,8 +59,6 @@ def notices(destination, target, native, env, tmux):
         "agent-interface-core-release@0.1.0 (vendored from Agent Interface Core, crates/release)\n\n"
         + (ROOT / "crates/release/LICENSE").read_text().strip()
     )
-    if target.endswith("unknown-linux-gnu"):
-        rust.append((ROOT / "packaging/wayland-notices.txt").read_text())
     (destination / "RUST-LICENSES.txt").write_text("\n\n".join(rust) + "\n")
     chunks = ["Native and embedded components\n==============================\n",
               (ROOT / "packaging/extra-notices.txt").read_text()]

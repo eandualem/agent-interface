@@ -32,7 +32,7 @@ from window import open_window, window_manager
 
 NOW = datetime.now(timezone.utc)
 LOCAL, FAR, MNAME = DEFAULT_MACHINE, "e" * 64, "linux-build-1"
-MODE = dict(view=None, fail=False, empty=False, fresh=False, waiting=False)  # what the provider answers; toggled between shots
+MODE = dict(view=None, fail=False, empty=False, fresh=False, waiting=False, missing=False)  # what the provider answers; toggled between shots
 BROKEN = []  # fixture errors outside a failure mode asked for; any fails the run
 
 
@@ -449,7 +449,7 @@ def span(id, minutes, used, resets):
 
 def account(id, rt, label, hint, groups, by, out=False):
     first = lambda win, f: next((w[f] for w in (groups[0]["windows"] if groups else []) if w["id"] == win), None)
-    return dict(id=id, runtime=rt, label=label, origin="usage", hint=hint, covering_for=[], week_start=at(-72), usage_by_agent=by,
+    return dict(id=id, runtime=rt, label=label, origin="usage", hint=hint, week_start=at(-72), usage_by_agent=by,
                 usage_coverage="unavailable" if out else "measured",
                 quota=dict(state="signed_out" if out else "healthy", fresh=not out, observed_at=None if out else at(0), checking=False,
                            unavailable_reason="signed_out" if out else None, groups=groups, week_used_pct=first("week", "used_pct"),
@@ -469,28 +469,38 @@ def accounts(machine, empty):
     runtimes = [dict(runtime="antigravity", default_account_id="ag", capabilities=caps, items=[account("ag", "antigravity", "Antigravity CLI", "e\u2022\u2022\u2022@example.org", [
                     dict(id="gemini", label="Gemini", windows=[span("session", 300, 5.0, at(3)), span("week", 10080, 27.0, at(118))])], by("ag"))]),
                 dict(runtime="claude", default_account_id="cc4", capabilities=caps, items=[
-                    account("cc3", "claude", "Claude Code 3", "w\u2022\u2022\u2022@example.org", week(2.0, 142), by("cc3")),
+                    account("cc3", "claude", "Claude Code — Platform Engineering Team", "w\u2022\u2022\u2022@example.org", week(2.0, 142), by("cc3")),
                     account("cc4", "claude", "Claude Code 4", "p\u2022\u2022\u2022@example.org", week(34.0, 46), by("cc4")),
                     account("cc2", "claude", "Claude Code 2", None, [], [], out=True)]),
-                dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2"))])]
+                dict(runtime="codex", default_account_id="cx2", capabilities=caps, items=[
+                    account("cx2", "codex", "Codex 2", "p\u2022\u2022\u2022@example.org", week(38.0, 118), by("cx2")),
+                    account("cx1", "codex", "Codex 1", "w\u2022\u2022\u2022@example.org", week(12.0, 92), by("cx1"))])]
+    if MODE["missing"] and machine == FAR:  # CLIs it lacks: one installing, one that couldn't be, one not asked for
+        lacks = dict(caps, managed=False, managed_modes=[], sign_in=False, remote_sign_in=False, reason="not_installed", remote_sign_in_reason="not_installed",
+                     install=dict(supported=True, reason=None))
+        failed = dict(state="failed", reason="download_failed", detail="curl: (6) Could not resolve host: chatgpt.com")
+        for name, install in (("antigravity", dict(state="running")), ("codex", failed), ("opencode", None)):
+            runtimes = [pool for pool in runtimes if pool["runtime"] != name]
+            runtimes.append(dict(runtime=name, default_account_id=None, capabilities=lacks, install=install, items=[]))
+    for pool in runtimes:
+        pool.update(auto_switch=None, last_default_switch=None)
+        if pool["runtime"] == "claude":
+            pool.update(auto_switch=dict(used_pct=95, next_account_id="cc3"),
+                        last_default_switch=dict(at=ago(24), from_account_id="cc3", to_account_id="cc4",
+                                                 used_pct=None, by="agent", agent="atlas"))
+        elif pool["runtime"] == "codex":
+            pool["last_default_switch"] = dict(at=ago(48), from_account_id="cx1", to_account_id="cx2",
+                                               used_pct=None, by="owner", agent=None)
     rows = [dict(registration_id=ID[a], agent=a, runtime=next(r[1] for r in ROSTER if r[0] == a), mode="sandboxed", live_mode="sandboxed", mode_pending_until_restart=False,
+                 next_account_source="default",
                  binding="managed", pinned_account_id="cc3" if a == CORE else None, effective_account_id=x, next_account_id=x, pending_until_restart=False) for a, x, _ in USE]
     for row in rows:
         if row["agent"] == CORE:
             row["next_account_source"] = "pin"
         elif row["agent"] == MEMBER:
             row.update(next_account_source="swarm_initiator", next_account_from=dict(registration_id=ID[CORE], agent=CORE))
-    return dict(schema_version=1, contract_version=2, machine=machine, machine_name=MNAME, revision=12, config_revision=7, attention_count=1,
+    return dict(schema_version=1, contract_version=3, machine=machine, machine_name=MNAME, revision=12, config_revision=7, attention_count=1,
                 runtimes=[] if empty else runtimes, agents=[] if empty else rows)
-
-
-def strategies():
-    targets = [dict(runtime="claude", account_id=a, label=l, models=["opus", "sonnet"]) for a, l in (("cc3", "Claude Code 3"), ("cc4", "Claude Code 4"))]
-    targets.append(dict(runtime="codex", account_id="cx2", label="Codex 2", models=["gpt-6.3-astra"]))
-    rule = lambda **k: dict(machine_id=LOCAL, strategy=dict(kind="notify_only"), trigger=dict(used_pct=None, exhausted=False, expired_login=False),
-                            grace_seconds=300, target=None, target_unavailable=None, valid_targets=targets, **k)
-    return dict(revision=4, strategies=[rule(agent=a, registration_id=ID[a], origin="cli", handoff=None) for a, _, _ in USE],
-                cli_strategies=[rule(source_runtime=rt) for rt in ("antigravity", "claude", "codex")])
 
 
 def find_node(nodes, id):
@@ -518,12 +528,14 @@ def answer(path, q, served):
     p = path.strip("/").split("/")
     empty = lambda view: MODE["empty"] and MODE["view"] == view
     if path == "/health":
-        return 200, dict(status="ok", version="0.5.6", **(dict(tools_missing=TOOLS) if MODE["view"] == "github" else {}))
+        return 200, dict(status="ok", version="0.5.9", **(dict(tools_missing=TOOLS) if MODE["view"] == "github" else {}))
     if path in GITHUB and MODE["view"] == "github":
         return 200, json.loads((ROOT / "crates/roster/src/profiles" / GITHUB[path]).read_text())
     if path == "/api/profile":
-        return 200, dict(served, display_name="Work", core_version="0.5.6", home=True, machine=dict(id=LOCAL, name=MNAME),
-                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
+        return 200, dict(served, display_name="Work", core_version="0.5.9", home=True, machine=dict(id=LOCAL, name=MNAME),
+                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1", "default_account_switch_v1"])
+    if path == "/api/profile/home":
+        return 404, dict(detail=dict(code="not_found", message="the API has no such route"))
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())
     if path == "/api/agents/states":
@@ -600,8 +612,6 @@ def answer(path, q, served):
         return 200, accounts(q.get("machine") or LOCAL, empty("usage"))
     if path.startswith("/api/runtime-accounts/sign-ins/"):
         return next(((200, one) for one in WAITING.values() if one["id"] == p[-1]), (404, {}))
-    if path == "/api/runtime-accounts/strategies":
-        return 200, strategies()
     if path in ("/api/runtime-accounts/alerts", "/api/runtime-accounts/attention"):
         return 200, dict(revision=1, items=[], alerts=[])
     if path == "/api/profile/auth-migration":
@@ -946,6 +956,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if "Agents" in at:
                     ui.click_on(at["Agents"])
                     shot(v, "agents")
+                    ui.resize(900, 800)
+                    shot(v, "agents-narrow-900")
+                    ui.resize(W, H)
                     # The menu of the agent with an account of its own, the pointer on another one.
                     bottom = ui.size[1] - 40
                     row = ui.wait(CORE, min_x=280, max_x=W * 2 // 3, max_y=bottom)
@@ -1042,6 +1055,17 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         ui.resize(W, H)
                     ui.key("Escape")
                 MODE["waiting"] = False
+                MODE["missing"] = True  # CLIs the other machine lacks, and the card of one of them
+                heading = click("Add", tries=5) and ui.wait("SIGN", min_x=280)  # above the machines
+                if heading and click("mac-mini", last=True, min_x=heading["left"] - 10, min_y=heading["top"]) and ui.wait("Install", min_x=280):
+                    shot(v, "install")
+                    ui.resize(640, 420)
+                    shot(v, "install-small")
+                    ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=40)
+                    shot(v, "install-small-end")
+                    ui.resize(W, H)
+                ui.key("Escape")
+                MODE["missing"] = False
 
             def small_github(v):  # the smallest window: the lines whole, the button below its own
                 ui.resize(640, 420)

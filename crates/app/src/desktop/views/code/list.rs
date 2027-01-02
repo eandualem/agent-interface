@@ -117,7 +117,11 @@ impl Code {
                     scroll = scroll.child(listing::nothing("Reading…"));
                 }
                 LoadingState::Nothing | LoadingState::Ready if shown.is_empty() => {
-                    scroll = scroll.child(listing::nothing(nothing_line(&shown, &self.list)));
+                    scroll = scroll.child(listing::nothing(super::super::selection::text(
+                        self,
+                        nothing_line(&shown, &self.list),
+                        cx,
+                    )));
                 }
                 LoadingState::Nothing | LoadingState::Ready => {}
             }
@@ -482,7 +486,7 @@ pub(super) fn format_count(n: u64) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use std::{
         collections::BTreeMap,

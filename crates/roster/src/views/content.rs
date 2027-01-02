@@ -78,9 +78,9 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
 
 /// [`read`], given what the last read of a [`Request::reusable`] request
 /// brought (which comes back when nothing in it changed) and the app's private
-/// staging directory (`0700`, beside settings) for unnamed temporary files
-/// when `connection` lists `document_streams_v1`. Never falls back to the
-/// system temporary directory when `staging_dir` is `None`.
+/// staging directory (`0700`, beside settings) for unnamed temporary files used
+/// by streamed Document reads. Never falls back to the system temporary
+/// directory when `staging_dir` is `None`.
 pub fn read_knowing(
     connection: &Connection,
     request: &Request,
@@ -199,9 +199,8 @@ pub fn newest_document(
     known: &super::DocumentMetadata,
 ) -> Result<Option<super::DocumentMetadata>, Error> {
     let api = Api::new(connection, &|| true);
-    let streamed = connection.document_streams_listed();
     let result = documents::newest(&api, &known.document_id)
-        .map(|newest| newest.map(|newest| documents::advance(known, &newest, streamed)));
+        .map(|newest| newest.map(|newest| documents::advance(known, &newest)));
     finish(&api, result)
 }
 

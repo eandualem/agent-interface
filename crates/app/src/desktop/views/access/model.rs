@@ -1309,7 +1309,7 @@ impl Model {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     #[test]
     fn ssh_grants_and_refusal_survive_overviews_until_the_detail_clears_them() {
@@ -1888,12 +1888,26 @@ mod tests {
         };
         let said = |agent: &Agent| fold_summary(Fold::Folders, agent, &Model::default(), false);
         let summary = |agent: &Agent| said(agent).unwrap().value;
-        let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
-        assert_eq!(summary(&sandboxed), "Only its own folder");
-        // Waiting to become sandboxed, with what runs now not named.
-        let mut waiting = sandboxed.clone();
-        waiting.access.mode_pending_until_restart = Some(true);
-        assert_eq!(summary(&waiting), "No folder grants");
+        let mut sandboxed = agent("boxed", None, None, Mode::Sandboxed);
+        // Also while it surely runs sandboxed: its machine may open folders to all its
+        // agents, which isn't known here.
+        let running: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+        ))
+        .unwrap();
+        sandboxed.access.restart_context = running.restart_context;
+        sandboxed.access.mode_pending_until_restart = Some(false);
+        sandboxed.access.live_mode = Some(Mode::Sandboxed);
+        sandboxed.access.development_access = serde_json::from_value(json!({
+            "enabled": false,
+            "live": false,
+            "available": true,
+            "note": null,
+            "read_only": ["/tools"],
+            "writable": [],
+        }))
+        .unwrap();
+        assert_eq!(summary(&sandboxed), "No folder grants");
         let mut loose = agent("loose", None, None, Mode::Unsandboxed);
         assert_eq!(summary(&loose), "No folder grants");
         loose.access.execution_access.grants = vec![
@@ -1950,6 +1964,26 @@ mod tests {
         );
         loose.access.execution_access.grants.remove(0);
         assert_eq!(said(&loose).unwrap().note, None);
+    }
+
+    #[test]
+    fn a_browser_that_an_agent_has_is_said_before_the_list_names_it() {
+        use super::super::agents::{Fold, fold_summary};
+        let mut web = agent("web", None, None, Mode::Sandboxed);
+        let model = Model {
+            browsers_read: true,
+            ..Model::default()
+        };
+        let said = |agent: &Agent| fold_summary(Fold::Browsers, agent, &model, false);
+        assert_eq!(said(&web).unwrap().value, "None");
+        let browser = Grant::Browser {
+            machine: None,
+            machine_name: None,
+            browser: "new".into(),
+        };
+        web.access.execution_access.grants =
+            vec![grant_entry("g", browser, GrantStatus::ActiveInLaunch)];
+        assert_eq!(said(&web).unwrap().value, "A browser not read yet");
     }
 
     #[test]

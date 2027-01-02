@@ -55,10 +55,10 @@ def with_core(draw, *, workspace, away=None):
         served.update(home=True, capabilities=["home_moves_v1"], display_name="Work")
         served["machine"]["name"] = "laptop"
         other = json.loads((EXAMPLES / "home-check-request.json").read_text())["machine"]
-        machines = [dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online", version="0.5.6", membership_generation="1"),
-                    dict(id=other, name="desktop", home=False, state="online", version="0.5.6", membership_generation="1")]
+        machines = [dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online", version="0.5.9", membership_generation="1"),
+                    dict(id=other, name="desktop", home=False, state="online", version="0.5.9", membership_generation="1")]
         core = dict(away=away, held=threading.Event(), replies={
-            "/health": (200, dict(healthy=True, version="0.5.6")),
+            "/health": (200, dict(healthy=True, version="0.5.9")),
             "/api/profile": (200, served),
             "/api/profile/machines": (200, dict(machines=machines)),
             "/api/peer-connections": (200, dict(local_id="local", invitations=[], connections=[], pending_reviews=0)),

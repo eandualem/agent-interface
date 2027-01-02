@@ -35,7 +35,7 @@ use super::{
 };
 
 mod render;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;
 
 /// How long after its stream ends it is opened again.

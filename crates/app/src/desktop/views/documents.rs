@@ -1,5 +1,6 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
+pub(super) mod find;
 mod media;
 mod more;
 mod outline;
@@ -42,12 +43,6 @@ type Revision = (u64, String);
 
 fn revision(metadata: &DocumentMetadata) -> Revision {
     (metadata.id, metadata.content_sha256.clone())
-}
-
-fn streamed(pane: &ViewPane) -> bool {
-    pane.connection
-        .as_ref()
-        .is_some_and(agent_interface_roster::profiles::Connection::document_streams_listed)
 }
 
 #[derive(Default)]
@@ -107,6 +102,8 @@ pub(super) struct State {
     /// When a press outside closed the Headings menu, so that press does not
     /// open it again on its button.
     outline_dismissed: Option<((), Instant)>,
+    /// The bar that finds text in the page, once it was opened over one.
+    find: Option<find::Bar>,
     /// The document whose history could not be read on this visit, by ID:
     /// its bar keeps the older and newer arrows until it is opened again or
     /// read again.
@@ -787,8 +784,17 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
         figures.bind_generation(generation);
     }
     pane.documents.surface.borrow().ground_last();
+    find::page_loaded(pane, cx);
     arm_figures(pane, cx);
     picture(pane, id, generation, cx);
+}
+
+/// The page is in sight again. Hidden, it was asked nothing.
+fn page_shown(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
+    if pane.documents.surface.borrow().page_generation() == generation {
+        find::page_shown(pane, cx);
+        arm_figures(pane, cx);
+    }
 }
 
 fn wake_figures(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
@@ -1029,11 +1035,20 @@ async fn apply_one_figure(
     .unwrap_or(ApplyOutcome::Stop)
 }
 
-/// Whether the pane shows its loaded Document, with no menu, video or Chat over
-/// it, and nobody writes in the Chat beside it, which a video puts away.
+/// Whether the pane shows its loaded Document, with no video in its place.
+fn in_front(pane: &ViewPane, cx: &gpui::App) -> bool {
+    let loaded = pane.documents.loaded.as_ref().map(|metadata| metadata.id);
+    pane.visible.get()
+        && pane.shown == super::Shown::Records
+        && loaded.is_some()
+        && selected(pane).map(|metadata| metadata.id) == loaded
+        && pane.videos_shown(cx).is_none()
+}
+
+/// Whether the Document is [in front](in_front) with no menu or Chat over it, and
+/// nobody writes in the Chat beside it or the find bar, which a video puts away.
 fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
     let documents = &pane.documents;
-    let loaded = documents.loaded.as_ref().map(|metadata| metadata.id);
     let menu = documents.menu_open()
         || pane.menu_open(cx)
         || pane.share.as_ref().is_some_and(|s| s.read(cx).is_open());
@@ -1043,13 +1058,7 @@ fn on_top(pane: &ViewPane, window: &Window, cx: &gpui::App) -> bool {
         let chat = chat.read(cx);
         chat.panel_is_open() && (chat.covers() || chat.has_focus(window, cx))
     });
-    pane.visible.get()
-        && pane.shown == super::Shown::Records
-        && loaded.is_some()
-        && selected(pane).map(|metadata| metadata.id) == loaded
-        && !menu
-        && !chat
-        && pane.videos_shown(cx).is_none()
+    in_front(pane, cx) && !menu && !chat && !find::has_keys(pane, window, cx)
 }
 
 /// Open the video the page of `generation` asks for with `word` in its place.
@@ -1115,13 +1124,12 @@ fn reconcile_history(
     shown: &DocumentMetadata,
     read: Result<Option<DocumentHead>, content::Error>,
     validating_reveal: bool,
-    streamed: bool,
 ) -> HistoryOutcome {
     use agent_interface_roster::profiles::Error as ProfileError;
     match read {
         Ok(Some(head)) => {
             let newer = (head.id > shown.id).then_some(head.id);
-            if validating_reveal && shown.openable(streamed) && head.id != shown.id {
+            if validating_reveal && shown.openable() && head.id != shown.id {
                 HistoryOutcome::NeedsExactValidation { newest: newer }
             } else {
                 let exact = head.id == shown.id;
@@ -1309,7 +1317,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     pane.documents.know_head(&watched, version);
                 }
                 let validating_reveal = pane.documents.pending_reveal_validation;
-                let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
+                let outcome = reconcile_history(&shown, read, validating_reveal);
                 let (changed, needs_refetch) = apply_history_outcome(
                     &mut pane.documents,
                     &mut pane.reports.open,
@@ -1446,7 +1454,7 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
-    if !document.metadata.openable(streamed(pane)) {
+    if !document.metadata.openable() {
         keep_too_large(&mut pane.documents, &mut pane.reports, document);
         pane.refetch(false, cx);
         return;
@@ -1543,7 +1551,6 @@ pub(super) fn select(
     documents: &mut State,
     reports: &mut super::reports::State,
     mut open: ReportItem,
-    streamed: bool,
 ) {
     let document_id = |open: &ReportItem| match &open.content {
         ReportContent::Document(metadata) => Some(metadata.document_id.clone()),
@@ -1555,7 +1562,7 @@ pub(super) fn select(
     }
     documents.clear();
     if let ReportContent::Document(metadata) = &open.content {
-        if !metadata.openable(streamed) {
+        if !metadata.openable() {
             documents.too_large.insert(metadata.id, metadata.clone());
         } else if let Some(known) = documents.too_large.get(&metadata.id) {
             // Its author and date too, not those of the revision stepped from.
@@ -1568,9 +1575,8 @@ pub(super) fn select(
 /// Watch the open Document for a newer revision when no read of its HTML
 /// will: one known too large to open.
 pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    let is_streamed = streamed(pane);
     if let Some(document_id) = selected(pane)
-        .filter(|metadata| !metadata.openable(is_streamed))
+        .filter(|metadata| !metadata.openable())
         .map(|metadata| metadata.document_id.clone())
     {
         watch(pane, &document_id, true, cx);
@@ -1834,9 +1840,8 @@ pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Con
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
     }
-    let is_streamed = streamed(pane);
     pane.leave_videos(cx);
-    select(&mut pane.documents, &mut pane.reports, item, is_streamed);
+    select(&mut pane.documents, &mut pane.reports, item);
     pane.refetch(false, cx);
     watch_unread(pane, cx);
 }
@@ -1955,7 +1960,11 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
+pub(super) fn reader(
+    pane: &ViewPane,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
     // Drop any rectangle left by a menu or covering chat drawn while no page
     // canvas ran (still loading, error, or too large), before this frame's
     // prepaint.
@@ -2045,8 +2054,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             )
             .into_any_element()
     };
-    let is_streamed = streamed(pane);
-    let body = if !metadata.openable(is_streamed) {
+    let body = if !metadata.openable() {
         fallback(too_large(metadata.content_bytes).into(), c.attention_text)
     } else if let Some(error) = &pane.documents.error {
         fallback(error.clone().into(), c.attention_text)
@@ -2075,7 +2083,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     }),
                 };
             },
-            wake_figures,
+            page_shown,
             move |pane, failed_generation, error, cx| {
                 if selected(pane).is_some_and(|metadata| metadata.id == id)
                     && pane.documents.surface.borrow().page_generation() == failed_generation
@@ -2103,21 +2111,29 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         };
         fallback(message.into(), c.muted)
     };
-    let content = div().size_full().flex().flex_col().child(
-        div()
-            .debug_selector(|| "document-page-body".into())
-            .flex_1()
-            .min_h_0()
-            .child(body),
-    );
-    let measure = pane
-        .conversation
-        .as_ref()
-        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
+    let content = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .children(find::row(pane, window, cx))
+        .child(
+            div()
+                .debug_selector(|| "document-page-body".into())
+                .flex_1()
+                .min_h_0()
+                .child(body),
+        );
     let covering = pane
         .conversation
         .as_ref()
         .is_some_and(|conversation| conversation.read(cx).covers());
+    if covering {
+        find::leave_to_chat(pane, window, cx);
+    }
+    let measure = pane
+        .conversation
+        .as_ref()
+        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
     let chat_panel = pane.conversation.clone().map(|conversation| {
         if covering {
             div()
@@ -2154,7 +2170,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     super::reader_bar::frame(pane, reader, page, cx)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
 
     use super::*;
@@ -2349,7 +2365,7 @@ mod tests {
         let shown = document(7, "<p>ok</p>").metadata;
         // 1. Healthy reveal of the current revision confirms without detail refetch.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true, false),
+            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true),
             HistoryOutcome::Confirmed {
                 newest: None,
                 exact: true,
@@ -2364,7 +2380,6 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingMismatch)),
                     validating_reveal,
-                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -2375,7 +2390,6 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingRequired)),
                     validating_reveal,
-                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -2385,21 +2399,11 @@ mod tests {
         // 3. Forbidden / transient unreadable response surfaces on reveal, but
         // routine 3-second periodic polls ignore single transient failures.
         assert_eq!(
-            reconcile_history(
-                &shown,
-                Err(content::Error::Content(UNAVAILABLE)),
-                true,
-                false
-            ),
+            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true),
             HistoryOutcome::Failed(UNAVAILABLE)
         );
         assert_eq!(
-            reconcile_history(
-                &shown,
-                Err(content::Error::Content(UNAVAILABLE)),
-                false,
-                false
-            ),
+            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), false),
             HistoryOutcome::Ignored
         );
         assert_eq!(
@@ -2407,48 +2411,39 @@ mod tests {
                 &shown,
                 Err(content::Error::Connection(ProfileError::Unavailable)),
                 false,
-                false,
             ),
             HistoryOutcome::Ignored
         );
         // 4. Missing/deleted document (404 / empty history) surfaces DOCUMENT_NOT_FOUND.
         assert_eq!(
-            reconcile_history(&shown, Ok(None), true, false),
+            reconcile_history(&shown, Ok(None), true),
             HistoryOutcome::Failed(DOCUMENT_NOT_FOUND)
         );
         // 5. Older revision on reveal triggers exact-revision validation while recording newer sibling.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true, false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         // Periodic 3s poll while already visible only updates the newer-revision notice.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
                 author: None,
             }
         );
-        // A too-large revision never triggers an HTML refetch on the legacy route,
-        // does trigger exact validation on the streamed route, and stays unread when shared.
+        // A large local Document still triggers exact validation on the streamed route,
+        // while an oversized peer share stays unread.
         let mut too_large = document(7, "").metadata;
         too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, false),
-            HistoryOutcome::Confirmed {
-                newest: Some(9),
-                exact: false,
-                author: None,
-            }
-        );
-        assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         too_large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
@@ -2480,7 +2475,6 @@ mod tests {
             &shown,
             Err(content::Error::Connection(ProfileError::BindingMismatch)),
             false,
-            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
@@ -2497,7 +2491,7 @@ mod tests {
         );
         assert_eq!(state.exact_error, Some(DOCUMENT_NOT_FOUND));
 
-        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false);
+        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
             &mut open_record,
@@ -2527,7 +2521,6 @@ mod tests {
             &shown,
             Err(content::Error::Content(UNAVAILABLE)),
             reveal_state.pending_reveal_validation,
-            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut reveal_state,
@@ -2545,7 +2538,6 @@ mod tests {
             &shown,
             Ok(Some(head(9, "worker", None))),
             reveal_state.pending_reveal_validation,
-            false,
         );
         assert_eq!(
             next_ok,
@@ -2574,7 +2566,7 @@ mod tests {
         let mut head_open = None;
         let mut head_error = Some(UNAVAILABLE);
         let mut head_read_at = None;
-        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false, false);
+        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut head_state,
             &mut head_open,
@@ -2620,6 +2612,158 @@ mod tests {
         assert_eq!(figures.asked(&prepared.word(1), 3, 3, true), None);
     }
 
+    /// The pane has become too narrow for the page and its Chat. What is typed goes
+    /// where it is seen.
+    #[gpui::test]
+    fn the_chat_over_a_find_bar_takes_its_keys(cx: &mut gpui::TestAppContext) {
+        use super::super::{Section, test_core::BoundViewHarness};
+        let mut harness =
+            BoundViewHarness::open_section("doc-find-narrow", Section::Documents, |_| {}, cx);
+        let own = document(1, "<p>Boats</p>");
+        let wide = gpui::size(px(1200.), px(720.));
+        harness.visual.simulate_resize(wide);
+        harness.update(|pane, _, cx| {
+            pane.stand_in_page_for_test();
+            open(pane, own.metadata.clone(), cx);
+            serve(pane, &own, cx);
+        });
+        harness.draw();
+        harness.update(|pane, window, cx| {
+            let chat = pane.conversation.clone().expect("its Chat");
+            chat.update(cx, |chat, cx| chat.open_panel(window, cx));
+        });
+        harness.draw();
+        harness.draw();
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.draw();
+        // Who has the keys: the bar, the Chat.
+        let keys = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, window, cx| {
+                let chat = pane.conversation.as_ref().unwrap().read(cx);
+                assert!(chat.panel_is_open());
+                (pane.finds(window, cx), chat.has_focus(window, cx))
+            })
+        };
+        assert_eq!(keys(&mut harness), (true, false), "side by side");
+        let narrow = gpui::size(px(414.), px(720.));
+        harness.visual.simulate_resize(narrow);
+        harness.draw();
+        harness.draw();
+        assert_eq!(keys(&mut harness), (false, true), "the Chat over the page");
+
+        // It opens by itself with another revision, and the bar takes its place and its keys.
+        let next = document(2, "<p>Ships</p>");
+        harness.update(|pane, _, cx| {
+            open(pane, next.metadata.clone(), cx);
+            serve(pane, &next, cx);
+        });
+        harness.draw();
+        harness.draw();
+        harness.update(|pane, window, cx| {
+            let chat = pane.conversation.clone().unwrap();
+            chat.update(cx, |chat, cx| chat.take_keys(window, cx));
+        });
+        assert_eq!(keys(&mut harness), (false, true), "open again");
+        let given = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = given.clone();
+        harness.visual.update(|_, cx| {
+            cx.on_action(move |_: &crate::desktop::GiveKeysBack, _| seen.set(true));
+        });
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.visual.run_until_parked();
+        assert!(harness.update(|pane, window, cx| pane.finds(window, cx)));
+        assert!(!given.get(), "the keys are taken from the bar again");
+        harness.finish();
+    }
+
+    /// WebKit gives no answer to what it is asked before it has the page.
+    #[gpui::test]
+    fn text_typed_before_the_page_is_there_is_looked_for_then(cx: &mut gpui::TestAppContext) {
+        use super::super::{Section, test_core::BoundViewHarness};
+        let mut harness =
+            BoundViewHarness::open_section("doc-find-early", Section::Documents, |_| {}, cx);
+        let own = document(1, "<p>Boats</p>");
+        harness.update(|pane, _, cx| {
+            pane.stand_in_page_for_test();
+            open(pane, own.metadata.clone(), cx);
+            serve(pane, &own, cx);
+        });
+        harness.draw();
+        let asked = |harness: &BoundViewHarness| {
+            harness.read(|pane, _| {
+                let surface = pane.documents.surface.borrow();
+                surface.figure_calls.as_ref().unwrap().take()
+            })
+        };
+        let loaded = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, _, cx| {
+                let generation = pane.documents.surface.borrow().page_generation();
+                on_page_loaded(pane, 1, generation, cx);
+            });
+            harness.visual.run_until_parked();
+        };
+        assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+        harness.draw();
+        loaded(&mut harness);
+        let finds = |calls: &[(String, _)]| calls.iter().any(|(call, _)| call.contains("Find("));
+        assert!(!finds(&asked(&harness)), "nothing is typed yet");
+
+        harness.visual.simulate_input("boats");
+        harness.visual.run_until_parked();
+        // Dropped without a word.
+        assert!(finds(&asked(&harness)));
+        harness.visual.run_until_parked();
+        loaded(&mut harness);
+        let (last, answer) = asked(&harness).pop().expect("asked again");
+        assert!(last.ends_with(r#"Find("boats",false,true)"#), "{last}");
+        answer.send("true".into()).unwrap();
+        harness.visual.run_until_parked();
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, Some(true));
+
+        // Hidden, the page is asked nothing, and once as it is shown again.
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        harness.visual.simulate_input("s");
+        harness.visual.run_until_parked();
+        assert!(!finds(&asked(&harness)), "asked while hidden");
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, None, "the answer was of another text");
+        harness.update(|pane, _, _| pane.occlude_web(false));
+        for (expected, case) in [(true, "typed while hidden"), (false, "asked already")] {
+            harness.update(|pane, _, cx| {
+                let generation = pane.documents.surface.borrow().page_generation();
+                page_shown(pane, generation, cx);
+            });
+            assert_eq!(finds(&asked(&harness)), expected, "{case}");
+        }
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        for _ in 0.."boatss".len() {
+            harness.visual.simulate_keystrokes("backspace");
+        }
+        let found = harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found());
+        assert_eq!(found, None, "nothing is looked for");
+
+        // A step to the next place is made up for too.
+        let shown = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(false);
+                let generation = pane.documents.surface.borrow().page_generation();
+                page_shown(pane, generation, cx);
+            });
+            asked(harness).pop().map(|(call, _)| call)
+        };
+        shown(&mut harness);
+        harness.visual.simulate_input("boats");
+        harness.visual.run_until_parked();
+        asked(&harness);
+        harness.update(|pane, _, _| pane.occlude_web(true));
+        harness.visual.simulate_keystrokes("enter");
+        loaded(&mut harness);
+        let call = shown(&mut harness).expect("asked again");
+        assert!(call.ends_with(r#"Find("boats",false,false)"#), "{call}");
+        harness.finish();
+    }
+
     /// Back and Escape leave the Document open under it; another Document or
     /// section ends it. It has no web view here: it is refused as WebM.
     #[cfg(debug_assertions)]
@@ -2654,6 +2798,18 @@ mod tests {
             });
             harness.draw();
             assert!(harness.read(|pane, cx| pane.open_video_title(cx)).is_some());
+            // The Chat is the one about the video, by its key too.
+            harness.update(|pane, window, cx| {
+                assert!(pane.conversation.is_none());
+                let chat = pane.videos.as_ref().unwrap().read(cx).chat().cloned();
+                let chat = chat.expect("the video's Chat");
+                for is_open in [true, false] {
+                    let key = gpui::Keystroke::parse("c").unwrap();
+                    assert!(pane.key(&key, window, cx));
+                    assert_eq!(chat.read(cx).panel_is_open(), is_open);
+                }
+            });
+            harness.draw();
             // Whatever the page says now changes nothing.
             assert!(!on_top(harness));
         };
@@ -2667,6 +2823,18 @@ mod tests {
         harness.update(|pane, _, cx| pane.open_bar_menu_for_test(cx));
         assert!(!on_top(&mut harness));
         harness.update(|pane, _, cx| pane.close_bar_menu(cx));
+        // Nor does it take the place of a find bar that somebody types into.
+        harness.update(|pane, window, cx| {
+            pane.stand_in_page_for_test();
+            assert!(pane.open_find(window, cx));
+        });
+        assert!(!on_top(&mut harness), "a find bar is typed into");
+        harness.update(|_, window, cx| window.blur(cx));
+        assert!(on_top(&mut harness), "a find bar only stands there");
+        harness.update(|pane, window, cx| {
+            assert!(find::escape(pane, window, cx));
+            pane.documents.surface.borrow_mut().figure_calls = None;
+        });
         // Its Chat lies over a narrow page. Beside a wide one it only counts
         // while somebody writes in it.
         for (width, over) in [(414., true), (1200., false)] {
@@ -2879,12 +3047,10 @@ mod tests {
                 harness.update(|pane, _, cx| {
                     pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
                     pane.occlude_web(true);
-                    let is_streamed = streamed(pane);
                     select(
                         &mut pane.documents,
                         &mut pane.reports,
                         item(document.metadata.clone()),
-                        is_streamed,
                     );
                     serve(pane, document, cx);
                 });
@@ -2988,11 +3154,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3026,7 +3188,7 @@ mod tests {
                 pane.occlude_web(true);
                 open(pane, meta.clone(), cx);
             });
-            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
+            harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}/html"));
             harness.wait_until(|pane, _| {
                 pane.documents
                     .loaded
@@ -3073,8 +3235,8 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
-                    core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                    core.route_document(42, &rev42);
+                    core.route_document(41, &rev41);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3117,7 +3279,7 @@ mod tests {
                 revision_of(current, prev_id)
             });
             harness.update(|pane, _, cx| open(pane, older, cx));
-            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.drive_until_request(since, "GET", "/api/documents/41/html");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
                     && pane.documents.page().is_some()
@@ -3160,6 +3322,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3191,6 +3354,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3203,6 +3367,7 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap()
+                .1
                 .send(r#""""#.into())
                 .unwrap();
             h.visual.run_until_parked();
@@ -3318,7 +3483,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                    core.route_document(41, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3356,6 +3521,107 @@ mod tests {
             harness.finish();
         }
 
+        #[gpui::test]
+        fn text_is_found_in_the_page_shown(cx: &mut gpui::TestAppContext) {
+            let doc = fixture_doc_41();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let list_doc = doc.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-find",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    core.route_document(41, &doc);
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({ "items": [] })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, window, cx| {
+                assert!(!pane.open_find(window, cx), "a list has no page");
+                pane.documents.surface.borrow_mut().figure_calls = Some(RefCell::default());
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| pane.documents.page().is_some());
+            harness.draw();
+            assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+            harness.draw();
+            let bar = harness.visual.debug_bounds("find-in-document").unwrap();
+            let page = harness.visual.debug_bounds("document-page-body").unwrap();
+            assert!(bar.bottom() <= page.origin.y, "{bar:?} over {page:?}");
+
+            // What the page is asked, by its last words, and its answers.
+            let asked = |harness: &BoundViewHarness| {
+                harness.read(|pane, _| {
+                    let surface = pane.documents.surface.borrow();
+                    surface.figure_calls.as_ref().unwrap().take()
+                })
+            };
+            let found = |harness: &BoundViewHarness| {
+                harness.read(|pane, _| pane.documents.find.as_ref().unwrap().found())
+            };
+            harness.visual.simulate_input("qu\"");
+            harness.visual.run_until_parked();
+            let mut calls = asked(&harness);
+            let (last, answer) = calls.pop().unwrap();
+            assert!(last.ends_with(r#"("qu\"",false,true)"#), "{last}");
+            // An answer for less than what stands there by now says nothing.
+            for (_, early) in calls {
+                let _ = early.send("false".into());
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), None);
+            answer.send("true".into()).unwrap();
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), Some(true));
+            for (key, step) in [
+                ("enter", "false,false)"),
+                ("shift-enter", "true,false)"),
+                ("up", "true,false)"),
+                ("down", "false,false)"),
+            ] {
+                harness.visual.simulate_keystrokes(key);
+                harness.visual.run_until_parked();
+                let (last, answer) = asked(&harness).pop().unwrap();
+                assert!(last.ends_with(step), "{key}: {last}");
+                answer.send("false".into()).unwrap();
+            }
+            harness.visual.run_until_parked();
+            assert_eq!(found(&harness), Some(false));
+
+            // The reader's Escape closes the bar before the Document.
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+            harness.draw();
+            assert!(harness.visual.debug_bounds("find-in-document").is_none());
+            assert!(harness.read(|pane, _| selected(pane).is_some()));
+
+            // It goes with the page it was opened over.
+            assert!(harness.update(|pane, window, cx| pane.open_find(window, cx)));
+            harness.update(|pane, _, cx| {
+                pane.documents.surface.borrow_mut().clear();
+                cx.notify();
+            });
+            harness.draw();
+            assert!(harness.visual.debug_bounds("find-in-document").is_none());
+            harness.finish();
+        }
+
         #[cfg(debug_assertions)]
         #[gpui::test]
         fn opened_document_elevates_controls_centers_bar_and_documents_tab_closes_reader(
@@ -3384,11 +3650,7 @@ mod tests {
                         &filtered_route,
                         FakeReply::ok(list_response(vec![filtered_doc])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3605,11 +3867,7 @@ mod tests {
                             }]
                         })),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                 },
                 |pane, window, cx| {
                     pane.occlude_web(true);
@@ -3641,7 +3899,7 @@ mod tests {
                 }
                 pane.reports.open.is_some()
             });
-            harness.drive_until_request(0, "GET", "/api/documents/41");
+            harness.drive_until_request(0, "GET", "/api/documents/41/html");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
                     && pane.documents.page().is_some()
@@ -3694,11 +3952,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_item])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -3962,11 +4216,7 @@ mod tests {
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_item])),
                     );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
+                    core.route_document(rev_id, &doc);
                     core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),

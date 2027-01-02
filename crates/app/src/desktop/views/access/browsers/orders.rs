@@ -199,6 +199,7 @@ impl Pane {
             orders.order(connection, machine, name, change, cx)
         });
         let Some(number) = number else { return };
+        self.cancelled_choices.clear();
         // A Watch being read would close Access over the change, and its
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;
@@ -322,7 +323,9 @@ impl Pane {
             // shows them as they are.
             (BrowserChange::Site(id, ..), Failure::StaleSites) => self.browsing.forget_detail(id),
             // The agents replaced are chosen anew, from a list that has them.
-            (_, Failure::Refused(refused)) if replaced(refused) => {
+            (_, Failure::Refused(refused))
+                if replaced(refused) || refused.code == "registration_missing" =>
+            {
                 let sheet = self.is_of_sheet(change, pressed);
                 let browsing = &mut self.browsing;
                 let choice = match change {

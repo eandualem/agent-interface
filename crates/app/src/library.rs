@@ -16,11 +16,11 @@ mod window;
 pub use location::library_directory;
 #[cfg(test)]
 pub(crate) use shells::TEST_REGISTRY;
+pub(crate) use shells::prepare_shell;
 pub use shells::{
     existing_shell_sessions, existing_shell_socket, ordinary_session, reconnect_shells_from,
     remember_shell_directory,
 };
-pub(crate) use shells::{prepare_shell, remember_server};
 pub use window::WindowLayout;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);

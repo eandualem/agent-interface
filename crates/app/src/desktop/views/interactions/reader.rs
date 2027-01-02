@@ -714,6 +714,7 @@ fn conversation_kind(kind: &str) -> Option<agent_interface_roster::conversations
         "response" => Kind::Response,
         "skill" => Kind::Skill,
         "policy" => Kind::Policy,
+        "video" => Kind::Video,
         _ => return None,
     })
 }

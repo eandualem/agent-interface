@@ -12,7 +12,7 @@
 use agent_interface_roster::profiles::machines::{ActionError, OfflineState, OfflineStatus};
 use gpui::{Context, div, prelude::*, px};
 
-use super::{Section, copy, ui};
+use super::{Section, copy, home_move::request, ui};
 use crate::desktop::design::{colors, tokens};
 
 #[derive(Default)]
@@ -291,9 +291,9 @@ impl Section {
         self.offline.note = None;
         cx.notify();
         let expected_gen = generation.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { service.continue_offline(&profile_id, &generation, &request_id) });
+        let work = request(cx.background_executor(), move || {
+            service.continue_offline(&profile_id, &generation, &request_id)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             let _ = this.update(cx, |section, cx| {

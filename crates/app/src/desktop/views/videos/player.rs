@@ -22,9 +22,9 @@ use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
-use gpui::{Context, SharedString, Task, WeakEntity, Window, div, prelude::*};
+use gpui::{Context, SharedString, Task, WeakEntity, Window, prelude::*};
 
-use super::{Placing, Videos, apart, listing};
+use super::{Placing, Videos, apart, listing, selection};
 
 mod page;
 pub(super) use page::lacks;
@@ -45,6 +45,8 @@ impl gpui::EventEmitter<Pressed> for Videos {}
 pub(super) struct Open {
     /// None while it is sought, and when it was not found.
     record: Option<Arc<Record>>,
+    /// The version that was open before, whose title stands in the bar meanwhile.
+    before: Option<Arc<Record>>,
     /// Whether the list opened it, not a Document.
     listed: bool,
     state: State,
@@ -61,6 +63,8 @@ enum State {
 struct Sought {
     /// Whether it starts by itself: not when it was put away before.
     starts: Cell<bool>,
+    /// The millisecond that it is to stand at, paused.
+    at_ms: Option<u64>,
     _reads: Reads,
     _hears: Task<()>,
 }
@@ -72,11 +76,25 @@ struct Player {
     /// Whether it starts by itself once loaded: not when a Document opened it
     /// or it was put away before.
     starts: Cell<bool>,
+    /// Whether the page can start the video and move it.
+    ready: bool,
+    /// The second it stands at, or is to stand at once `ready`.
+    at: f64,
     _reads: Reads,
     /// Hears what is [`Told`].
     _hears: Task<()>,
     /// Waits for the page to be back from filling the screen.
     lands: Task<()>,
+}
+
+impl Player {
+    /// What the page is to do once it is ready.
+    fn begins(&self) -> Option<String> {
+        if self.starts.get() {
+            return Some(page::PLAY.into());
+        }
+        (self.at > 0.).then(|| page::stand_at(self.at))
+    }
 }
 
 /// What a player hears.
@@ -97,7 +115,7 @@ enum Told {
 }
 
 /// The thread that reads the file; it stops when this goes.
-struct Reads(StreamCancel);
+pub(super) struct Reads(pub(super) StreamCancel);
 
 impl Reads {
     fn start(
@@ -198,6 +216,61 @@ impl Videos {
     ) {
         window.focus(&self.focus, cx);
         self.end(None, cx);
+        self.look_for(video_id, revision_id, true, None, cx);
+    }
+
+    /// Show the version `revision_id` of `video_id`, the video that is open: paused at
+    /// `at_ms`, or without that from its start, unless it is there already. The
+    /// conversation about it stays, and so does the keyboard.
+    pub(super) fn show_version(
+        &mut self,
+        video_id: &str,
+        revision_id: u64,
+        at_ms: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let listed = open.listed;
+        let is_sought = matches!(open.state, State::Sought(_));
+        let here = open.record.clone().filter(|_| !is_sought);
+        let Some(record) = here.filter(|record| record.id == revision_id) else {
+            return self.look_for(video_id, Some(revision_id), listed, at_ms, cx);
+        };
+        if self.player().is_none() {
+            // As after another pane took it.
+            self.begin(record, listed, at_ms.is_none(), window, cx);
+        }
+        if let Some(at_ms) = at_ms {
+            self.stand_at(at_ms);
+        }
+    }
+
+    /// Play `record`, another version of the open video, in its place.
+    pub(super) fn change_to(
+        &mut self,
+        record: Arc<Record>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(listed) = self.open.as_ref().map(|open| open.listed) {
+            self.begin(record, listed, true, window, cx);
+        }
+    }
+
+    /// Read the record of a version, to open it in place of what is open now: `listed`,
+    /// the way back is to the list.
+    fn look_for(
+        &mut self,
+        video_id: &str,
+        revision_id: Option<u64>,
+        listed: bool,
+        at_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placing.borrow_mut().clear();
         Self::claim(cx);
         let cancel = StreamCancel::new();
         let read = apart({
@@ -209,11 +282,14 @@ impl Videos {
             let read = read.await.unwrap_or(Err(Error::Unavailable));
             let _ = videos.update(cx, |videos, cx| videos.sought(read, cx));
         });
+        let before = self.open.take();
         self.open = Some(Open {
             record: None,
-            listed: true,
+            before: before.and_then(|open| open.record.or(open.before)),
+            listed,
             state: State::Sought(Sought {
-                starts: Cell::new(true),
+                starts: Cell::new(at_ms.is_none()),
+                at_ms,
                 _reads: Reads(cancel),
                 _hears: hears,
             }),
@@ -247,18 +323,23 @@ impl Videos {
             .open
             .as_ref()
             .is_some_and(|open| matches!(open.state, State::Sought(_)) && open.record.is_some());
-        if !found || self.news.get_mut().is_none() {
+        if !found || !self.is_on_screen() {
             return;
         }
         cx.defer_in(window, |videos, window, cx| {
             if let Some(Open {
                 record: Some(record),
+                listed,
                 state: State::Sought(sought),
                 ..
             }) = &videos.open
             {
-                let (record, starts) = (record.clone(), sought.starts.get());
-                videos.begin(record, true, starts, window, cx);
+                let (record, listed) = (record.clone(), *listed);
+                let (starts, at_ms) = (sought.starts.get(), sought.at_ms);
+                videos.begin(record, listed, starts, window, cx);
+                if let Some(at_ms) = at_ms {
+                    videos.stand_at(at_ms);
+                }
             }
         });
     }
@@ -275,15 +356,23 @@ impl Videos {
         let state = if let Some(lacks) = &self.lacks {
             State::Refused(lacks.clone())
         } else if record.media_type != "video/mp4" {
-            State::Refused("Only MP4 videos can be played here".into())
+            // Without the agent that made it there may be nobody to ask.
+            let why = match record.agent_name {
+                Some(_) => "Only MP4 videos can be played here. Ask for one with H.264 in Chat",
+                None => "Only MP4 videos can be played here",
+            };
+            State::Refused(why.into())
         } else {
             State::Plays(self.play(&record, starts, window, cx))
         };
         self.open = Some(Open {
-            record: Some(record),
+            record: Some(record.clone()),
+            before: None,
             listed,
             state,
         });
+        self.follow_open(&record, window, cx);
+        self.follow_versions(cx);
         cx.notify();
     }
 
@@ -297,7 +386,11 @@ impl Videos {
             before.update(cx, |videos, cx| {
                 let state = videos.open.as_ref().map(|open| &open.state);
                 if !matches!(state, Some(State::Refused(_))) {
-                    videos.end(None, cx);
+                    // Whoever reads or writes about it goes on doing so.
+                    let why = videos.is_chatting(cx).then_some(
+                        "Another video was opened, so this one stopped. Open it again to play it",
+                    );
+                    videos.end(why, cx);
                 }
             });
         }
@@ -317,6 +410,8 @@ impl Videos {
             page: Rc::new(page::Page::new(record.bytes, ask, tell.clone())),
             found: false,
             starts: Cell::new(starts),
+            ready: false,
+            at: 0.,
             _reads: Reads::start(self.source.clone(), record.clone(), asks, tell),
             _hears: Self::hear(told, window, cx),
             lands: Task::ready(()),
@@ -357,14 +452,21 @@ impl Videos {
             // play before, WebKitGTK keeps the whole file in memory.
             Told::Loaded => {
                 if cfg!(target_os = "macos") {
-                    self.start();
+                    self.ready();
                 }
             }
             Told::Said(page::Word::Length(seconds)) => {
                 if self.fits(seconds) {
-                    self.start();
+                    self.ready();
                 } else {
                     self.end(Some("This system can't play a video stored this way"), cx);
+                }
+            }
+            // Nothing drawn shows it, and it comes a few times a second. Before
+            // the page is ready it would undo where the video is to stand.
+            Told::Said(page::Word::At(seconds)) => {
+                if player.ready {
+                    player.at = seconds;
                 }
             }
             Told::Said(page::Word::Undecoded) => {
@@ -401,10 +503,38 @@ impl Videos {
         }
     }
 
-    /// Start the video, unless it is to stand there paused.
-    fn start(&self) {
-        if self.player().is_some_and(|player| player.starts.get()) {
-            run(&self.placing.borrow(), page::PLAY);
+    /// Start the video, or have it stand paused where it is to.
+    fn ready(&mut self) {
+        let Some(player) = self.player_mut() else {
+            return;
+        };
+        player.ready = true;
+        if let Some(script) = player.begins() {
+            run(&self.placing.borrow(), &script);
+        }
+    }
+
+    /// The version that is open and the millisecond of it that is on screen.
+    pub(in crate::desktop::views) fn moment(&self) -> Option<(u64, u64)> {
+        let record = self.open.as_ref()?.record.as_ref()?;
+        let at_ms = (self.player()?.at * 1_000.).round() as u64;
+        Some((record.id, at_ms.min(record.duration_ms)))
+    }
+
+    /// Have the open video stand paused at `at_ms`, as soon as it can.
+    pub(in crate::desktop::views) fn stand_at(&mut self, at_ms: u64) {
+        let record = self.open.as_ref().and_then(|open| open.record.as_ref());
+        let Some(end) = record.map(|record| record.duration_ms) else {
+            return;
+        };
+        let Some(player) = self.player_mut() else {
+            return;
+        };
+        player.starts.set(false);
+        player.at = at_ms.min(end) as f64 / 1_000.;
+        if player.ready {
+            let script = page::stand_at(player.at);
+            run(&self.placing.borrow(), &script);
         }
     }
 
@@ -437,11 +567,20 @@ impl Videos {
         })
     }
 
+    /// The version that is open, once its record is there.
+    pub(super) fn record(&self) -> Option<&Arc<Record>> {
+        self.open.as_ref()?.record.as_ref()
+    }
+
     fn player(&self) -> Option<&Player> {
         match &self.open.as_ref()?.state {
             State::Plays(player) => Some(player),
             State::Sought(_) | State::Refused(_) => None,
         }
+    }
+
+    pub(super) fn plays(&self) -> bool {
+        self.player().is_some()
     }
 
     fn player_mut(&mut self) -> Option<&mut Player> {
@@ -452,9 +591,11 @@ impl Videos {
     }
 
     /// The title and the author of the video open here, for the pane's bar;
-    /// both empty while they are not known.
+    /// both empty while they are not known. While another version is sought, those of
+    /// the one before.
     pub(in crate::desktop::views) fn opened(&self) -> Option<(String, String)> {
-        let record = self.open.as_ref()?.record.as_ref();
+        let open = self.open.as_ref()?;
+        let record = open.record.as_ref().or(open.before.as_ref());
         Some(
             record
                 .map(|record| (record.title.clone(), record.author().to_owned()))
@@ -471,6 +612,7 @@ impl Videos {
     /// The list hears of no change until it is on screen again.
     pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
         self.news.take();
+        self.versions.rest();
         if let Some(State::Sought(sought)) = self.open.as_ref().map(|open| &open.state) {
             sought.starts.set(false);
         }
@@ -503,8 +645,18 @@ impl Videos {
         };
         self.placing.borrow_mut().clear();
         match why {
-            Some(why) => open.state = State::Refused(why.into()),
-            None => self.open = None,
+            Some(why) => {
+                // The conversation is still about the one before the one sought.
+                if matches!(open.state, State::Sought(_)) && open.before.is_some() {
+                    open.record = open.before.take();
+                }
+                open.state = State::Refused(why.into());
+            }
+            None => {
+                self.open = None;
+                self.versions.close();
+                self.rest_chat(cx);
+            }
         }
         cx.notify();
     }
@@ -513,22 +665,43 @@ impl Videos {
     /// whose video never took it: the list isn't drawn there to have it.
     pub(in crate::desktop::views) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self.open.as_ref().is_some_and(|open| open.listed);
+        // Its message box goes: without the keys the window takes no shortcut.
+        if listed || self.is_in_chat(window, cx) {
+            self.take_keys(window, cx);
+        }
         self.end(None, cx);
-        if listed {
+    }
+
+    /// Have the keyboard here, or in the pane where a Document opened the video.
+    pub(super) fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| open.listed) {
             window.focus(&self.focus, cx);
+        } else {
+            window.dispatch_action(Box::new(crate::desktop::GiveKeysBack), cx);
         }
     }
 
     /// What stands in the list's place while a video is open.
-    pub(super) fn draw_open(&self) -> Option<gpui::Div> {
+    pub(super) fn draw_open(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        // Left by a frame that drew no page to take it.
+        let cover = self.chat_cover();
+        cover.set(None);
+        let menu = self.versions.menu_cover();
         let inside = match &self.open.as_ref()?.state {
-            State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
+            State::Refused(why) => {
+                listing::nothing(selection::text(self, why, cx)).into_any_element()
+            }
             State::Plays(player) if player.found => {
                 let (page, placing) = (player.page.clone(), self.placing.clone());
                 gpui::canvas(
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
-                        page.paint(&mut placing.borrow_mut(), bounds, window, cx)
+                        let mut placing = placing.borrow_mut();
+                        placing.set_menu(match (menu.take(), cover.take()) {
+                            (Some(menu), Some(cover)) => Some(menu.union(&cover)),
+                            (menu, cover) => menu.or(cover),
+                        });
+                        page.paint(&mut placing, bounds, window, cx)
                     },
                 )
                 .size_full()
@@ -538,9 +711,9 @@ impl Videos {
                 listing::nothing("Opening video…").into_any_element()
             }
         };
-        Some(div().size_full().bg(listing::page_ground()).child(inside))
+        Some(self.beside_chat(inside, cx).bg(listing::page_ground()))
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;

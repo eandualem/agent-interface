@@ -417,7 +417,8 @@ impl Code {
             return body;
         };
         let over = self.chat_over(cx);
-        let is_under = self.is_in_file(window, cx) || self.focus.is_focused(window);
+        let is_in_code = self.is_in_file(window, cx) || self.focus.is_focused(window);
+        let is_under = is_in_code || self.finds(window, cx);
         if let Some(chat) = over.as_ref().filter(|_| is_under) {
             // The pane has become too narrow for both. What is typed goes where it is seen.
             chat.update(cx, |chat, cx| chat.take_keys(window, cx));
@@ -438,5 +439,5 @@ impl Code {
 }
 
 // `debug_bounds` is recorded only with debug assertions.
-#[cfg(all(test, debug_assertions))]
+#[cfg(all(test, not(feature = "skip-views-tests"), debug_assertions))]
 mod tests;

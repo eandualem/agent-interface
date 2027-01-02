@@ -198,12 +198,6 @@ impl BoundViewHarness {
             "/api/profile/auth-migration",
             FakeReply::ok(serde_json::json!({ "revision": 1, "entries": [] })),
         );
-        // Nor has any agent a strategy.
-        core.route(
-            "GET",
-            "/api/runtime-accounts/strategies",
-            FakeReply::ok(serde_json::json!({ "revision": 1, "strategies": [] })),
-        );
         setup(&core);
         let connection = core.connection();
         let agents_slot: Rc<RefCell<Option<LiveAgents>>> = Rc::new(RefCell::new(None));
@@ -432,6 +426,31 @@ impl BoundViewHarness {
             prefix,
             TEST_TIMEOUT,
         )
+    }
+
+    /// What Select All and Copy take from the view as it was last drawn.
+    pub fn copy_all(&mut self) -> String {
+        let before = gpui::ClipboardItem::new_string("before".into());
+        self.visual.write_to_clipboard(before);
+        for key in ["secondary-a", "secondary-c"] {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            self.update(|pane, window, cx| pane.key(&key, window, cx));
+        }
+        let item = self.visual.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    /// [`Self::copy_all`] with the list beside what is open, then in one
+    /// column, where the view stays.
+    pub fn copy_both(&mut self) -> [String; 2] {
+        [(1400., true), (480., false)].map(|(width, split)| {
+            let size = gpui::size(gpui::px(width), gpui::px(900.));
+            self.visual.simulate_resize(size);
+            self.draw();
+            self.draw();
+            assert_eq!(self.read(|pane, _| pane.split_shown()), split);
+            self.copy_all()
+        })
     }
 
     /// Stop polling, remove the window, drop background roster workers, and shut down

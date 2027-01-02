@@ -5,6 +5,7 @@ use crate::{
     desktop::{
         design::{colors, tokens},
         sandbox_help::SandboxHelp,
+        views::{NOT_SENT, apart},
     },
     profiles::{
         Client, journal,
@@ -20,8 +21,8 @@ use agent_interface_roster::profiles::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    BackgroundExecutor, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 use std::{
     path::PathBuf,
@@ -80,8 +81,6 @@ fn status(s: &Snapshot) -> &'static str {
         "Safely cancelled"
     } else if started(s) {
         "Agent started"
-    } else if s.legacy {
-        "Saved in an earlier version"
     } else if s.phase == Phase::Prepared {
         "Saved, not submitted"
     } else if s.phase == Phase::CancelPending && s.cancellation_result.is_none() {
@@ -334,19 +333,31 @@ enum Answer {
     /// it unknown, with why.
     Unknown(Option<String>),
 }
+/// Nothing was sent this time. A first try ends; an earlier send, one that is
+/// `unresolved`, stays so, for the same request to ask about later.
+fn unsent(unresolved: bool, stopped: &str, why: &str) -> Answer {
+    if unresolved {
+        Answer::Unknown(Some(why.into()))
+    } else {
+        Answer::Stopped(stopped.into())
+    }
+}
+/// As [`super::secrets::CHANGED`], of a repeat after a start with no known
+/// result: going back drops its request ID, so it is not the first advice.
+const CHANGED_SINCE: &str = "This profile's service changed. If you have to open the profile again, look for the agent there before you start it again.";
+/// What a try comes to that was refused before anything of it was taken, which
+/// says nothing of an earlier send.
+fn not_taken(unresolved: bool, error: agent_interface_roster::profiles::Error) -> Answer {
+    match error.home_refusal() {
+        Some(said) => unsent(unresolved, said, said),
+        None => unsent(unresolved, super::secrets::CHANGED, CHANGED_SINCE),
+    }
+}
 /// One attempt of `request`, off the UI thread: connect when needed, make
 /// its folder, then start it under its own request ID. `unresolved`: an
 /// earlier send of it has no known result yet.
 fn attempt(request: &Request, unresolved: bool) -> Answer {
-    // Nothing is sent this time. A first try ends; an earlier send stays
-    // unresolved, for the same request to ask about later.
-    let unsent = |stopped: &str, why: &str| {
-        if unresolved {
-            Answer::Unknown(Some(why.into()))
-        } else {
-            Answer::Stopped(stopped.into())
-        }
-    };
+    let unsent = |stopped: &str, why: &str| unsent(unresolved, stopped, why);
     let connection = match request.connection.clone().map_or_else(
         || {
             let expected = request.profile.expected_identity().ok();
@@ -364,6 +375,13 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
             let text = crate::desktop::profile_picker::message(&error);
             return unsent(&text, &text);
         }
+        // Another protocol is another service, as for a binding refused.
+        Err(error)
+            if error.nothing_was_taken()
+                || error == agent_interface_roster::profiles::Error::Unsupported =>
+        {
+            return not_taken(unresolved, error);
+        }
         Err(_) => {
             return unsent(
                 "The profile could not be reached. Try again.",
@@ -380,12 +398,20 @@ fn attempt(request: &Request, unresolved: bool) -> Answer {
         );
     }
     match connection.start_first_agent(&request.start, &request.request_id) {
-        // Not taken this time, which says nothing of an earlier send.
-        Err(AddError::Connection(error)) if let Some(said) = error.home_refusal() => {
-            unsent(said, said)
+        Err(AddError::Connection(error)) if error.nothing_was_taken() => {
+            not_taken(unresolved, error)
         }
         answered => answer(answered),
     }
+}
+/// Send one [`attempt`] of `request` on a thread of its own: Core can take
+/// minutes to answer, most of all where it checks out a repository first.
+fn dispatch(request: Request, unresolved: bool, executor: &BackgroundExecutor) -> Task<Answer> {
+    let Some(answer) = apart("agent-lifecycle", move || attempt(&request, unresolved)) else {
+        return Task::ready(unsent(unresolved, NOT_SENT, "Could not send the request."));
+    };
+    // Its thread ended without an answer: the start may have been sent.
+    executor.spawn(async move { answer.await.unwrap_or(Answer::Unknown(None)) })
 }
 /// The heading once a start is over without running: a result that isn't
 /// known is not called a failure.
@@ -410,11 +436,6 @@ fn answer(result: Result<Started, AddError>) -> Answer {
         Err(AddError::Connection(Error::Refused(status))) => {
             Answer::Stopped(format!("The profile refused the start ({status})."))
         }
-        Err(AddError::Connection(
-            Error::BindingRequired | Error::BindingMismatch,
-        )) => Answer::Stopped(
-            "This profile's service changed. Go back and open the profile again.".into(),
-        ),
         Err(AddError::Connection(_)) => Answer::Unknown(None),
     }
 }
@@ -585,9 +606,7 @@ impl Pane {
         self.busy = true;
         let ticket = self.ticket.begin();
         // Leaving doesn't stop the start; only its answer is no longer shown.
-        let work = cx
-            .background_executor()
-            .spawn(async move { attempt(&request, unresolved) });
+        let work = dispatch(request, unresolved, cx.background_executor());
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -1162,7 +1181,7 @@ impl Pane {
                 self.failure(),
             )
         };
-        let mut actions = div().flex().items_center().gap(px(t.space.s8));
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(t.space.s8));
         if !starting {
             // The same request while it may be sent again; a new one only
             // once it is closed, under the text that says to look first.
@@ -1193,6 +1212,10 @@ impl Pane {
                     .debug_selector(|| "setup-leave".into())
                     .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
             );
+            if let Some(why) = &note {
+                let copy = ui::copy_reason("setup-failure-copy", "Copy the reason", why.clone());
+                actions = actions.child(copy);
+            }
         }
         div()
             .size_full()
@@ -1293,7 +1316,6 @@ impl Pane {
                         div()
                             .id(SharedString::from(row.clone()))
                             .debug_selector(move || row)
-                            .when(!self.busy, ui::stop_quiet)
                             .w_full()
                             .min_w_0()
                             .flex_shrink_0()
@@ -1303,6 +1325,7 @@ impl Pane {
                             .gap(px(t.space.s8))
                             .bg(c.field)
                             .rounded(px(t.radius.row))
+                            .when(!self.busy, ui::stop_quiet)
                             .cursor_pointer()
                             .hover(|row| row.bg(colors().hover))
                             .child(div().w_full().whitespace_normal().child(label))
@@ -1515,5 +1538,5 @@ impl Pane {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 pub(super) mod tests;

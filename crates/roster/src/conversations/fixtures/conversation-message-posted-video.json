@@ -1,0 +1,26 @@
+{
+  "result": "accepted",
+  "entry": {
+    "id": 5310,
+    "kind": "message",
+    "created_at": "2026-12-23T08:05:00Z",
+    "author": {
+      "type": "owner",
+      "agent_id": null,
+      "name": "owner"
+    },
+    "text": "The button jumps here.",
+    "anchor": {
+      "revision_id": "42",
+      "label": "0:09",
+      "video": {
+        "at_ms": 9200
+      }
+    },
+    "recipient": {
+      "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "name": "builder"
+    },
+    "delivery": "pending"
+  }
+}

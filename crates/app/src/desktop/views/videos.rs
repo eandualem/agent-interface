@@ -26,10 +26,11 @@ use super::{
     web_placing::Placing,
 };
 use crate::desktop::{
-    components as ui,
+    components as ui, held,
     name::{NameEvent, NameField},
 };
 
+mod asking;
 mod card;
 pub(super) use card::length;
 mod news;
@@ -37,6 +38,7 @@ mod player;
 mod stills;
 pub(super) use player::Pressed;
 pub(in crate::desktop) mod trial;
+mod versions;
 
 /// How far beyond sight cards are built and read their stills, in screens.
 const REACH: f32 = 0.5;
@@ -189,6 +191,8 @@ pub(in crate::desktop) struct Videos {
     reach: f32,
     /// The video opened in the list's place.
     open: Option<player::Open>,
+    asking: asking::Asking,
+    versions: versions::Versions,
     /// Its page and where that stands, also for the pane, which hides and
     /// cuts it.
     pub(super) placing: Rc<RefCell<Placing>>,
@@ -247,6 +251,8 @@ impl Videos {
             reveal: Default::default(),
             reach: REACH,
             open: None,
+            asking: Default::default(),
+            versions: Default::default(),
             placing: Default::default(),
             lacks: player::lacks().map(Into::into),
             _searched: searched,
@@ -474,7 +480,7 @@ impl Videos {
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         self.play_sought(window, cx);
-        if let Some(open) = self.draw_open() {
+        if let Some(open) = self.draw_open(cx) {
             return open;
         }
         let today = listing::today();
@@ -501,16 +507,19 @@ impl Videos {
                 }),
             ));
         } else if !matches!(self.next, Next::Failed(_)) {
-            page = page.child(listing::nothing(match self.next {
+            let line = match self.next {
                 Next::End if self.query.author_id.is_none() && self.query.search.is_empty() => {
                     "No videos yet"
                 }
                 Next::End => "Nothing matches",
                 Next::Absent => "Videos need a newer Agent Interface Core",
                 _ => "Reading…",
-            }));
+            };
+            page = page.child(listing::nothing(selection::text(self, line, cx)));
         }
         if let Next::Failed(_) = self.next {
+            // Not selectable: it comes below the cards, and text that is new on a
+            // page ends the selection, which may be a card's title.
             page = page.child(
                 div()
                     .flex_shrink_0()
@@ -718,13 +727,14 @@ impl Videos {
     /// A key pressed while the keyboard is here, where the pane does not hear
     /// it. The search has its own.
     fn pressed(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.read(cx).focus.is_focused(window) {
+        // What is typed in the chat is the chat's.
+        if self.search.read(cx).focus.is_focused(window) || self.is_in_chat(window, cx) {
             return;
         }
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             // Held down, it goes back one level all the same.
-            if event.is_held {
+            if held::is_held(event) {
                 return;
             }
             if !self.key(key, window, cx) {
@@ -745,7 +755,7 @@ impl Videos {
     /// was used.
     fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.open.is_some() {
-            return false;
+            return !key.modifiers.modified() && self.open_key(key, window, cx);
         }
         if self.list.menu_key(key) {
             cx.notify();
@@ -843,5 +853,5 @@ impl Render for Videos {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;

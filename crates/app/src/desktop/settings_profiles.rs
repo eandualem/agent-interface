@@ -151,6 +151,12 @@ impl Profiles {
         self.join(window, cx);
     }
 
+    /// The profile's page, while the menu at its name is open.
+    pub(super) fn with_open_menu(&self, cx: &App) -> Option<Entity<Management>> {
+        let (pane, _) = self.detail.as_ref()?;
+        pane.read(cx).open_menu().is_some().then(|| pane.clone())
+    }
+
     /// Open the page of a profile as its row does, or Saved requests as its
     /// button does.
     #[cfg(test)]

@@ -1338,7 +1338,6 @@ pub(super) fn body(
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,
-        "",
         div().flex_shrink_0().child(plan_tree::refresh(cx)),
         content,
         cx,
@@ -1347,10 +1346,10 @@ pub(super) fn body(
 
 mod changes;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod idle;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests {
     use super::*;
     use crate::desktop::{

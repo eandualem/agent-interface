@@ -772,7 +772,7 @@ impl Render for Section {
                 }
                 if !said.conflicts.is_empty() {
                     asked = asked.child(note(
-                        "Choose what happens to each, or type a folder that holds them and check again. Forget removes the agent or the grant from the profile.",
+                        "Choose what happens to each, or type a folder that holds them and check again. Forget removes the agent or the grant from the profile. An agent's private folder and your project files stay.",
                     ));
                 }
                 if checked.ready() && !self.busy {

@@ -54,7 +54,7 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
 
-      # The libraries GPUI's Wayland and X11 backends and the webview build against.
+      # The libraries GPUI's X11 backend and the webview build against.
       - name: Install GPUI's libraries (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-packages
@@ -85,6 +85,7 @@ jobs:
       # checkout's index; that made the next Cargo command rebuild the app.
       # Refreshing the index first, seconds after the checkout, settles it.
       - name: Prepare patched terminal source
+        timeout-minutes: 3
         run: |
           python3 scripts/prepare-native.py
           git update-index -q --refresh
@@ -215,6 +216,10 @@ jobs:
 
       - name: Format
         run: cargo fmt --all --check
+
+      # No job for a pull request to develop compiles the halves themselves.
+      - name: The halves of the app's tests on macOS
+        run: python3 -B scripts/tests/test_halves.py
 
       - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
         with:

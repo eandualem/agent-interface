@@ -22,7 +22,7 @@ pub fn is_held(event: &KeyDownEvent) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use x11::{asks, let_go, watch};
+pub use x11::{PageEscapes, asks, from_page, let_go, watch};
 
 #[cfg(test)]
 pub(super) fn repeat_enter(cx: &mut gpui::VisualTestContext) {
@@ -35,20 +35,37 @@ pub(super) fn repeat_enter(cx: &mut gpui::VisualTestContext) {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn repeat_enter_x11(cx: &mut gpui::VisualTestContext) {
+    repeat_x11("enter", cx);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn repeat_x11(key: &'static str, cx: &mut gpui::VisualTestContext) {
     // The test window has no X server. Give it the watch's answer for one
     // repeat while GPUI reports an ordinary press.
-    let mut enter = x11::Mark::default();
-    enter.press();
-    x11::TEST_ENTER.set(enter.press());
+    let mut mark = x11::Mark::default();
+    mark.press();
+    x11::TEST_KEY.set(mark.press().then_some(key));
     cx.simulate_event(KeyDownEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
         is_held: false,
         prefer_character_input: false,
     });
-    x11::TEST_ENTER.set(false);
+    x11::TEST_KEY.set(None);
 }
 
-/// Elsewhere GPUI says it.
+/// Escape held on: a repeat as GPUI tells it, and on Linux one as X11 does.
+#[cfg(test)]
+pub(super) fn repeat_escape(cx: &mut gpui::VisualTestContext) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    #[cfg(target_os = "linux")]
+    repeat_x11("escape", cx);
+}
+
+/// Elsewhere GPUI says it, on macOS with our change to `native/gpui-macos`.
 #[cfg(not(target_os = "linux"))]
 mod elsewhere {
     use gpui::{App, Context, KeyUpEvent, Window};
@@ -62,8 +79,11 @@ pub use elsewhere::{asks, let_go, watch};
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use gpui::{App, Context, KeyUpEvent, Window, WindowId};
-    use std::{cell::RefCell, collections::HashSet};
+    use gpui::{App, Context, KeyUpEvent, Keystroke, Window, WindowId};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashSet,
+    };
     use x11rb::{
         connection::Connection as _, protocol::xproto::ConnectionExt as _,
         rust_connection::RustConnection,
@@ -160,6 +180,11 @@ mod x11 {
         static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        /// The key that is being told comes from a page, and whether it is a repeat.
+        static FROM_PAGE: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
     impl Watch {
         fn new() -> Result<Self, Box<dyn std::error::Error>> {
             let (server, _) = x11rb::connect(None)?;
@@ -225,11 +250,76 @@ mod x11 {
             with(|watch| {
                 let ours = watch.windows.contains(&id);
                 if let Some(key) = watch.key(&event.keystroke.key) {
-                    key.repeats = ours && key.mark.press();
+                    key.repeats = ours && FROM_PAGE.get().unwrap_or_else(|| key.mark.press());
                 }
             });
         })
         .detach();
+    }
+
+    /// Give `window` a key that a web page of it has no use for, `is_held` if it is a
+    /// repeat, and tell whether it was used. It is not noted: its release stays with the
+    /// page, so the next press would be taken for a repeat.
+    pub fn from_page(key: Keystroke, is_held: bool, window: &mut Window, cx: &mut App) -> bool {
+        FROM_PAGE.set(Some(is_held));
+        let used = window.dispatch_keystroke(key, cx);
+        FROM_PAGE.set(None);
+        used
+    }
+
+    /// The Escapes that a page with the keys was given, by X's times for them. One that it
+    /// has no use for comes back only once it has answered: the key can be up by then, or
+    /// down again.
+    #[derive(Default)]
+    pub struct PageEscapes {
+        mark: Mark,
+        /// The newest press.
+        last: Option<u32>,
+        /// The presses that are no repeats, until the page has answered one or a later one.
+        presses: Vec<u32>,
+    }
+
+    /// Whether `a` is a later time of X's than `b`. They wrap.
+    fn later(a: u32, b: u32) -> bool {
+        a.wrapping_sub(b) as i32 > 0
+    }
+
+    impl PageEscapes {
+        /// WebKit tells its view of a press again once the page has left it unused: that
+        /// is no other press. Told again is only what lies minutes back: two presses can be
+        /// weeks apart, too far for [`later`].
+        pub fn press(&mut self, at: u32) {
+            if self.last.is_none_or(|last| last.wrapping_sub(at) > 600_000) {
+                self.last = Some(at);
+                if !self.mark.press() {
+                    self.presses.push(at);
+                }
+            }
+        }
+
+        pub fn let_go(&mut self, at: u32) {
+            if self.last.is_none_or(|last| !later(last, at)) {
+                self.mark.let_go(|| false);
+            }
+        }
+
+        /// The page has the keys from now on. A press or a release may have gone elsewhere.
+        /// One pressed just before the app hears this is taken for held, once.
+        pub fn arrived(&mut self) {
+            let is_down = with(|watch| {
+                let down = down(&watch.server);
+                let key = watch.key("escape");
+                key.is_some_and(|key| is_down(&key.codes, &down))
+            });
+            self.mark.arrived(is_down.unwrap_or(false));
+        }
+
+        /// Whether the press at `at`, which the page did not use, was a repeat.
+        pub fn was_held(&mut self, at: u32) -> bool {
+            let is_held = !self.presses.contains(&at);
+            self.presses.retain(|press| later(*press, at));
+            is_held
+        }
     }
 
     /// `window`'s guards ask [`super::is_held`]. Its root has [`let_go`] as a
@@ -276,12 +366,13 @@ mod x11 {
 
     #[cfg(test)]
     thread_local! {
-        pub(super) static TEST_ENTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static TEST_KEY: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
     }
 
     pub(super) fn repeats(name: &str) -> bool {
         #[cfg(test)]
-        if name == "enter" && TEST_ENTER.get() {
+        if TEST_KEY.get() == Some(name) {
             return true;
         }
         with(|watch| watch.key(name).is_some_and(|key| key.repeats)).unwrap_or(false)
@@ -290,7 +381,32 @@ mod x11 {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::x11::Mark;
+    use super::x11::{Mark, PageEscapes};
+
+    /// Each is told to the view once more, after the page has left it unused.
+    #[test]
+    fn an_escape_held_in_a_page_is_pressed_once() {
+        let mut escapes = PageEscapes::default();
+        // Held on, in a page that is slow to answer.
+        for at in [10, 50, 90_000] {
+            escapes.press(at);
+        }
+        escapes.let_go(90_000);
+        for (at, held) in [(10, false), (50, true), (90_000, true)] {
+            escapes.press(at);
+            assert_eq!(escapes.was_held(at), held, "{at}");
+        }
+        // Two presses, with no answer before the second.
+        escapes.press(90_200);
+        escapes.let_go(90_200);
+        escapes.press(90_300);
+        escapes.press(90_200);
+        assert!(!escapes.was_held(90_200) && !escapes.was_held(90_300));
+        // A month later.
+        escapes.let_go(90_300);
+        escapes.press(2_600_000_000);
+        assert!(!escapes.was_held(2_600_000_000));
+    }
 
     #[test]
     fn a_key_that_is_held_is_pressed_once() {

@@ -36,6 +36,8 @@ impl Render for Browser {
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
+                    // One that is down now may have been pressed in another window.
+                    browser.escape_in_terminal = false;
                     if !window.is_window_active() {
                         if browser.resize.as_ref().is_some_and(|drag| drag.dragging) {
                             browser.resize = None;
@@ -475,9 +477,9 @@ impl Render for Browser {
                             let shown = !browser.profile_flow_here(cx)
                                 && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             let focused = window.focused(cx);
-                            // Jump, an inline rename or the banner's code already
-                            // holding the keys keeps them across both Connected
-                            // events.
+                            // Jump, an inline rename, the banner's code or a find bar
+                            // already holding the keys keeps them across both
+                            // Connected events.
                             let typing = [
                                 browser.jump.as_ref().map(|jump| &jump.field),
                                 browser.editing.as_ref().map(|edit| &edit.field),
@@ -486,7 +488,8 @@ impl Render for Browser {
                             .into_iter()
                             .flatten()
                             .any(|field| field.read(cx).focus.is_focused(window))
-                                || browser.code_has_keys(window, cx);
+                                || browser.code_has_keys(window, cx)
+                                || browser.find_has_keys(window, cx);
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -537,6 +540,21 @@ impl Render for Browser {
                             && !terminal.read(cx).menu_open()
                         {
                             browser.focus_selected(window, cx);
+                        }
+                    },
+                )
+                .detach();
+                cx.subscribe_in(
+                    &terminal,
+                    window,
+                    |browser, terminal, _: &terminal::WordsPressed, window, cx| {
+                        let target = terminal.read(cx).target.clone();
+                        // To the panel, so that Copy is of the words: a client
+                        // kept after a failed switch would take the keys itself.
+                        if browser.choose_terminal(&target, window, cx)
+                            && let Some(focus) = &browser.navigation
+                        {
+                            window.focus(focus, cx);
                         }
                     },
                 )
@@ -798,82 +816,7 @@ impl Render for Browser {
                                 | views::ViewEvent::WatchBrowser(_)
                                 | views::ViewEvent::Decide(_) => {}
                                 views::ViewEvent::Focus => {
-                                    // Page IPC is asynchronous: a click notification can
-                                    // arrive after a native overlay has taken focus.
-                                    // Only a page shown now: not one hidden under
-                                    // something, nor one an expanded pane hides, nor
-                                    // in a hidden window. (Not the active window
-                                    // alone: on X11 the page pressed takes the X
-                                    // focus, and GPUI takes its window for inactive.)
-                                    let drawn = sender.read(cx).page_shown()
-                                        && !browser.web_content_occluded()
-                                        && !views::ImageCover::covers(
-                                            window.window_handle().window_id(),
-                                            cx,
-                                        )
-                                        && !browser.window_hidden
-                                        && browser.layout.as_ref().is_some_and(|layout| {
-                                            layout.model().tab().is_some_and(|tab| {
-                                                tab.tree.leaves().iter().any(|pane| pane.id == leaf)
-                                                    // A draft shows the panes beside it.
-                                                    && (!layout.model().focus_mode()
-                                                        || browser.draft.is_some()
-                                                        || tab.focus == leaf)
-                                            })
-                                        });
-                                    if !drawn {
-                                        return;
-                                    }
-                                    // A press on a shown page closes any open
-                                    // reader bar menu, whose outside-press
-                                    // listener never sees native webview clicks.
-                                    for (view, _) in browser.views.values() {
-                                        view.update(cx, |pane, cx| {
-                                            pane.close_bar_menu(cx);
-                                        });
-                                    }
-                                    // A press on a page beside Settings is a
-                                    // press beside it: it closes Settings, or,
-                                    // kept open, Settings keeps the keyboard.
-                                    let had_settings = browser.settings.is_some();
-                                    browser.dismiss_settings_for_page(cx);
-                                    // Kept open, it takes the native keyboard back,
-                                    // unless the window is not in use: a report from
-                                    // a page there must not take another window's
-                                    // keyboard. (On X11 a press on the page leaves
-                                    // GPUI's window inactive: the page keeps the keys.)
-                                    if browser.settings.is_some() {
-                                        if window.is_window_active() {
-                                            for (view, _) in browser.views.values() {
-                                                view.read(cx).focus_native();
-                                            }
-                                        }
-                                        return;
-                                    }
-                                    if had_settings {
-                                        // The page pressed has the keys: what had
-                                        // them before Settings does not get them back.
-                                        browser.focus_before_overlay = None;
-                                        browser.reset_focus = false;
-                                        if let Some(focus) = &browser.navigation {
-                                            window.focus(focus, cx);
-                                        }
-                                    }
-                                    // As a press beside a quick view does, it
-                                    // takes the keys from the view.
-                                    browser.quick_lets_go(window, cx);
-                                    if let Some(layout) = &mut browser.layout
-                                        && layout.navigate_mut(|m| m.choose_pane(&leaf))
-                                    {
-                                        browser.leave_draft();
-                                        // GPUI also handles key equivalents forwarded by
-                                        // child webviews. Leave any terminal's dispatch
-                                        // path without changing AppKit's first responder.
-                                        if let Some(focus) = &browser.navigation {
-                                            window.focus(focus, cx);
-                                        }
-                                        cx.notify();
-                                    }
+                                    browser.page_pressed(&leaf, sender, window, cx)
                                 }
                             }
                         },
@@ -1266,7 +1209,11 @@ impl Render for Browser {
             .when_some(self.navigation.clone(), |el, focus| el.track_focus(&focus))
             // The first nine tabs show their keys while those are held.
             .on_modifiers_changed(cx.listener(
-                |browser, event: &gpui::ModifiersChangedEvent, _, cx| {
+                |browser, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    // Told here, as the keys may be in another pane than the pointer.
+                    for terminal in browser.terminals.values() {
+                        terminal.update(cx, |pane, cx| pane.follow_address(window, cx));
+                    }
                     let held = sidebar::numbers_held(&event.modifiers);
                     if held != browser.numbers_held {
                         browser.numbers_held = held;
@@ -1293,6 +1240,14 @@ impl Render for Browser {
                 browser.peer_click = None;
             }))
             .capture_key_up(super::held::let_go)
+            // Heard last, so a terminal with the keys has had this press.
+            .on_key_down(
+                cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && !super::held::is_held(event) {
+                        browser.escape_in_terminal = browser.terminal_has_keys(window, cx);
+                    }
+                }),
+            )
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
@@ -1304,6 +1259,17 @@ impl Render for Browser {
                             return;
                         }
                         browser.service_press = None;
+                    }
+                    if event.keystroke.key == "escape" {
+                        if !super::held::is_held(event) {
+                            browser.escape_in_terminal = false;
+                        } else if !browser.escape_in_terminal
+                            && browser.terminal_has_keys(window, cx)
+                        {
+                            // Held on from what it closed over the terminal.
+                            cx.stop_propagation();
+                            return;
+                        }
                     }
                     if browser
                         .peer_edit
@@ -1366,7 +1332,7 @@ impl Render for Browser {
                     // highlight unless an input method is composing. Only a
                     // shortcut that moves focus elsewhere closes Jump first.
                     if let Some(jump) = &browser.jump {
-                        let command = shortcuts::command_for(key);
+                        let command = shortcuts::command_over_page(key);
                         let numbered = if cfg!(target_os = "macos") {
                             key.modifiers.platform
                                 && !key.modifiers.control
@@ -1393,14 +1359,19 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if let Some(chooser) = &browser.chooser {
+                    // One in another pane leaves the find bar its keys.
+                    let finding = browser.find_has_keys(window, cx);
+                    if let Some(chooser) = browser.chooser.as_ref().filter(|_| !finding) {
                         if key.key == "escape" && !chooser.view.read(cx).composing(cx) {
-                            browser.chooser = None;
-                            if let Some(focus) = &browser.navigation {
-                                window.focus(focus, cx);
+                            // Held on, it has closed what lay over the chooser.
+                            if !super::held::is_held(event) {
+                                browser.chooser = None;
+                                if let Some(focus) = &browser.navigation {
+                                    window.focus(focus, cx);
+                                }
+                                cx.notify();
                             }
                             cx.stop_propagation();
-                            cx.notify();
                             return;
                         }
                         if chooser.view.read(cx).composing(cx) {
@@ -1425,9 +1396,17 @@ impl Render for Browser {
                             // it keeps them, and the view stays open.
                             browser.quick_lets_go(window, cx);
                         } else {
+                            if shortcuts::command_for(key) == Some(shortcuts::Command::Find)
+                                && browser.quick.shown().is_some_and(|quick| {
+                                    quick.update(cx, |view, cx| view.open_find(window, cx))
+                                })
+                            {
+                                cx.stop_propagation();
+                                return;
+                            }
                             if navigating
-                                && shortcuts::command_for(key).is_none()
-                                && !(event.is_held && escape)
+                                && shortcuts::command_over_page(key).is_none()
+                                && !(super::held::is_held(event) && escape)
                                 && browser.quick.shown().is_some_and(|quick| {
                                     quick.update(cx, |view, cx| view.key(key, window, cx))
                                 })
@@ -1438,7 +1417,7 @@ impl Render for Browser {
                             // A field in the view takes its own Escape; a
                             // held Escape's repeats never close the view.
                             if escape && navigating {
-                                if !event.is_held {
+                                if !super::held::is_held(event) {
                                     browser.close_quick(cx);
                                 }
                                 cx.stop_propagation();
@@ -1448,7 +1427,7 @@ impl Render for Browser {
                             // acts on the panes, the view staying open
                             // without the keys; any other key stays with
                             // the view, never reaching the panes under it.
-                            let command = shortcuts::command_for(key);
+                            let command = shortcuts::command_over_page(key);
                             if command == Some(shortcuts::Command::ClosePane) {
                                 browser.close_quick(cx);
                                 cx.stop_propagation();
@@ -1470,10 +1449,7 @@ impl Render for Browser {
                             .navigation
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
-                            || browser
-                                .terminals
-                                .values()
-                                .any(|terminal| terminal.read(cx).has_focus(window, cx))
+                            || browser.terminal_has_keys(window, cx)
                             || browser.browser_views.values().any(|view| {
                                 let view = view.read(cx);
                                 view.has_focus(window) && !view.composing()
@@ -1481,8 +1457,11 @@ impl Render for Browser {
                         && let Some(layout) = &mut browser.layout
                         && layout.model().focus_mode()
                     {
-                        layout.model_mut().set_focus_mode(false);
-                        browser.pane_drag = None;
+                        // Held on, it has closed what lay over the pane.
+                        if !super::held::is_held(event) {
+                            layout.model_mut().set_focus_mode(false);
+                            browser.pane_drag = None;
+                        }
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1573,6 +1552,28 @@ impl Render for Browser {
                             browser.open_jump(point(px(t.space.s12), below), window, cx);
                             true
                         }
+                        Some(shortcuts::Command::Find) => {
+                            let pane = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                            // Only in what is drawn.
+                            let chosen_for = browser
+                                .chooser
+                                .as_ref()
+                                .map(|chooser| &chooser.destination.pane);
+                            let pane = pane.filter(|pane| {
+                                !browser.profile_flow_here(cx) && chosen_for != Some(pane)
+                            });
+                            let view = pane.as_ref().and_then(|pane| browser.views.get(pane));
+                            if let Some(view) = view.map(|(view, _)| view.clone()) {
+                                view.update(cx, |view, cx| view.open_find(window, cx))
+                            } else if let Some(terminal) =
+                                pane.and_then(|pane| browser.terminals.get(&pane).cloned())
+                            {
+                                terminal.update(cx, |terminal, cx| terminal.open_find(window, cx));
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         _ => false,
                     };
                     if handled {
@@ -1618,8 +1619,19 @@ impl Render for Browser {
                         && let Some((view, _)) = browser.views.get(&pane)
                         // A held Escape's repeats never step out of a view
                         // or confirm leaving it.
-                        && !(event.is_held && key.key == "escape")
+                        && !(super::held::is_held(event) && key.key == "escape")
                         && view.update(cx, |view, cx| view.key(key, window, cx))
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    // A command given to these keys goes first.
+                    if command.is_none()
+                        && browser
+                            .navigation
+                            .as_ref()
+                            .is_some_and(|focus| focus.is_focused(window))
+                        && browser.copy_words(key, cx)
                     {
                         cx.stop_propagation();
                         return;
@@ -1907,6 +1919,94 @@ impl Browser {
         true
     }
 
+    /// The page of `sender`, in the pane `leaf`, was pressed: the pane is chosen, and
+    /// what stood beside or over it lets go of the keys.
+    fn page_pressed(
+        &mut self,
+        leaf: &str,
+        sender: &gpui::Entity<views::ViewPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Page IPC is asynchronous: a click notification can arrive after a native
+        // overlay has taken focus. Only a page shown now: not one hidden under
+        // something, nor one an expanded pane hides, nor in a hidden window. (Not the
+        // active window alone: on X11 the page pressed takes the X focus, and GPUI
+        // takes its window for inactive.) A draft shows the panes beside it.
+        let drawn = sender.read(cx).page_shown()
+            && !self.web_content_occluded()
+            && !views::ImageCover::covers(window.window_handle().window_id(), cx)
+            && !self.window_hidden
+            && self.layout.as_ref().is_some_and(|layout| {
+                let all = !layout.model().focus_mode() || self.draft.is_some();
+                layout.model().tab().is_some_and(|tab| {
+                    tab.tree.leaves().iter().any(|pane| pane.id == leaf)
+                        && (all || tab.focus == leaf)
+                })
+            });
+        if !drawn {
+            return;
+        }
+        // A press on a shown page closes any open reader bar menu, whose
+        // outside-press listener never sees native webview clicks.
+        for (view, _) in self.views.values() {
+            view.update(cx, |pane, cx| {
+                pane.close_bar_menu(cx);
+            });
+        }
+        // A press on a page beside Settings is a press beside it: it closes
+        // Settings, or, kept open, Settings keeps the keyboard.
+        let had_settings = self.settings.is_some();
+        self.dismiss_settings_for_page(cx);
+        // Kept open, it takes the native keyboard back, unless the window is not in
+        // use: a report from a page there must not take another window's keyboard.
+        // (On X11 a press on the page leaves GPUI's window inactive: the page keeps
+        // the keys.)
+        if self.settings.is_some() {
+            if window.is_window_active() {
+                for (view, _) in self.views.values() {
+                    view.read(cx).focus_native();
+                }
+            }
+            return;
+        }
+        if had_settings {
+            // The page pressed has the keys: what had them before Settings does not
+            // get them back.
+            self.focus_before_overlay = None;
+            self.reset_focus = false;
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+        }
+        // As a press beside a quick view does, it takes the keys from the view.
+        self.quick_lets_go(window, cx);
+        if let Some(layout) = &mut self.layout
+            && layout.navigate_mut(|m| m.choose_pane(leaf))
+        {
+            self.leave_draft();
+            // GPUI also handles key equivalents forwarded by child webviews. Leave any
+            // terminal's dispatch path without changing AppKit's first responder.
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Choose the pane whose page has the keyboard by a press, for a key that comes from
+    /// it: the page's own word of the press can come after the key.
+    #[cfg(target_os = "linux")]
+    pub(super) fn choose_pressed_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut views = self.views.iter();
+        let pressed = views
+            .find(|(_, (view, _))| view.read(cx).page_pressed())
+            .map(|(leaf, (view, _))| (leaf.clone(), view.clone()));
+        if let Some((leaf, view)) = pressed {
+            self.page_pressed(&leaf, &view, window, cx);
+        }
+    }
+
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
     /// passes them to a view. New profile's screen over the panes takes
@@ -1981,6 +2081,20 @@ impl Browser {
         view.read(cx).page_pressed().then_some(view)
     }
 
+    fn terminal_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.terminals
+            .values()
+            .any(|terminal| terminal.read(cx).has_focus(window, cx))
+    }
+
+    /// Whether what is typed goes into a find bar.
+    fn find_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let mut terminals = self.terminals.values();
+        let mut views = self.views.values();
+        terminals.any(|terminal| terminal.read(cx).finds(window, cx))
+            || views.any(|(view, _)| view.read(cx).finds(window, cx))
+    }
+
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
@@ -1992,6 +2106,15 @@ impl Browser {
             .then(|| self.focus_before_overlay.take())
             .flatten();
         let closing = closed.is_some();
+        // A find bar that had them goes before the terminal that waits for them.
+        let held = closed.as_ref().and_then(|(focus, _)| focus.upgrade());
+        let finding = held.is_some_and(|held| {
+            let mut terminals = self.terminals.values();
+            terminals.any(|terminal| terminal.read(cx).find_field(cx).as_ref() == Some(&held))
+        });
+        if finding {
+            self.terminal_to_focus = None;
+        }
         let waiting = closed
             .as_ref()
             .filter(|_| !self.profile_flow_here(cx))

@@ -378,6 +378,24 @@ impl File {
         }
     }
 
+    /// The reader looks for something in the text on screen, and is led nowhere by what
+    /// was asked for before.
+    pub(super) fn stay_here(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.line(cx) else {
+            return;
+        };
+        (self.begin, self.pointed) = (Begin::Line(line), None);
+        for view in [&self.shown, &self.coming].into_iter().flatten() {
+            view.surface.update(cx, |surface, _| surface.stay_here());
+        }
+    }
+
+    /// Whether the reader is still to be led to a change or a line.
+    #[cfg(test)]
+    pub(super) fn leads_away(&self) -> bool {
+        self.pointed.is_some() || matches!(self.begin, Begin::Change(_))
+    }
+
     /// Begin at a change in the file that was just opened.
     pub(super) fn begin_at(&mut self, change: GoTo) {
         self.begin = Begin::Change(change);
@@ -865,5 +883,5 @@ impl Focusable for File {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-views-tests")))]
 mod tests;

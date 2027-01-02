@@ -29,7 +29,7 @@ from linux_smoke import (DEFAULT_INSTANCE, DEFAULT_MACHINE, DEFAULT_PROFILE, pre
 from window import open_window, window_manager
 
 UNUSED = dict(
-    state="serving", protocol_version=2, core_version="0.5.6", profile_id=DEFAULT_PROFILE, display_name="Work",
+    state="serving", protocol_version=2, core_version="0.5.9", profile_id=DEFAULT_PROFILE, display_name="Work",
     instance_id=DEFAULT_INSTANCE, machine=dict(id=DEFAULT_MACHINE, name="laptop"), home=True,
     socket="/srv/example/api.sock", tmux_socket="/srv/example/tmux.sock", credential_reference=dict(type="socket"),
     accounts="machine_user", unused=True, signed_in=["claude", "codex"])

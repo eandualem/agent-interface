@@ -25,6 +25,7 @@ use super::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    held,
     notes::NoteDrag,
     settings,
 };
@@ -51,8 +52,8 @@ pub(in crate::desktop::views) fn toggle_pill(
 }
 
 impl Conversation {
-    /// What a sent message points at. Cells in a workbook and places in code show on
-    /// click.
+    /// What a sent message points at. Cells in a workbook, places in code and moments of
+    /// a video show on click.
     fn reference(
         id: String,
         label: Option<String>,
@@ -60,7 +61,9 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let label = label?;
-        let can_show = |anchor: &&stored::Anchor| anchor.sheet.is_some() || anchor.code.is_some();
+        let can_show = |anchor: &&stored::Anchor| {
+            anchor.sheet.is_some() || anchor.code.is_some() || anchor.video.is_some()
+        };
         let Some(anchor) = anchor.filter(can_show) else {
             return Some(ui::message_reference(label));
         };
@@ -862,7 +865,7 @@ impl Conversation {
                     let reference = Self::reference(
                         format!("conversation-entry-{id}-show-{occurrence}"),
                         label,
-                        entry.anchor.as_ref(),
+                        entry.anchor.as_ref().filter(|_| self.shows_places),
                         cx,
                     );
                     ui::message_sent(group, reference, body, failed, meta)
@@ -885,22 +888,24 @@ impl Conversation {
                         .children(label.map(ui::anchor));
                     let chips = made.map(|(revision, changed)| {
                         ui::message_changes(changed.iter().enumerate().map(|(index, place)| {
+                            if !self.shows_places {
+                                return ui::changed_label(place.label.clone()).into_any_element();
+                            }
                             let anchor = stored::Anchor {
                                 revision_id: Some(revision.to_owned()),
                                 sheet: Some(place.sheet.clone()),
-                                code: None,
                                 label: Some(place.label.clone()),
+                                ..stored::Anchor::default()
                             };
                             ui::changed_chip(
                                 format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
                                 place.label.clone(),
                                 &place.label,
                             )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.emit(super::ConversationEvent::Show(anchor.clone()))
-                                },
-                            ))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(super::ConversationEvent::Show(anchor.clone()))
+                            }))
+                            .into_any_element()
                         }))
                     });
                     let chips = chips.or_else(|| {
@@ -936,12 +941,34 @@ impl Conversation {
                 if !changed.is_empty() && !row.told {
                     subject.push_str(&format!(" · {}", changed.join(", ")));
                 }
-                ui::thread_pill(ui::thread_event(
+                let event = ui::thread_event(
                     ui::icon("history", t.size.icon - 2.0, c.muted),
                     "Published",
                     subject,
                     time,
-                ))
+                );
+                if stored.kind != Kind::Video || !self.shows_places {
+                    return Some(ui::thread_pill(event));
+                }
+                let version = stored::Anchor {
+                    revision_id: Some(revision.revision_id.clone()),
+                    label: Some(revision.label.clone()),
+                    ..stored::Anchor::default()
+                };
+                ui::thread_pill(
+                    event
+                        .id(SharedString::from(format!(
+                            "conversation-entry-{id}-version-{occurrence}"
+                        )))
+                        .debug_selector(|| "conversation-version".into())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(ui::wash(false)))
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label(format!("Show {}", revision.label))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(super::ConversationEvent::Show(version.clone()))
+                        })),
+                )
             }
         })
     }
@@ -1138,7 +1165,7 @@ impl Conversation {
         let reference = Self::reference(
             format!("conversation-local-{index}-show"),
             message.anchor.clone(),
-            message.stored_anchor.as_ref(),
+            message.stored_anchor.as_ref().filter(|_| self.shows_places),
             cx,
         );
         Some(ui::message_sent(
@@ -1342,7 +1369,7 @@ impl Conversation {
                 cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
                     let is_escape = key.key == "escape" && !key.modifiers.modified();
-                    if is_escape && !event.is_held {
+                    if is_escape && !held::is_held(event) {
                         conversation.escape(window, cx);
                     } else if !conversation.selection.borrow_mut().key(key, cx) {
                         return;
@@ -1377,8 +1404,8 @@ impl Conversation {
             return div().into_any_element();
         }
         let t = tokens();
-        let can_send = self.can_send(cx);
-        self.presented_draft = (self.draft(cx).is_empty(), can_send);
+        self.presented_draft = self.draft_state(cx);
+        let can_send = self.presented_draft.2;
         self.forget_images(window);
         let attachable = self.attachable();
         self.field
@@ -1386,7 +1413,8 @@ impl Conversation {
         self.read_images(cx);
         let agent = self.agent();
         let chooser = self.chooser(cx);
-        let reference = self.anchor.clone().map(ui::composer_reference);
+        let reference = self.moment_chip(cx);
+        let reference = reference.or_else(|| self.anchor.clone().map(ui::composer_reference));
         let save_offer = self.save_offer(cx);
         let mut notices = Vec::new();
         if self.has_unresolved_refused() {
@@ -1578,13 +1606,12 @@ impl Conversation {
             .child(thread)
             .children(alert);
         let card = ui::conversation_card()
-            // Held on, Escape has put the agents to choose from away, and does no more.
-            .when(self.code.is_some(), |card| {
-                card.capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
-                    if event.is_held && event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                    }
-                })
+            // Held on, Escape has closed an image or put the agents to choose from
+            // away, and does no more.
+            .capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                if held::is_held(event) && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                }
             })
             .child(self.reading(said, cx))
             .child(composer);

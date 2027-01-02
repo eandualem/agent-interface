@@ -198,7 +198,7 @@ impl Journal {
 
     /// Check every existing durable record and insert while holding one journal
     /// lock. The predicate must not reenter this journal or execute commands.
-    pub(super) fn insert_checked<E: From<Error>>(
+    pub(crate) fn insert_checked<E: From<Error>>(
         &self,
         id: &str,
         payload: &[u8],

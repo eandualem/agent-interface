@@ -1,6 +1,7 @@
 //! How the Browsers screen draws: one column of cards, a card per browser,
 //! the chosen one open in place, and the new browser as the top card.
 
+use super::super::choice_id;
 use super::*;
 use crate::desktop::components::Scrolling as _;
 
@@ -605,7 +606,7 @@ impl Pane {
                         let remove = format!("{key}-remove");
                         let ready = self.sending.is_none();
                         self.busy(
-                            ui::icon_button_if(ready, SharedString::from(remove.clone()), "x")
+                            ui::icon_button_if(ready, format!("{remove}-{id}"), "x")
                                 .ml_auto()
                                 .debug_selector(move || remove)
                                 .on_click(cx.listener({
@@ -642,10 +643,11 @@ impl Pane {
                     .filter(choosable)
                     .map(|agent| {
                         let grant = browser_grant(browser);
+                        let chosen = super::super::Chosen::from(agent);
                         let name = agent.name.clone();
                         let browser_id = browser_id.clone();
                         ui::menu_item(
-                            SharedString::from(format!("access-browser-give-{name}")),
+                            choice_id("access-browser-give", &chosen),
                             None,
                             name.clone(),
                             None,
@@ -662,7 +664,7 @@ impl Pane {
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
                                 format!("access-browser-user-add-{name}"),
-                                Change::Grant(name.clone(), grant.clone()),
+                                Change::Grant(chosen.clone(), grant.clone()),
                                 cx,
                             );
                         }))
@@ -675,7 +677,7 @@ impl Pane {
             let retry = model
                 .agent(agent_name)
                 .is_some_and(|agent| agent.access.writable())
-                .then(|| Change::Grant(agent_name.clone(), browser_grant(browser)));
+                .then(|| Change::Grant(self.chosen(agent_name), browser_grant(browser)));
             lines =
                 lines.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
         }
@@ -707,9 +709,10 @@ impl Pane {
             .py(px(t.space.s8))
             .child(super::super::inline_error(format!("{agent_name}: {err}")).flex_1())
             .when_some(retry, |el, change| {
+                let id = choice_id(&format!("{prefix}retry"), &self.chosen(agent_name));
                 el.child(
                     self.busy(
-                        ui::text_action_if(ready, format!("{prefix}retry"), "Retry")
+                        ui::text_action_if(ready, id, "Retry")
                             .text_color(c.accent_text)
                             .on_click(cx.listener(move |pane, _, _, cx| {
                                 if pane.sending.is_some() {
@@ -748,12 +751,13 @@ impl Pane {
         for giver in &detail.givers {
             let key = format!("access-browser-giver-{}", giver.agent);
             let ready = self.sending.is_none();
-            let agent = giver.agent.clone();
+            let agent = self.chosen(&giver.agent);
+            let remove_giver_id = choice_id("access-browser-giver-remove", &agent);
             let trailing: AnyElement = match held(model.agent(&giver.agent)) {
                 Some(why) => meta(why.into()).into_any_element(),
                 None => self
                     .busy(
-                        ui::icon_button_if(ready, SharedString::from(format!("{key}-remove")), "x")
+                        ui::icon_button_if(ready, remove_giver_id, "x")
                             .ml_auto()
                             .on_click(cx.listener({
                                 let key = key.clone();
@@ -809,6 +813,7 @@ impl Pane {
                     .listed()
                     .filter(|agent| !givers.contains(agent.name.as_str()))
                     .map(|agent| {
+                        let chosen = super::super::Chosen::from(agent);
                         let name = agent.name.clone();
                         if let Some(why) = held(Some(agent)) {
                             let id = format!("access-browser-may-give-{name}");
@@ -825,7 +830,7 @@ impl Pane {
                         }
                         let browser_id = browser_id.clone();
                         ui::menu_item(
-                            SharedString::from(format!("access-browser-may-give-{name}")),
+                            choice_id("access-browser-may-give", &chosen),
                             None,
                             name.clone(),
                             agent.role.map(|role| model::role_label(role).to_owned()),
@@ -842,7 +847,7 @@ impl Pane {
                                 Some((browser_id.clone(), name.clone()));
                             pane.send(
                                 format!("access-browser-giver-add-{name}"),
-                                Change::Capability(name.clone(), Capability::NamedBrowsers, true),
+                                Change::Capability(chosen.clone(), Capability::NamedBrowsers, true),
                                 cx,
                             );
                         }))
@@ -852,9 +857,9 @@ impl Pane {
             cx,
         ));
         if let Some((agent_name, err)) = self.browsing.giver_add_error.get(&browser.id) {
-            let retry = held(model.agent(agent_name))
-                .is_none()
-                .then(|| Change::Capability(agent_name.clone(), Capability::NamedBrowsers, true));
+            let retry = held(model.agent(agent_name)).is_none().then(|| {
+                Change::Capability(self.chosen(agent_name), Capability::NamedBrowsers, true)
+            });
             lines =
                 lines.child(self.add_error(AddTo::Givers, &browser.id, agent_name, err, retry, cx));
         }
@@ -1383,7 +1388,7 @@ impl Pane {
                     } else {
                         small(ui::button_if(
                             free,
-                            "access-browser-save",
+                            format!("access-browser-save-{}", self.choices_changed),
                             "Save browser",
                             Button::Primary,
                         ))
@@ -1403,7 +1408,7 @@ impl Pane {
             let on = new.chosen.contains(agent);
             let name = agent.clone();
             let chip = agent_chip(
-                SharedString::from(format!("access-browser-choose-{agent}")),
+                choice_id("access-browser-choose", &self.chosen(agent)),
                 agent,
                 on,
             );
@@ -1678,9 +1683,8 @@ pub(super) fn used(session: &Session, now: &DateTime<FixedOffset>) -> String {
     }
 }
 
-/// A browser's mark: the first letter of its name on a tile, filled when
-/// chosen.
-pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, filled: bool) -> Div {
+/// A browser's mark: the first letter of its name on a filled tile.
+pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32) -> Div {
     let (t, c) = (tokens(), colors());
     let letter = name
         .trim()
@@ -1695,13 +1699,8 @@ pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, fill
             .flex()
             .items_center()
             .justify_center()
-            .when(filled, |el| el.bg(c.line_strong).text_color(c.text))
-            .when(!filled, |el| {
-                el.bg(c.selected)
-                    .border(px(t.size.hairline))
-                    .border_color(c.line_strong)
-                    .text_color(c.text_2)
-            }),
+            .bg(c.line_strong)
+            .text_color(c.text),
         if size < t.size.browser_mark {
             &t.text.meta
         } else {

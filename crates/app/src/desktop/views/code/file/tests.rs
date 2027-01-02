@@ -2,6 +2,7 @@ use std::{fs, time::Instant};
 
 use agent_interface_code::git::fixtures::git;
 use agent_interface_code_text::unsaved::{Question, Stand};
+use agent_interface_roster::conversations::code::Side;
 use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, Window, div, px, size};
 
 use super::*;
@@ -413,6 +414,73 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
         position(&file, cx) > 100,
         "the keyboard is still in the code"
     );
+}
+
+/// Whether they have found something or not, and also where a line was pointed at before.
+#[gpui::test]
+fn the_first_base_leaves_who_looks_for_something_where_they_are(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let text = lines("a", |line| line == 100);
+    let base = Text::new(&("gone\n".repeat(60) + &whole(&lines("a", |line| line == 150))));
+    for (path, is_pointed, is_there) in [("a", false, true), ("b", false, false), ("c", true, true)]
+    {
+        let begin = Begin::Change(GoTo::Last);
+        let reader = open(&file, path, commit("one"), begin, cx);
+        tell(&reader, [Answer::Text(text.clone().into())], cx);
+        wait(150, cx);
+        let (before, place) = (surface(&file, cx), text.line(1));
+        file.update(cx, |file, cx| {
+            if is_pointed {
+                let place = Place {
+                    path: path.to_owned(),
+                    first_line: Some(150),
+                    last_line: Some(150),
+                    side: Side::Current,
+                    commit: None,
+                };
+                file.point_at(&place, cx);
+            }
+            file.stay_here(cx);
+        });
+        let found = is_there.then(|| place.clone());
+        before.update(cx, |surface, cx| {
+            assert!(surface.show_found(text.version(), found, cx));
+        });
+        cx.run_until_parked();
+
+        tell(&reader, [Answer::Base(Some(base.clone()))], cx);
+        let after = surface(&file, cx);
+        assert_ne!(after, before, "the same view");
+        assert!(position(&file, cx) <= 1, "{path}");
+        after.read_with(cx, |surface, _| {
+            assert_eq!(surface.asked().from == place, is_there);
+            assert!(!is_there || surface.shows_line(1), "{path}");
+        });
+    }
+}
+
+#[gpui::test]
+fn a_new_base_leaves_selected_what_was_out_of_its_fold(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let [text, base, next] =
+        [[3, 90], [3, 91], [4, 91]].map(|changed| lines("a", move |line| changed.contains(&line)));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    let before = surface(&file, cx);
+    let place = text.line(50);
+    before.update(cx, |surface, cx| {
+        assert!(surface.show_found(text.version(), Some(place.clone()), cx));
+    });
+    cx.run_until_parked();
+
+    let reader = refresh(&file, commit("two"), cx);
+    tell(&reader, both(&text, &next), cx);
+    let after = surface(&file, cx);
+    assert_ne!(after, before, "the same view");
+    after.read_with(cx, |surface, _| {
+        assert_eq!(surface.asked().from, place);
+        assert!(surface.shows_line(50), "out of sight");
+    });
 }
 
 #[gpui::test]

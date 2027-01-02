@@ -190,7 +190,7 @@ fn only_the_browsers_of_one_machine_wait_for_each_other(cx: &mut gpui::TestAppCo
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-capability-docker".into(),
-                Change::Capability("worker".into(), Capability::Docker, true),
+                Change::Capability(pane.chosen("worker"), Capability::Docker, true),
                 cx,
             );
         })
@@ -232,8 +232,8 @@ fn each_refusal_is_said_at_its_own_browser(cx: &mut gpui::TestAppContext) {
             pane.notice = Some(Notice {
                 text: REVOKING.into(),
                 refused: false,
+                revocation_for: Some("reviewer".into()),
             });
-            pane.revocation_notice_agent = Some("reviewer".into());
         })
         .unwrap();
     press(&mut h, "access-browser-take-back-instagram");
@@ -922,8 +922,12 @@ fn an_order_outdates_the_list_of_agents_without_access(cx: &mut gpui::TestAppCon
         })
     });
     assert!(sent.is_some());
-    cx.run_until_parked();
-    assert!(live.listing_cutoff() > before);
+    let deadline = std::time::Instant::now() + TEST_TIMEOUT;
+    while live.listing_cutoff() <= before {
+        assert!(std::time::Instant::now() < deadline, "the order's answer");
+        std::thread::yield_now();
+        cx.run_until_parked();
+    }
 }
 
 /// Who was replaced before Access opened is not known in it.

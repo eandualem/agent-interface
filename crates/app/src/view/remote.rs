@@ -93,7 +93,7 @@ fn sent_in_part() -> io::Error {
 }
 
 pub(crate) const NOT_SENT: &str = "The terminal was not ready, so this input was not sent.";
-pub(super) const SENT_IN_PART: &str =
+pub(crate) const SENT_IN_PART: &str =
     "The connection was lost while sending. A part of this input may have arrived.";
 
 pub(crate) struct Remote {
@@ -753,5 +753,5 @@ impl Backend for Remote {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests;

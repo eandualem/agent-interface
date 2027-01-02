@@ -95,6 +95,20 @@ fn the_guide_takes_focus_after_a_size_change_during_lookup(cx: &mut TestAppConte
     });
 }
 
+#[gpui::test]
+fn why_a_profile_cannot_be_opened_is_copied(cx: &mut TestAppContext) {
+    let (machine, _, view, cx) = pending_lookup(cx);
+    assert!(!shows("profile-reason-copy", cx), "nothing failed yet");
+    machine.lists(&[unserved("profile-team", "failed", Some(CANNOT_OPEN))]);
+    settle(cx);
+    assert!(guide(&view, cx).is_none());
+    assert!(shows("profile-again", cx));
+    assert!(shows("profile-reason-copy", cx), "nothing copies it");
+    click("profile-reason-copy", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(CANNOT_OPEN));
+}
+
 fn retry_connection(removed: bool, cx: &mut TestAppContext) {
     let (machine, work, view, cx) = pending_lookup(cx);
     let during = shows("profile-flow-continue", cx);

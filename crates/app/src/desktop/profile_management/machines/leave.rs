@@ -19,7 +19,7 @@ use agent_interface_roster::profiles::{
 };
 use gpui::{App, Context, div, prelude::*, px};
 
-use super::{Section, copy, ui};
+use super::{Section, copy, home_move::request, ui};
 use crate::desktop::{
     design::{colors, tokens},
     workspace_profiles::Route,
@@ -354,7 +354,7 @@ impl Section {
         self.leave.not_known = None;
         cx.notify();
         let req = pending.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = request(cx.background_executor(), move || {
             service.leave_profile(
                 &req.profile_id,
                 &req.expected_membership_generation,

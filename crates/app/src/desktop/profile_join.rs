@@ -15,7 +15,7 @@ use super::{
     design::{colors, tokens},
     giving_up,
     name::{NameEvent, NameField},
-    onboarding, own_tmux, pro,
+    onboarding, pro,
     profile_management::Back,
     sandbox_help::SandboxHelp,
 };
@@ -34,9 +34,8 @@ use gpui::{
     prelude::*, px,
 };
 use std::{
-    path::PathBuf,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -55,9 +54,12 @@ enum Stage {
     Asking,
     /// The join isn't waiting for approval yet; `name` is the profile's.
     Joining { name: SharedString },
-    /// Core is too old to find the app's tmux, and stopped before it began the
-    /// join: nothing is followed or given up, and Try again sends it again.
-    TooOld { name: SharedString },
+    /// Core is older than the supported minimum and stopped before beginning the
+    /// join: nothing is followed or given up, and Try again checks again.
+    TooOld {
+        name: SharedString,
+        line: SharedString,
+    },
     /// An approver checks the fingerprint and answers.
     Waiting(Pending),
     /// This machine is a machine of the profile called `name` now; `profile`
@@ -77,11 +79,15 @@ enum Stage {
         /// It needs Pro: on the profile's home for a machine, here for a
         /// second profile.
         pro: Option<Feature>,
+        /// It couldn't go through, and the note says why.
+        failed: bool,
         /// Core refused it over a workspace root: the join starts anew once
         /// one is typed here or set where it is missing.
         root: Option<RootAsk>,
     },
 }
+
+const COULDNT_JOIN: &str = "Couldn't join";
 
 /// What a join refused over a workspace root waits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,7 +103,7 @@ enum Update {
     /// What the join or its cancellation, as the action says, came back with.
     Ran(Action, Result<Box<Event>, SharedString>),
     /// Core began no join: see [`Stage::TooOld`].
-    TooOld,
+    TooOld(SharedString),
     /// The join changed on this machine's service to this step and
     /// exchange, or, from a timer, may have changed.
     Changed(Option<(Step, Option<String>)>),
@@ -134,6 +140,9 @@ pub(super) struct Pane {
     retry: Option<gpui::Task<()>>,
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
+    /// Whether the join under way goes to Core, settled once by whoever is first: its
+    /// worker, with the version read, or the person who gives it up before that.
+    sent: Arc<OnceLock<bool>>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
     _released: gpui::Subscription,
     /// The field a join code is typed in, made when the page asks for one.
@@ -152,8 +161,6 @@ pub(super) struct Pane {
     suggested: Option<String>,
     /// Whether that field took the keys since Core asked for a folder.
     root_focused: bool,
-    /// The folder the join under way sends.
-    folder: String,
     /// First run shows it: that draws the title and line, and goes on by
     /// itself once this machine has joined.
     first_run: bool,
@@ -170,8 +177,6 @@ pub(super) struct Pane {
     /// The library of the window Settings is over; none is the default one,
     /// which decides how the app starts.
     pub library: Option<std::path::PathBuf>,
-    /// Finds the tmux that terminals use; a test says which. Call on a worker.
-    tmux: fn() -> Option<PathBuf>,
     /// The PATH a new terminal has; a test says which. Call on a worker.
     login_path: fn() -> String,
     pub focus: FocusHandle,
@@ -225,6 +230,7 @@ impl Pane {
             following: Arc::new(AtomicBool::new(false)),
             retry: None,
             live: Arc::new(AtomicBool::new(true)),
+            sent: Arc::default(),
             sender,
             code: None,
             started: None,
@@ -232,14 +238,12 @@ impl Pane {
             root: None,
             suggested: Some(String::new()),
             root_focused: false,
-            folder: String::new(),
             first_run: false,
             waits: false,
             sandbox: None,
             stops: None,
             unused: Default::default(),
             library: None,
-            tmux: || agent_interface_tmux::connection::tmux_binary().ok(),
             login_path: onboarding::probe::login_path,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
@@ -274,6 +278,7 @@ impl Pane {
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
         if self.join_live()
+            && *self.sent.get_or_init(|| false)
             && let Some(join) = self.join.take()
         {
             let held = giving_up::Held::hold();
@@ -343,7 +348,6 @@ impl Pane {
         } else {
             Request::join_in(&id, code, Some(&root)).map_err(|_| root_error(&root))
         };
-        self.folder = root;
         made.inspect_err(|note: &SharedString| self.note = Some(note.clone()))
             .inspect_err(|_| cx.notify())
             .ok()
@@ -504,6 +508,7 @@ impl Pane {
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
         (self.unanswered, self.not_yet, self.cancel_unanswered) = (false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
+        self.sent = Arc::default();
         self.stage = Stage::Joining { name };
         self.note = None;
         self.ask(cx);
@@ -570,24 +575,30 @@ impl Pane {
         self.changed = false;
         self.retry = None;
         let (live, sender, generation) = (self.live.clone(), self.sender.clone(), self.generation);
-        // One that came to wait for approval was begun, whatever Core says now.
-        let beginning = matches!(self.stage, Stage::Joining { .. });
-        let (client, tmux) = (self.client.clone(), self.tmux);
+        // Core's version is checked only before the join is first sent: one that
+        // may have reached Core is followed and cancelled whatever runs there now.
+        let sent = self.sent.clone();
+        let check_version = sent.get().is_none();
+        let client = self.client.clone();
         cx.background_executor()
             .spawn(async move {
-                let ran = join.run(action, &|| live.load(Ordering::Acquire), &mut |_| {});
-                let update = match ran {
-                    Ok(event) if beginning && misses_our_tmux(&client, &event, tmux) => {
-                        Update::TooOld
-                    }
-                    ran => Update::Ran(
+                let update = if check_version
+                    && let Some(line) = core_service::too_old(client.program(), &client.path_env())
+                {
+                    Update::TooOld(line.into())
+                } else if !*sent.get_or_init(|| true) {
+                    // Given up meanwhile: the page has left this join.
+                    return;
+                } else {
+                    let ran = join.run(action, &|| live.load(Ordering::Acquire), &mut |_| {});
+                    Update::Ran(
                         action,
                         ran.map(Box::new).map_err(|_| {
                             SharedString::from(
                                 "Couldn't reach Agent Interface Core on this machine.",
                             )
                         }),
-                    ),
+                    )
                 };
                 let _ = sender.unbounded_send((generation, update));
             })
@@ -650,11 +661,11 @@ impl Pane {
         });
     }
 
-    /// Send the same request again. Where Core was too old, the person may have
-    /// installed a tmux since, in a folder that only the shell's startup files
-    /// name: read the PATH first. Cancel, Back and closing drop the wait for it.
+    /// Send the same request again. Where Core was too old, refresh the login
+    /// shell's PATH first and re-check the same Core executable with that PATH
+    /// before retrying. Cancel, Back and closing drop the wait for it.
     fn try_again(&mut self, cx: &mut Context<Self>) {
-        let Stage::TooOld { name } = &self.stage else {
+        let Stage::TooOld { name, .. } = &self.stage else {
             self.ask(cx);
             return;
         };
@@ -694,6 +705,16 @@ impl Pane {
             return;
         }
         if !self.join_live() {
+            return;
+        }
+        if !*self.sent.get_or_init(|| false) {
+            // Core knows of no join, and none is sent any more.
+            self.join = None;
+            let leaving = std::mem::take(&mut self.leaving);
+            self.start_over(cx);
+            if leaving {
+                self.leave(cx);
+            }
             return;
         }
         self.cancelling = true;
@@ -776,9 +797,10 @@ impl Pane {
                     self.ask(cx);
                 }
             }
-            Update::TooOld => {
+            Update::TooOld(line) => {
                 self.stage = Stage::TooOld {
                     name: self.profile_name().into(),
+                    line,
                 };
                 self.note = None;
                 self.following.store(false, Ordering::Release);
@@ -857,27 +879,11 @@ impl Pane {
 
     fn profile_name(&self) -> String {
         match &self.stage {
-            Stage::Joining { name } | Stage::TooOld { name } => name.to_string(),
+            Stage::Joining { name } | Stage::TooOld { name, .. } => name.to_string(),
             Stage::Waiting(pending) => pending.profile_name.clone(),
             _ => "the profile".into(),
         }
     }
-}
-
-/// Whether Core stopped only because it is too old to find the app's tmux. It may
-/// run Core for its version: call on a worker.
-fn misses_our_tmux(client: &Client, event: &Event, tmux: fn() -> Option<PathBuf>) -> bool {
-    let Some(code @ "runtime_missing") = event.code.as_deref() else {
-        return false;
-    };
-    let message = event.message.as_deref().unwrap_or_default();
-    own_tmux::core_misses_ours(
-        client.program(),
-        &client.path_env(),
-        code,
-        message,
-        tmux().as_deref(),
-    )
 }
 
 /// `note` on a cancellation that got no answer, with the way out of the page.
@@ -1099,9 +1105,19 @@ impl Pane {
                 if self.busy {
                     page = page.child(ui::group_note("Working…"));
                 }
+                let copy = match &self.stage {
+                    Stage::TooOld { line, .. } => Some(ui::copy_reason(
+                        "join-reason-copy",
+                        "Copy the reason",
+                        line.clone(),
+                    )),
+                    _ => None,
+                };
                 page = page.child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .items_center()
                         .gap(px(t.space.s8))
                         .when(!self.busy && !self.cancelling, |row| {
                             row.child(
@@ -1113,7 +1129,8 @@ impl Pane {
                         .child(
                             ui::button("join-cancel", "Cancel", ui::Button::Secondary)
                                 .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
-                        ),
+                        )
+                        .children(copy),
                 );
             }
             Stage::Waiting(pending) => {
@@ -1224,13 +1241,23 @@ impl Pane {
             Stage::Ended {
                 pro: None,
                 root: None,
+                note,
+                failed,
                 ..
             } => {
+                let copy = failed
+                    .then(|| ui::copy_reason("join-reason-copy", "Copy the reason", note.clone()));
                 page = page.child(
-                    div().flex().child(
-                        ui::button("join-again", "Start again", ui::Button::Secondary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
-                    ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button("join-again", "Start again", ui::Button::Secondary)
+                                .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
+                        )
+                        .children(copy),
                 );
             }
         }
@@ -1244,6 +1271,12 @@ impl Pane {
                 c.attention_text
             };
             page = page.child(div().text_color(colour).child(note.clone()));
+            // What the app says of a field is nothing to pass on.
+            let asked = matches!(self.stage, Stage::Joining { .. } | Stage::Waiting(_));
+            if asked && !self.note_is_quiet() {
+                let copy = ui::copy_reason("join-note-copy", "Copy", note.clone());
+                page = page.child(div().flex().child(copy));
+            }
         }
         if !self.first_run {
             return page.into_any_element();
@@ -1357,6 +1390,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             note: note.into(),
             keep_code: not_begun && event.status == "action_required" && !cancelling,
             pro: None,
+            failed: title == COULDNT_JOIN,
             root: None,
         })
     };
@@ -1366,6 +1400,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             note: note.into(),
             keep_code: false,
             pro: None,
+            failed: false,
             root: Some(root),
         })
     };
@@ -1433,10 +1468,11 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             } else {
                 Feature::Machines
             }),
+            failed: false,
             root: None,
         }),
         Some(Outcome::Failed { reason }) => ended(
-            "Couldn't join",
+            COULDNT_JOIN,
             match reason.as_str() {
                 "home_unreachable" => format!(
                     "The home of {name} couldn't be reached, or the join code is older than 15 minutes. Check that the home is online, or get a new code."
@@ -1461,7 +1497,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 && matches!(retry, Some("none" | "new_request"))
                 && !matches!(code, Some("service_unavailable" | "outcome_unknown"));
             if not_begun || (final_failure && !cancelling) {
-                ended("Couldn't join", message)
+                ended(COULDNT_JOIN, message)
             } else {
                 // A cancellation is asked again; the page's line says so.
                 Err(message.into())
@@ -1507,7 +1543,7 @@ fn fingerprint(value: &str) -> impl IntoElement {
         .child(value.to_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1535,12 +1571,20 @@ mod tests {
             std::fs::write(dir.join(format!("reply_{index}.json")), body.to_string()).unwrap();
             std::fs::write(dir.join(format!("exit_{index}")), exit_code.to_string()).unwrap();
         }
-        let script = r#"#!/bin/sh
-if [ "$1" = --version ]; then
-    echo 'agent-interface 0.5.5'
-    exit
-fi
-if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
+        let version = dir.join("version");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then\n\
+                 if [ -f '{}' ]; then\n\
+                     /bin/cat '{}'\n\
+                 else\n\
+                     echo 'agent-interface 0.5.9'\n\
+                 fi\n\
+                 exit\n\
+             fi\n",
+            version.display(),
+            version.display(),
+        ) + r#"if [ "$1" != "setup" ] || [ "$2" != "--file" ] || [ "$4" != "--jsonl" ]; then
     exit 9
 fi
 req=$(/bin/cat "$3")
@@ -1559,7 +1603,7 @@ sed "s/__REQ_ID__/$req_id/g" "$reply_file"
 printf '\n'
 exit $(/bin/cat "$exit_file")
 "#;
-        let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", script);
+        let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", &script);
         let client = Client::for_test(
             executable,
             dir.to_path_buf(),
@@ -2142,6 +2186,10 @@ exit $(/bin/cat "$exit_file")
                 _ => panic!("expected denied Stage::Ended"),
             }
         });
+        assert!(
+            cx.debug_bounds("join-reason-copy").is_none(),
+            "nothing failed"
+        );
         assert_eq!(read_captured(&capture).len(), 1);
     }
 
@@ -2179,6 +2227,14 @@ exit $(/bin/cat "$exit_file")
             }
             _ => panic!("expected the join to have ended"),
         });
+        assert!(
+            cx.debug_bounds("join-reason-copy").is_some(),
+            "nothing copies it"
+        );
+        let copy = cx.debug_bounds("join-reason-copy").unwrap().center();
+        cx.simulate_click(copy, gpui::Modifiers::default());
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(why));
     }
 
     #[gpui::test]

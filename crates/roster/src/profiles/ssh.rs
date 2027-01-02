@@ -1,7 +1,7 @@
 //! Owner-only SSH sign-in. Only Core contacts the server and the SSH agent.
 use super::{
     Connection, Error,
-    access::{AgentAccess, Grant, agent_path},
+    access::{AgentAccess, Chosen, Grant, agent_path},
 };
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -296,8 +296,15 @@ impl Connection {
     }
 
     /// Grant exactly the sign-in reviewed by the owner. Never retry a write.
-    pub fn grant_ssh(&self, name: &str, request: &Request) -> Result<AgentAccess, Failure> {
-        match self.ssh_post(&agent_path(name, "grant")?, request.body()?) {
+    pub fn grant_ssh(&self, chosen: &Chosen, request: &Request) -> Result<AgentAccess, Failure> {
+        let path = self
+            .access_path(agent_path(&chosen.name, "grant")?, chosen, None, None)
+            .map_err(|why| Failure::Refused {
+                code: why.code,
+                reason: Reason::default(),
+                message: why.message,
+            })?;
+        match self.ssh_post(&path, request.body()?) {
             Err(Failure::Connection(_)) => Err(Failure::Connection(Error::Unavailable)),
             result => result,
         }

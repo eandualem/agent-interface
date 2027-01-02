@@ -277,6 +277,13 @@ impl Text {
         stop.max(self.first())
     }
 
+    /// Some bytes, with the whole of the characters that they only reach into.
+    pub fn whole_characters(&self, bytes: Range<usize>) -> Range<usize> {
+        let end = self.stop(bytes.end);
+        let end = if end < bytes.end { self.past(end) } else { end };
+        self.stop(bytes.start)..end
+    }
+
     /// Where the character ends that starts at a byte. A line ending is none:
     /// this gives the same byte there.
     pub(crate) fn past(&self, byte: usize) -> usize {
@@ -703,6 +710,18 @@ mod tests {
                 let start = 1 + (byte - 1) / flag.len() * flag.len();
                 assert_eq!(text.stop(byte), start, "{flags} flags, from {byte}");
             }
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_character_stands_for_all_of_it() {
+        let text = Text::new("cafe\u{301} \u{1f469}\u{200d}\u{1f4bb}.");
+        for (part, whole) in [(0..3, 0..3), (3..4, 3..6), (2..5, 2..6), (4..6, 3..6)] {
+            assert_eq!(text.whole_characters(part), whole);
+        }
+        // Each of two people or things that are drawn as one.
+        for part in [7..11, 14..18] {
+            assert_eq!(text.whole_characters(part), 7..18);
         }
     }
 

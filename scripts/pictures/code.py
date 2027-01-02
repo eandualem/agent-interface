@@ -904,7 +904,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             status = 200
             body = dict(items=[], has_more=False, next_cursor=None, next_before_id=None)
             if path == "/health":
-                body = dict(status="ok", version="0.5.6")
+                body = dict(status="ok", version="0.5.9")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":
@@ -1404,6 +1404,20 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                         ui.key("shift+F7")
                         ui.still()
                     ui.key("Home")
+
+                    # 09m: The bar that finds text, at the second place. 09n: The
+                    #      same in a narrow pane.
+                    ui.key("ctrl+shift+f")
+                    ui.command("xdotool", "type", "window")
+                    ui.key("Return")
+                    ui.still()
+                    ui.shot("09m-code-find", rest=False)
+                    ui.resize(420 + BESIDE, 900)
+                    ui.still()
+                    ui.shot("09n-code-find-420", rest=False)
+                    ui.resize(W, H)
+                    ui.key("Escape")
+                    ui.still()
 
                 # 10: All files with a deep file revealed (indent guides, folder
                 #     change dots, M/A/D/R badges).

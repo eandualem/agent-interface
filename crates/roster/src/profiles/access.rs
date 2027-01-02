@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
+mod registration;
+pub use registration::Chosen;
 pub mod swarm_states;
 mod swarms;
 use swarm_states::SwarmStates;
@@ -1376,8 +1378,8 @@ pub enum BulkRevoke {
 /// One edit made to several agents: `POST /api/access/bulk`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct BulkEdit {
-    /// The agents, by name.
-    pub agents: Vec<String>,
+    /// The agents selected for this edit.
+    pub agents: Vec<Chosen>,
     /// Grants to add to each.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub add_grants: Vec<Grant>,
@@ -1508,7 +1510,20 @@ pub enum Failure {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        match (error.home_code(), error.home_refusal()) {
+        Self::said(error, error.home_refusal())
+    }
+}
+
+impl Failure {
+    /// As from an [`Error`], of something only read: a home that is away is
+    /// not said to have refused a change.
+    fn unread(error: Error) -> Self {
+        Self::said(error, error.home_unread())
+    }
+
+    /// `error`, with `home` to say of a home that is away.
+    fn said(error: Error, home: Option<&'static str>) -> Self {
+        match (error.home_code(), home) {
             (Some(code), Some(message)) => Self::Refused(Refusal {
                 code: code.into(),
                 message: message.into(),
@@ -1526,13 +1541,6 @@ impl From<Error> for Failure {
 const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Connection {
-    /// Read every registered agent's place and access. Runs on an I/O worker.
-    pub fn access_overview(&self) -> Result<Overview, Error> {
-        let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
-        successful(&response)?;
-        overview(&response.body)
-    }
-
     /// Read the agent `name`'s whole access record. Runs on an I/O worker.
     pub fn agent_access(&self, name: &str) -> Result<AgentAccess, Error> {
         let response = self.response(&agent_path(name, "access")?, None, RESPONSE_LIMIT)?;
@@ -1544,72 +1552,78 @@ impl Connection {
     /// worker.
     pub fn set_capability(
         &self,
-        name: &str,
+        chosen: &Chosen,
         capability: Capability,
         enabled: bool,
     ) -> Result<AgentAccess, Failure> {
-        let path = agent_path(name, &format!("capabilities/{}", capability.key()))?;
-        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+        let action = format!("capabilities/{}", capability.key());
+        let body = json!({ "enabled": enabled });
+        self.change_access(chosen, None, "PUT", &action, Some(body))
     }
 
     /// Allow the agent `name` `extra` of its CLI, or not. Runs on an I/O
     /// worker.
     pub fn set_runtime_extra(
         &self,
-        name: &str,
+        chosen: &Chosen,
         extra: Extra,
         enabled: bool,
     ) -> Result<AgentAccess, Failure> {
-        let path = agent_path(name, &format!("extras/{}", extra.key()))?;
-        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+        let action = format!("extras/{}", extra.key());
+        let body = json!({ "enabled": enabled });
+        self.change_access(chosen, None, "PUT", &action, Some(body))
     }
 
     /// Set the agent's development access for its next start. Runs on an I/O worker.
     pub fn set_development_access(
         &self,
-        name: &str,
+        chosen: &Chosen,
         enabled: bool,
     ) -> Result<AgentAccess, Failure> {
         if !self.development_access_listed() {
             return Err(Error::Unsupported.into());
         }
-        let path = agent_path(name, "development-access")?;
-        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+        let body = json!({ "enabled": enabled });
+        self.change_access(chosen, None, "PUT", "development-access", Some(body))
     }
 
     /// Set which agents the agent `name`'s capabilities act on. Runs on an
     /// I/O worker.
-    pub fn set_scope_kind(&self, name: &str, kind: ScopeKind) -> Result<AgentAccess, Failure> {
+    pub fn set_scope_kind(&self, chosen: &Chosen, kind: ScopeKind) -> Result<AgentAccess, Failure> {
         if kind == ScopeKind::Unknown {
             return Err(Error::Invalid.into());
         }
         let body = json!({ "kind": kind });
-        self.change_access("PUT", agent_path(name, "scope/kind")?, Some(body))
+        self.change_access(chosen, None, "PUT", "scope/kind", Some(body))
     }
 
     /// Add `agent` to the agent `name`'s team. Runs on an I/O worker.
-    pub fn add_scope_agent(&self, name: &str, agent: &str) -> Result<AgentAccess, Failure> {
-        if !crate::valid_agent(agent) {
+    pub fn add_scope_agent(&self, chosen: &Chosen, agent: &Chosen) -> Result<AgentAccess, Failure> {
+        if !crate::valid_agent(&agent.name) {
             return Err(Error::Invalid.into());
         }
         let body = json!({ "agent": agent });
-        self.change_access("POST", agent_path(name, "scope/agents")?, Some(body))
+        self.change_access(chosen, Some(agent), "POST", "scope/agents", Some(body))
     }
 
     /// Take `agent` out of the agent `name`'s team. Runs on an I/O worker.
-    pub fn remove_scope_agent(&self, name: &str, agent: &str) -> Result<AgentAccess, Failure> {
-        if !crate::valid_agent(agent) {
+    pub fn remove_scope_agent(
+        &self,
+        chosen: &Chosen,
+        agent: &Chosen,
+    ) -> Result<AgentAccess, Failure> {
+        if !crate::valid_agent(&agent.name) {
             return Err(Error::Invalid.into());
         }
-        let path = agent_path(name, &format!("scope/agents/{}", encode(agent)))?;
-        self.change_access("DELETE", path, None)
+        let action = format!("scope/agents/{}", encode(&agent.name));
+        self.change_access(chosen, Some(agent), "DELETE", &action, None)
     }
 
     /// Grant `grant` to the agent `name`; granting a repository it already
     /// has sets the new access instead. Runs on an I/O worker.
-    pub fn grant(&self, name: &str, grant: &Grant) -> Result<AgentAccess, Failure> {
+    pub fn grant(&self, chosen: &Chosen, grant: &Grant) -> Result<AgentAccess, Failure> {
         let body = json!({ "grant": sendable(grant)? });
-        self.change_access("POST", agent_path(name, "grant")?, Some(body))
+        self.change_access(chosen, None, "POST", "grant", Some(body))
     }
 
     /// Take the grant `id` from the agent `name`. Core answers once any
@@ -1669,30 +1683,31 @@ impl Connection {
             Mode::Unknown => return Err(Error::Invalid.into()),
         };
         let path = agent_path(name, &format!("mode/preflight?mode={mode}"))?;
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        let response = self
+            .response(&path, None, RESPONSE_LIMIT)
+            .map_err(Failure::unread)?;
         refusal(&response)?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
     /// Set how the agent `name` is confined. Runs on an I/O worker.
-    pub fn set_mode(&self, name: &str, mode: Mode) -> Result<ModeChanged, Failure> {
+    pub fn set_mode(&self, chosen: &Chosen, mode: Mode) -> Result<ModeChanged, Failure> {
         if mode == Mode::Unknown {
             return Err(Error::Invalid.into());
         }
         let body = json!({ "mode": mode });
-        self.change_access("PUT", agent_path(name, "mode")?, Some(body))
+        self.change_access(chosen, None, "PUT", "mode", Some(body))
     }
 
     /// Set whether the unsandboxed agent `name` skips its CLI's permission
     /// prompts. Runs on an I/O worker.
     pub fn set_skip_prompts(
         &self,
-        name: &str,
+        chosen: &Chosen,
         enabled: bool,
     ) -> Result<SkipPromptsChanged, Failure> {
         let body = json!({ "enabled": enabled });
-        let path = agent_path(name, "unsandboxed-skip-prompts")?;
-        self.change_access("PUT", path, Some(body))
+        self.change_access(chosen, None, "PUT", "unsandboxed-skip-prompts", Some(body))
     }
 
     /// Restart the running agent `name` into a fresh session (`resume: false`,
@@ -1841,7 +1856,13 @@ impl Connection {
                 BulkRevoke::All { .. } => {}
             }
         }
-        let body = serde_json::to_value(edit).map_err(|_| Error::Invalid)?;
+        let body = self.for_registrations(
+            serde_json::to_value(edit).map_err(|_| Error::Invalid)?,
+            registration::ACCESS,
+            edit.agents
+                .iter()
+                .map(|a| (a.name.as_str(), a.registration_id.as_deref())),
+        )?;
         let results: Results = self.change_access_within(
             "POST",
             "/api/access/bulk".to_owned(),
@@ -1875,20 +1896,31 @@ impl Connection {
     /// for directly under the owner: always the superior last read, as a
     /// superior left out places the agent under the owner. Runs on an I/O
     /// worker.
-    pub fn place(&self, name: &str, role: Role, superior: Option<&str>) -> Result<Placed, Failure> {
-        if role == Role::Unknown || superior.is_some_and(|above| !crate::valid_agent(above)) {
+    pub fn place(
+        &self,
+        chosen: &Chosen,
+        role: Role,
+        superior: Option<&Chosen>,
+    ) -> Result<Placed, Failure> {
+        if role == Role::Unknown || superior.is_some_and(|above| !crate::valid_agent(&above.name)) {
             return Err(Error::Invalid.into());
         }
         let body = json!({ "role": role, "superior": superior });
-        self.change_access("PUT", agent_path(name, "place")?, Some(body))
+        self.change_access(chosen, superior, "PUT", "place", Some(body))
     }
 
-    fn change_access<T: DeserializeOwned>(
+    pub(super) fn change_access<T: DeserializeOwned>(
         &self,
+        chosen: &Chosen,
+        other: Option<&Chosen>,
         method: &'static str,
-        path: String,
-        body: Option<Value>,
+        action: &str,
+        mut body: Option<Value>,
     ) -> Result<T, Failure> {
+        let path = agent_path(&chosen.name, action)?;
+        let path = self
+            .access_path(path, chosen, other, body.as_mut())
+            .map_err(Failure::Refused)?;
         self.change_access_within(method, path, body, CHANGE_WAIT)
     }
 

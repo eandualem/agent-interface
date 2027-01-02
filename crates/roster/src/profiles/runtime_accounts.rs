@@ -5,15 +5,16 @@
 //! The owner changes it with the routes under that prefix: renaming an
 //! account (`PATCH /{id}`), making it the default (`POST /{id}/make-default`),
 //! pinning an agent to one (`PUT /bindings/{registration_id}`), removing it
-//! (`DELETE /{id}`) and signing in (`/sign-ins`).
+//! (`DELETE /{id}`), signing in (`/sign-ins`) and installing a CLI the
+//! machine lacks (`POST /install`).
 //!
 //! Every change but a sign-in names the `config_revision` it was drawn up
 //! against, and Core refuses it once that has moved on. The stream says only
 //! that a machine's accounts changed (`account.changed`); the snapshot is read
-//! again for what changed. Every route is the owner's alone.
+//! again for what changed. A top-level orchestrator can also read accounts
+//! and choose the default. Only the owner can set automatic switching.
 //!
-//! What needs the owner's eye is in `alerts`, and what each agent does
-//! when its account gives out in `strategies`.
+//! Alerts tell the owner which accounts need attention.
 use super::{Connection, Error, access::agent_path, parse, successful};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize};
@@ -21,19 +22,13 @@ use serde_json::Value;
 
 mod alerts;
 mod plans;
-mod strategies;
+mod switching;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
 pub use plans::Plan;
-pub use strategies::{
-    AgentStrategy, Choice, CliStrategy, CliStrategyChanged, CurrentStrategy, Handoff, HandoffState,
-    SaveSkipped, Saved, Strategies, Strategy, StrategyOrigin, Target, Trigger, Unavailable,
-    ValidTarget,
-};
+pub use switching::{AutoSwitch, DefaultSwitching, LastDefaultSwitch, SwitchBy};
 
-/// The push-stream subscription path for runtime accounts, alerts, and
-/// agent/CLI strategies.
-pub const ACCOUNTS_STREAM_PATH: &str =
-    "/api/stream?kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync";
+/// The push-stream subscription for runtime accounts and alerts.
+pub const ACCOUNTS_STREAM_PATH: &str = "/api/stream?kinds=account.changed,account.alert,resync";
 
 /// A machine's accounts and agents.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -85,16 +80,22 @@ pub struct Pool {
     /// The account its agents follow unless pinned or inheriting another account.
     #[serde(default)]
     pub default_account_id: Option<String>,
+    /// Both fields must be present, even when their values are null.
+    #[serde(flatten)]
+    pub switching: Option<DefaultSwitching>,
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// Core installing the CLI on the machine: under way, or failed when last
+    /// tried. Nothing otherwise, and for a state this version doesn't know.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub install: Option<Install>,
     /// Its accounts; required, like `runtimes`.
     pub items: Vec<Account>,
 }
 
 impl Pool {
-    /// Older peers can advertise local sign-in without supporting an operator
-    /// on another machine; remote sign-in follows Core's explicit capability.
+    /// Remote sign-in also requires the machine's explicit support.
     pub fn can_sign_in(&self, local: bool) -> bool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
     }
@@ -110,12 +111,54 @@ impl Pool {
         self.can_sign_in(local) && self.capabilities.renew.supported
     }
 
+    /// Whether the CLI is missing on the machine and Core can install it
+    /// there, or is doing so now.
+    pub fn can_install(&self) -> bool {
+        self.install == Some(Install::Running)
+            || self
+                .capabilities
+                .install
+                .as_ref()
+                .is_some_and(|install| install.supported)
+    }
+
+    /// Whether an account of this CLI can be added from this (`local`) or
+    /// another machine, where it is missing once it is installed.
+    pub fn can_add(&self, local: bool) -> bool {
+        self.can_sign_in(local) || self.can_install()
+    }
+
     /// Whether a sign-in to this CLI may say that the owner can choose a
     /// plan in it. Core offers that for Antigravity alone, and one that
     /// doesn't list it refuses a start that says so.
     pub fn can_choose_plan(&self) -> bool {
         self.runtime == "antigravity" && self.capabilities.plan_choice == Some(true)
     }
+}
+
+/// Where Core stands with installing a CLI on a machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Install {
+    /// Its official installer is being fetched or runs.
+    Running,
+    /// The last try failed.
+    Failed {
+        /// Why, such as `download_failed` or `not_found_after`.
+        #[serde(default)]
+        reason: Option<String>,
+        /// The last lines its installer wrote, when it wrote any.
+        #[serde(default)]
+        detail: Option<String>,
+    },
+}
+
+/// Whether Core can install a CLI on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Installable {
+    /// It is missing there, and Core can.
+    pub supported: bool,
 }
 
 /// What Core can do for a CLI's accounts; a missing one cannot be done.
@@ -145,6 +188,9 @@ pub struct Capabilities {
     /// Whether an account already kept can be signed in to again.
     #[serde(deserialize_with = "renew")]
     pub renew: Renew,
+    /// Whether the CLI can be installed there; none from a Core that can't.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub install: Option<Installable>,
     /// An agent can be pinned to an account.
     pub pin: bool,
     /// What is left can be read.
@@ -220,6 +266,8 @@ pub enum SlotChange {
     Renamed,
     /// It is gone.
     Removed,
+    /// Core chose a different default for this CLI.
+    DefaultSwitched,
     /// A change this version does not know.
     #[serde(other)]
     Unknown,
@@ -300,16 +348,16 @@ pub struct Quota {
     /// When Core asks the provider again, in RFC 3339, when it is waiting.
     pub next_check_after: Option<String>,
     /// Every window the provider reports, by the groups it reports them
-    /// in. None from a Core that sends the week and the session alone;
-    /// empty when the provider was read and reported no window.
+    /// in. A missing list is unknown. An empty list with an observation
+    /// time means the provider reported no windows.
     pub groups: Option<Vec<Group>>,
 }
 
-/// Core's answer to being asked to read a machine's accounts again.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+/// Core's answer to being asked to read a machine's accounts again, or to
+/// install a CLI there.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Refreshing {
-    /// The snapshot revision that shows the accounts being checked.
+    /// The snapshot revision that shows what was begun.
     pub revision: u64,
 }
 
@@ -457,7 +505,7 @@ pub struct Binding {
     /// The account it will start on next.
     #[serde(default)]
     pub next_account_id: Option<String>,
-    /// Absent on older services and for sources this version doesn't know.
+    /// Unknown when missing or unrecognized.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub next_account_source: Option<NextAccountSource>,
     /// Who started the swarm, when Core reports inheritance.
@@ -587,7 +635,7 @@ pub enum SignInSession {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self")]
 pub struct SignIn {
-    /// Required on remote replies. Older local services can omit it.
+    /// A reply without its machine cannot be matched to a sign-in.
     #[serde(default)]
     pub machine: Option<String>,
     /// Its ID.
@@ -841,22 +889,6 @@ pub struct Refusal {
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
-    /// The agent's or CLI's strategy as it stands, for a strategy drawn up
-    /// against an older revision.
-    #[serde(default)]
-    pub current: Option<CurrentStrategy>,
-    /// What was out of range, such as `grace_seconds`, for `out_of_range`.
-    #[serde(default)]
-    pub field: Option<String>,
-    /// The least it can be.
-    #[serde(default)]
-    pub min: Option<u64>,
-    /// The most it can be.
-    #[serde(default)]
-    pub max: Option<u64>,
-    /// Where the agent could move, for `target_not_valid`.
-    #[serde(default)]
-    pub valid_targets: Vec<ValidTarget>,
 }
 
 /// A change Core did not make.
@@ -934,12 +966,6 @@ pub enum AccountEvent {
     Changed(Changed),
     /// An alert began, was dismissed or ended: sent whole, under its ID.
     Alert(Alert),
-    /// An agent's strategy was saved or cleared, or its move came further:
-    /// sent whole, as the answer to a save is.
-    Strategy(Saved),
-    /// A CLI's strategy on a machine changed; strategies are read whole
-    /// again rather than patched from the event.
-    CliStrategy(CliStrategyChanged),
 }
 
 /// What an `account.changed` event says changed on a machine; the snapshot
@@ -970,8 +996,8 @@ pub struct Changed {
     /// What signing in did, for a `slot` change from a sign-in.
     #[serde(default)]
     pub outcome: Option<Outcome>,
-    /// The account a sign-in was started for, when `outcome` is
-    /// [`Outcome::DifferentIdentity`].
+    /// The former default, or the account a sign-in was started for when
+    /// `outcome` is [`Outcome::DifferentIdentity`].
     #[serde(default)]
     pub previous_account_id: Option<String>,
     /// The sign-in, for a sign-in's change.
@@ -981,6 +1007,10 @@ pub struct Changed {
 
 /// How long a change that runs nothing long may wait for Core to answer.
 const ACCOUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The same for installing a CLI: Core gives the machine ten seconds to begin
+/// and ten more to report it.
+const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long removing an account may wait: Core checks the login on its
 /// machine, then deletes it, each allowed up to 180 seconds for OpenCode.
@@ -1041,13 +1071,24 @@ impl Connection {
     /// Ask Core to read every account of `machine` from its provider now,
     /// and what CLIs the machine has. Core answers at once, with the
     /// revision that shows what it is checking, and reuses a recent
-    /// reading; the readings arrive as changes. A Core without the route
-    /// refuses. Runs on an I/O worker.
+    /// reading. The readings arrive as changes. Runs on an I/O worker.
     pub fn refresh_accounts(&self, machine: &str) -> Result<Refreshing, Failure> {
         let path = accounts_path(machine, "/refresh")?;
         let response = self.account_send("POST", &path, Some(serde_json::json!({})), None)?;
-        // An answer without a revision asks for no later read.
-        Ok(serde_json::from_slice(&response.body).unwrap_or_default())
+        decode_object(&response.body)
+    }
+
+    /// Ask Core to install `runtime`'s CLI on `machine` with its official
+    /// installer, where [`Pool::can_install`]. Core answers once the machine
+    /// has reported it, with a snapshot revision that shows the try, under way
+    /// or already over; one under way already is not begun again. How it goes
+    /// arrives as a change. Runs on an I/O worker.
+    pub fn install_cli(&self, machine: &str, runtime: &str) -> Result<u64, Failure> {
+        let path = accounts_path(machine, "/install")?;
+        let path = format!("{path}&runtime={}", encode(runtime));
+        let body = Some(serde_json::json!({}));
+        let response = self.account_send_within("POST", &path, body, None, INSTALL_WAIT)?;
+        decode_object::<Refreshing>(&response.body).map(|answer| answer.revision)
     }
 
     /// Pin the agent registered as `registration_id` to the account
@@ -1208,8 +1249,7 @@ impl Connection {
 
     /// Restart `agent` fresh on its next account, as `selection` shows it,
     /// and return the restart's ID. Only for a CLI whose agents run on
-    /// Core's accounts in the agent's mode: a Core without managed accounts
-    /// refuses the selection. Runs on an I/O worker.
+    /// Core's accounts in the agent's mode. Runs on an I/O worker.
     pub fn restart_on_account(&self, agent: &str, selection: &Selection) -> Result<i64, Failure> {
         #[derive(Deserialize)]
         struct Asked {
@@ -1242,12 +1282,6 @@ impl Connection {
             items: Vec<Item>,
             next_cursor: Option<String>,
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Reply {
-            Page(Page),
-            Items(Vec<Item>),
-        }
         if !crate::valid_agent(agent) {
             return Err(Error::Invalid.into());
         }
@@ -1269,14 +1303,7 @@ impl Connection {
                 response => response?,
             };
             refusal(&response)?;
-            let page = match decode::<Reply>(&response.body)? {
-                Reply::Page(page) => page,
-                // An older service can return an array even with a cursor; treat it as the last page.
-                Reply::Items(items) => Page {
-                    items,
-                    next_cursor: None,
-                },
-            };
+            let page: Page = decode_object(&response.body)?;
             if page.items.is_empty() && page.next_cursor.is_some() {
                 return Err(Error::Invalid.into());
             }
@@ -1299,11 +1326,9 @@ impl Connection {
         }
     }
 
-    /// Follow `account.changed`, `account.alert`, `account.strategy` and
-    /// `account.cli_strategy` on the push stream until `cancel` is stopped,
-    /// calling `event` with each one, or with `None` when some may have been
-    /// missed (a stream opened again, a resync, or one this version can't
-    /// read), so the snapshot, the alerts and the strategies are read again.
+    /// Follow `account.changed` and `account.alert` until `cancel` is stopped.
+    /// Call `event` with each one, or with `None` after a reconnect, a resync
+    /// or an unreadable event so the snapshot and alerts are read again.
     /// A service without the stream is `Unsupported`. Blocks its caller, an
     /// I/O worker of its own.
     pub fn watch_accounts_with_cancel(
@@ -1400,6 +1425,13 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|_| Failure::Connection(Error::Invalid))
 }
 
+fn decode_object<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    std::str::from_utf8(body)
+        .ok()
+        .and_then(crate::object)
+        .ok_or(Failure::Connection(Error::Invalid))
+}
+
 /// Core's refusal with its reason, or the status when it gave none.
 /// Structured Core 5xx refusals with a non-empty code (other than
 /// `outcome_unknown`) keep their message; empty, unstructured, or
@@ -1430,16 +1462,6 @@ fn decode_account_frame(kind: &[u8], data: &[u8]) -> Option<Option<AccountEvent>
         b"hello" | b"resync" => Some(None),
         b"account.changed" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Changed)),
         b"account.alert" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Alert)),
-        b"account.strategy" => Some(
-            Saved::<AgentStrategy>::read(data)
-                .ok()
-                .map(AccountEvent::Strategy),
-        ),
-        b"account.cli_strategy" => Some(
-            serde_json::from_slice(data)
-                .ok()
-                .map(AccountEvent::CliStrategy),
-        ),
         _ => None,
     }
 }

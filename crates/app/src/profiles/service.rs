@@ -48,10 +48,12 @@ impl Client {
 }
 
 /// What a workspace can conclude about starting the local service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Availability {
     Listening,
     Stopped,
+    /// Stopped, and older than this app works with: the version it says it is.
+    TooOld(String),
     Updating,
     Unknown,
 }
@@ -89,17 +91,25 @@ impl Client {
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .and_then(|text| text.trim().strip_prefix("agent-interface "))
             .and_then(|number| number.parse().ok());
-        if !version.is_some_and(|v| profiles::MINIMUM_CORE <= v) {
+        let Some(version) = version else {
             return Unknown;
-        }
+        };
+        let too_old = profiles::MINIMUM_CORE > version;
         let args = ["upgrade", "--machine", "--status", "--json"];
         let status = probe(&args).and_then(|bytes| serde_json::from_slice::<Status>(&bytes).ok());
-        let Some(status) = status else { return Unknown };
+        let known = status.is_some();
         if status
-            .upgrade
+            .and_then(|status| status.upgrade)
             .is_some_and(|upgrade| !upgrade.phase.is_final())
         {
             return Updating;
+        }
+        // Starting it would not help, whatever its record says.
+        if too_old {
+            return TooOld(version.to_string());
+        }
+        if !known {
+            return Unknown;
         }
         // The listener may have appeared while the commands were running.
         match listening() {

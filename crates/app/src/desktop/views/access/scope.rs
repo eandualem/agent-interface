@@ -77,7 +77,7 @@ impl Pane {
         let writable = agent.access.writable() && scope.kind != ScopeKind::Unknown;
         let control: AnyElement = if writable {
             let segment = |kind: ScopeKind| {
-                let name = agent.name.clone();
+                let name = super::Chosen::from(agent);
                 let on = scope.kind == kind;
                 ui::segment_if(
                     self.sending.is_none(),
@@ -161,11 +161,12 @@ impl Pane {
         if !writable {
             return line;
         }
-        let (name, member) = (agent.name.clone(), member.to_owned());
+        let (name, member) = (super::Chosen::from(agent), self.chosen(member));
         let id = format!("{key}-remove");
+        let remove = super::choice_id("access-scope-remove", &member);
         line.child(
             self.busy(
-                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
+                ui::icon_button_if(self.sending.is_none(), remove, "x")
                     .debug_selector(move || id)
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(
@@ -200,7 +201,7 @@ impl Pane {
         )
         .child(ui::icon("plus", t.size.icon, c.muted))
         .child("Add an agent");
-        let name = agent.name.clone();
+        let name = super::Chosen::from(agent);
         div()
             .border_t(px(t.size.hairline))
             .border_color(c.line)
@@ -213,8 +214,9 @@ impl Pane {
                         .into_iter()
                         .map(|choice| {
                             let name = name.clone();
+                            let target = self.chosen(&choice);
                             ui::menu_item(
-                                SharedString::from(format!("access-scope-add-{choice}")),
+                                super::choice_id("access-scope-add", &target),
                                 None,
                                 choice.clone(),
                                 None,
@@ -225,7 +227,7 @@ impl Pane {
                                     pane.menu = None;
                                     pane.send(
                                         format!("access-scope-agent-{choice}"),
-                                        Change::ScopeAgent(name.clone(), choice.clone(), true),
+                                        Change::ScopeAgent(name.clone(), target.clone(), true),
                                         cx,
                                     );
                                 },
@@ -250,7 +252,10 @@ impl Pane {
             let control: AnyElement =
                 match (on, &sentence) {
                     (Some(on), Some(_)) if access.writable() => {
-                        let (name, id) = (agent.name.clone(), format!("access-capability-{key}"));
+                        let (name, id) = (
+                            super::Chosen::from(agent),
+                            format!("access-capability-{key}"),
+                        );
                         self.busy(ui::switch(SharedString::from(id.clone()), on).on_click(
                             cx.listener(move |pane, _, _, cx| {
                                 pane.send(

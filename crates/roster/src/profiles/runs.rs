@@ -136,6 +136,19 @@ pub enum Stopped {
 }
 
 impl Run {
+    /// Whether it is queued or running.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(self.state.as_str(), "queued" | "running")
+    }
+
+    /// Whether it is in a state this app knows as an end.
+    pub(super) fn has_ended(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "finished" | "failed" | "cancelled" | "lost"
+        )
+    }
+
     /// The session showing its output, only when the service named this
     /// run's own view.
     pub fn view(&self) -> Option<&str> {
@@ -315,10 +328,12 @@ impl Runs {
 pub struct Book {
     runs: Runs,
     /// When the roster read that the last good list read followed was
-    /// observed: the moment both 30 seconds are counted from.
+    /// observed, or when the push stream brought the first run of an empty
+    /// book: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
-    /// The last failure said that the profile's home is away.
-    away: bool,
+    /// How old the list was when a read first said that the profile's home is away,
+    /// until a pass finds it back: its age stands still meanwhile.
+    away: Option<Duration>,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
     /// IDs of ended runs an earlier start of the app kept, or that couldn't be
@@ -397,13 +412,18 @@ impl Book {
 
     /// Read active runs using scalar roster facts captured under the source
     /// lock, avoiding a full [`crate::Snapshot`] clone when only staleness timestamp
-    /// and whether any agent reports background work are needed.
+    /// and whether any agent reports background work are needed. Once not `live`, no
+    /// request is made.
     pub fn list_for(
         &mut self,
         connection: &Connection,
         observed_at: Option<Instant>,
         reported: bool,
+        live: &dyn Fn() -> bool,
     ) -> Gone {
+        if !live() {
+            return Gone::default();
+        }
         self.list_for_at(connection, observed_at, reported, Instant::now())
     }
 
@@ -439,6 +459,42 @@ impl Book {
             runs,
             deadline: Some(deadline),
             missed: false,
+        }
+    }
+
+    /// Take in `run` as the push stream gave it at `came`, between list reads. One
+    /// that ended stays ended, one still to read back too, and one asked to stop stays
+    /// asked, whatever an older frame says of it. Nor does one that runs wait again.
+    /// Whether it is too old to show, [`Self::expire`] says.
+    pub fn apply(&mut self, run: Run, came: Instant) {
+        let id = &run.run_id;
+        if run.is_active() {
+            // One that the last list holds goes on, whatever is still to read back.
+            let listed = self.runs.active.iter().any(|held| &held.run_id == id);
+            if (!listed && self.recalled.contains(id))
+                || self.runs.finished.iter().any(|kept| &kept.run_id == id)
+            {
+                return;
+            }
+            if self.runs.active.is_empty() {
+                // No list tells the age of an empty book's first run.
+                self.listed_at = Some(came);
+                self.away = self.away.map(|_| Duration::ZERO);
+            }
+            match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
+                // From before the stop or the start, which a list read had already told of.
+                Some(held)
+                    if held.stop_requested_at.is_some() && run.stop_requested_at.is_none()
+                        || held.state == "running" && run.state == "queued" => {}
+                Some(held) => *held = run,
+                None => self.runs.active.push(run),
+            }
+            self.runs.invalidate_index();
+        } else {
+            self.runs.active.retain(|held| &held.run_id != id);
+            self.runs.stale &= !self.runs.active.is_empty();
+            self.recalled.retain(|recalled| recalled != id);
+            self.keep_ended(vec![run]);
         }
     }
 
@@ -485,30 +541,45 @@ impl Book {
         }
     }
 
-    /// Mark the list stale when it is too old to show. The worker calls it at
-    /// the start of every pass, before the pass publishes anything, with the
-    /// roster's `failure` if that stands.
-    pub fn expire(&mut self, failure: Option<Error>) {
-        self.age_at(failure, Instant::now());
+    /// Mark the list stale when it is too old to show. The worker calls it
+    /// before a pass publishes anything, with the roster's `failure` if it has one
+    /// and when its read was `answered`.
+    pub fn expire(&mut self, failure: Option<Error>, answered: Instant) {
+        self.age_at(failure, answered);
+    }
+
+    /// The same between two passes, once the worker took in runs of the push stream.
+    pub fn expire_meanwhile(&mut self) {
+        self.age_meanwhile_at(Instant::now());
+    }
+
+    /// Nothing was read since the last pass, so a home that was away then, as the
+    /// roster or the list said, still is.
+    fn age_meanwhile_at(&mut self, now: Instant) {
+        if self.away.is_none() {
+            self.age_at(None, now);
+        }
     }
 
     /// The one rule: a book with active runs whose last good list read
     /// followed a roster read 30 seconds or more old is stale; an empty book
-    /// never is. A good list read clears it. Evaluated at the start of every
-    /// pass and when a list read fails, so every update the worker publishes
-    /// has `stale` true exactly when the book has active runs and its last
-    /// good list read followed a roster read 30 seconds or more old at the
-    /// start of that pass (or, after a failed list read, when that read
-    /// started).
+    /// never is, and one the push stream filled counts from then. A good list
+    /// read clears it. Evaluated when [`Self::expire`] or [`Self::expire_meanwhile`]
+    /// is called and when a list read fails, so every update the worker publishes
+    /// has `stale` true exactly when that rule held then (after a failed list read,
+    /// when that read started).
     /// While the profile's home is away the roster stays as last read, and the runs
-    /// with it: that time doesn't count towards their age, nor does that until the
-    /// first pass after it, which can come as late as Core said.
+    /// with it: their age stands still from the read that finds it away to the first
+    /// pass after it, which can come as late as Core said.
     fn age_at(&mut self, failure: Option<Error>, now: Instant) {
-        let away = failure.is_some_and(Error::home_is_away);
-        if std::mem::replace(&mut self.away, away) || away {
-            if !self.runs.stale {
-                self.listed_at = self.listed_at.map(|_| now);
-            }
+        if failure.is_some_and(Error::home_is_away) {
+            let listed_at = self.listed_at.unwrap_or(now);
+            self.away
+                .get_or_insert(now.saturating_duration_since(listed_at));
+            return;
+        }
+        if let Some(age) = self.away.take() {
+            self.listed_at = Some(now - age);
             return;
         }
         self.runs.stale = !self.runs.active.is_empty()
@@ -569,7 +640,7 @@ impl Book {
             match connection.run_within(&id, left.min(WAIT)) {
                 Ok(run) => {
                     read += 1;
-                    if !matches!(run.state.as_str(), "queued" | "running") {
+                    if !run.is_active() {
                         ended.push(run);
                     }
                 }
@@ -611,7 +682,7 @@ impl Book {
                     continue;
                 }
             };
-            if !matches!(run.state.as_str(), "queued" | "running") {
+            if !run.is_active() {
                 ended.push(run);
             }
         }
@@ -746,10 +817,7 @@ impl Connection {
                 && let Some(current) = detail.current
             {
                 let run = decode(current.get().as_bytes())?;
-                if matches!(
-                    run.state.as_str(),
-                    "finished" | "failed" | "cancelled" | "lost"
-                ) {
+                if run.has_ended() {
                     return Ok(Stopped::Ended(run));
                 }
                 return Err(Error::Invalid.into());
@@ -757,8 +825,7 @@ impl Connection {
         }
         super::access::refusal(&response)?;
         let run = decode(&response.body)?;
-        let accepted = (matches!(run.state.as_str(), "queued" | "running")
-            && has_timestamp(&run.stop_requested_at))
+        let accepted = (run.is_active() && has_timestamp(&run.stop_requested_at))
             || (run.state == "cancelled" && has_timestamp(&run.stop_confirmed_at));
         if accepted {
             Ok(Stopped::Accepted(run))

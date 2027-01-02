@@ -186,8 +186,14 @@ pub(super) fn terminal_opens(core: &FakeCore) -> usize {
     opens.count()
 }
 
+/// What a home that is too old to say that it is stopping says of itself.
+fn old_home() -> FakeReply {
+    let home = json!({"id": "home", "name": "home", "home": true, "version": "0.5.5"});
+    FakeReply::ok(json!({"machines": [home]}))
+}
+
 /// A window at the service of a machine that joined the profile, whose home is
-/// another one, and its pane with `worker`'s first screen.
+/// another and [old](old_home) one, and its pane with `worker`'s first screen.
 pub(super) fn worker_away_from_the_home(
     core: &FakeCore,
     cx: &mut TestAppContext,
@@ -201,6 +207,7 @@ pub(super) fn worker_away_from_the_home(
     profile["home"] = json!(false);
     core.route("GET", "/api/profile", FakeReply::ok(profile));
     route_default_core(core);
+    core.route("GET", "/api/status/services", old_home());
     place_worker(core, "other-machine", "busy");
     core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
     let (dir, window, mut vcx) = open_bound_browser(core, true, cx);
@@ -252,8 +259,8 @@ fn a_pane_at_the_home_outlasts_a_restart_of_its_agents_machine(cx: &mut TestAppC
     close_browser(window, &mut vcx);
 }
 
-/// A home that is stopping ends every terminal and takes a machine that asks for
-/// one then for a machine that was removed from the profile, which costs that
+/// An old home that is stopping ends every terminal and takes a machine that asks
+/// for one then for a machine that was removed from the profile, which costs that
 /// machine all its agents. So a pane asks for nothing while the home does not
 /// answer, not even when it is shown again.
 #[gpui::test]
@@ -261,11 +268,10 @@ fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mu
     let core = FakeCore::start("home-stops");
     let (_dir, window, mut vcx, pane) = worker_away_from_the_home(&core, cx);
     let before = terminal_opens(&core);
-    core.route(
-        "GET",
-        "/api/agents",
-        FakeReply::refused(503, "home_unreachable", "The home cannot be reached."),
-    );
+    for read in ["/api/agents", "/api/status/services"] {
+        let away = FakeReply::refused(503, "home_unreachable", "The home cannot be reached.");
+        core.route("GET", read, away);
+    }
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
@@ -285,6 +291,7 @@ fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mu
     );
 
     place_worker(&core, "other-machine", "busy");
+    core.route("GET", "/api/status/services", old_home());
     pass_a_minute(&mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
     assert_eq!(terminal_opens(&core), before + 1, "once it is back");
@@ -645,7 +652,11 @@ fn a_pane_whose_agent_moved_while_its_connection_was_lost_takes_no_keys_until_it
 }
 
 /// Let time pass until `pane` has opened its terminal again.
-fn wait_for_the_next_open(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str) {
+pub(super) fn wait_for_the_next_open(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+) {
     let open = |browser: &Browser, cx: &gpui::App| {
         let terminal = browser.terminals[pane].read(cx);
         terminal.error().is_none() && !terminal.is_connecting()
@@ -710,6 +721,90 @@ fn typing_through_a_loss_reaches_the_agent_only_after_the_new_screen(cx: &mut Te
     close_browser(window, &mut vcx);
 }
 
+/// What a note dragged over a terminal says is what letting go of it there does.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_dragged_note_offers_to_be_pasted_only_where_it_will_be(cx: &mut TestAppContext) {
+    use crate::desktop::{notes, quick::Quick};
+    let core = FakeCore::start("note-hint");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    // Refused, so what comes next waits for the session's own screen.
+    type_terminal_text(&mut vcx, "a");
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    vcx.refresh().unwrap();
+    // A click takes back what is said of the key, not that the next ones wait.
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    let grid = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell());
+    let over = grid.unwrap().0.origin + point(gpui::px(10.), gpui::px(10.));
+    vcx.simulate_click(over, Modifiers::none());
+    assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
+
+    notes::NoteDrag::of_new_note_for_test("", "ship it");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            notes::NoteDrag::with_image_for_test(&cx.entity());
+            browser.open_quick(Quick::Notes, window, cx);
+        })
+        .unwrap();
+    // Drag the note over the terminal and let go: what it says there, and
+    // what the terminal says then.
+    let drag = |vcx: &mut VisualTestContext, body: &str| {
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let kept = notes::all_for_test();
+        let note = kept.iter().find(|note| note.body == body).unwrap().id;
+        let row = vcx.debug_bounds(format!("note-{note}").leak());
+        let row = row.expect("the note in the list").center();
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_down(row, left, none);
+        // The first move begins the drag, the next is the first over the pane.
+        vcx.simulate_mouse_move(over, left, none);
+        vcx.simulate_mouse_move(over, left, none);
+        let hint = window
+            .read_with(vcx, |browser, cx| {
+                assert!(browser.note_dragging(cx), "no note is held");
+                let panel = browser.quick_panel_bounds().expect("Notes drawn");
+                assert!(!panel.contains(&over), "Notes lies over the terminal");
+                browser.note_drop_hint()
+            })
+            .unwrap();
+        vcx.simulate_mouse_up(over, left, none);
+        wait_until(vcx, window, |_, cx| view.read(cx).input_answered());
+        let said = view.read_with(vcx, |view, _| view.message());
+        (hint, said.unwrap_or_default())
+    };
+    let (held_back, said) = drag(&mut vcx, "ship it");
+    assert!(said.contains("was not sent"), "typing held back: {said:?}");
+    core.repaint_remote_terminal(b"NEXT_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "NEXT_SCREEN");
+    let (images, said) = drag(&mut vcx, "See [Image #1]");
+    assert!(said.contains("Note not pasted"), "with images: {said:?}");
+    let (taken, _) = drag(&mut vcx, "ship it");
+    wait_until(&mut vcx, window, |_, _| !typed(&received).is_empty());
+    assert_eq!(typed(&received), ["ship it"]);
+
+    let elsewhere = ("Drop it on an agent or an input".to_owned(), false);
+    let here = ("Release to paste it here".to_owned(), true);
+    assert_eq!(
+        [held_back, images, taken],
+        [elsewhere.clone(), elsewhere, here],
+        "typing held back, with images, taken"
+    );
+    close_browser(window, &mut vcx);
+}
+
 /// The same when the beginning waited for a screen that never came, however
 /// often the connection is lost before one does.
 #[gpui::test]
@@ -744,7 +839,7 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     agents["items"][0]["machine"]["id"] = json!("other-machine");
     core.route("GET", "/api/agents", FakeReply::ok(agents));
     let received = core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
-    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser
             .agent_target("worker")
@@ -811,6 +906,51 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
 
     let view = view(&vcx);
     let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    // A file that arrives says nothing of what was typed before it, nor does
+    // another that is refused meanwhile.
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let copy = FakeReply::json(201, copy);
+    core.route("POST", "/api/agents/worker/files?name=a.txt", copy);
+    let position = bounds.center();
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        assert!(!drop_file(window, cx, position, &file));
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        let view = view.read(cx);
+        !view.transferring() && view.input_answered()
+    });
+    let said = view.read_with(&vcx, |view, _| view.message());
+    assert!(
+        said.as_ref()
+            .is_some_and(|said| said.contains("may have arrived")),
+        "after the file the pane says {said:?}"
+    );
+    // One that arrives when the queue is full is said beside it, and so is why
+    // a note dropped after it was refused.
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        view.update(cx, |view, cx| {
+            assert!(view.place_at_pointer("one\ntwo".into(), false, window, cx));
+            view.fill_queue();
+        });
+    });
+    wait_until(&mut vcx, window, |_, cx| {
+        let view = view.read(cx);
+        !view.transferring() && view.input_answered()
+    });
+    let said = view.read_with(&vcx, |view, _| view.message());
+    assert!(
+        said.as_ref().is_some_and(|said| {
+            said.contains("may have arrived")
+                && said.contains("No paths were pasted.")
+                && said.contains("The note was not dropped")
+        }),
+        "after the refused file the pane says {said:?}"
+    );
     vcx.simulate_click(bounds.center(), Modifiers::none());
     assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
     close_browser(window, &mut vcx);
@@ -867,6 +1007,38 @@ fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &m
             .is_some_and(|said| said.contains("No paths were pasted.")),
         "after the reconnect the pane says {said:?}"
     );
+}
+
+/// A pane takes no more input while it changes to another view. The next one says
+/// only the whole sentence again.
+#[gpui::test]
+fn a_file_that_arrives_while_a_pane_takes_no_input_is_said_not_to_be_pasted(
+    cx: &mut TestAppContext,
+) {
+    let core = FakeCore::start("file-while-changing");
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let copy = FakeReply::json(201, copy);
+    core.route("POST", "/api/agents/worker/files?name=a.txt", copy);
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    let position = bounds.center();
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        view.update(cx, |view, _| view.suspend_input());
+    });
+    wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
+    let said = view.read_with(&vcx, |view, _| view.message());
+    let whole = "The agent or pane changed. No paths were pasted. Click the terminal to dismiss.";
+    assert_eq!(said.as_deref(), Some(whole));
+    close_browser(window, &mut vcx);
 }
 
 /// The file is given up after the key was refused, and must not hide that.
@@ -2269,6 +2441,11 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
                 json!({"path":"/copy/destination.txt","bytes":3,"media_type":"text/plain"}),
             ),
         );
+        service.route(
+            "POST",
+            "/api/agents/worker/files?name=busy.txt",
+            FakeReply::refused(409, "conflict", "Machine unreachable."),
+        );
         let (dir, window, mut vcx) = open_bound_browser(&service, true, cx);
         wait_until(&mut vcx, window, |b, _| {
             b.active_agents()
@@ -2340,6 +2517,32 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
             .unwrap();
         if !sandboxed {
             wait_for_terminal_text(window, &mut vcx, &pane, "sample.png");
+        }
+        // One dropped while files are on their way is still explained once they
+        // have arrived or failed.
+        if sandboxed {
+            let said = ["local.txt", "busy.txt"].map(|name| {
+                let file = dir.path().join(name);
+                std::fs::write(&file, b"abc").unwrap();
+                vcx.update(|w, cx| assert!(drop_file(w, cx, position, &file)));
+                let view = window
+                    .update(&mut vcx, |b, w, cx| {
+                        let drag =
+                            crate::desktop::notes::NoteDrag::with_image_for_test(&cx.entity());
+                        let terminal = &b.terminals[&pane];
+                        let view = terminal.read(cx).terminal_view().unwrap();
+                        assert!(view.read(cx).transferring(), "the note came too late");
+                        crate::desktop::terminal::LiveTerminal::drop_note(terminal, &drag, w, cx);
+                        view
+                    })
+                    .unwrap();
+                wait_until(&mut vcx, window, |_, cx| !view.read(cx).transferring());
+                let said = view.read_with(&vcx, |view, _| view.message());
+                said.unwrap_or_default()
+            });
+            let note = "Note not pasted. Paste or drop images directly into the agent’s terminal.";
+            let failed = "busy.txt: Machine unreachable. Click the terminal to dismiss.";
+            assert_eq!(said, [note.to_owned(), format!("{note} {failed}")]);
         }
         close_browser(window, &mut vcx);
     }

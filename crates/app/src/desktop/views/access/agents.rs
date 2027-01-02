@@ -331,12 +331,12 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         // While a bulk edit is open, a row is chosen for it instead.
         let selected = match &self.bulk {
-            Some(bulk) => bulk.agents.contains(&agent.name),
+            Some(bulk) => bulk.agents.iter().any(|a| a.name == agent.name),
             None => self.selected.as_deref() == Some(agent.name.as_str()),
         };
         let unchoosable = self.bulk.is_some() && !agent.access.writable();
-        let name = agent.name.clone();
-        let id = SharedString::from(format!("access-agent-{}", agent.name));
+        let chosen = super::Chosen::from(agent);
+        let id = super::choice_id("access-agent", &chosen);
         let row = match &self.bulk {
             Some(_) => reader::list_row_led(id, tick(selected), agent.name.clone(), selected)
                 .role(gpui::accesskit::Role::CheckBox)
@@ -366,7 +366,11 @@ impl Pane {
         })
         .when(unchoosable, |row| row.opacity(c.off_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
-            pane.select_agent(name.clone(), window, cx);
+            if pane.bulk.is_some() {
+                pane.toggle_bulk(chosen.clone(), cx);
+            } else {
+                pane.select_agent(chosen.name.clone(), window, cx);
+            }
         }))
     }
 
@@ -377,7 +381,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         if self.bulk.is_some() {
-            self.toggle_bulk(&name, cx);
+            self.toggle_bulk(self.chosen(&name), cx);
             return;
         }
         self.narrow_detail = true;
@@ -398,6 +402,7 @@ impl Pane {
             self.active_add_gen = 0;
             self.add_error = None;
             self.notice = None;
+            self.cancelled_choices.clear();
             self.swarm_error = None;
             self.restore_add_draft_for_agent(cx);
             self.fold = self.draft_fold();
@@ -658,7 +663,10 @@ impl Pane {
             .children(self.notice_band(cx))
             .child(
                 div()
-                    .id(SharedString::from(format!("access-detail-{}", agent.name)))
+                    .id(super::choice_id(
+                        "access-detail",
+                        &super::Chosen::from(agent),
+                    ))
                     .flex_1()
                     .min_h_0()
                     .scrolls_y()
@@ -954,7 +962,7 @@ impl Pane {
                 Role::CHOICES
                     .into_iter()
                     .map(|choice| {
-                        let name = agent.name.clone();
+                        let name = super::Chosen::from(agent);
                         let current = agent.role == Some(choice);
                         ui::menu_item(
                             SharedString::from(format!("access-role-{choice:?}")),
@@ -995,11 +1003,15 @@ impl Pane {
                                 .map(|other| Some(other.name.clone())),
                         )
                         .map(|choice| {
-                            let name = agent.name.clone();
+                            let name = super::Chosen::from(agent);
                             let current = choice == superior;
                             let label = choice.clone().unwrap_or_else(|| "you".into());
+                            let choice = choice.as_deref().map(|n| self.chosen(n));
                             ui::menu_item(
-                                SharedString::from(format!("access-superior-{label}")),
+                                choice.as_ref().map_or_else(
+                                    || SharedString::from("access-superior-you"),
+                                    |agent| super::choice_id("access-superior", agent),
+                                ),
                                 current.then(|| ui::tick(t.size.icon)),
                                 label,
                                 None,
@@ -1042,7 +1054,7 @@ impl Pane {
         let placing = self
             .placing
             .as_ref()
-            .filter(|placing| placing.agent == agent.name)
+            .filter(|placing| placing.agent.name == agent.name)
             .map(|placing| self.placing_panel(placing, superior, cx));
         fold_card()
             .child(role_row)
@@ -1052,7 +1064,7 @@ impl Pane {
 
     /// Weigh the role `role` for the agent `name`: read what it starts with,
     /// which shows before it is confirmed.
-    pub(super) fn start_place(&mut self, name: String, role: Role, cx: &mut Context<Self>) {
+    pub(super) fn start_place(&mut self, name: super::Chosen, role: Role, cx: &mut Context<Self>) {
         self.placing = Some(Placing {
             agent: name.clone(),
             role,
@@ -1065,7 +1077,10 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let defaults = read.await.map_err(|error| match error.home_unread() {
                 Some(said) => said.to_owned(),
-                None => super::refusal(Failure::Connection(error)),
+                None => format!(
+                    "What the role {} starts with could not be read. The role was not changed.",
+                    model::role_label(role)
+                ),
             });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(placing) = pane
@@ -1134,10 +1149,14 @@ impl Pane {
                 }
                 let label = format!("Make it {role}");
                 let (name, role) = (placing.agent.clone(), placing.role);
+                let superior = superior.as_deref().map(|n| self.chosen(n));
                 confirm = Some(
                     ui::button_if(
                         self.sending.is_none(),
-                        "access-role-confirm",
+                        superior.as_ref().map_or_else(
+                            || SharedString::from("access-role-confirm"),
+                            |agent| super::choice_id("access-role-confirm", agent),
+                        ),
                         label,
                         Button::Primary,
                     )
@@ -1175,7 +1194,7 @@ impl Pane {
             ui::tag(mode_label(mode), Tone::Quiet).into_any_element()
         } else {
             let segment = |choice: Mode| {
-                let name = agent.name.clone();
+                let name = super::Chosen::from(agent);
                 let on = mode == choice;
                 ui::segment(
                     SharedString::from(format!("access-mode-{}", mode_label(choice))),
@@ -1201,14 +1220,14 @@ impl Pane {
                 .child(end_meta(reaches)),
         );
         if let Some(switching) = self.switching.as_ref().filter(|switching| {
-            switchable && switching.agent == agent.name && switching.mode != mode
+            switchable && switching.agent.name == agent.name && switching.mode != mode
         }) {
             card = card.child(self.switch_panel(switching, cx));
         }
         if offers_skip_prompts(mode) {
             let on = access.unsandboxed_skip_prompts;
             let control: AnyElement = if access.writable() {
-                let name = agent.name.clone();
+                let name = super::Chosen::from(agent);
                 self.busy(ui::switch("access-skip-prompts", on).on_click(cx.listener(
                     move |pane, _, _, cx| {
                         pane.send(
@@ -1226,6 +1245,7 @@ impl Pane {
                 access.restart_context.as_deref(),
                 access.skip_prompts_pending_until_restart,
             ) {
+                (None, _) => "Skip prompts (next start)",
                 (Some(ctx), _)
                     if ctx.launch_state
                         == agent_interface_roster::profiles::access::LaunchState::Stopped =>
@@ -1251,15 +1271,8 @@ impl Pane {
                 card = card.child(attention(note));
             }
         }
-        if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
-            card = card.child(attention(format!("{waiting}.")));
-        } else if let Some(ctx) = access.restart_context.as_deref()
-            && ctx.launch_state != agent_interface_roster::profiles::access::LaunchState::Stopped
-            && access.mode_pending_until_restart.is_none()
-        {
-            card = card.child(attention(
-                "Whether the running launch has this mode is not known.",
-            ));
+        if let Some(note) = mode_state_note(access, refreshing) {
+            card = card.child(attention(note));
         }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
@@ -1269,19 +1282,25 @@ impl Pane {
 
     /// Weigh switching the agent `name` to `mode`: ask Core what the
     /// switch would do, which shows before it is confirmed.
-    pub(super) fn start_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn start_switch(&mut self, name: super::Chosen, mode: Mode, cx: &mut Context<Self>) {
         self.switching = Some(Switching {
             agent: name.clone(),
             mode,
             preflight: None,
         });
         let connection = self.connection.clone();
-        let asked = name.clone();
+        let asked = name.name.clone();
         let read = cx
             .background_executor()
             .spawn(async move { connection.mode_preflight(&asked, mode) });
         cx.spawn(async move |this, cx| {
-            let preflight = read.await.map_err(super::refusal);
+            let preflight = read.await.map_err(|failure| match failure {
+                Failure::Refused(refused) => super::refused_words(refused),
+                _ => format!(
+                    "What switching to {} does could not be read. The mode was not changed.",
+                    mode_label(mode)
+                ),
+            });
             let _ = this.update(cx, |pane, cx| {
                 if let Some(switching) = pane
                     .switching
@@ -1356,7 +1375,12 @@ impl Pane {
 
     /// Send the confirmed mode switch for `(name, mode)` captured when the Confirm
     /// button was drawn.
-    pub(super) fn confirm_switch(&mut self, name: String, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn confirm_switch(
+        &mut self,
+        name: super::Chosen,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
         self.send("access-mode".into(), Change::Mode(name, mode), cx);
     }
 
@@ -1383,6 +1407,7 @@ impl Pane {
             );
             match grant {
                 Some((name, grant)) => {
+                    let name = self.chosen(&name);
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
                         let regranted = match grant.clone() {
@@ -1439,6 +1464,7 @@ impl Pane {
             );
             match repo {
                 Some((name, repo)) => {
+                    let name = self.chosen(&name);
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
                         let grant = Grant::Repository {
@@ -1803,7 +1829,7 @@ impl Pane {
                 None => github.source == identity::Source::Default,
                 Some(mode) => github.source == identity::Source::Override && github.mode == mode,
             };
-            let name = name.to_owned();
+            let name = self.chosen(name);
             ui::segment_if(
                 self.sending.is_none(),
                 SharedString::from(format!("access-github-identity-{label}")),
@@ -1878,7 +1904,7 @@ impl Pane {
                 Some(entry) => Some(Change::Revoke(agent.name.clone(), entry.id.clone())),
                 None if !agent.access.writable() => None,
                 None => Some(Change::Grant(
-                    agent.name.clone(),
+                    agent.into(),
                     super::browsers::browser_grant(browser),
                 )),
             };
@@ -1920,11 +1946,7 @@ impl Pane {
             card = card.child(
                 line(at == 0)
                     .pr(px(t.space.s12))
-                    .child(super::browsers::letter_mark(
-                        &browser.name,
-                        t.space.s20,
-                        true,
-                    ))
+                    .child(super::browsers::letter_mark(&browser.name, t.space.s20))
                     .child(div().text_color(c.text).child(browser.name.clone()))
                     .child(ui::text(
                         ui::mono(super::browsers::sites(browser)).text_color(c.muted),
@@ -2090,7 +2112,7 @@ impl Pane {
                 None => agent.access.writable(),
             };
             let key = format!("access-docker-{}", id.as_deref().unwrap_or_default());
-            let (agent_name, switch_key) = (agent.name.clone(), key.clone());
+            let (agent_name, switch_key) = (super::Chosen::from(agent), key.clone());
             let on = docker.is_some();
             let confirm =
                 docker.and_then(|entry| self.confirm_revoke(key.clone(), agent, entry, cx));
@@ -2128,7 +2150,7 @@ impl Pane {
                             switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 let (key, agent) = (switch_key.clone(), agent_name.clone());
                                 match revoked.clone() {
-                                    Some(id) => pane.revoke(key, agent, id, cx),
+                                    Some(id) => pane.revoke(key, agent.name, id, cx),
                                     None => {
                                         let grant = Grant::Docker {
                                             machine: None,
@@ -2736,20 +2758,9 @@ pub(super) fn fold_summary(
                     note_on_first(notes.map(str::to_owned), more.len()).map(|note| (note, tone));
                 said
             } else {
-                // Only a sandbox keeps an agent to its own folder. While what
-                // it runs as is not known, the Runs row warns and this claims
-                // nothing.
-                let runs = runs_summary(agent, refreshing);
-                let sure = runs.tone == Summary::Plain
-                    && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
-                let own = access.live_mode == Some(Mode::Sandboxed)
-                    || (access.live_mode.is_none() && access.mode == Mode::Sandboxed && sure);
-                let none = if own {
-                    "Only its own folder"
-                } else {
-                    "No folder grants"
-                };
-                Said::new(none, Summary::Quiet)
+                // That it has its own folder alone is never said: a machine can open
+                // folders to all its agents (Machines), which isn't known here.
+                Said::new("No folder grants", Summary::Quiet)
             }
         }
         Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
@@ -2761,12 +2772,12 @@ pub(super) fn fold_summary(
             let browsers: Vec<(&str, Option<String>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
-                    Grant::Browser { browser, .. } => model
-                        .browsers
-                        .items
-                        .iter()
-                        .find(|b| &b.id == browser)
-                        .map(|b| (b.name.as_str(), None)),
+                    Grant::Browser { browser, .. } => {
+                        // The list of browsers can be older than the agent's record.
+                        let listed = model.browsers.items.iter().find(|b| &b.id == browser);
+                        let name = listed.map_or("A browser not read yet", |b| b.name.as_str());
+                        Some((name, None))
+                    }
                     _ => None,
                 })
                 .chain(model.browsers.items.iter().filter_map(|browser| {
@@ -2892,25 +2903,18 @@ pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'stati
         return ("Mode", "This version can't change this.".to_owned());
     }
     let waiting = crate::desktop::agent_status::waiting_mode(access.confinement()).is_some();
-    let has_live_fields = access.live_unsandboxed_skip_prompts.is_some()
-        || access.skip_prompts_pending_until_restart.is_some();
     let next_start_only = waiting
         || refreshing
-        || access.restart_context.as_deref().is_some_and(|ctx| {
+        || access.restart_context.as_deref().is_none_or(|ctx| {
             ctx.launch_state != LaunchState::Running
                 || !ctx.has_identifiable_running_launch()
                 || access.mode_pending_until_restart != Some(false)
                 || access.live_mode != Some(mode)
-        })
-        || (access.restart_context.is_none()
-            && has_live_fields
-            && (access.mode_pending_until_restart != Some(false)
-                || access.live_mode != Some(mode)));
+        });
     let reaches = match (mode, next_start_only) {
-        (Mode::Sandboxed, false) => "OS-confined to its workspace and the grants below.".to_owned(),
-        (Mode::Sandboxed, true) => {
-            "From its next start, OS-confined to its workspace and the grants below.".to_owned()
-        }
+        // Not what that leaves open to it: this can't know all of it.
+        (Mode::Sandboxed, false) => "Runs with OS confinement.".to_owned(),
+        (Mode::Sandboxed, true) => "From its next start, runs with OS confinement.".to_owned(),
         (Mode::Unsandboxed, _) => {
             let lead = if next_start_only {
                 "From its next start, runs"
@@ -2961,10 +2965,10 @@ fn live_skip_prompts_summary(
 }
 
 /// Summary line for the Runs row. Displays live state only from `live_mode`
-/// and `live_unsandboxed_skip_prompts`, and next-start settings only from
-/// top-level `mode` and `unsandboxed_skip_prompts` (never from
-/// `restart_context.mode`). Keeps legacy wording only when neither
-/// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
+/// and `live_unsandboxed_skip_prompts` when confirmed by `restart_context`,
+/// and next-start settings only from top-level `mode` and
+/// `unsandboxed_skip_prompts` (never from `restart_context.mode`). Missing
+/// `restart_context` or an active refresh hold fails closed as unknown.
 fn live_unknown_summary(access: &agent_interface_roster::profiles::access::AgentAccess) -> Said {
     match access.mode {
         Mode::Sandboxed => Said::noted(
@@ -2993,34 +2997,11 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
     use agent_interface_roster::profiles::access::LaunchState;
 
     let access = &agent.access;
-    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
-        return Said::new(waiting, Summary::Warm);
+    if refreshing {
+        return live_unknown_summary(access);
     }
-    let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
-        || access.skip_prompts_pending_until_restart.is_some();
     let Some(ctx) = access.restart_context.as_deref() else {
-        if has_live_skip && access.live_mode == Some(Mode::Unsandboxed) {
-            return live_skip_prompts_summary(access);
-        }
-        if refreshing {
-            return live_unknown_summary(access);
-        }
-        return match access.mode {
-            Mode::Sandboxed => Said::new("Sandboxed", Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
-                "Unsandboxed",
-                Summary::Plain,
-                "runs commands without asking",
-                Summary::Quiet,
-            ),
-            Mode::Unsandboxed => Said::noted(
-                "Unsandboxed",
-                Summary::Plain,
-                "asks before running commands",
-                Summary::Quiet,
-            ),
-            Mode::Unknown => Said::new("Not known", Summary::Quiet),
-        };
+        return live_unknown_summary(access);
     };
     if ctx.launch_state == LaunchState::Unknown
         || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
@@ -3046,6 +3027,9 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
             ),
             Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
+    }
+    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+        return Said::new(waiting, Summary::Warm);
     }
     if access.mode_pending_until_restart.is_none() {
         return match access.mode {
@@ -3085,6 +3069,37 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
     }
 }
 
+/// Inline confinement mode live-vs-next-start note inside the Runs fold.
+pub(super) fn mode_state_note(
+    access: &agent_interface_roster::profiles::access::AgentAccess,
+    refreshing: bool,
+) -> Option<String> {
+    use agent_interface_roster::profiles::access::LaunchState;
+
+    const UNKNOWN: &str = "Whether the running launch has this mode is not known.";
+    if refreshing {
+        return Some(UNKNOWN.to_owned());
+    }
+    let Some(ctx) = access.restart_context.as_deref() else {
+        return Some(UNKNOWN.to_owned());
+    };
+    if ctx.launch_state == LaunchState::Stopped {
+        return None;
+    }
+    if ctx.launch_state == LaunchState::Unknown
+        || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
+    {
+        return Some(UNKNOWN.to_owned());
+    }
+    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+        Some(format!("{waiting}."))
+    } else if access.mode_pending_until_restart.is_none() {
+        Some(UNKNOWN.to_owned())
+    } else {
+        None
+    }
+}
+
 /// Inline Skip prompts live-vs-next-start note inside the Runs fold.
 pub(super) fn skip_prompts_state_note(
     access: &agent_interface_roster::profiles::access::AgentAccess,
@@ -3092,19 +3107,19 @@ pub(super) fn skip_prompts_state_note(
 ) -> Option<&'static str> {
     use agent_interface_roster::profiles::access::LaunchState;
 
-    let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
-        || access.skip_prompts_pending_until_restart.is_some();
-    if let Some(ctx) = access.restart_context.as_deref() {
-        if ctx.launch_state == LaunchState::Stopped {
-            return Some("Saved for the agent's next start.");
-        }
-        if ctx.launch_state == LaunchState::Unknown
-            || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
-        {
-            return Some("Whether the running launch has this setting is not known.");
-        }
-    } else if !has_live_skip {
-        return refreshing.then_some("Whether the running launch has this setting is not known.");
+    if refreshing {
+        return Some("Whether the running launch has this setting is not known.");
+    }
+    let Some(ctx) = access.restart_context.as_deref() else {
+        return Some("Whether the running launch has this setting is not known.");
+    };
+    if ctx.launch_state == LaunchState::Stopped {
+        return Some("Saved for the agent's next start.");
+    }
+    if ctx.launch_state == LaunchState::Unknown
+        || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
+    {
+        return Some("Whether the running launch has this setting is not known.");
     }
     match (
         access.live_unsandboxed_skip_prompts,

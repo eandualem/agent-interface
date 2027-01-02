@@ -195,9 +195,10 @@ A state that Core marks as stale stays as it is, with those words beside it
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
 gives its state the same reading, but only while the roster has that registration under
-the name, and a change of the roster alone draws the card anew. Core starts and
-restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
-while the roster has another registration under it. The agents panel and a new pane's
+the name, and a change of the roster alone draws the card anew. While the roster has
+another registration under the name, the card offers no Resume, Start, Restart or Stop:
+Core would refuse them, and an older one, which can't check a start, would start that
+other agent. The agents panel and a new pane's
 list place, fold, order and count each agent by the home's state, and take only its mark
 and its word from `known`. `LiveAgents::offline` alone says which agents are offline:
 those the home calls so, without the ones a swarm brought. Jump and a new pane find them
@@ -219,15 +220,20 @@ resolved again opens nothing either and says the same, until a person presses
 **Open again** in one of its panes or starts its agent there. An open already on
 its way in another pane or window when the access ended still goes out, and only
 the read of the home stands before it: `Connection::open_terminal`, the only place
-that asks for a terminal, first reads `GET /api/agents` anew. Only once the home
-has answered does it ask; until then the home counts as out of reach, and the pane
-tries again later. A home that is stopping ends its terminals first and refuses
-that read soon after, so this makes such an open unlikely, not impossible. Whether
-this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
-Told `machine_removed` away from the home, the client compares the agent's machine
-in that list with the home that `GET /api/status/services` names. Only if both are
-known and differ was it the agent's machine that is stopping, and the pane goes on
-trying as at the home. Otherwise, and for every run view, the refusal is final.
+that asks for a terminal, first reads `GET /api/status/services`, which only the
+home answers. Only once it has does it ask; until then the home counts as out of
+reach, and the pane tries again later. An old home that is stopping ends its
+terminals first and refuses that read soon after, so this makes such an open
+unlikely, not impossible. From 0.5.6 on a home that is stopping says so and removes
+nobody. The same read gives the home's version, and once that is 0.5.6 or newer the
+connection and its clones (`profiles/answers.rs`) ask for every later terminal
+without it. Whether this machine is the home is what `GET /api/profile` says in
+`home` at the check before the open.
+Told `machine_removed` away from the home, the client then reads `GET /api/agents`
+and compares the agent's machine there with the home that `GET /api/status/services`
+names. Only if both are known and differ was it the agent's machine that is stopping,
+and the pane goes on trying as at the home. Otherwise, and for every run view, the
+refusal is final.
 An open answered with 502, 503 or 504 found the home or the agent's machine out of
 reach or too slow, and is tried again. One answered with 500 failed in the service
 itself, as while its database is away: it is tried again too, with the same growing
@@ -255,9 +261,8 @@ nothing. A swarm's tab that is there already is given only what the press named,
 a pane beside the swarm keeps its agent.
 A row without a registration, a run's view and a pane of the saved layout that no row
 led to name none, and local panes attach over tmux by the name.
-The roster may be older than the open. So a remote open also carries the
-registration that its pane knows (`expected_registration_id`), if the service listed
-`terminal_registration_v1` in the read of the profile right before it. Core then
+The roster may be older than the open. So a remote open always carries the
+registration that its pane knows (`expected_registration_id`). Core then
 opens nothing for another agent, nor when nobody has the name, and answers 409
 `registration_changed`. The pane says that its agent is no longer registered under
 the name, and names another agent only while a roster lists one. It opens by itself
@@ -266,16 +271,18 @@ back, whatever state that gives the agent: Core checks the open and says the res
 roster read before the refusal still lists that agent, so the pane remembers the
 registration refused (`LiveTerminal::refused`) until a roster lists someone else or
 nobody, or a read begun after the refusal lists the agent. Until then no card offers
-to start a stopped agent, as the roster that lists it is the older one and an older
-service starts whoever has the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
-itself, whatever Core refused. If it loses a session that a person opened so before
-a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
-person opens the next one. `blocks_an_open` is the one answer that the retry, the
+to start a stopped agent, as the roster that lists it is the older one and a joined
+machine's service starts whoever has the name. A person's **Open again** meanwhile goes
+by the name alone, and drops an open of the agent before that is still under way. The
+pane never does so by itself, whatever Core refused. If it loses a session that a
+person opened so before a roster named its agent (`Unnamed`), the name can be a third
+agent's, and only a person opens the next one. `blocks_an_open` is the one answer that the retry, the
 roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
 is shown whatever the roster lists, as that is older: an agent just registered may
-not be in it yet. An older service is not told the registration.
-There only the check after the open stands between the pane and the other agent, and
-what it drops is left to a person in the same way.
+not be in it yet. When the pane opened without a known registration (for example
+restored from a saved layout), the session opens by name; the post-open check drops
+a mismatch only once the pane knows a registration, and what it drops is left to a
+person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -361,7 +368,7 @@ Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
-| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, picture-in-picture, rounded corners and picture on macOS; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, picture-in-picture, rounded corners and picture, and a window's least size, on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -447,7 +454,8 @@ seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. A remote pane whose
 stream was lost makes its first attempt without waiting for a tick, as soon as
 its view has said what became of the input still on its way (`Settled`): the
-next view takes that over, and nothing said later would be seen. Retries never create
+next view takes that over, and nothing said later would be seen. An ordinary shell,
+which has no such task, is opened again once by itself at the same moment. Retries never create
 a session, and ended run views, ended sign-ins or remote opens refused for good do
 not arm the reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
@@ -477,10 +485,9 @@ client needs two pipes even while hidden. Other starting limits are preserved.
 
 A window always acts as the person, even when opened from an agent's shell.
 Desktop detects an agent session by the `AGENT`, `SOCKET`, `STATE_DIR`,
-`REGISTRATION_ID` or `LAUNCH_ID` marker under either `AGENT_INTERFACE_CORE_`
-or the pre-0.5.0 `BACKBONE_` prefix. It then runs the same program and
-arguments again, dropping all variables under both prefixes except
-`AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
+`REGISTRATION_ID` or `LAUNCH_ID` marker under the `AGENT_INTERFACE_CORE_`
+prefix. It then runs the same program and arguments again, dropping all
+variables under `AGENT_INTERFACE_CORE_` except `AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
 `SSH_AUTH_SOCK`, `SSH_ASKPASS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AGENT_BROWSER_*`.
@@ -587,7 +594,9 @@ whose write fails part way is said to have perhaps arrived in part. No input is
 carried over to a later connection, but the pane goes on saying either of these
 after it reconnects, until it is clicked. If what was typed last did not arrive
 whole, the pane's next view of the session sends nothing typed before its own
-screen is there, or the program would get the rest of a line alone.
+screen is there, or the program would get the rest of a line alone. That holds
+for a note or paste that the queue or the session refuses as for a key. A click
+or a scroll in between, dismissing what is said or not, does not change that.
 Each view admits at most 64 outstanding input operations (plus a reserved slot
 and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
 tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
@@ -597,7 +606,9 @@ bounds). Input retained by an encoding request after its caller times out stays
 charged until released. Scrolls take at most half of the slots, so a trackpad
 leaves room for what is typed. Excess input is rejected visibly without
 blocking the UI, but a scroll that is not taken is dropped without a word: it
-leaves what the pane says of typed input.
+leaves what the pane says of typed input. Why a note or paste was refused is said
+until the person clicks, types or gives another; a scroll, a pointer movement or
+the end of an earlier upload leaves it.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters
@@ -614,9 +625,13 @@ document: dictation tools can locate the input and send a normal
 paste, while replacing the output buffer through a value setter is unsupported.
 
 Closing a pane allows queued input, including a final mouse release, up to one
-second to drain, then cancels the connection. A control client that cannot
-detach within another second is terminated; its tmux session is not terminated.
-An input write that times out terminates its connection before returning, so
+second to drain, then cancels the connection. Another window of the session, or
+the same one again, is connected only once every input the view shown had taken
+is answered, so a long paste is sent whole or said to have arrived in part.
+Until then the pane says that it connects and takes no new input, and the
+window chosen last is the one connected. A control client that cannot detach
+within another second is terminated; its tmux session is not terminated. An
+input write that times out terminates its connection before returning, so
 queued input cannot arrive later. Disconnect diagnostics retain tmux exit
 reasons and transport failures.
 
@@ -780,6 +795,12 @@ profile popover or Settings goes back there instead.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
+Settings is drawn in it whole (`Stops::around`, an element): its pages are views
+of their own, which GPUI builds while it lays the element out, and no page is
+handed anything. A button is a stop if a shared maker made it or if it goes through
+`stop_quiet`, and a field if it tracks `field_focus`; `stop_field` on its frame only
+brings it into view. Elsewhere in the app the same makers give no stop. A button's
+stop is known by its element ID alone, so a button's ID stands once on a page. Settings hears Tab before its pages do (`SettingsWindow::tab`).
 GPUI walks the stops of the whole window, so Tab passes over what lies under
 first run, and it scrolls nothing, so the stop reached scrolls itself into view.
 It presses a focused button as the key is let go, if it went down there, and a
@@ -787,9 +808,16 @@ repeat counts for that too. So a screen drops a held Enter or Esc, and a held Sp
 where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
 press of its own, so `desktop::held` tracks Enter, Esc, Space and Tab across
 the app. It uses the releases GPUI reports and asks the X server whether a
-key is down on release and when a window of ours gets the keys. The
-guards of first run, the Terms and the profile's screens ask it, and so does every
-`NameField` before Enter sends what is in it. The finder and the profile picker
+key is down on release and when a window of ours gets the keys. A key that a
+web page hands on is not noted, as its release stays with the page
+(`held::from_page`): for Escape the page's own view tells presses and repeats
+apart (`held::PageEscapes`), each other key is a press. The
+guards of first run, the Terms and the profile's screens ask it, and so do Settings,
+the views and the quick view, where Escape held on closes one thing alone, and every
+`NameField` before Enter sends what is in it or Escape leaves it. An agent takes Escape as the order to
+stop, so a terminal gets the repeats of one only where it got the press
+(`Browser::escape_in_terminal`). A release that X lost costs it the next press, as it
+does every guard here. The finder and the profile picker
 check for a held Enter before their fields hear it. Both the window and the
 finder pass the full key event to `NewPane::key`. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
@@ -845,29 +873,25 @@ setup's words, with Try again and Continue with terminals.
 While Core is being updated or restarted, setup can answer
 `action_required` with `upgrade_in_progress` and `same_request`.
 First run shows Core's message directly for `initialize` and on the main
-line for `start_service` or `discover_profiles`. Try again resends the
+line for `start_service`. Try again resends the
 request. For `join_profile` the page shows a quiet note and keeps asking
 on its own with the original code and folder.
 
-An Agent Interface Core from before `CORE_LOOKS_SINCE` (`desktop/own_tmux.rs`)
-does not look where the app puts its tmux, so its setup stops with
-`runtime_missing`. If its message is about tmux and terminals use the app's, first
-run asks that Core for its `--version`, and says that it is too old instead of
-repeating that there is no tmux. This holds for `initialize` and for the
-`start_service` below, where the sentence stands in the screen's line, not under
-Details, and for a join (`desktop/profile_join.rs`, below). Terminals go on in both cases.
+Before sending `initialize`, `start_service`, or a fresh `join_profile`, a
+worker runs `agent-interface --version` (`desktop/core_service.rs::too_old`).
+If Core reports a version older than `MINIMUM_CORE`, the app stops before
+sending setup and tells the person to run `agent-interface upgrade`
+(`desktop/profile_picker.rs::core_too_old`) — directly on the main line for
+`start_service` (`Service::Unserved`) and on the join page, leaving any kept
+request ID intact. On an unreadable, non-zero, or timed-out `--version` answer,
+setup is sent all the same. Terminals go on in both cases.
 
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
 is unavailable, first run sends setup's `start_service`, which starts this
 installation's login service, makes no profile, and says only that the service
-answers (the roster crate's `profiles::setup::service`). An Agent Interface
-Core from before that request refuses it as `validate` with `invalid_request`;
-only then does first run send `discover_profiles` with `service: user`, under a
-new ID. That starts the service too and listens for LAN announcements for about
-two seconds, which first run doesn't use: `discovered` and
-`discovery_unavailable` both mean the service answers. Any other answer is
-shown in setup's own words. Try again sends the same action under the same ID
+answers (the roster crate's `profiles::setup::service`). Any other answer is
+shown in setup's own words. Try again sends `start_service` under the same ID
 while setup says `same_request` may follow, or when its answer was lost, and
 else begins with a new `start_service`. First run uses only the local list to
 find the saved ID. Once that list shows the ID is gone, first run reads the
@@ -1153,21 +1177,18 @@ both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
 Help menu (the pinned GPUI does not draw application menus on Linux).
 
-On a default launch with both destination folders absent, the same screen offers
-a choice if the earlier library contains `layouts.db`. Discovery precedes
-diagnostic logging because the XDG state and data roots can coincide.
-Accept applies the folder choice before opening the library. Move registers
-the existing shell binding at the old path and renames whole directories with
-no replacement. A pending record beside the configuration folder identifies
-the source directories by device and inode so an interrupted second rename
-can finish after restart. The user can cancel the matching pending record or,
-once the library has moved, finish with fresh settings in a vacant destination.
-Open in place saves the original library path in the
-acceptance receipt. Default library lookup uses it after checking CLI and
-environment overrides. Not now creates a fresh configuration folder.
-For these three choices the version and time of acceptance go into a separate
-create-only receipt beside the settings, preserving any moved settings file.
-Subsequent settings saves include the accepted terms as usual.
+On a default launch (no `--data-dir` and empty `AGENT_INTERFACE_DATA_DIR`),
+`desktop::earlier_folders` checks beside the configuration folder for a
+`.agent-interface-pending-folder-move` record left by an interrupted move from
+an older release. That check precedes diagnostic logging because the XDG state
+and data roots can coincide; when the marker is present (or cannot be checked),
+the Terms window stops with an attention message and Quit so launch never opens
+an empty library beside it. Where the marker is present the message names 0.5.9, the
+last release that finishes such a move; the record has to stay for that. Where it
+cannot be checked, the message asks to make it readable. `desktop::earlier_folders` also continues reading
+any existing `earlier-folder-acceptance.json` receipt beside `settings.toml`
+for saved Terms acceptance and an in-place library path (checked by default
+library lookup after CLI and environment overrides).
 
 ### Limitations
 
@@ -1262,8 +1283,27 @@ would not help where every colour is new. The cells, what is copied and the
 accessibility tree stay as they are. The rule adds 1.7 ms to a frame of 29 ms
 with a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
 colours: medians at 240x80 in a release build, frames with and without the rule
-alternating in one loop. Files are saved atomically, and a theme
-that fails to read leaves Dark in use with the reason shown in Settings.
+alternating in one loop. The web address under the pointer (`view/address.rs`)
+is looked for only while Command (Control on Linux) is held, in the rows on
+screen. A click opens what the last frame underlined, whatever came since, so it
+is what the person reads: never the target of a hyperlink a program put behind
+other words, letters it hid, or an address cut off or covered by the pane's own
+header, notice, tag or card. tmux gives back a wrapped row as one that ended, so an
+address that fills its row goes on in the next one either way. Finding text
+(`view/find.rs`) keeps no index: each letter and each step reads the pane's rows
+anew through `Backend::read_rows`, 500 at a time and off the UI thread, up to the
+newest row there was as it began, so output that goes on never keeps it from
+ending. 12,000 rows took 54 ms at 80 columns and 121 ms at 200, and 1,000 of them
+held the terminal's worker for 4.4 and 9.9 ms (release build on a Linux runner, 5
+rounds). A search that is no longer wanted stops after its present part. Its
+answer counts only while the session, the numbering of its rows, the pane and what
+is selected are those it was asked from. Whether the place is in sight is decided
+by the terminal's worker, in the order of the steps. What it finds is a `Selection`, which stays
+on its rows as more output comes. The history of a session that has ended can't be
+read, so there only the last screen is searched, in the pane that was pressed last.
+The first screen of another window or session takes back what the bar said. Files are saved
+atomically, and a theme that fails to read leaves Dark in use with the reason
+shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light
 or dark type together. It refreshes those previews on opening Settings and
 after a theme is created, imported or saved, without re-reading files on paint.
@@ -1308,7 +1348,8 @@ other fields—including setup briefs, secrets, tokens, codes, identities,
 and never reach disk. A discussion about code is keyed by a hash of its worktree's
 Git directory and folder, as text is taken before Core has given it an ID, and its
 drafts lie in a file of their own (`drafts::code_store`), so that an app from before
-them still reads the others. Such a draft also keeps its place: the file's path in the
+them still reads the others. Those about videos do too, for the same reason
+(`drafts::store_of`). A draft about code also keeps its place: the file's path in the
 worktree, the lines, their side and commit, never what stands there. Drafts live
 beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
@@ -1369,7 +1410,7 @@ lowest Agent Interface Core the app works with, by semantic-version precedence. 
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.6: Agent Interface Core and Agent
+treated as compatible. The minimum is 0.5.9: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
 Interface Core of its own release or newer.
 
@@ -1397,13 +1438,19 @@ once they came, so a restart between the two, or a failed read, has them asked f
 again. Any verified reply of another run, a terminal's check too, replaces them as a
 whole, so a capability that is gone goes; a reply to an earlier question than the last
 one answered is left out. The machine's name stays as first read. A missing or malformed
-list enables none. Core 0.5.2 advertises
-`review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
-`development_access_v1` on the profile's home machine. A joined machine
-advertises none because it forwards requests to a potentially older home.
-Neither advertises `document_streams_v1` or `conversation_body_refs_v1`.
-The app therefore reads Documents as single JSON responses even though Core
-implements the streaming routes. [Browser discovery](#agent-browsers) uses
+list enables none. On the profile's home machine, Core 0.5.9 advertises the
+20 v1 capabilities (`development_access_v1`, `swarm_access_v1`,
+`swarm_access_running_v1`, `swarm_preflight_v1`, `document_streams_v1`,
+`runtime_extras_v1`, `runtime_skills_v1`, `review_runs_v1`,
+`setup_agent_mode_v1`, `code_conversations_v1`, `videos_v1`,
+`conversations_changed_v1`, `conversation_request_ids_v1`,
+`terminal_registration_v1`, `workspace_roots_batch_v1`,
+`preview_browsers_v1`, `browser_release_expected_holder_v1`,
+`browser_grants_registration_v1`, `agent_start_restart_registration_v1`, and
+`home_moves_v1`). A joined Core 0.5.9 machine advertises only
+`terminal_registration_v1` and `home_moves_v1` while forwarding document stream
+routes (`/manifest`, `/html`, `/media/{id}`) to its home. Neither advertises
+`conversation_body_refs_v1`. [Browser discovery](#agent-browsers) uses
 session files and Core's browser records independently of profile capabilities.
 
 `roster::profiles::access`
@@ -1421,8 +1468,42 @@ sends the Access pane's changes on the same binding, each through its own
 route: a grant, a revocation by grant ID, a capability, one of the CLI's
 extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
-agents (`POST /api/access/bulk`, answered per agent). The
-target scope of a team names everyone in it (`agents`) and, from a Core that
+agents (`POST /api/access/bulk`, answered per agent).
+
+Access captures the name and registration on the control (`access::Chosen`),
+including each agent ticked for a bulk edit, the agent whose mode or role is
+being confirmed and the superior shown at confirmation. SSH uses the target
+of the reviewed sign-in. The detail, list rows and controls naming another
+agent use the registration in their GPUI element IDs. A press begun before
+a replacement cannot finish on the new agent. A roster read that drops a
+choice also invalidates a held Apply, Save or Done. Replacing the superior
+closes a pending role confirmation.
+
+Before a write that can carry a registration, its worker asks
+`GET /api/profile/home` once on the same binding. Only
+`agent_access_registration_v1` and `browser_grants_registration_v1` come from
+that answer. A joined machine can list different capabilities in
+`GET /api/profile`. A capability absent from the home's list means names
+only. On the exact missing-route reply
+(404, `not_found`, `the API has no such route`), Access uses names only,
+while Save and Done honor
+`browser_grants_registration_v1` from `GET /api/profile`.
+Any other failed read, unreadable list or wrong profile stops the write.
+So does a missing registration when the home checks it, even for one of a
+bulk edit's agents. These failures leave no write in doubt.
+
+With `agent_access_registration_v1`, the path agent's
+`expected_registration_id` goes in the query, also for grants and an agent's
+GitHub identity. Removing a scope member adds
+`expected_target_registration_id`. Adding one, placing an agent under another
+and bulk edits put exactly the other names in `expected_registration_ids` in
+the body. Revocation by grant ID needs no extra read. A
+`registration_changed` refusal names the replaced agents in `agents`, or
+means the path agent when absent. Access shows the refusal through the next
+list read, even when that read closes the original form. Bulk replies keep
+each refusal and each other agent's result separately.
+
+The target scope of a team names everyone in it (`agents`) and, from a Core that
 tells, those who are in because they stand below the agent (`placed`, swarm
 members too). Core refuses to take these out by hand, so the pane offers no way
 to; without the field nobody is in by place. Neither list is cut short. The
@@ -1450,7 +1531,7 @@ The agent's own schema-2 record and mutation replies carry
 `available` and `note` describe the next start on the agent's machine.
 Core selects the folders in `read_only` for reading and running tools.
 The pane lists any additional write access separately under `writable`.
-Core 0.5.2 leaves it empty. Tools needing credentials from
+Tools needing credentials from
 the owner's home or writes to their installation may fail. This setting
 neither uses nor changes approvals to run commands outside the sandbox.
 
@@ -1855,10 +1936,14 @@ Plans and the card beside an agent's name also end a request under way once
 its answer is no longer wanted, which frees its reader. Chat also uses the profile queue for two automatically
 retried writes. Read markers and worktree registration keep their receivers
 after chat closes so the writes can finish. An agent's start, stop, restart
-and removal run on a thread of their own (`views::apart`), as do reads of
-restarts on offline machines, and the check, start and cancellation of a move of the
-home and the deletion of a copy it left (`machines/home_move.rs`, `request`). Other manual actions and pin batches stay on
-GPUI's background executor.
+and removal run on a thread of their own (`views::apart`), as do a revoke and
+a bulk edit in Access, the orders to signed-in browsers (`browser_orders`),
+removing an account in Usage and reads of restarts on offline machines. So do
+the long requests of Machines (`machines/home_move.rs`, `request`): the check,
+start and cancellation of a move of the home, the deletion of a copy it left,
+the check and start of a replacement, disconnecting a machine, leaving the
+profile and continuing offline. Other manual actions and pin batches
+stay on GPUI's background executor.
 Leave status reads can outlive the view so pending operations can settle.
 If the OS refuses a new worker, that read fails immediately through the
 view's usual failure and retry path.
@@ -1881,14 +1966,38 @@ or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
 of `null` means the agent works on no issue. An older service sends no `current_issue`, so its new state also asks
-for a read behind it, which corrects the row's issue number. The opening
-`hello`, `run.changed`, `agent.restart` (each step of an agent's own restart),
-`resync`, and a change for a registration the roster doesn't hold or can't be
-read each ask the roster worker for a read at once. A read that was out when a change
+for a read behind it, which corrects the row's issue number. A `run.changed`
+event holds the whole run. The stream's worker leaves it (`Shown::told`) for the
+roster worker, which owns the runs (`Book::apply`) and publishes them without a
+read: a queued or running one enters the active runs, one that ended goes to the
+finished ones and stays there whatever an older frame says. What was told of
+when a pass comes to the runs is taken in first, so the list, which is newer,
+replaces it. A run told of from then until the list is there is taken in after it,
+as the roster does with its changes. When the source ends, its stream ends first, so
+the worker still keeps every run that was told of. It begins no read then, though the
+stream asks for one as it ends. The opening
+`hello`, `agent.place`, `agent.access`, `agent.restart` (each step of an agent's own restart),
+`resync`, a run in a state this app doesn't know or without a valid ID, and a change
+for a registration the roster doesn't hold or can't be read each ask the roster
+worker for a read. An `agent.access` at a revision the list already holds asks too: the
+revision counts the record's edits, and Core repeats the event when a launch changes what
+the list makes of it, such as the mode a session runs in.
+A new place or access is read at once: the state and the runs of an agent that was
+started or moved show before that read, and only the list says in which mode it runs and
+on which machine. Any other such read begins five seconds after the end of the last one
+at the earliest (`APART`), so that many changes together, or a stream that breaks again and
+again, don't fill a slow line with whole lists. What a person does
+(`read_now`, a window that shows again) is read at once. So is a restart that the
+last list doesn't tell of as it is: the list has a restart only while it is under
+way, a pane asks how it ended only once it has seen it there, and a pane on another
+machine opens again only after a newer list. So a step of a restart is read at once
+until a list holds that restart, and its end always. While the last list holds any,
+the stream's opening and its end, `resync` and a frame that can't be read
+(`Change::Read`) are read at once too, since the restart may have ended unheard. A restart that begins and ends between two reads, while the stream is
+down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
-No cursor is kept, so a stream opened again starts with a read. Both
-`agent.place` and `agent.access` ask the same worker for a fresh list. It
+No cursor is kept, so a stream opened again starts with a read. The worker
 combines requests pending at the start of a read and keeps requests that
 arrive during it for the next pass. A stream that
 breaks, or stays silent for 45 seconds against the
@@ -1901,8 +2010,8 @@ is still followed by a read after two), because agents leaving the roster, a cha
 without a change of state, `state_source` and its evidence, swarms and machines
 are not pushed. Fifteen seconds is the service's heartbeat and half the 30
 seconds after which a roster or runs list stops counting as current. When the
-stream ends, the worker reads at once and polls every two seconds until it is
-open again. While no navigation window of the app is visible, it reads every 15
+stream ends, the worker reads, by the same rules, and polls every two
+seconds until it is open again. While no navigation window of the app is visible, it reads every 15
 seconds instead, and at once when one shows; the stream is followed as before.
 A change read then redraws the windows only when one shows.
 
@@ -1918,11 +2027,11 @@ symbol, a ring with pause bars, at any width.
 
 After publishing each roster, the worker reads the active runs with
 `GET /api/runs`, but only while an agent reports queued or running runs or
-some were active at the last read. The new list is published at
+some were active at the last read or since. The new list is published at
 once; then each run that has left it is read once by its ID, and kept when
 it has ended, newest first by end time and at most 32. The service lists
 only active runs, so the history holds only runs the app saw queued or
-running and then read after they ended: at most 8 lookups per list read, all
+running and then read after they ended, or whose end the stream told: at most 8 lookups per list read, all
 within 5 seconds of the list read starting, each runs read waiting at most 3
 seconds. To keep it across a restart, the worker writes the kept runs' IDs,
 newest first, to `${XDG_STATE_HOME:-~/.local/state}/agent-interface/finished-runs/`,
@@ -1934,11 +2043,12 @@ reads each of them again by its ID, within the lookups and seconds the list
 read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and
 tries one that couldn't be read again after the next roster read, keeping
 its place in the file. One that has just left the list and couldn't be read is
-kept and tried so too, first in the file while it is still to be read. A run that starts
+kept and tried so too, first in the file while it is still to be read. Without the stream, a run that starts
 and ends between two reads is not recorded. Once the list has not been
 read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
-read followed, so the runs stop showing when the roster does. While the profile's
+read followed, so the runs stop showing when the roster does, or from the
+stream's first run when none was active before it. While the profile's
 home is away the roster stays, so that time doesn't count. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
 runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
@@ -2040,12 +2150,10 @@ once. A pending reply can introduce an author absent from the displayed
 rows. New registrations alone trigger no refresh. Badge reads and the
 open Document's revision check keep their own schedules.
 
-The connection knows whether the Core that runs now lists `document_streams_v1`
-in `/api/profile`. Without it, and for any peer-shared revision (`origin`
-present), Document reads use the single-JSON route with its wire limit and
-digest validation; with it, non-share Documents
-stream over `transport::local` with a 95-second no-byte stall guard (no total
-deadline). `roster::media` provides a transport-independent 64-bit ranged
+Local Document reads always use the streamed route over `transport::local` with
+a 95-second no-byte stall guard (no total deadline). Only peer-shared revisions
+(`origin` present) fall back to the single-JSON route with its wire limit and
+digest validation. `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
 transport, for a Document's linked media and, through `Media::open_video`, for
 the file of one version of a video, which the player reads. Transport
@@ -2168,6 +2276,7 @@ falls back to a local path on failure. Watch-only views cannot upload.
 The next view of a pane that is opened again says that files still on their
 way were not pasted, until it is clicked. Neither that nor what the pane says of
 typed input that was not sent hides the other.
+A key that the lost view's full queue refused is said there as not sent.
 When an agent stops, `LiveTerminal` lays out the terminal's notice and the card
 in one column so the notice clears the card at its actual height.
 Ordinary shells and local unsandboxed agents retain local paths.
@@ -2201,7 +2310,7 @@ between blocked and waiting for a person. Each connection-owned roster worker re
 immediately and then two seconds after each completed request, or 15 seconds
 after the start of a good one while the push stream is open, or 15 seconds
 after each while no navigation window is visible. After a good
-roster it also reads, all at once, the swarms list and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
+roster it also reads, all at once, the swarms that have not ended (`GET /api/swarms?ended_since=` a time far ahead, as ended ones pile up and none is shown here) and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
 navigation panel alone, folded under their initiator; machines are a tag in the panel and groups in the Team view. Team and Access leave out the agents swarms brought, told from an agent's own record (`is_swarm_agent`: a swarm role and a `swarm:NAME` tag) and not from the swarms list, so a failed read of that list shows or hides nobody there. Access keeps their records, since a browser given to one is still taken away in its Browsers tab. A failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
 states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. With no row to show, the panel counts the agents of `LiveAgents::offline` that `known` calls offline too, and that line opens Team; a roster that was not read gives no number. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
 
@@ -2237,7 +2346,7 @@ Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
 membership use indexed lookup. The connection keeps `runtime_skills_v1`
-from `GET /api/profile` as it does `document_streams_v1`.
+from `GET /api/profile` as it does other profile capabilities.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from
@@ -2488,7 +2597,11 @@ paste on, so no line runs before the user sends it). File drops use
 `drop_files` and `receive_paths` to route the files before pasting.
 A note dropped on a conversation goes into its draft at the caret.
 Neither note drop submits the text. Both report the note over them to the window, so its copy says
-it will be pasted, except where the lifted panel hides them.
+it will be pasted, except where the lifted panel hides them. A terminal
+reports it only if the note would go to its session (`takes_note`): not while
+typed input is held back for the session's own screen, nor one with images
+where the file route is not local. Whether a note of several lines is refused
+is known only to the session, once it is let go.
 A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A
@@ -2910,15 +3023,16 @@ surfaces missing-document (404) and binding-refusal banners even on periodic
 polls.
 
 Read marks (`desktop::views::seen`) keep opened records beside settings with no
-entry cap, combining any legacy `seen.json` entries with owner-only (`0600`)
-append-only newline-delimited JSON deltas in `seen.log`. Newly opened keys are
-deduplicated in memory and appended in batches on a background writer (prefixed
-with a newline so any torn prior final line stays isolated and ignored on load,
-and requeued for the next mark if an append fails) without rewriting legacy
-`seen.json` or the full set per read. On quit, `desktop::views::seen::finish_saves`
-kicks any idle queued marks once and waits up to two seconds (the same
-unmeasured bound `settings::finish_saves` uses) for the background writer to
-finish.
+entry cap, combining the `seen.json` entries of older versions with
+owner-only (`0600`) append-only newline-delimited JSON deltas in `seen.log`. A
+mark that stands in `seen.json` is never copied to `seen.log`, so both are read.
+Newly opened keys are deduplicated in memory and appended in batches on a
+background writer (prefixed with a newline so any torn prior final line stays
+isolated and ignored on load, and requeued for the next mark if an append fails)
+without rewriting `seen.json` or the full set per read. On quit,
+`desktop::views::seen::finish_saves` kicks any idle queued marks once and waits
+up to two seconds (the same unmeasured bound `settings::finish_saves` uses) for
+the background writer to finish.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.log`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a
@@ -2993,26 +3107,25 @@ search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native record lists retain their usual rendering cache.
 
-On the single-JSON route (used whenever the connected Core does not list
-`document_streams_v1`, and always for peer-shared revisions), exact-document
+On the single-JSON route (used only for peer-shared revisions, where `origin`
+is present), exact-document
 reads allow a response of `6 × 32 MiB + 8192` bytes, covering JSON escaping of
 the bounded 32 MiB UTF-8 HTML, and the native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
 HTML to the same isolated system-webview surface. Reading a document on that
 route and publishing one wait up to 95 seconds, since on a joined machine Agent
 Interface Core may take up to 90 seconds to carry a large one from the home;
-the list waits the usual 15. A listed document larger than the app's limit
+the list waits the usual 15. A listed peer share larger than `DOCUMENT_HTML_LIMIT`
 stays in the list, so a limit Agent Interface Core raises later never hides the
 rest of a page; it is not read, and the reader says to update the app. A
-revision learned to be too large only by reading it, such as a pinned
-document's newer revision, keeps its metadata, checked as strictly as an
+peer-shared revision learned to be too large only by reading it, such as a
+pinned document's newer revision, keeps its metadata, checked as strictly as an
 openable one's, and drops only its HTML: the reader shows its size and revision
 links, its pin keeps the size, and opening it again reads no HTML. A missing
 list is an error, distinct from an empty catalog.
 
-The streamed route is used only when the connected Core lists
-`document_streams_v1` and the revision has no `origin`; it removes the 32 MiB
-HTML limit and 56 MiB limit with embedded assets. Before opening a streamed
+Local Documents (`origin` absent) always use the streamed route, with no 32 MiB
+HTML limit or 56 MiB embedded-asset limit. Before opening a streamed
 download, the manifest pages (up to 200 entries and a 32 MiB per-page memory
 guard) must agree on the fixed revision fields, names must be unique within
 media and within assets, and the asset count and total must match. HTML and
@@ -3428,6 +3541,12 @@ UI thread with `html5ever`'s tokenizer from the page as it is made, skipping
 raw text and `template` contents as the page's own parser does; choosing one
 runs a fixed script of the reader's with that heading's number alone, which
 scrolls it into view and returns nothing.
+Finding text in a Document is the page's own work: `Surface::find` asks WebKit's
+`window.find`, held by a script of the reader's from before any authored code, which
+selects the next place and scrolls to it. It sees text as it is laid out, across
+markup, and answers only whether there is one, so the bar counts no places. Each
+letter and step is asked at once, the page takes them in order, and the last answer
+counts. The bar goes with the page it was opened over (`page_generation`).
 Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's
@@ -3467,7 +3586,8 @@ build-time advisory exception are described below.
   [vendored with local macOS patches](native/gpui-macos/README.md):
   window focus queries reach the content-view accessibility adapter, and the
   adapter starts with the window's current key status. A web page that is the
-  window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
+  window's first responder keeps plain Cmd+C and Cmd+A. Escape or an arrow held
+  down is told as held, not as a press for each repeat. Dragged images
   (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
   3.27.0. Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
@@ -3480,16 +3600,26 @@ build-time advisory exception are described below.
   candidate windows follow the caret. The wrapper also sends a pointer move
   before a file drag enters or drops on a window: GPUI treats nothing as
   hovered while the last input was a key press, and does not count a file
-  drag as pointer input, so a drop just after typing would reach no pane. A window keeps the minimum size it opened with until reopened.
+  drag as pointer input, so a drop just after typing would reach no pane.
+  GPUI sets a window's minimum size only as the window opens. As the interface
+  size changes, `zoom.rs` lets a window smaller than that grow to it, at most to
+  the screen's size, which on X11 is that of all monitors together as the app
+  started. A maximized or hidden window grows only once it is restored and
+  shown. The system's own minimum size of an open window (`NSWindow`'s
+  `contentMinSize` through `webview-host`, X11's `WM_NORMAL_HINTS` through
+  `x11rb`) only ever gets smaller: xfwm4 neither maximizes nor restores a window
+  to less than it, and on macOS a larger one may not fit the next screen. So an
+  open window can still be made too small by hand. A tiling window manager may
+  refuse both.
   On Linux the app draws through X11 only, so a Wayland desktop shows it under
   XWayland. There, unless `GPUI_X11_SCALE_FACTOR` or `Xft.dpi` (looked up as
   GPUI does, through `x11rb`'s resource database) sets a scale, or the host is
   WSLg, GPUI's guess from the screen's pixel density is replaced by the
   compositor's: `GDK_SCALE`, else 1. The first window measures GPUI's scale,
   keeps the correction for every window, and resizes itself to the size it
-  asked for; its minimum size and first placement still use GPUI's scale, as
-  GPUI can't change them once open. The interface size setting shows the
-  person's own size, never the correction.
+  asked for; its first placement still uses GPUI's scale. The minimum size that
+  GPUI sets on X11 leaves the display's scale out. The interface size setting
+  shows the person's own size, never the correction.
   The macOS artifact web view sits outside GPUI and is positioned and zoomed
   separately, and rounds its own bottom corners where they meet a pane card's.
 - **GPUI test support:** the app's dev-dependency on `gpui` turns on its
@@ -3504,11 +3634,6 @@ build-time advisory exception are described below.
   forwards. MIT OR Apache-2.0 OR Zlib, pinned exactly; GPUI already builds
   this version, so it adds no package.
   The dependency graph remains unchanged.
-- **Plasma Wayland protocols:** GPUI's Linux backend uses the MIT-licensed
-  `wayland-protocols-plasma` wrapper. Its vendored protocol definitions also
-  carry LGPL-2.1-or-later, MIT-CMU and BSD terms, preserved in the
-  [Linux protocol notices](packaging/wayland-notices.txt). Cargo licence
-  metadata alone does not describe those generated-binding inputs.
 - **Bundled colour themes:** colour values from MIT-licensed theme projects
   (Dracula, One Dark Pro, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized,
   GitHub Primer, One Light), stored as the app's own theme JSON. Their
@@ -3796,7 +3921,12 @@ the engine itself reflows the pane, which happens only for a resize the app
 cannot rebuild from tmux, where tmux widens it again. With autowrap off, tmux
 replaces the character in the last column with a variation selector or second
 regional indicator that follows, where the engine keeps the character and
-drops what follows. The preparation
+drops what follows. The patch also makes Ghostty's build give Zig's cache the
+same names on every machine: the build's own tools are compiled for the baseline
+CPU, unless the library is built with the `native` one, and Highway's headers are
+installed one by one, in the order of their names.
+Without it a runner with another CPU or disk than the one that filled the cache
+compiles the terminal core from nothing. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
 [the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.
@@ -3896,10 +4026,7 @@ evidence is missing or differs. Moving the copy to a different path allows
 the usual explicit move checks. A copy that presents all the same evidence,
 such as a block-for-block clone, is indistinguishable from the original volume
 during explicit recovery.
-A library without a registered binding can still use its original path-based
-socket key. Registration adopts that key only if it is unclaimed and the
-server has a saved pane's exact session. The guide covers recovery across
-volumes and after moving a library before registration.
+The guide covers recovery across volumes and after a manual move.
 The Linux launcher uses the packaged Agent Interface icon.
 Under WSL, the installer installs missing Ubuntu runtime packages through apt
 and registers its desktop entry in `/usr/share/applications`, which
@@ -4195,16 +4322,34 @@ can put invented videos in the client's place.
 
 A video's file is read by ranges through `roster::media`, with `If-Match` on its
 digest. Each read there is a connection of its own, and a web view asks for a
-video in hundreds of ranges of some kilobytes. `media::Blocks` therefore reads
-the file 1 MiB at a time, keeps the four blocks used last, and answers those
-ranges out of them. A range over more than four blocks gets the bytes in its
-first four. A block that could not be read whole is an error and is not kept.
+video in hundreds of ranges of some kilobytes. Each connection also waits for its
+first byte, which takes a tenth of a second and more on a slow way to the machine
+that has the file. `media::Blocks` therefore has a thread of its own read the file
+ahead of what was asked for last, and answers those ranges out of blocks of 1 MiB:
+
+- One read brings up to 16 blocks, each given as soon as it is whole, so the wait
+  is paid once for all of them and a first picture needs no more than one. The next
+  read begins once fewer than eight are left. An ask for a block that is not there,
+  and that the read does not bring among its next four, ends it, and a new one begins
+  there. An ask for one that is there ends none, as a player can look at two places by
+  turns.
+- The 32 blocks that came or were used last are kept: up to 32 MiB of memory for the
+  video that plays, beside the block that is being read and the answer that is being
+  given. Up to 16 MiB can be read that nobody looks at, twice that after a jump back
+  to a block that is kept. Nothing is read before the first range is asked for. A
+  range over more than four blocks gets the bytes in its first four.
+- A read that breaks off goes on a second later at the block that was missing; while
+  eight are left it waits, as the next read does. If a second try brings no block
+  either, or the file is gone, changed or refused, that is an error for who waits for
+  a missing block, and for nobody while the blocks asked for are there. Who asks for
+  one later has it tried again.
 
 `desktop::views::videos` lists them, as a section of the workspace pane beside
 Documents, Sheets and Code (`Feed::Videos`). The list is read again each time it
 is shown, and as soon as Core announces a new or corrected video on its push
 stream (`videos.changed`). `videos::news` follows that stream, once for each
-connection and only while a list of its videos is on screen in any window. With
+connection and only while a list of its videos or an open one is on screen in any
+window. With
 a Core that refuses the stream, the list is read only when it is shown. It is
 built for a very large number:
 
@@ -4257,6 +4402,24 @@ player and the keyboard from the press on, while its record is read
   one claims that place before Core is asked for anything and ends the one
   before, whose pane is back at its list or Document. What isn't `video/mp4` is refused
   before.
+- `videos::asking` holds the conversations about videos, one for each `video_id`,
+  as Core keeps them. Every Core that has videos keeps these too, so no capability
+  is read for them. The one about the open video reads Core; closing the video lets
+  it rest with its draft. A message names the version that is open and the moment
+  at which writing began, which `conversation::video` asks for as the first letter
+  comes and keeps with the draft, as code keeps its place. A press on a message's
+  moment has the video stand there, paused (in a conversation that a link in
+  Interactions opened, without a video, it is a plain label); for another version `Videos::look_for`
+  reads its record first, and the conversation stays meanwhile. While its
+  panel is open and another pane takes the player, the video ends but the
+  conversation stays. A panel over the video is cut out of the page, as over a
+  Document's. The pane asks these conversations, like those about code, before it
+  is closed or let go of.
+- `videos::versions` has the versions in the bar. Its menu reads the history a page
+  at a time (`videos::Source::versions`). While a video is open in a pane that can be
+  seen it follows `videos::news` too, also over a Document, where no list does, and
+  reads the latest version at first and with each word. A newer one is only offered.
+  The open menu is cut out of the page together with a panel over it.
 - One thread looks for the file and reads the ranges the page asks for. Each
   opening has a channel of its own, on which that thread and the page tell what
   happened. The channel goes with the player, so a late answer reaches nobody.
@@ -4266,7 +4429,10 @@ player and the keyboard from the press on, while its record is read
 - `player::page` is a system web view with one `<video>` and WebKit's own
   controls. Its scheme `clip` serves the page and the file. The view is configured
   as a Document's and its policy allows that file alone. The page's script is
-  `assets/video/player.js`, which can say five words to the app.
+  `assets/video/player.js`, which can say six words to the app. One is the time
+  the video stands at, a few times a second while it plays: the player keeps
+  it and draws nothing for it. The app can have the video stand paused at a
+  time, once the page is ready.
 - `page::macos` answers a range with the range the blocks gave. A request without
   one gets the whole file or is refused, never a part that looks like the whole.
 - `page::linux` answers with a stream of all that was asked for, since WebKitGTK
@@ -4471,6 +4637,21 @@ expression can read a long line to its end for each find, so the `Until` is
 looked at after each of them; one find alone cannot be broken off. A byte order
 mark counts as the first character of its line, so `^using` does not find the
 first line of a file that begins with one.
+
+The bar that finds text in the open file (`views/code/find.rs`) looks for plain text
+with it, without regard to capitals. Each letter and each step looks through the whole
+text anew, on a thread of its own and not in the window's, and keeps nothing but the
+count and the place it leads to, as a letter can stand in a text millions of times. The text is the one on screen with what is unsaved in it, known by its version: if
+it is another one when the answer comes, it is looked through again, and a count is shown
+only for the text that it was made in. A step waits for the one before it; another text
+ends the search under way, and so does what the person does in the code meanwhile
+(`Surface::touched`). `Surface::show_found` then selects the place.
+From then on each frame has it in sight, sideways too, and opens the fold that hides it,
+until the person scrolls or does something else. What was to lead them to a change or a
+line once the changes are known is dropped as they begin to look (`File::stay_here`). So it stays where the changes come to be
+known only later, or the file is compared with another base: the new view takes the
+selection over. Lines that were taken out are
+of the base text and are not searched. The bar goes with the file it was opened over.
 
 `search::search` looks with it in many files of a worktree. The caller names
 them from the tree it already has (`FileTree::files`), so a search starts no
@@ -4831,8 +5012,8 @@ stands there and is moved along by what an agent writes, until the reader
 scrolls or puts it elsewhere (`Stepped::Back`).
 
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
-view, and past the last or first one ask for another file (`NextFile`,
-`PreviousFile`). Going back from within a long change leads to its start first.
+view and its lines at their start, and past the last or first one ask for another
+file (`NextFile`, `PreviousFile`). Going back from within a long change leads to its start first.
 The arrows in the bar (`desktop::views::code::bar`) make the same steps
 (`File::step`) and give the file the keyboard. They are there while the changes have
 rows, unless an error or a worktree that is gone stands in place of every file.
@@ -5382,7 +5563,9 @@ typed for the app. A video's page follows the same rule, by the same code. On Li
 of its own (`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. The notice, which chooses the page's
-pane, counts only while the page has the keys by a press. A window that comes
+pane, counts only while the page has the keys by a press. A key that the page hands
+on can overtake it, so it chooses the pane first too (`Browser::choose_pressed_page`).
+A window that comes
 back in front gets X's focus for itself, so its pressed page is given it again
 (`Browser::refocus_page`), as long as its pane is the chosen one and no question
 is open: the app also brings a window forward to focus something else in it.
@@ -6127,19 +6310,29 @@ remain unavailable.
 
 Team, Plans and agent cards send Start and Resume with `wait: true` so Core
 can report why the CLI exited before coming online. An offline
-roster entry alone cannot explain a launch failure. The navigation panel menu
-and terminal pane keep `wait: false`.
+roster entry alone cannot explain a launch failure. The navigation panel's agent
+menu and a stopped agent's pane do the same. Core then answers only once the CLI is at
+its prompt, asks a person something, exits or runs out of time, a minute by default. So
+the pane opens as soon as the roster lists the agent running, and with the answer only
+if that comes first.
 
 Core can take minutes to answer a start, stop, restart or removal. Each one
-runs on its own thread through `views::apart`, whether it comes from Team, Plans, an agent
-card, the navigation panel menu or a terminal pane, so waiting for Core leaves GPUI's
-shared workers available. `TeamAgentAction::dispatch` sends the result and reply
-time together.
+runs on its own thread through `views::apart` so waiting for Core leaves GPUI's
+shared workers available. This covers Team, Plans, agent cards, the navigation
+panel menu, terminal panes, **Restart now** in Access and Usage, and an agent
+started from its profile's page. That start can take longest, since Core may
+check out a repository first. In Usage the same thread checks the current
+account selection before asking for the restart. Removing an account has its own
+thread too, since Core checks and deletes the login on its machine first; other
+account changes stay on GPUI's background executor. A revoke or bulk edit in Access can stop agents, so
+each has its own thread too. Access sends its other changes on the executor.
+`TeamAgentAction::dispatch` sends the result and reply time together.
 
 `views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
 each agent, by its registration, or by its name where none is known. Each pane
-allows one request per name at a time, even if the person closes the line.
-The answer updates only that name's pending line. Closing it leaves no line
+allows one request per name at a time, and a stop beside a start (see below), even if the
+person closes the line. The answer updates only that name's pending line for the same
+request. Closing it leaves no line
 to update or restart to look up. A read of the roster
 takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
 stale, no silence), that of a stop that worked once it knows the agent's state, and any line
@@ -6165,24 +6358,54 @@ of at most two fifths of the view, so that many leave the list its room. It scro
 agent's line when something is asked for that agent, when the answer comes, and when its
 line turns into why a restart failed.
 
+The navigation panel's agent menu allows one start, stop or restart at a time
+per profile ID and agent name in a window, but for a stop during a start. The menu and its press handler
+check the same key across fresh connections. A menu opened while the key is
+pending only opens the terminal, or stops an agent that still starts, and closes with
+the answer, since what it shows is from before. A start that Core takes, which it says at the CLI's prompt, at a
+question or when its own wait ends, leaves no line. Any other answer names the agent
+and its profile: by then the status row can speak of another. Opening another library
+clears the pending actions. Core holds the agent's lock until a start's CLI is at its
+prompt or has exited, and a stop sent meanwhile waits for that lock. So the agent menu,
+Team and the card let a stop join a start that is out, and nothing else
+(`views/in_flight.rs`). Only once the roster lists the agent running (`LiveAgents::runs`)
+that did not run as its start was asked for, though: each request has a thread of its
+own, and until then the stop could reach Core first. That holds for asking: a question
+on screen can be answered whatever the roster says since. The stop takes the place of the start in what is said, whichever is answered
+first. A menu opened once the agent ran stays open if the start worked. A late reply checks
+`library_generation` before releasing the key or showing a notice, since the new library
+can use the same profile.
+
 A restart from the navigation panel's agent menu is followed by its number too, but
 not through the roster, since another workspace's may be shown by then. The window
-keeps each one (`Browser::restarts`) and asks Core's history every five seconds over
+keeps each one (`Browser::under_way`) and asks Core's history every five seconds over
 the connection that the restart was asked through, for as long as Core lists it as
 pending. The status row's words come from the newest one kept, as it is drawn, so they name
-the profile once another workspace is shown and never replace a notice. A failure
-becomes a notice, always with the profile's name. Core takes an agent's next restart only
-when the last has ended, so the window then drops that one, whatever came of it, and
-asks nothing about it while the next request is out. A
-restart that worked or is no longer kept there says nothing. After 24 reads in a row that
-failed, a notice says that the restart could not be confirmed, unless another message is
-shown or a restart still under way. Opening another library ends the asking.
+the profile once another workspace is shown. A notice that comes later stands before
+them, while asking for a start, stop or restart takes away the one said before. A start
+or stop stands in the same list until Core answers it, a start with words of its own
+once that takes long, so none changes the line of another. Core soon answers these two,
+so their words also stand before an older error or presence notice, a restart's behind
+them. A failure becomes a notice, always with the
+profile's name. The window checks for an
+outstanding menu action when each history read returns. While a start, stop
+or restart for that profile and agent awaits a reply, the window ignores
+the read, including any error. Once Core takes the next
+restart and returns its number, the window drops the earlier one. If Core
+refuses or the outcome is unknown, the window shows that reply and asks again
+about the earlier restart on the next round. A fresh failure can then replace
+the reply. A restart that worked or is no longer kept there says nothing.
+After 24 consecutive failed reads, a notice says that the restart could not be
+confirmed, unless another message is shown or something else is still under way.
+Opening another library ends the asking.
 
-An agent card follows Start, Resume and Restart through the same roster
-observer and looks up numbered restarts in the same history. The line replaces the
-card's ordinary action notice. Dismissing it, choosing Refresh or replacing it
-with another action's notice ends tracking. An automatic reread of the card
-leaves the line in place.
+An agent card follows Start, Resume, Stop and Restart through the same roster
+observer and looks up numbered restarts in the same history. Dismissing the line,
+choosing Refresh or asking for something else ends tracking. An automatic reread of
+the card leaves the line in place, and so does Refresh while a request waits for
+Core's answer. The answer needs a line to go to: after a dismissal it says nothing.
+What came of stopping a background run has a line of its own (`Card::run_notice`), so
+neither answer takes the other's place.
 
 ### Runtime accounts
 
@@ -6199,19 +6422,49 @@ for the bound profile. The connection carries its entry’s display name for
 the header. Settings → Profiles opens Accounts through Open Usage or
 Agents through Assign accounts. Both preserve the requested tab while
 waiting for a workspace to save or connect. Each machine and runtime has
-one configured default. Where Core reports another account as the effective
-default, that changes the account new followers start on without
-transferring the default badge. The binding write names a registration
-and runtime. An explicit ID stays fixed even if it matches the default.
-A null account clears the pin. Core chooses what follows.
+one configured default. The Agents tab groups the selected machine's
+agents under their CLI and its default account. A CLI with accounts
+but no agents still offers the default selector. The binding write names
+a registration and runtime. An explicit ID stays fixed even if it matches
+the default. A null account clears the pin. Core chooses what follows.
+
+In contract version 3 each pool includes nullable `auto_switch` and
+`last_default_switch`. `runtime_accounts::switching` reads them together.
+Missing keys leave switching unavailable. Only the Usage worker calls
+`Connection::usage_accounts`. On the home it checks the verified
+`default_account_switch_v1` flag. On a joined machine it checks
+`GET /api/profile/home` once for all pools in the read. A missing token
+or failed lookup hides the setting and leaves the accounts usable. The
+next read checks again, even at the same snapshot revision.
+
+On Accounts, a CLI with quota readings and at least two accounts offers
+the owner a percentage. `PUT /api/runtime-accounts/auto-switch/{runtime}?machine=ID`
+sends `used_pct` and the displayed `config_revision` as `expected_revision`.
+DELETE sends the revision in the query and no body. Both return
+`{revision, config_revision}` and use the same pending write and refusal
+handling as Make default. An offline machine shows the cached threshold
+with its offline notice. A top-level orchestrator can also read accounts
+and make one the default.
+
+The home picks the least used eligible account and reports it in
+`next_account_id`, null when none has room. An `account.changed` event
+with `change: default_switched` carries the new and previous account IDs.
+Usage rereads the snapshot as for other changes, including the last
+switch's time and the threshold or actor. Accounts hides an owner change
+only while `auto_switch` is null. The app checks usage only for
+the warning beside a manual default choice on either tab. It checks
+active account-wide windows, or all groups where the provider names no
+account-wide group, ignoring disabled and reset windows. No change of
+default asks an agent to restart.
 
 On each binding, `next_account_source` can be `pin`, `swarm_initiator` or
 `default`. For inheritance, `next_account_from` identifies the initiator by
 `registration_id` and `agent`. The row names that agent and the account
-from `next_account_id`. Only a difference from the running account indicates
-a move here. The CLI default can differ even when nothing is changing.
+from `next_account_id`. The row marks a pending account change only when
+the next account differs from the running one.
 For a reported pin the menu offers to clear it without predicting the
-result. Missing and unknown sources keep the earlier pin and default labels.
+result. Without a recognized source or an explicit pin, the row shows
+**Source unknown** and the account Core names for the next start.
 
 The Agents tab says the two execution modes share the same list only
 when the machine shown has a snapshot in which every runtime with
@@ -6243,16 +6496,11 @@ The local machine (`installation_id`) is always listed. Failed reads of
 a retry action. One machine is shown at a time, chosen in the Usage header
 (`Pane::machine_select`, drawn by `views::usage`'s toolbar), and both tabs
 follow it; every online machine is still read, for the menu's counts and the
-alerts. Usage reads every 10 seconds while shown and
-again on each `account.changed` event from `GET /api/stream`, which says
-only that the machine's accounts changed. The same stream
-(`kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync`,
-shared via `runtime_accounts::ACCOUNTS_STREAM_PATH`) carries
-each alert whole as it begins, is dismissed or ends, each agent's
-strategy whole as it is saved or cleared or its move comes further, and
-per-CLI strategy invalidations (`account.cli_strategy`). The
-stream's thread runs only
-while Usage is shown: a closed Usage view stays kept but stops it. A
+alerts. Usage polls every 10 seconds while shown. The stream at
+`GET /api/stream?kinds=account.changed,account.alert,resync`
+(`runtime_accounts::ACCOUNTS_STREAM_PATH`) announces snapshot changes
+and carries each alert in full when it begins, is dismissed or ends.
+Closing Usage stops its stream thread but keeps the pane. A
 snapshot of another schema or naming another machine is refused. A read
 behind an announced revision is made again up to five times a second
 apart; after that the view stays stale, its controls held, until a later
@@ -6277,6 +6525,7 @@ with no second Restart now, until the agent's restart history
 (`GET /api/agents/{name}/restarts`) says it completed or failed. The reader
 starts at `cursor=start`, follows older pages until it finds or passes the
 ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
+With a cursor, only a page object can establish a restart's outcome.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again
@@ -6286,7 +6535,8 @@ name); `renew` is an object, with the `reason` it can't be done (such as
 machine can't isolate the sign-in), and any other shape fails the read.
 **Refresh** calls `POST /api/runtime-accounts/refresh` to ask Core to check
 the machine's accounts with their providers (reusing recent readings) and
-rereads the snapshot. If the Usage header showed a refresh in progress,
+rereads the snapshot. The refresh reply must name the revision to wait for.
+If the Usage header showed a refresh in progress,
 the final read for that machine clears the indicator even when the snapshot
 is unchanged. A background read with no visible change skips the redraw.
 Each account carries the `origin` it was first signed
@@ -6299,6 +6549,16 @@ or `#[serde(other)] Unknown`) so unknown values never break the page.
 While Usage is visible the app reads a listed machine's snapshot again on
 any event at a newer revision than it holds, whatever the event says, and
 skips an older one; hidden, it reads in full once shown. An `account.changed` event never closes or completes an open sign-in dialog.
+A CLI missing on a machine is installed by Core there, never by the app, which
+names the CLI alone: `POST /api/runtime-accounts/install?machine=&runtime=`,
+offered where `capabilities.install.supported` is set. Core's answer gives the
+`revision` from which the snapshot shows it in the CLI's `install` (`running`, or
+`failed` with `reason` and `detail`; none once the CLI is there or nothing was
+tried). Until a read has reached that revision, the dialog itself says that it
+runs, and the pane holds the machine's controls and reads on, as after an event,
+also where the dialog was closed or on another machine before Core answered.
+First-run setup, which may have no Core yet, runs the installers itself
+(`onboarding::install::tool`).
 Usage derives its display copy from the snapshot alone
 (`views::accounts::words`): an account not added in Usage says where it
 came from beside its machine; a signed-out account that can't be signed in
@@ -6314,7 +6574,10 @@ needs attention, and what a pane's badge says, reads one window
 (`words::tightest`): its `default` quota group, or without one the
 first group that isn't low; another group that is low is said apart there
 (`words::scoped`), and an alert's `group_id` is named from the machine's
-snapshot. Core counts usage by registration and mode; `words::shares` sums
+snapshot. A missing `groups` list leaves usage unavailable. An empty list
+means no windows were reported if `observed_at` is set. The first group's
+summary fields cannot establish an allowance on their own.
+Core counts usage by registration and mode; `words::shares` sums
 the modes, so an agent is listed once. Above those notes Usage says what a
 CLI still needs before Core keeps an account for all its agents on the
 machine, from the read-only `GET /api/profile/auth-migration`
@@ -6334,12 +6597,10 @@ and on each poll while it is, after a sign-in, on an `account.changed`
 event of kind `slot` and on a resync. Reads are one at a time, and one
 asked for again before it answered, because something changed, is not
 shown, so an answer from before a sign-in can't bring its prompt back; its
-failure still is. A poll never asks for a read under way to be thrown
-away, here or for the alerts and strategies, so a read slower than the
-poll is still shown.
+failure still is. Polling lets an outstanding read of sign-in needs or
+alerts finish, even when the read takes longer than the poll interval.
 
-The roster also reads what needs the owner's eye and what each agent does
-about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`).
+The roster reads account alerts in `runtime_accounts::alerts`.
 `GET /api/runtime-accounts/attention` counts the
 accounts in trouble machine by machine, with whether each machine is
 connected, and `GET /api/runtime-accounts/alerts` lists each one with its
@@ -6355,86 +6616,19 @@ dismissed, ended or in a state not known is let go. Reads are one at a
 time, and one overtaken by the stream or by a dismissal is not shown. A
 read that fails keeps the alerts last held; a dismissal Core did not
 confirm leaves its alert and says so.
-`GET /api/runtime-accounts/strategies` gives every agent's strategy (with
-optional effective `origin`: `agent`, `cli`, `default`, or unknown), optional
-per-CLI strategies `cli_strategies` keyed by `(machine_id, source_runtime)`,
-and top-level `migration_notices` over the whole profile.
-`PUT /api/agents/{name}/account-strategy` sets one agent's strategy against the
-shared strategies' revision, sending only the conditions that are set, and
-`DELETE` clears its override.
-`PUT /api/runtime-accounts/strategies/{machine}/{source_runtime}` sets a
-per-CLI strategy against the same shared revision (`expected_revision` in the
-JSON body) and `DELETE` clears it (`expected_revision` in the query string, no
-body). The app still displays the retired `StopAndWait` strategy if returned,
-but never offers it in the menu. Core's refusals
-carry what is needed to answer them: either the agent's or the CLI's strategy
-(`CurrentStrategy`) as it stands for an older revision, the field and its
-bounds for a value out of range, and the accounts it can move to for a target
-it can't. A CLI the strategy can't work on (`runtime_unsupported`) is said in
-Core's own message.
-The Agents tab reads the strategies as it is shown, on each poll while it
-is, on a resync, after each save or clear, and on any `account.changed`,
-`account.strategy`, or `account.cli_strategy` event. Top-level
-`migration_notices` render once above all machines as quiet wrapping lines
-verbatim with no local dismissal. Under each machine before its agent list,
-the tab renders the exact `cli_strategies` rows returned for that machine
-(including machines with no agents, offline machines shown read-only with a
-reason on the row, or CLIs without a pool) without inventing rows or inferring
-a "default" label; on wide layouts, the Agents tab repeats the column headings
-for each machine that has agents (even with an older Core that omits
-`cli_strategies`). Switching on a CLI row requires a usable current snapshot
-for that machine with a pool for that source CLI reporting
-`capabilities.managed && !managed_modes.is_empty()` and excludes OpenCode;
-otherwise both the menu and action guards allow only `notify_only` and clear.
-Trigger and grace controls on a CLI row are shown and accepted only when the
-saved switching target is currently in Core's `valid_targets`; otherwise the
-owner can clear, choose `notify_only`, or pick a listed replacement target.
-An agent row shows its effective strategy and origin (making no origin claim
-when missing or unknown) where `words::own_rule_shown` holds: the rule is the
-agent's own, its target can't be moved to, an automatic action is under way,
-failed or skipped saving, or Core names no origin and the rule acts (a Core
-before per-CLI settings, whose every rule is per agent). Otherwise the rule is
-reached from the agent's account menu. When `cli_strategies` is present (even empty), **Only tell me**
-PUTs an explicit `notify_only` override (no-op only when `origin` is already
-`agent`) and **Use the CLI's setting** DELETEs only an `agent` override,
-while an absent `cli_strategies` field preserves the older Core's DELETE and
-no-op rules. Both agent and CLI rows reuse the same strategy menu and model
-field: each choice is one save (the kind, a condition switched on or off, or
-the grace, with the rest sent as it stands against the shared revision last
-drawn). Choosing a kind for a strategy with no condition set sends `exhausted`
-and `expired_login` with it as the default a strategy starts acting on; the
-owner can switch every condition off again, and the row then says the strategy
-never acts. The menu offers only fixed percentages and graces within Core's
-bounds besides the value already set. For a move to another CLI it lists the
-models Core suggests for each account and one entry for any other model, typed
-into a field that stands in for the row and saves against the revision drawn
-as it opened. A stale save shows the strategy the refusal carries, a target
-refused shows the targets it carries (naming the model as the likely cause
-when the target account is still valid, unless the agent now runs that CLI
-itself or a CLI strategy asked for `switch_cli` to its own source runtime),
-and a value out of range is said with its bounds. An answer to an agent or CLI
-write updates only that row if newer than what was shown, never sets the
-list's revision, and blocks both editors until the list is read whole again so
-no row is sent against a revision it was not read at. An `account.strategy`
-event is taken the same way, and an `account.cli_strategy` event invalidates
-without patching local rows; in both cases any list read already under way is
-discarded and reread once it returns. One under way as accounts change is
-shown and then made again, so accounts changing all the while can't keep the
-list from being shown. Core's
-count of a machine's accounts needing the owner moves with its alerts
-while its accounts' revision stays, so a machine whose alerts begin or end,
-by the stream, a dismissal or a changed alerts read, is read again, and on
-each poll until a read asked for after the change answers, while the
-profile lists it. A save or
-a dismissal in flight keeps the pane through a profile switch. The route is required: a read that
-fails shows no strategy and one notice with Retry. An agent on a machine
-listed offline can't be changed.
+
+An alert can change a machine's attention count without changing its
+accounts revision. When the stream, a dismissal or a fresh list changes
+its alerts, Usage reads that machine again. It retries on each poll until
+a read requested after the change succeeds or the machine leaves the
+profile. A pending change or dismissal keeps the pane through a profile
+switch. An offline machine's accounts and agents are read-only.
 
 On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
 capability (never decided by CLI name); a peer without it signs in or renews
 only on its own machine, and an `out_of_band_unsupported` refusal directs
-the owner to sign in on that named machine. Older or malformed replies leave remote
+the owner to sign in on that named machine. Missing or malformed capabilities leave remote
 sign-in disabled. Each operation uses the bound profile connection and
 selected machine ID. Remote prompts follow Core's `next_action` and
 `code_format` (`code_with_state` or `code_or_callback_url`) without
@@ -6502,8 +6696,8 @@ is `waiting` again, with `next_action` `choose_plan`, no page and a list of
 `plans`. Core asks only in a sign-in whose start says `choose_plan`, which the
 app sends only where Core says it can: `plan_choice` among the CLI's
 capabilities on the machine for a new sign-in and a renewal, and in the
-agent's account for its own. An older Core refuses the field, so without it
-each start is sent as before. `sign_in/plan.rs` draws the question, takes its
+agent's account for its own. Otherwise the app omits `choose_plan`.
+`sign_in/plan.rs` draws the question, takes its
 keys (`Dialog::key`, from both places that show the dialog) and sends the
 number chosen to `POST /api/runtime-accounts/sign-ins/{id}/plan`, once. After
 a lost answer or a 409 nothing is sent until a read says where the sign-in
@@ -6688,14 +6882,8 @@ from the profile's name in the code (`named_in`, base64url of a JSON object with
 chooses one, even the suggested one. A chosen folder whose path can't be sent
 exactly (not UTF-8, a space at its end, a control character) is refused with a
 note, as setup cuts the space around a root off. Core makes that folder before
-it asks the profile's home. One from before 0.5.6 joins without it, so after
-`joined`, never after `already_joined`, the app makes it where nothing is there,
-with what is missing above it and for this user alone (0700,
-`profile_join/joined.rs`). For that the app asks for no version: only where Core
-stops for want of a tmux does the page run `agent-interface --version` (below). If it can't be made, the page says that the join went
-through and which folder is missing, and first run waits there for the person to
-go on. Beside each join it sends, the page asks `sandbox check --json`
-(`Client::sandbox_check`), which can take 15 seconds the first time, and the join
+it asks the profile's home. Beside each join it sends, the page asks `sandbox check --json`
+(`Client::sandbox_check`, `profile_join/joined.rs`), which can take 15 seconds the first time, and the join
 waits for none of it. First run stops at the joined page only where the answer is
 in by then and something is missing; ready, no answer or a later one stop
 nothing. The page shows the answer with `desktop/sandbox_help.rs`, as a new
@@ -6718,8 +6906,7 @@ that passes by itself stands in the way, the entry has `unused_but_for` instead,
 list of `terminal` and `busy`: the page says which, a terminal before busy, and
 reads the list again only when asked (Look again). An entry with
 neither reads as used, after one more look, and so does one where they are odd or a
-code is unknown; a list that can't be read offers nothing, so an
-older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
+code is unknown; a list that can't be read offers nothing. A 409 shows Core's sentences, a 404 means it is
 gone, and any other answer is settled by the list, in a read that may take as long
 as the removal: a profile being removed is listed as failed until its folder is set
 aside, so that is followed for up to two minutes, gone is removed, and served is
@@ -6781,13 +6968,16 @@ with Core's own sentence, which says how to start its service. For this
 page's memory alongside the folder. Only **Join** sends a new request, with a
 fresh ID. If Cancel or Back was pressed before the answer came, there is
 nothing to cancel and the code is not restored.
-A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
-before it begins a join too. The page then says that it is too old and neither
+A Core older than `MINIMUM_CORE` (`core_service::too_old`, above) stops before
+sending a fresh join too. The page then says that it is too old and neither
 follows the join nor asks again by itself. Try again reads the login shell's PATH
-anew (`probe::login_path`), as a tmux may have come since in a folder that only
-the shell's startup files name, and sends the same request with it; the page keeps
-that PATH. Meanwhile and before, Cancel, Back or closing the page sends nothing. A join that came to wait for
-approval was begun, so there the answer is one that is asked again.
+anew (`probe::login_path`), keeps that PATH on the same Core executable
+(`Client::with_path`), and re-checks its version with the refreshed PATH before
+sending the same request. Meanwhile and before, Cancel, Back or closing the page
+sends nothing. `Pane::sent` settles once whether the join goes out, by its worker
+when the version was read or by the person who gives it up before that. Once it may
+have reached Core, the version is not checked again: the join is followed and
+cancelled whatever Core is there by then.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
@@ -6805,8 +6995,7 @@ its own a few times, and quitting waits for the first attempt (below). After a
 broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
-nothing on the local network; first run alone sends `discover_profiles`, to
-have a Core from before `start_service` start its service.
+nothing on the local network.
 
 ### What quitting gives up
 
@@ -7025,10 +7214,10 @@ generation pinning:
   one. The roster poll does so for a
   workspace that is open: `LiveAgents::away` is the one state for a connection,
   the roster stays as last read however long it takes, and one line stands above
-  the panes. The poll waits for Core's `retry_after`. A profile that can't be
-  opened because its home moves keeps `HomeAway` in the workspace's `Registry`
-  entry; its page says how far the move is, and a timer for each profile looks
-  it up again when Core said so. No other failure is looked up again without the
+  the panes. The poll waits for Core's `retry_after`, at most an hour. A profile
+  that can't be opened because its home moves keeps `HomeAway` in the workspace's
+  `Registry` entry; its page says how far the move is, and a timer for each
+  profile looks it up again after the same wait. No other failure is looked up again without the
   person, `home_moved` included. Core's service restarts at the end of a move, so
   no answer within 30 seconds of the first one missed counts as part of it, for
   both; after that it is an outage as any other. Core can also list the profile as
@@ -7057,8 +7246,7 @@ generation pinning:
   away. What a view failed to read just before is hidden where it is drawn while
   `LiveAgents::away` holds, and stays unread, never shown as empty.
 - **Moving the home** (`profiles::home_move`):
-  `Connection::home_moves_listed` is Core's `home_moves_v1`, which a joined
-  machine lists for itself. `GET /api/profile/home/move` keeps three answers
+  `GET /api/profile/home/move` keeps three answers
   apart: a home that knows no moves (`404` with code `not_found`, as an older
   home answers through a joined machine), none begun (`{"move":null}`), and the
   latest move; anything else is a failure. `POST /api/profile/home/check`
@@ -7271,8 +7459,8 @@ sign-in, on the home's own service and the owner's `secret.manage` alone: read, 
 and cancel the one setup attempt (`GET`, `POST /api/github/bot-setup`, `DELETE
 /api/github/bot-setup/{id}`), confirm its installation under the preview revision shown
 (`PUT /api/github/bot-setup/{id}/installation`, refused 409 `preview_changed` with the
-fresh attempt), check one agent's reach (`POST /api/github/bot-setup/verify`), and start
-and read a sign-in (`POST /api/github/sign-in`, `GET /api/github/sign-in/{id}`).
+fresh attempt), and start and read a sign-in (`POST /api/github/sign-in`, `GET
+/api/github/sign-in/{id}`).
 Refusals keep Core's `reason` and what to do next (`home_machine`, `current`,
 `existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
 doesn't take. Pages it may open are offered only as Core's own on loopback with a port
@@ -7305,10 +7493,10 @@ set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `sign_in_available` (nullable, where missing means unknown rather than false),
 `supported_token_kinds` (`classic`, `fine_grained`, or unknown kind names kept
 verbatim), `required_scopes`, and `fine_grained_permissions` (`repository` and
-`account` maps). When `sign_in_available` is `Some(false)`, the GitHub tab
-hides and blocks device-flow sign-in. An absent flag leaves sign-in available
-unless Core already reported `github.oauth_client_id` unavailable. An explicit
-`true` clears that refusal. Token permission guidance is rendered strictly from Core's fields
+`account` maps). Device-flow sign-in is offered only when `sign_in_available` is
+`Some(true)` (missing or `false` hides and guards it). A runtime refusal naming
+`github.oauth_client_id` disables it for the visit, and an explicit `true`
+clears that refusal. Token permission guidance is rendered strictly from Core's fields
 separated by token kind (never hard-coded or mixed across classic and
 fine-grained tokens, showing unknown kinds by name alone, and labelling
 fine-grained permissions as guidance for GitHub intake only without implying
@@ -7535,10 +7723,10 @@ of the original operator context are required before a restored request may
 execute.
 
 Setup request checkpoints retain both generated schema-4 bodies byte for byte,
-including cancellation's original ID, profile ID, project and brief. Valid
-schema-3 checkpoints reopen as closed records that can be inspected or
-forgotten. Neither body can be replayed. An invalid record blocks new
-first-agent requests until it is forgotten.
+including cancellation's original ID, profile ID, project and brief. Earlier-schema
+records are skipped by setup scans (and stay unreadable and unreplayable until
+forgotten), while a damaged or newer-schema record blocks new first-agent
+requests until it is forgotten.
 Restoration validates all choices and rejects changed or noncanonical bodies
 without discovery or allocation. The private format records request intent only:
 interrupted output streams and successful readiness/cancellation are not inferred
@@ -7739,13 +7927,14 @@ unbound.
 A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
 pane offers Resume and Start new. Both send `POST /api/agents/{name}/start`
-with `wait: false` and `resume: true` for Resume or `resume: false` for Start new.
+with `wait: true` and `resume: true` for Resume or `resume: false` for Start new.
 Every start and restart of an agent that the roster lists, from a pane, the agent
 menu, Team, Plans or an agent's card, names the registration shown there
 (`expected_registration_id`), if the service listed
 `agent_start_restart_registration_v1`, as only a profile's home does. Core then
 refuses it for another agent of the name with 409 `registration_changed`, and its
-sentence is shown. It is the registration as the button was drawn or its menu
+sentence is shown. A pane whose roster already names the other agent says so itself and
+lets go of its start. It is the registration as the button was drawn or its menu
 opened, whatever the roster says by the press; a button is another element for
 another registration, so a press that began on one never ends on the next. An older
 service, and a joined machine's own socket, go by the name, and the pane then opens

@@ -23,6 +23,14 @@ fn handshake(mut entry: Value) -> Value {
     entry
 }
 
+/// A choice made from an older list, without a registration.
+fn chosen(name: &str) -> super::access::Chosen {
+    super::access::Chosen {
+        name: name.into(),
+        registration_id: None,
+    }
+}
+
 fn serve(listener: UnixListener, replies: Vec<(u16, Value)>) -> thread::JoinHandle<Vec<String>> {
     serve_replies(listener, replies, true, |_| false)
 }
@@ -47,6 +55,16 @@ fn serve_replies(
         for (at, (status, body)) in replies.into_iter().enumerate() {
             let (mut stream, request) = loop {
                 let (mut stream, request) = next_request(&listener);
+                // Existing mutation fixtures describe a Core before registration checks.
+                if healthy && request.starts_with("get /api/profile/home ") {
+                    reply(
+                        &mut stream,
+                        404,
+                        r#"{"detail":{"code":"not_found","message":"the API has no such route"}}"#,
+                    )
+                    .unwrap();
+                    continue;
+                }
                 if !(healthy && request.starts_with("get /health ")) {
                     break (stream, request);
                 }
@@ -134,10 +152,11 @@ fn connect_refuses_an_older_or_unreadable_core_before_its_handshake() {
         (200, health("0.0.9"), Some("0.0.9")),
         // Protocol 1 builds report 0.1.0.
         (200, health("0.1.0"), Some("0.1.0")),
-        // A release before the minimum.
+        // Releases before the minimum.
         (200, health("0.3.0"), Some("0.3.0")),
+        (200, health("0.5.8"), Some("0.5.8")),
         // A pre-release of the minimum is older than it.
-        (200, health("0.5.6-rc.1"), Some("0.5.6-rc.1")),
+        (200, health("0.5.9-rc.1"), Some("0.5.9-rc.1")),
         (200, json!({"status": "ok"}), None),
         (200, json!({"version": 1}), None),
         (200, json!(["0.1.0"]), None),
@@ -272,6 +291,7 @@ fn served_entry(socket: &str) -> Value {
 }
 
 mod access;
+mod access_registration;
 
 mod browser_handover;
 mod browsers;
@@ -449,7 +469,7 @@ fn a_start_and_a_restart_name_the_agent_they_are_meant_for() {
         [
             json!({"resume": true, "wait": false, "expected_registration_id": expected}),
             json!({
-                "resume": false, "wait": false, "runtime": "codex",
+                "resume": false, "wait": true, "runtime": "codex",
                 "expected_registration_id": expected
             }),
             json!({"resume": false, "start": true, "expected_registration_id": expected}),
@@ -460,12 +480,12 @@ fn a_start_and_a_restart_name_the_agent_they_are_meant_for() {
 
 #[test]
 fn a_core_that_checks_no_registration_is_sent_none() {
-    let (sent, _) = starts_of_one_agent("terminal_registration_v1");
+    let (sent, _) = starts_of_one_agent("home_moves_v1");
     assert_eq!(
         sent,
         [
             json!({"resume": true, "wait": false}),
-            json!({"resume": false, "wait": false, "runtime": "codex"}),
+            json!({"resume": false, "wait": true, "runtime": "codex"}),
             json!({"resume": false, "start": true}),
         ]
     );
@@ -537,7 +557,7 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
             answer(
                 stream,
                 match path.as_str() {
-                    "/api/swarms" => json!({"items": []}),
+                    path if path.starts_with("/api/swarms") => json!({"items": []}),
                     "/api/status/services" => json!({"machines": []}),
                     _ => json!({"state": "dnd", "set_at": null}),
                 },
@@ -551,7 +571,12 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
     let roster = profile.connect().unwrap().roster().unwrap();
     assert_eq!(
         server.join().unwrap(),
-        ["/api/presence", "/api/status/services", "/api/swarms"]
+        [
+            "/api/presence",
+            "/api/status/services",
+            // Not the teams that have ended: nothing shows them, and they pile up.
+            "/api/swarms?ended_since=9999-12-31t23:59:59z",
+        ]
     );
     assert_eq!(roster.states["coder"], "busy");
     assert!(roster.swarms_read && roster.machines_read);
@@ -559,10 +584,10 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
 }
 
 #[test]
-fn document_streams_capability_is_scoped_to_each_connected_instance() {
+fn capability_is_scoped_to_each_connected_instance() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let fixture: Value = serde_json::from_slice(include_bytes!(
-        "../views/fixtures/profile-capabilities.json"
+        "../views/fixtures/profile-capabilities-sprint-b.json"
     ))
     .unwrap();
     let mut entry = fixture.clone();
@@ -593,14 +618,14 @@ fn document_streams_capability_is_scoped_to_each_connected_instance() {
     );
 
     let first = profile.connect().unwrap();
-    assert!(first.document_streams_listed());
+    assert!(first.runtime_skills_listed());
     // verify() checks the binding without rewriting the capability observed at connect().
     first.verify().unwrap();
-    assert!(first.document_streams_listed());
+    assert!(first.runtime_skills_listed());
 
     // A fresh connection reads its own /api/profile reply and never inherits an earlier one.
     let second = profile.connect().unwrap();
-    assert!(!second.document_streams_listed());
+    assert!(!second.runtime_skills_listed());
 
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 3);

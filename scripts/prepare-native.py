@@ -5,13 +5,19 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / "native/ghostty.json").read_text())
 PATCH = ROOT / "native/ghostty.patch"
+SOURCE_URL = "https://github.com/ghostty-org/ghostty.git"
+# Seconds for each try. Git waits without end on a connection that hangs, while
+# a new one takes seconds. The last try has no limit, for a slow line.
+FETCH_LIMITS = (30, 60, None)
 
 
 def verify(source):
@@ -26,6 +32,30 @@ def verify(source):
             or hashlib.sha256(path.read_bytes()).hexdigest() != expected
         ):
             raise SystemExit(f"Native source does not match the required patch: {path}")
+
+
+def fetch(folder, env, url, commit):
+    """Fetch `commit` into a new repository under `folder` and return its path."""
+    for number, limit in enumerate(FETCH_LIMITS, 1):
+        # A stopped try leaves its locks behind, so each one gets its own folder.
+        source = folder / f"source-{number}"
+        source.mkdir()
+        subprocess.run(["git", "init", "--quiet"], cwd=source, env=env, check=True)
+        command = ["git", "fetch", "--quiet", "--depth=1", url, commit]
+        # A group of its own: Git's helper holds the connection and outlives Git.
+        child = subprocess.Popen(command, cwd=source, env=env, start_new_session=True)
+        try:
+            status = child.wait(limit)
+        except BaseException as error:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            print(f"No source after {limit} s, fetching again", file=sys.stderr)
+            continue
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+        return source
 
 
 def main():
@@ -53,18 +83,12 @@ def main():
         return
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=cache) as temporary:
-        source = Path(temporary) / "source"
-        source.mkdir()
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        source = fetch(Path(temporary), env, SOURCE_URL, MANIFEST["commit"])
 
         def git(*args):
             subprocess.run(["git", *args], cwd=source, env=env, check=True)
 
-        git("init", "--quiet")
-        git(
-            "fetch", "--quiet", "--depth=1",
-            "https://github.com/ghostty-org/ghostty.git", MANIFEST["commit"],
-        )
         git("checkout", "--quiet", "--detach", "FETCH_HEAD")
         git("apply", "--check", str(PATCH))
         git("apply", str(PATCH))

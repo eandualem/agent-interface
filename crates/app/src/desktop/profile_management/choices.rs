@@ -958,6 +958,8 @@ impl Form {
             return;
         };
         let shown = self.shown.clone();
+        // A code picked up moves the page the guide comes back to.
+        let stood = self.scroll.offset();
         let sign_in = cx.new(|cx| {
             FirstSignIn::new(
                 connection,
@@ -965,6 +967,7 @@ impl Form {
                 runtime,
                 shown,
                 self.stops.clone(),
+                self.scroll.clone(),
                 window,
                 cx,
             )
@@ -972,10 +975,11 @@ impl Form {
         let ended = cx.subscribe_in(
             &sign_in,
             window,
-            |form, sign_in, _: &SignInEnded, window, cx| {
+            move |form, sign_in, _: &SignInEnded, window, cx| {
                 // Another workspace may have them by now.
                 let keys = sign_in.read(cx).has_keys(window, cx);
                 form.signing_in = None;
+                form.scroll.set_offset(stood);
                 // However it ended: Start follows once Core says the tool has
                 // an account, as it does after a cancel that came too late.
                 form.read_accounts(cx);
@@ -1677,29 +1681,6 @@ fn folder_name(path: &std::path::Path) -> Option<String> {
         .replace([' ', '.'], "-");
     (!name.is_empty()).then_some(name)
 }
-/// A text field of the Add agent form, in Tab order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
-    Name,
-    /// Where it works on another machine.
-    Place,
-    Repository,
-}
-/// Where Tab goes from `at`: through the name, the place on another machine
-/// and the repository, each when it is shown, back to the name. From no
-/// field, or one no longer shown, the name.
-fn next_field(at: Option<Field>, place: bool, repository: bool) -> Field {
-    let shown: Vec<Field> = [
-        Some(Field::Name),
-        place.then_some(Field::Place),
-        repository.then_some(Field::Repository),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    at.and_then(|at| shown.iter().position(|field| *field == at))
-        .map_or(Field::Name, |at| shown[(at + 1) % shown.len()])
-}
 /// The machines a person chooses from, this one (`local`) first, then in the
 /// service's order: none unless there is another, and this one is listed.
 fn machine_choices(mut machines: Vec<ProfileMachine>, local: &str) -> Vec<ProfileMachine> {
@@ -1933,5 +1914,5 @@ fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> 
         None => !held && preparable(),
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 pub(super) mod tests;

@@ -104,6 +104,35 @@ pub fn round_bottom_corners(
     }
 }
 
+/// Let the window be made as small as `width` by `height` points, if it can't
+/// be yet. It keeps the size it has.
+pub fn lower_least_size(
+    window: &impl raw_window_handle::HasWindowHandle,
+    width: f64,
+    height: f64,
+) -> Result<(), raw_window_handle::HandleError> {
+    use objc2::{MainThreadMarker, msg_send, runtime::AnyObject};
+    use objc2_foundation::NSSize;
+    use raw_window_handle::{HandleError, RawWindowHandle};
+    let handle = window.window_handle()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return Err(HandleError::NotSupported);
+    };
+    MainThreadMarker::new().ok_or(HandleError::Unavailable)?;
+    // SAFETY: on the main thread, and the borrowed handle keeps its NSView
+    // alive. `window` is an NSView method, which gives nil for a view in no
+    // window; `contentMinSize` is an NSWindow property of type NSSize.
+    unsafe {
+        let view = appkit.ns_view.cast::<AnyObject>();
+        let window: *mut AnyObject = msg_send![view.as_ref(), window];
+        let window = window.as_ref().ok_or(HandleError::Unavailable)?;
+        let now: NSSize = msg_send![window, contentMinSize];
+        let least = NSSize::new(now.width.min(width), now.height.min(height));
+        let _: () = msg_send![window, setContentMinSize: least];
+    }
+    Ok(())
+}
+
 /// Take a picture of the top of a document's page as its web view shows it
 /// now: the part `ratio` times as high as the view is wide, or the whole
 /// view when it is shorter, as a PNG `width` points wide. `view` is the

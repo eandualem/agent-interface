@@ -186,6 +186,15 @@ impl Desk {
         self.harness.draw();
     }
 
+    /// What the key that finds text does.
+    fn find_text(&mut self) -> bool {
+        let is_there = self
+            .harness
+            .update(|pane, window, cx| pane.open_find(window, cx));
+        self.harness.draw();
+        is_there
+    }
+
     fn ask(&mut self) {
         self.keys_in_file("secondary-l");
     }
@@ -734,6 +743,15 @@ fn the_chat_is_beside_the_code_or_over_it_and_the_bar_keeps_its_room(cx: &mut Te
 fn a_chat_over_the_code_closes_for_what_is_done_there(cx: &mut TestAppContext) {
     let mut desk = Desk::new(core("ask-over"), cx);
     desk.resize(480.0);
+    desk.ask();
+    assert!(desk.find_text());
+    assert!(!desk.is_open());
+    assert!(
+        desk.harness
+            .update(|pane, window, cx| pane.finds(window, cx))
+    );
+    desk.keys("escape");
+    assert!(desk.is_in_file());
     let presses: [fn(&mut Desk); 2] = [
         |desk| desk.harness.click("code-files-button"),
         |desk| desk.update(|code, window, cx| code.step(Step::Next, window, cx)),
@@ -751,13 +769,14 @@ fn a_chat_over_the_code_closes_for_what_is_done_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_chat_that_comes_to_lie_over_the_code_takes_the_keys(cx: &mut TestAppContext) {
     let mut desk = Desk::new(core("ask-narrower"), cx);
-    let before: [fn(&mut Desk); 2] = [
+    let before: [fn(&mut Desk); 3] = [
         |desk| {
             desk.type_a_letter();
             assert!(desk.is_in_file());
         },
         // The files column gives the keys to neither the file nor the chat.
         |desk| desk.harness.click("code-files-all"),
+        |desk| assert!(desk.find_text()),
     ];
     for before in before {
         desk.resize(1400.0);

@@ -3,9 +3,12 @@
 # so neither waits for the other to compile the app. Compiling the tests and
 # running them all takes longer than the five minutes a job may take: the first
 # job only compiles them, and more run a part of them each, two on Linux and
-# three on macOS.
+# four on macOS.
+# On macOS compiling them alone can take longer than that: the unit tests of the
+# app's library are one program. There two jobs compile a half of it each, and a
+# third all other tests (see `share`).
 # A pull request for develop and a push to it get no macOS test job: GitHub has
-# few Macs, and the tests take four. Clippy and the build compile the code for
+# few Macs, and the tests take seven. Clippy and the build compile the code for
 # macOS there, and the tests run on a developer's Mac before it lands
 # (CONTRIBUTING.md).
 # Every Action is pinned by full commit SHA, with its tag and licence beside it.
@@ -35,8 +38,18 @@ env:
 
 jobs:
   test:
-    name: Compile tests
+    name: Compile tests (${{ matrix.share }})
     if: inputs.tests
+    # views: the unit tests of the app's library under desktop::views.
+    # shell: its other unit tests.
+    # rest: every other test, also those that need the finished app.
+    # Two features of the app's crate (crates/app/Cargo.toml) leave the large
+    # test modules of the other half out, and both out of the rest. Small ones
+    # are in all three, and run with the share they belong to.
+    strategy:
+      fail-fast: false
+      matrix:
+        share: ${{ fromJSON(startsWith(inputs.os, 'ubuntu') && '["whole"]' || '["views", "shell", "rest"]') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 15
     # Without the workspace's own line tables its test binaries compile about
@@ -62,7 +75,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
 
-      # tmux, the libraries GPUI's Wayland and X11 backends and the webview
+      # tmux, the libraries GPUI's X11 backend and the webview
       # build against, and a virtual display for the terminal font check.
       - name: Install tmux and GPUI's libraries (Linux)
         if: runner.os == 'Linux'
@@ -83,8 +96,10 @@ jobs:
           zig version
           cc --version
 
+      # Only Linux saves an entry of this kind, at the end of this job. On macOS
+      # saving takes up to forty seconds, which the job does not have.
       - id: cargo-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
         with:
           path: |
             ~/.cargo/registry/index
@@ -97,7 +112,7 @@ jobs:
           # A new lockfile starts from the last build of this kind by the same Rust. A
           # new Rust starts from nothing: it could use none of that, and Cargo would
           # never remove it.
-          # On macOS few runs save an entry of this kind; the build's has most of it.
+          # On macOS the build's entry has most of it.
           restore-keys: |
             cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
             cargo-build-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
@@ -106,6 +121,7 @@ jobs:
       # checkout's index; that made the next Cargo command rebuild the app.
       # Refreshing the index first, seconds after the checkout, settles it.
       - name: Prepare patched terminal source
+        timeout-minutes: 3
         run: |
           python3 scripts/prepare-native.py
           git update-index -q --refresh
@@ -113,12 +129,22 @@ jobs:
       # Outside the checkout: the app's build script asks `git status`, and a
       # new file there would make the next Cargo command rebuild the app.
       - name: Compile and pack the tests
-        run: cargo nextest archive --workspace --locked --timings --archive-file "$RUNNER_TEMP/tests.tar.zst"
+        env:
+          SHARE: ${{ matrix.share }}
+        run: |
+          app=agent-interface-app
+          case $SHARE in
+            whole) tests="--workspace" ;;
+            views) tests="-p $app --lib --features $app/skip-shell-tests" ;;
+            shell) tests="-p $app --lib --features $app/skip-views-tests" ;;
+            rest) tests="--workspace --features $app/skip-views-tests,$app/skip-shell-tests" ;;
+          esac
+          cargo nextest archive $tests --locked --timings --archive-file "$RUNNER_TEMP/tests.tar.zst"
 
       - name: Hand the tests on
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         with:
-          name: agent-interface-tests-${{ inputs.os }}
+          name: agent-interface-tests-${{ inputs.os }}-${{ matrix.share }}
           path: ${{ runner.temp }}/tests.tar.zst
           if-no-files-found: error
           compression-level: 0
@@ -129,7 +155,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         with:
-          name: cargo-timings-test-${{ inputs.os }}
+          name: cargo-timings-test-${{ inputs.os }}-${{ matrix.share }}
           path: target/cargo-timings/cargo-timing.html
           if-no-files-found: ignore
           retention-days: 7
@@ -146,14 +172,27 @@ jobs:
 
       # A new entry keeps only the dependencies' artifacts: every run rebuilds
       # the workspace's own crates, and older dependency builds would pile up.
-      - name: Prune the build for a new cache entry
-        if: "!cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'"
+      - name: Prune the build for a new cache entry (Linux)
+        if: "!cancelled() && runner.os == 'Linux' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'"
         run: python3 scripts/prune_ci_cache.py
+
+      - name: Save the compilation (Linux)
+        if: runner.os == 'Linux' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            .native/zig-cache
+            .zig-cache
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       # Under a key of its own, so the next passing run still saves the complete
       # build under the real key; restore-keys finds this one meanwhile.
-      - name: Preserve compilation for a corrected check
-        if: failure() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'
+      - name: Preserve compilation for a corrected check (Linux)
+        if: failure() && runner.os == 'Linux' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
         with:
           path: |
@@ -168,13 +207,17 @@ jobs:
   # Runs the tests that the job above compiled. The tests of each module are
   # dealt out in turn, so all parts take about the same time.
   part:
-    name: Tests, part ${{ matrix.part }}
+    name: Tests (${{ matrix.tests.share }}, part ${{ matrix.tests.part }})
     if: inputs.tests
     needs: test
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(startsWith(inputs.os, 'ubuntu') && '["1/2", "2/2"]' || '["1/3", "2/3", "3/3"]') }}
+        # On macOS the shell's tests take about twice as long as the views'.
+        tests: >-
+          ${{ fromJSON(startsWith(inputs.os, 'ubuntu')
+          && '[{"share": "whole", "part": "1/2"}, {"share": "whole", "part": "2/2"}]'
+          || '[{"share": "views", "part": "1/1"}, {"share": "shell", "part": "1/2"}, {"share": "shell", "part": "2/2"}, {"share": "rest", "part": "1/1"}]') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 15
     steps:
@@ -216,14 +259,25 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, MIT
         with:
-          name: agent-interface-tests-${{ inputs.os }}
+          name: agent-interface-tests-${{ inputs.os }}-${{ matrix.tests.share }}
           path: ${{ runner.temp }}
 
       # Unpacked where it was built: some tests start the app from target/debug.
       - name: Test
-        run: >-
-          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst"
-          --extract-to . --extract-overwrite --partition slice:${{ matrix.part }}
+        # Each share runs only its own tests, so none runs twice.
+        env:
+          SHARE: ${{ matrix.tests.share }}
+          PART: ${{ matrix.tests.part }}
+        run: |
+          library='binary_id(=agent-interface-app)'
+          case $SHARE in
+            whole) own='all()' ;;
+            views) own="$library and test(/^desktop::views::/)" ;;
+            shell) own="$library and not test(/^desktop::views::/)" ;;
+            rest) own="not $library" ;;
+          esac
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" \
+            --extract-to . --extract-overwrite --partition "slice:$PART" -E "$own"
 
   # Builds the app while the tests run. On Linux it starts from the test job's
   # cache and saves none of its own. On macOS a push saves one: the tests rarely
@@ -245,7 +299,7 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
 
-      # The libraries GPUI's Wayland and X11 backends and the webview build against.
+      # The libraries GPUI's X11 backend and the webview build against.
       - name: Install GPUI's libraries (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-packages
@@ -269,10 +323,10 @@ jobs:
           key: ${{ runner.os == 'macOS' && 'cargo-build' || 'cargo-test' }}-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
           restore-keys: |
             ${{ runner.os == 'macOS' && 'cargo-build' || 'cargo-test' }}-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
-            cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-rust-${{ hashFiles('rust-toolchain.toml') }}-
 
       # The index is refreshed for the pruning below: see the test job.
       - name: Prepare patched terminal source
+        timeout-minutes: 3
         run: |
           python3 scripts/prepare-native.py
           git update-index -q --refresh

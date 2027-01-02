@@ -384,18 +384,6 @@ impl Layout {
         })
     }
 
-    /// Rename the selected workspace, even when it has no tabs. Trim surrounding
-    /// whitespace, remove non-printing characters and keep at most 80 Unicode
-    /// scalar values. An empty result does nothing.
-    /// This changes only the name; persistence validation remains the caller's job.
-    pub fn rename_workspace(&mut self, value: &str) -> bool {
-        let (Some(name), Some(space)) = (rename_value(value), self.workspace_mut()) else {
-            return false;
-        };
-        space.name = name;
-        true
-    }
-
     /// Set the selected workspace's named native icon, or clear it together
     /// with any older one-glyph icon so the workspace shows its number.
     /// Returns whether anything changed; names are validated by persistence.
@@ -408,16 +396,6 @@ impl Layout {
             return cleared;
         }
         space.symbol = symbol.map(str::to_owned);
-        true
-    }
-
-    /// Rename the selected tab using the workspace name rules. Missing tabs or
-    /// empty results do nothing. Pane identities and attachments stay unchanged.
-    pub fn rename_tab(&mut self, value: &str) -> bool {
-        let (Some(name), Some(tab)) = (rename_value(value), self.tab_mut()) else {
-            return false;
-        };
-        tab.name = name;
         true
     }
 
@@ -1193,7 +1171,11 @@ mod tests {
         let tab_edit = model.edit_tab_name().unwrap();
 
         // Peer renamed the tab before apply.
-        assert!(model.rename_tab("Peer Tab"));
+        let peer_edit = model.edit_tab_name().unwrap();
+        assert_eq!(
+            peer_edit.apply(&mut model, "Peer Tab"),
+            RenameOutcome::Applied
+        );
         assert_eq!(tab_edit.apply(&mut model, "Local"), RenameOutcome::Changed);
         assert_eq!(model.tab().unwrap().name, "Peer Tab");
 

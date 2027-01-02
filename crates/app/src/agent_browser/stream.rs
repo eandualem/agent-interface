@@ -1849,7 +1849,7 @@ fn found(targets: &[Value], target: &str) -> Option<(Option<String>, Option<Stri
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
     use super::*;
     use std::{net::TcpListener, sync::mpsc};
