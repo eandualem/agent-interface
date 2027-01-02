@@ -207,7 +207,8 @@ struct Current {
     silences: Silences,
     /// Background runs from the profile's book.
     runs: Runs,
-    /// Active runs by the name of the agent that started them.
+    /// Active runs by the name of the agent that started them, while it has
+    /// that name.
     activity: HashMap<String, Rc<Activity>>,
     /// The profile's running and queued runs together, when it has any.
     background: Option<gpui::SharedString>,
@@ -368,12 +369,19 @@ fn review(run: &Run) -> super::agent_groups::Review {
     }
 }
 
-/// Each agent with active runs, and its reviews.
-fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
+/// Each agent with active runs, and its reviews. The runs and the `roster` are
+/// read apart, so the name of the agent that started a run can be another's by
+/// now: where both say which registration they mean, it decides.
+fn activity(runs: &Runs, roster: Option<&Snapshot>) -> HashMap<String, Rc<Activity>> {
+    let listed = |name: &str| roster?.details.get(name)?.registration_id.as_deref();
     let mut started: HashMap<&str, Vec<&Run>> = HashMap::new();
     // A stale list is no longer what runs.
     for run in runs.active().iter().filter(|_| !runs.stale) {
-        if let Some(agent) = run.agent.as_deref() {
+        let Some(agent) = run.agent.as_deref() else {
+            continue;
+        };
+        let started_by = run.agent_id.as_deref();
+        if started_by.is_none_or(|own| listed(agent).is_none_or(|now| now == own)) {
             started.entry(agent).or_default().push(run);
         }
     }
@@ -1668,7 +1676,6 @@ impl LiveAgents {
             current.core_run = update.core_run;
             let changed = current.runs != update.runs;
             if changed {
-                current.activity = activity(&update.runs);
                 current.runs = update.runs;
             }
             (changed, restarted)
@@ -1702,6 +1709,11 @@ impl LiveAgents {
                 }
             }
         };
+        if runs || roster {
+            let mut guard = self.0.current.borrow_mut();
+            let current = &mut *guard;
+            current.activity = activity(&current.runs, current.snapshot.as_ref());
+        }
         // The wording, and the age it gives, change while the roster stays.
         let said = self.not_answering_text();
         let reworded =
