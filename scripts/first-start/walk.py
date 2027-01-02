@@ -370,6 +370,7 @@ class Walk:
             said = [re.sub(r"[\d.]+", "N", line["text"]) for line in lines]
             if said != before:
                 before, lines = said, self.keep("apples-installer", "; ".join(said).replace("|", "/")[:300])
+                print("\n".join(f"window: {window}" for window in self.screen.windows), flush=True)
             # The last one: a licence may have the same words above its buttons.
             if found := self.line(lines[::-1], ON):
                 button = found["text"].strip()

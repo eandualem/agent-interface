@@ -46,10 +46,10 @@ def apples_window():
 class Screen:
     def __init__(self, env, out):
         self.env, self.out = env, out
-        self.front = None
+        self.front, self.windows = None, []
 
     def look(self, path):
-        """Keep the screen as `path`; the lines of its window in front, from the top, with their places."""
+        """Keep the screen as `path`; the lines of the program in front, from the top, with their places."""
         for _ in range(10):
             subprocess.run(["screencapture", "-x", str(path)], check=True, timeout=30)
             seen = json.loads(asked("look", path))
@@ -67,7 +67,8 @@ class Screen:
             time.sleep(1)
         else:
             raise RuntimeError("a browser's window comes again and again")
-        self.front = seen["windows"][0]["owner"] if seen["windows"] else None
+        self.windows = seen["windows"]
+        self.front = self.windows[0]["owner"] if self.windows else None
         return sorted(seen["lines"], key=lambda line: (line["y"], line["x"]))
 
     def clipboard(self, text=None):
