@@ -1139,6 +1139,7 @@ impl Model {
                 agent.access.mark_incomplete();
                 agent.access.extras.clear();
                 agent.access.development_access = None;
+                agent.access.ssh_known = false;
                 doubt_swarms(&mut agent.access);
                 let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
                 *entry = (*entry).max(started_seq);

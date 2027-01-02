@@ -3417,6 +3417,11 @@ fn what_docker_and_ssh_says_follows_the_record_it_was_read_from() {
     assert_eq!(said(&model), "None");
     model.read_overview(list("first", none(), 4));
     assert_eq!(said(&model), "SSH not read yet");
+    // Nor does it outlast a change whose outcome isn't known.
+    assert!(model.apply_access(record(none(), 4)));
+    assert_eq!(said(&model), "None");
+    assert!(model.apply_for("deployer", None));
+    assert_eq!(said(&model), "SSH not read yet");
     // Those that were read stay until the record is read again.
     assert!(model.apply_access(record(ssh, 5)));
     assert_eq!(said(&model), "5 SSH sign-ins");
