@@ -23,15 +23,15 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, NextAction, Outcome, Plan, SignIn,
-        SignInState, Snapshot, Start, Surface,
+        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, Install, NextAction, Outcome,
+        Plan, Pool, SignIn, SignInState, Snapshot, Start, Surface,
     },
 };
 use gpui::{
     AnyWindowHandle, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
 
 mod plan;
 #[cfg(all(test, not(feature = "skip-views-tests")))]
@@ -59,8 +59,8 @@ pub(super) enum Ended {
 
 pub(super) struct FieldClosed(pub gpui::FocusHandle);
 
-/// The machine the owner picked, before the sign-in starts: the pane reads
-/// it and gives its accounts back.
+/// The machine the owner picked, or asked to install a CLI on, before the
+/// sign-in starts: the pane reads it and gives its accounts back.
 pub(super) struct Picked(pub String);
 
 impl EventEmitter<Ended> for Dialog {}
@@ -75,8 +75,21 @@ pub(super) struct Choice {
     labels: Vec<String>,
     /// Why it can't be signed in to here, when it can't.
     pub(super) unavailable: Option<String>,
+    /// Installing it there, where it is missing and Core can.
+    install: Option<Installing>,
     /// Whether its sign-in can ask which of the account's plans to use.
     choose_plan: bool,
+}
+
+/// Where installing a CLI on the picked machine stands.
+#[derive(Clone, Debug, PartialEq)]
+enum Installing {
+    /// It can be asked for.
+    Offered,
+    /// Under way.
+    Running,
+    /// It failed and can be asked for again; what its installer wrote last.
+    Failed(Option<String>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -191,6 +204,12 @@ pub(super) struct Dialog {
     /// from the clipboard and no page opens.
     visible: Rc<Cell<bool>>,
     choices: Vec<Choice>,
+    /// The CLIs asked to be installed on the picked machine that no read shows
+    /// yet, with the revision that does, once Core has said it.
+    installs: BTreeMap<String, Option<u64>>,
+    /// The CLI last asked to be installed: chosen once it is there, unless
+    /// the owner chooses another.
+    wanted: Option<String>,
     /// The CLI chosen.
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
@@ -586,6 +605,8 @@ impl Dialog {
             window: window.window_handle(),
             visible,
             choices: Vec::new(),
+            installs: BTreeMap::new(),
+            wanted: None,
             runtime,
             scoped,
             alone: false,
@@ -645,8 +666,77 @@ impl Dialog {
             return;
         }
         self.runtime = Some(runtime);
+        self.wanted = None;
         self.note = None;
         cx.notify();
+    }
+
+    /// Ask Core to install `runtime` on the picked machine. How it goes shows
+    /// in the machine's accounts as the pane reads them, so closing the dialog
+    /// stops nothing.
+    fn install(&mut self, runtime: String, cx: &mut Context<Self>) {
+        let asked = |choice: &Choice| {
+            choice.runtime == runtime
+                && matches!(
+                    self.installing(choice),
+                    Some(Installing::Offered | Installing::Failed(_))
+                )
+        };
+        if self.stage != Stage::Choose
+            || self.held
+            || !self.target_available()
+            || !self.choices.iter().any(asked)
+        {
+            return;
+        }
+        self.installs.insert(runtime.clone(), None);
+        self.wanted = Some(runtime.clone());
+        self.note = None;
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
+        let sent = cx.background_executor().spawn({
+            let (machine, runtime) = (machine.clone(), runtime.clone());
+            async move { connection.install_cli(&machine, &runtime) }
+        });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |dialog, cx| {
+                // Another machine is picked now.
+                if dialog.place.machine != machine {
+                    return;
+                }
+                match sent {
+                    Ok(revision) => {
+                        dialog.installs.insert(runtime, Some(revision));
+                    }
+                    // Lost, it may have begun: the read says so then.
+                    Err(failure) => {
+                        dialog.installs.remove(&runtime);
+                        dialog.note = Some(dialog.refusal(failure));
+                    }
+                }
+                cx.emit(Picked(machine));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Where installing `choice` stands, one just asked for included.
+    fn installing(&self, choice: &Choice) -> Option<Installing> {
+        if self.installs.contains_key(&choice.runtime) {
+            return Some(Installing::Running);
+        }
+        choice.install.clone()
+    }
+
+    /// Why `choice` can't be signed in to now, when it can't.
+    fn unavailable(&self, choice: &Choice) -> Option<String> {
+        if self.installs.contains_key(&choice.runtime) {
+            let on = words::on_machine(&self.place.name, self.here());
+            return Some(words::installing(&choice.runtime, &on));
+        }
+        choice.unavailable.clone()
     }
 
     /// Pick the machine the login is kept on, before the sign-in starts.
@@ -666,6 +756,8 @@ impl Dialog {
         self.read = false;
         self.held = false;
         self.choices.clear();
+        self.installs.clear();
+        self.wanted = None;
         if !self.scoped {
             self.runtime = None;
         }
@@ -740,6 +832,26 @@ impl Dialog {
             self.sync_labels(snapshot);
         }
         self.read = true;
+        // What was asked for is in this read, or a later one shows it.
+        self.installs.retain(|runtime, shown_from| {
+            shown_from.is_none_or(|revision| snapshot.revision < revision)
+                && !snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.runtime == *runtime && pool.install == Some(Install::Running))
+        });
+        if self.stage == Stage::Choose
+            && !self.busy
+            && !self.scoped
+            && let Some(wanted) = self.wanted.clone()
+            && self
+                .choices
+                .iter()
+                .any(|choice| choice.runtime == wanted && choice.unavailable.is_none())
+        {
+            self.runtime = self.wanted.take();
+            self.sync_labels(snapshot);
+        }
         cx.notify();
     }
 
@@ -920,15 +1032,17 @@ impl Dialog {
         if !self.scoped {
             return self.choices.is_empty().then(|| none(None));
         }
-        let runtime = self.runtime.as_deref();
-        match self
-            .choices
-            .iter()
-            .find(|choice| Some(choice.runtime.as_str()) == runtime)
-        {
-            Some(choice) => choice.unavailable.clone(),
-            None => Some(none(runtime)),
+        match self.scoped_choice() {
+            Some(choice) => self.unavailable(choice),
+            None => Some(none(self.runtime.as_deref())),
         }
+    }
+
+    /// The CLI the dialog was opened for, as the picked machine has it.
+    fn scoped_choice(&self) -> Option<&Choice> {
+        self.choices
+            .iter()
+            .find(|choice| self.scoped && Some(&choice.runtime) == self.runtime.as_ref())
     }
 
     fn can_continue(&self) -> bool {
@@ -2224,9 +2338,19 @@ fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
             labels: pool.items.iter().map(|a| a.label.clone()).collect(),
             unavailable: (!pool.can_sign_in(local))
                 .then(|| words::sign_in_blocked(pool, name, local)),
+            install: installing(pool),
             choose_plan: pool.can_choose_plan(),
         })
         .collect()
+}
+
+/// Where Core stands with installing a CLI the machine lacks.
+fn installing(pool: &Pool) -> Option<Installing> {
+    pool.can_install().then(|| match &pool.install {
+        None => Installing::Offered,
+        Some(Install::Running) => Installing::Running,
+        Some(Install::Failed { detail, .. }) => Installing::Failed(detail.clone()),
+    })
 }
 
 /// Generic protocol validation for a waiting sign-in prompt, independent of
@@ -2436,13 +2560,33 @@ impl Dialog {
             card = card.child(self.machine_list(cx));
         }
         if let Some(why) = self.blocked() {
+            let missing = self
+                .scoped_choice()
+                .filter(|_| self.target_available())
+                .and_then(|choice| Some((choice.runtime.clone(), self.installing(choice)?)));
             let card = card.children(self.note.clone().map(|text| warning(self, cx, text)));
-            return card.child(warning(self, cx, why)).child(
-                buttons().child(
-                    ui::button("sign-in-cancel", "Cancel", Button::Quiet)
-                        .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+            let card = card.child(match &missing {
+                Some((_, Installing::Offered | Installing::Running)) => line(self, cx, why),
+                _ => warning(self, cx, why),
+            });
+            let (detail, button) = match &missing {
+                Some((runtime, install)) => (
+                    self.install_detail(install, cx),
+                    self.install_button(runtime, install, Button::Primary, cx),
                 ),
-            );
+                None => (None, None),
+            };
+            return card
+                .children(detail)
+                .children(button.is_some().then(|| self.install_reach(cx)))
+                .child(
+                    buttons()
+                        .child(
+                            ui::button("sign-in-cancel", "Cancel", Button::Quiet)
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+                        )
+                        .children(button),
+                );
         }
         if !self.read {
             card = card.child(line(
@@ -2459,7 +2603,13 @@ impl Dialog {
                 .flex_col()
                 .gap(px(t.space.s2))
                 .child(ui::text(div().text_color(c.muted), &t.text.meta).child("SIGN IN TO"));
+            let mut offers = false;
             for choice in &self.choices {
+                let install = self.installing(choice);
+                let button = install.as_ref().and_then(|install| {
+                    self.install_button(&choice.runtime, install, Button::Quiet, cx)
+                });
+                offers |= button.is_some();
                 let chosen = self.runtime.as_ref() == Some(&choice.runtime);
                 let runtime = choice.runtime.clone();
                 let count = match choice.labels.len() {
@@ -2486,21 +2636,32 @@ impl Dialog {
                                 ui::text(div().flex_1().text_color(c.text), &t.text.row)
                                     .child(words::runtime_label(&choice.runtime).to_owned()),
                             )
-                            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(count)),
+                            // A missing CLI without accounts has nothing to count.
+                            .children((install.is_none() || !choice.labels.is_empty()).then(|| {
+                                ui::text(div().text_color(c.muted), &t.text.meta).child(count)
+                            }))
+                            .children(button),
                     )
+                    .children(self.unavailable(choice).map(|why| {
+                        ui::text(div().text_color(c.muted), &t.text.meta)
+                            .child(selection::text(self, &why, cx))
+                    }))
                     .children(
-                        choice.unavailable.clone().map(|why| {
-                            ui::text(div().text_color(c.muted), &t.text.meta).child(why)
-                        }),
+                        install
+                            .as_ref()
+                            .and_then(|install| self.install_detail(install, cx)),
                     );
                 list = list.child(match choice.unavailable {
+                    Some(_) if install.is_some() => row,
                     Some(_) => row.opacity(c.off_dim),
                     None => row.cursor_pointer().on_click(
                         cx.listener(move |dialog, _, _, cx| dialog.choose(runtime.clone(), cx)),
                     ),
                 });
             }
-            card = card.child(list);
+            card = card
+                .child(list)
+                .children(offers.then(|| self.install_reach(cx)));
         }
         let can = self.can_continue();
         let any = self
@@ -2552,6 +2713,55 @@ impl Dialog {
                     })
                 })),
         )
+    }
+
+    /// The button that installs `runtime` on the picked machine: none while
+    /// Core does.
+    fn install_button(
+        &self,
+        runtime: &str,
+        install: &Installing,
+        kind: Button,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let label = match install {
+            Installing::Offered => "Install",
+            Installing::Failed(_) => "Try again",
+            Installing::Running => return None,
+        };
+        let (selector, runtime) = (format!("sign-in-install-{runtime}"), runtime.to_owned());
+        Some(
+            ui::button_if(!self.held, selector.clone(), label, kind)
+                .debug_selector(move || selector)
+                .when(!self.held, |el| {
+                    el.on_click(
+                        cx.listener(move |dialog, _, _, cx| dialog.install(runtime.clone(), cx)),
+                    )
+                }),
+        )
+    }
+
+    /// What a CLI's installer wrote last, where it failed.
+    fn install_detail(&self, install: &Installing, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let Installing::Failed(Some(detail)) = install else {
+            return None;
+        };
+        let (t, c) = (tokens(), colors());
+        let detail = detail.trim();
+        (!detail.is_empty()).then(|| {
+            ui::text(div().text_color(c.text_2), &t.text.meta)
+                .font_family(t.font.mono.clone())
+                .child(selection::text(self, detail, cx))
+        })
+    }
+
+    fn install_reach(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
+            self,
+            &words::install_reach(&self.place.name, self.here()),
+            cx,
+        ))
     }
 
     /// "SIGN IN ON": the profile's machines, the one picked outlined.

@@ -1152,6 +1152,14 @@ opened from, then the one it makes. Other workspaces show as they are.
   Esc closes it before anything else and gives the keys back to its button. While an input method is composing, Tab is its own. The theme's text takes Tab as its indent;
   Shift+Tab leaves it. Only the order of the status row needs the pointer.
 
+**Installing a missing CLI.** In Add an account, a CLI the picked machine lacks
+keeps its row at full strength where Core can install it there, with **Install**
+at the end of the row, or as the card's main button where the dialog was opened
+for that CLI. While it runs the row says so and has no button; after a failure it
+says why, with the installer's last lines in the mono font, and **Try again**.
+One line under the rows says what Install reaches. Once the CLI is there it is
+the one chosen. A CLI that can't be signed in to for another reason stays dimmed.
+
 **Choosing a plan during sign-in.** When an account has more than one plan,
 the sign-in dialog asks after the code, on the same card, headed **Choose a
 plan**, with one sentence and the plans as rows to choose from: a circle,

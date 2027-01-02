@@ -6546,6 +6546,14 @@ or `#[serde(other)] Unknown`) so unknown values never break the page.
 While Usage is visible the app reads a listed machine's snapshot again on
 any event at a newer revision than it holds, whatever the event says, and
 skips an older one; hidden, it reads in full once shown. An `account.changed` event never closes or completes an open sign-in dialog.
+A CLI missing on a machine is installed by Core there, never by the app, which
+names the CLI alone: `POST /api/runtime-accounts/install?machine=&runtime=`,
+offered where `capabilities.install.supported` is set. Core's answer gives the
+`revision` from which the snapshot shows it in the CLI's `install` (`running`, or
+`failed` with `reason` and `detail`; none once the CLI is there or nothing was
+tried). Until a read has reached that revision, the dialog itself says that it
+runs. First-run setup, which may have no Core yet, runs the installers itself
+(`onboarding::install::tool`).
 Usage derives its display copy from the snapshot alone
 (`views::accounts::words`): an account not added in Usage says where it
 came from beside its machine; a signed-out account that can't be signed in

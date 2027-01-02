@@ -1487,3 +1487,44 @@ fn a_home_without_the_capability_keeps_only_the_ordinary_account_controls() {
     assert_eq!(snapshot.runtimes[1].items.len(), 2);
     server.join().unwrap();
 }
+
+/// The installing of a CLI as the contract with Core has it, and its request.
+#[test]
+fn a_missing_cli_can_be_installed_where_core_says_so() {
+    let pool = |install: Value, supported: Value| -> Pool {
+        serde_json::from_value(json!({
+            "runtime": "codex", "items": [], "install": install,
+            "capabilities": {"reason": "not_installed", "install": supported}
+        }))
+        .unwrap()
+    };
+    let (can, cannot) = (
+        json!({"supported": true, "reason": null}),
+        json!({"supported": false, "reason": "peer_too_old"}),
+    );
+    assert!(pool(Value::Null, can.clone()).can_install());
+    assert!(!pool(Value::Null, cannot.clone()).can_install());
+    assert!(!pool(Value::Null, Value::Null).can_install());
+    assert!(pool(json!({"state": "running"}), cannot).can_install());
+    let failed = json!({"state": "failed", "reason": "timed_out", "detail": null});
+    assert_eq!(
+        pool(failed, can.clone()).install,
+        Some(Install::Failed {
+            reason: Some("timed_out".into()),
+            detail: None
+        })
+    );
+    // A state of a newer Core is none, and the pool is read all the same.
+    assert_eq!(pool(json!({"state": "queued"}), can).install, None);
+
+    let (c, server) = served(vec![(202, json!({"revision": 21}))]);
+    assert_eq!(c.install_cli("machine", "codex"), Ok(21));
+    let request = &server.join().unwrap()[1];
+    assert!(
+        request.starts_with(
+            "POST /api/runtime-accounts/install?machine=machine&runtime=codex HTTP/1.1\r\n"
+        ),
+        "{request}"
+    );
+    assert!(request.ends_with("\r\n\r\n{}"), "{request}");
+}

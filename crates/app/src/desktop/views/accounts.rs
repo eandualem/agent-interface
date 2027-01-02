@@ -11,7 +11,7 @@ use agent_interface_roster::{
         Connection, Error,
         runtime_accounts::{
             Account, AccountEvent, Alert, AlertState, Binding, BindingKind, Failure, Migration,
-            QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot, Written,
+            Pool, QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot, Written,
         },
     },
 };
@@ -1392,18 +1392,30 @@ impl Pane {
             || self.unseen
     }
 
-    /// The picker can open even if only another machine allows sign-in.
-    pub(in crate::desktop) fn can_sign_in(&self) -> bool {
+    /// The picker can open even if only another machine allows sign-in, or
+    /// can have a CLI installed first.
+    pub(in crate::desktop) fn can_add(&self) -> bool {
         self.listed()
             .iter()
-            .any(|machine| self.sign_in_pool(&machine.id, None))
+            .any(|machine| self.sign_in_pool(&machine.id, None, Pool::can_add))
+    }
+
+    /// Whether an account of `runtime` can be added on `machine`, where the
+    /// dialog may have to install the CLI first.
+    fn adds(&self, machine: &str, runtime: &str) -> bool {
+        self.sign_in_pool(machine, Some(runtime), Pool::can_add)
     }
 
     fn signs_in(&self, machine: &str, runtime: &str) -> bool {
-        self.sign_in_pool(machine, Some(runtime))
+        self.sign_in_pool(machine, Some(runtime), Pool::can_sign_in)
     }
 
-    fn sign_in_pool(&self, machine: &str, runtime: Option<&str>) -> bool {
+    fn sign_in_pool(
+        &self,
+        machine: &str,
+        runtime: Option<&str>,
+        can: fn(&Pool, bool) -> bool,
+    ) -> bool {
         let local = machine == self.local();
         (local || self.remote_available(machine))
             && self
@@ -1412,7 +1424,7 @@ impl Pane {
                 .as_ref()
                 .is_some_and(|snapshot| {
                     snapshot.runtimes.iter().any(|pool| {
-                        runtime.is_none_or(|name| name == pool.runtime) && pool.can_sign_in(local)
+                        runtime.is_none_or(|name| name == pool.runtime) && can(pool, local)
                     })
                 })
     }

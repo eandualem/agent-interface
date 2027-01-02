@@ -3,9 +3,9 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group, Migration,
-        MigrationAction, MigrationState, NextAccountSource, NextAction, Origin, Outcome, Pool,
-        Quota, QuotaState, Share, SignIn, SignInSession, SignInState, Snapshot, Window,
+        Account, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group, Install,
+        Migration, MigrationAction, MigrationState, NextAccountSource, NextAction, Origin, Outcome,
+        Pool, Quota, QuotaState, Share, SignIn, SignInSession, SignInState, Snapshot, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -909,6 +909,19 @@ pub(in crate::desktop) fn start_blocked(pool: &Pool, updates: bool) -> String {
     }
 }
 
+/// Core is installing a CLI `on` a machine.
+pub(super) fn installing(runtime: &str, on: &str) -> String {
+    format!("Installing {} on {on}…", runtime_label(runtime))
+}
+
+/// What Install does, beside it: for more than the profile it is asked from.
+pub(super) fn install_reach(name: &str, local: bool) -> String {
+    format!(
+        "Install runs the CLI’s own installer, for every profile on {}.",
+        on_machine(name, local)
+    )
+}
+
 /// An account of `runtime`, or of any CLI, can't be added on a machine,
 /// and Core gives no reason.
 pub(super) fn no_sign_in(runtime: Option<&str>, name: &str, local: bool) -> String {
@@ -927,7 +940,22 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
     let cli = runtime_label(&pool.runtime);
     let caps = &pool.capabilities;
     match code {
-        "not_installed" => format!("{cli} isn’t installed on {on}."),
+        "not_installed" => match &pool.install {
+            Some(Install::Running) => installing(&pool.runtime, on),
+            Some(Install::Failed { reason, .. }) => format!(
+                "{cli} couldn’t be installed on {on}: {}.",
+                match reason.as_deref() {
+                    Some("download_failed") => "its installer couldn’t be downloaded",
+                    Some("timed_out") => "it took too long and was stopped",
+                    Some("interrupted") => "Agent Interface Core stopped before it was done",
+                    Some("not_found_after") => {
+                        "its installer finished, but Agent Interface Core doesn’t find it"
+                    }
+                    _ => "its installer failed",
+                }
+            ),
+            None => format!("{cli} isn’t installed on {on}."),
+        },
         "unsupported_version" => match (
             caps.installed_version.as_deref(),
             caps.minimum_version.as_deref(),
