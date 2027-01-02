@@ -207,7 +207,8 @@ struct Current {
     silences: Silences,
     /// Background runs from the profile's book.
     runs: Runs,
-    /// Active runs by the name of the agent that started them.
+    /// Active runs by the registration of the agent that started them: its name
+    /// can be another agent's while a run goes on.
     activity: HashMap<String, Rc<Activity>>,
     /// The profile's running and queued runs together, when it has any.
     background: Option<gpui::SharedString>,
@@ -368,25 +369,25 @@ fn review(run: &Run) -> super::agent_groups::Review {
     }
 }
 
-/// Each agent with active runs, and its reviews.
+/// The registration of each agent with active runs, and its reviews.
 fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
     let mut started: HashMap<&str, Vec<&Run>> = HashMap::new();
     // A stale list is no longer what runs.
     for run in runs.active().iter().filter(|_| !runs.stale) {
-        if let Some(agent) = run.agent.as_deref() {
-            started.entry(agent).or_default().push(run);
+        if let Some(registration) = run.agent_id.as_deref() {
+            started.entry(registration).or_default().push(run);
         }
     }
     started
         .into_iter()
-        .map(|(agent, runs)| {
+        .map(|(registration, runs)| {
             let reviews = runs
                 .into_iter()
                 // Other runs show only when they can be watched.
                 .filter(|run| run.kind == "review" || run.view().is_some())
                 .map(review)
                 .collect();
-            (agent.to_owned(), Rc::new(Activity { reviews }))
+            (registration.to_owned(), Rc::new(Activity { reviews }))
         })
         .collect()
 }
@@ -1042,14 +1043,16 @@ impl LiveAgents {
         runs
     }
 
-    /// The active runs of the agent with this name, when it has any and the
-    /// roster is not reported unavailable.
+    /// The active runs of the agent that the roster lists under this name, when it
+    /// has any and the roster is not reported unavailable.
     pub fn activity(&self, name: &str) -> Option<Rc<Activity>> {
         let current = self.0.current.borrow();
         if current.reported_unavailable() {
             return None;
         }
-        current.activity.get(name).cloned()
+        let details = current.snapshot.as_ref()?.details.get(name)?;
+        let registration = details.registration_id.as_ref()?;
+        current.activity.get(registration).cloned()
     }
 
     /// Agents of the roster that are offline but still have active reviews,
@@ -1060,11 +1063,17 @@ impl LiveAgents {
         if current.reported_unavailable() {
             return Vec::new();
         }
-        current
-            .activity
+        let Some(snapshot) = current.snapshot.as_ref() else {
+            return Vec::new();
+        };
+        snapshot
+            .details
             .iter()
-            .filter(|(name, activity)| {
-                !activity.reviews.is_empty()
+            .filter(|(name, details)| {
+                let registration = details.registration_id.as_ref();
+                registration
+                    .and_then(|registration| current.activity.get(registration))
+                    .is_some_and(|activity| !activity.reviews.is_empty())
                     && current
                         .statuses
                         .get(*name)
@@ -1644,12 +1653,12 @@ impl LiveAgents {
     }
 
     #[cfg(test)]
-    pub(super) fn set_activity(&self, name: &str, activity: Activity) {
+    pub(super) fn set_activity(&self, registration: &str, activity: Activity) {
         self.0
             .current
             .borrow_mut()
             .activity
-            .insert(name.into(), Rc::new(activity));
+            .insert(registration.into(), Rc::new(activity));
     }
 
     pub fn belongs_to(&self, identity: &Identity) -> bool {
@@ -1861,6 +1870,38 @@ mod tests {
         let reopened = acquire(&mut sources, identity);
         assert!(!reopened.observed());
         assert!(old_callback.upgrade().is_none());
+    }
+
+    /// The roster can list another agent under a name, or a session that is no
+    /// agent's, while the runs stay as they were.
+    #[test]
+    fn a_kept_run_stays_with_the_agent_that_started_it() {
+        use agent_interface_roster::profiles::runs::Book;
+
+        let identity = origin("profile", "lifecycle");
+        let (own, another) = ("a".repeat(32), "b".repeat(32));
+        let run = serde_json::json!({
+            "run_id": "1".repeat(32), "agent_id": own, "agent": "worker",
+            "kind": "review", "label": "Review", "state": "running",
+        });
+        let mut book = Book::default();
+        book.apply(
+            serde_json::from_value(run).unwrap(),
+            std::time::Instant::now(),
+        );
+        let agents = LiveAgents::for_identity(identity.clone(), Snapshot::default());
+        // The runs are the same in every update: only the roster changes.
+        for listed in [Some(&own), Some(&another), None, Some(&own)] {
+            let mut update = observation(&identity, "offline");
+            let worker = update.snapshot.details.get_mut("worker").unwrap();
+            worker.registration_id = listed.cloned();
+            update.runs = book.runs().clone();
+            agents.update_bound(update);
+            let shown = listed == Some(&own);
+            assert_eq!(agents.activity("worker").is_some(), shown, "{listed:?}");
+            let kept = agents.offline_with_reviews();
+            assert_eq!(kept.contains(&"worker".to_owned()), shown, "{listed:?}");
+        }
     }
 
     /// Each read brings what Core says of tmux: the windows are drawn anew only
