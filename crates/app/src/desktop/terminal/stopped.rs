@@ -876,11 +876,14 @@ mod tests {
     #[gpui::test]
     fn an_escape_held_on_from_settings_leaves_the_menu(cx: &mut TestAppContext) {
         let (harness, mut vcx, worker) = stopped("held-over-start-menu", cx);
+        // Its first frame forgets the CLIs, and a read of them begins.
+        drawn(&mut vcx, "stopped-card");
         let terminal = harness
             .window
             .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
             .unwrap();
         terminal.update(&mut vcx, |terminal, cx| {
+            terminal.card.reading = None;
             terminal.card.runtime = Some("codex".into());
             terminal.card.clis = Some(vec![("claude".into(), "Claude Code".into())]);
             cx.notify();
