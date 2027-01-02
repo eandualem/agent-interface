@@ -161,7 +161,9 @@ fn repeated_lists_cannot_keep_an_incomplete_record_read_only(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn a_record_that_names_no_registration_restores_no_incomplete_one(cx: &mut gpui::TestAppContext) {
+fn an_overtaken_record_that_names_no_registration_restores_no_incomplete_one(
+    cx: &mut gpui::TestAppContext,
+) {
     repeated_lists(cx, DuringVerification::NamesNoRegistration);
 }
 
@@ -233,7 +235,10 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
     let mut releases = releases.into_iter();
     h.click(ROW);
     h.visual.run_until_parked();
-    for (index, release) in releases.by_ref().take(3).enumerate() {
+    // The roster is read again all the time, and any list can start one more
+    // read. Its gate stays here, closed: a read nothing overtakes restores the
+    // record, whatever it names.
+    for index in 0..held.min(3) {
         if !h
             .window
             .read_with(&h.visual, |pane, _| pane.records_reading.contains("worker"))
@@ -278,7 +283,7 @@ fn repeated_lists(cx: &mut gpui::TestAppContext, change: DuringVerification) {
                 assert_eq!(shown.revision, revision);
             })
             .unwrap();
-        release.send(()).unwrap();
+        releases.next().unwrap().send(()).unwrap();
         h.visual.run_until_parked();
     }
     if launch_changed {
