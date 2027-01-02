@@ -331,8 +331,9 @@ pub struct Book {
     /// observed, or when the push stream brought the first run of an empty
     /// book: the moment both 30 seconds are counted from.
     listed_at: Option<Instant>,
-    /// When the last failure said that the profile's home is away, if it did.
-    away: Option<Instant>,
+    /// How old the list was when a read first said that the profile's home is away,
+    /// until a pass finds it back: its age stands still meanwhile.
+    away: Option<Duration>,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
     /// IDs of ended runs an earlier start of the app kept, or that couldn't be
@@ -478,6 +479,7 @@ impl Book {
             if self.runs.active.is_empty() {
                 // No list tells the age of an empty book's first run.
                 self.listed_at = Some(came);
+                self.away = self.away.map(|_| Duration::ZERO);
             }
             match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
                 // From before the stop, which a list read had already told of.
@@ -565,17 +567,17 @@ impl Book {
     /// has `stale` true exactly when that rule held then (after a failed list read,
     /// when that read started).
     /// While the profile's home is away the roster stays as last read, and the runs
-    /// with it: the time from the pass that finds it away to the first pass after it,
-    /// which can come as late as Core said, doesn't count towards their age. What they
-    /// were old before does.
+    /// with it: their age stands still from the read that finds it away to the first
+    /// pass after it, which can come as late as Core said.
     fn age_at(&mut self, failure: Option<Error>, now: Instant) {
-        let away = failure.is_some_and(Error::home_is_away);
-        let since = std::mem::replace(&mut self.away, away.then_some(now));
-        if let (Some(since), Some(at)) = (since, self.listed_at) {
-            // One listed meanwhile was away only from then on.
-            self.listed_at = Some(at + now.saturating_duration_since(at.max(since)));
+        if failure.is_some_and(Error::home_is_away) {
+            let listed_at = self.listed_at.unwrap_or(now);
+            self.away
+                .get_or_insert(now.saturating_duration_since(listed_at));
+            return;
         }
-        if away || since.is_some() {
+        if let Some(age) = self.away.take() {
+            self.listed_at = Some(now - age);
             return;
         }
         self.runs.stale = !self.runs.active.is_empty()

@@ -594,35 +594,41 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
 }
 
 /// Runs that can't be listed don't look current for longer because the profile's home
-/// was away for a while: only that while doesn't count.
+/// was away for a while: their age only stands still meanwhile.
 #[test]
 fn runs_are_as_old_after_the_home_was_away_as_before() {
+    let run = |id: &str, state: &str| Run {
+        run_id: id.into(),
+        state: state.into(),
+        ..serde_json::from_value(fixture("run")).unwrap()
+    };
     let second = Duration::from_secs(1);
     let at = Instant::now();
     let (left, back) = (at + 20 * second, at + 80 * second);
-    // Listed before the home was away, or while it was.
-    for (listed, stale_at) in [(at, back + 10 * second), (left + 5 * second, back + STALE)] {
+    for pushed_meanwhile in [false, true] {
         let mut book = Book::default();
-        let run: Run = serde_json::from_value(fixture("run")).unwrap();
         let away = || Some(Error::HomeMoving { retry_after: 10 });
-        if listed < left {
-            book.apply(run.clone(), listed);
+        book.apply(run(REVIEW, "running"), at);
+        if pushed_meanwhile {
+            book.apply(run(REVIEW, "finished"), left);
         }
         book.age_at(away(), left);
-        if listed > left {
-            book.apply(run, listed);
-        }
         for waited in [STALE, STALE + second] {
             book.age_meanwhile_at(left + waited);
             assert!(!book.runs().stale, "no read said that it is back");
         }
         book.age_at(away(), left + STALE + second);
+        if pushed_meanwhile {
+            // It came during that read, and is taken in after it.
+            book.apply(run(BUILD, "running"), left + STALE);
+        }
         book.age_at(None, back);
         assert!(!book.runs().stale, "their own list comes after the roster");
-        book.age_at(Some(Error::Unavailable), stale_at - second);
-        assert!(!book.runs().stale, "too early");
-        book.age_at(Some(Error::Unavailable), stale_at);
-        assert!(book.runs().stale, "shown as current for too long");
+        let left_to_show = if pushed_meanwhile { STALE } else { 10 * second };
+        book.age_at(Some(Error::Unavailable), back + left_to_show - second);
+        assert!(!book.runs().stale, "pushed: {pushed_meanwhile}, too early");
+        book.age_at(Some(Error::Unavailable), back + left_to_show);
+        assert!(book.runs().stale, "pushed: {pushed_meanwhile}, too late");
     }
 }
 
