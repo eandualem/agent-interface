@@ -403,8 +403,9 @@ pub struct SwarmMember {
 /// A review an agent asked for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReviewRun {
-    /// The agent that asked for it.
-    pub requester: String,
+    /// The registration of the agent that asked for it, which a change of its
+    /// name leaves as it is.
+    pub requester_id: String,
     /// The reviewer's CLI.
     pub runtime: String,
     /// The reviewer's model; none for the CLI's default.
@@ -576,7 +577,6 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Requester {
-        name: String,
         agent_id: Option<String>,
     }
     #[derive(Deserialize, Default)]
@@ -604,14 +604,14 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
                 let began = time(&raw.started_at).or_else(|| time(&raw.requested_at));
                 older(&mut oldest, began);
                 // The owner's own reviews belong to no agent's line.
-                let requester = raw.requester.filter(|by| by.agent_id.is_some())?.name;
+                let requester_id = raw.requester?.agent_id?;
                 let began = began?;
                 let ended = match raw.state.as_str() {
                     "queued" | "running" => None,
                     _ => Some(time(&raw.finished_at).unwrap_or(began)),
                 };
-                valid_agent(&requester).then_some(ReviewRun {
-                    requester,
+                Some(ReviewRun {
+                    requester_id,
                     runtime: raw.runtime,
                     model: raw.model,
                     state: raw.state,
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(
             first.ran.reviews,
             Ok(vec![ReviewRun {
-                requester: "lead".into(),
+                requester_id: "r1".into(),
                 runtime: "codex".into(),
                 model: None,
                 state: "completed".into(),
@@ -1331,8 +1331,8 @@ mod tests {
         server.join().unwrap();
         assert_eq!(reviews.len(), 1);
         assert_eq!(
-            (reviews[0].requester.as_str(), reviews[0].state.as_str()),
-            ("lead", "lost")
+            (reviews[0].requester_id.as_str(), reviews[0].state.as_str()),
+            ("r1", "lost")
         );
     }
 }

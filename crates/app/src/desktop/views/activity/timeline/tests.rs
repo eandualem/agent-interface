@@ -1,6 +1,11 @@
-use agent_interface_roster::views::Ran;
+use agent_interface_roster::views::{
+    Data, Ran, Span,
+    bound::{self, Request},
+};
+use serde_json::json;
 
 use super::*;
+use crate::desktop::tests::{FakeCore, FakeReply};
 
 const WINDOW: Window = Window {
     start: 100.0,
@@ -21,6 +26,7 @@ fn change(agent: &str, state: &str, at: f64) -> Change {
 fn member(name: &str, role: &str) -> Member {
     Member {
         name: name.into(),
+        registration_id: Some(format!("{name}-id")),
         role: Some(role.into()),
         ..Member::default()
     }
@@ -123,7 +129,7 @@ fn a_pause_too_short_to_see_joins_one_kind_and_never_two() {
 #[test]
 fn a_row_is_a_standing_agent_that_worked_waited_or_ran_something_in_the_span() {
     let review = ReviewRun {
-        requester: "asked".into(),
+        requester_id: "asked-id".into(),
         began: 130.0,
         ended: Some(140.0),
         ..ReviewRun::default()
@@ -161,6 +167,62 @@ fn a_row_is_a_standing_agent_that_worked_waited_or_ran_something_in_the_span() {
     // What it ran shows even when the states could not be read.
     activity.history = History::Failed("unavailable");
     assert_eq!(names(&drawn(&activity)), ["asked"]);
+}
+
+/// A name can pass to another agent, and an agent can take another name; a
+/// review keeps the name its agent had when it asked.
+#[test]
+fn a_review_stands_with_the_agent_that_asked_whatever_its_name_is_now() {
+    let core = FakeCore::start("activity-reviews");
+    let agent = |name: &str, registration: &str| {
+        json!({"name": name, "registration_id": registration, "runtime": "claude",
+               "role": "main", "state": "idle"})
+    };
+    let review = |name: &str, registration: &str, model: &str| {
+        json!({"requester": {"name": name, "agent_id": registration}, "runtime": "codex",
+               "model": model, "state": "running", "requested_at": "2027-01-02T10:00:00Z"})
+    };
+    let none = json!({"items": [], "has_more": false});
+    for (path, body) in [
+        ("/api/agents/states", none.clone()),
+        (
+            "/api/agents",
+            json!({"items": [agent("lead", "second"), agent("renamed", "third")]}),
+        ),
+        ("/api/swarms", none.clone()),
+        (
+            "/api/reviews",
+            json!({"items": [
+                review("lead", "second", "of the lead there is now"),
+                review("lead", "first", "of the lead before it"),
+                review("former", "third", "from before it was renamed"),
+            ]}),
+        ),
+        ("/api/command-runs", none.clone()),
+        ("/api/browsers", none),
+    ] {
+        core.route_prefix("GET", path, FakeReply::ok(body));
+    }
+    let request = Request::Activity(Span::Hour);
+    let read = bound::read(&core.connection(), &request, &|| true);
+    let Ok(Data::Activity(activity)) = read.result else {
+        panic!("{:?}", read.result);
+    };
+    let rows = drawn(&activity);
+    let reviews: Vec<(&str, Vec<&str>)> = rows
+        .iter()
+        .map(|row| {
+            let models = row.reviews.iter().filter_map(|it| it.model.as_deref());
+            (row.member.name.as_str(), models.collect())
+        })
+        .collect();
+    assert_eq!(
+        reviews,
+        [
+            ("lead", vec!["of the lead there is now"]),
+            ("renamed", vec!["from before it was renamed"]),
+        ]
+    );
 }
 
 /// The end is now in whole seconds, and Core's times keep their fraction.
@@ -296,7 +358,7 @@ fn the_strip_is_when_agents_it_ran_worked_and_a_whole_run_once_they_are_gone() {
         Ran {
             swarms: Ok(vec![running, swarm("done", 101.0, Some(108.0))]),
             reviews: Ok(vec![ReviewRun {
-                requester: "lead".into(),
+                requester_id: "lead-id".into(),
                 began: 180.0,
                 ended: Some(190.0),
                 ..ReviewRun::default()

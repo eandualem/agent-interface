@@ -361,7 +361,11 @@ pub(super) fn lanes<'a>(
                 .collect();
             let reviews: Vec<&ReviewRun> = part(&activity.ran.reviews)
                 .iter()
-                .filter(|review| review.requester == name && window.holds(review.ended))
+                .filter(|review| {
+                    // The name it was asked under can be another agent's now.
+                    member.registration_id.as_ref() == Some(&review.requester_id)
+                        && window.holds(review.ended)
+                })
                 .rev()
                 .collect();
             let ran = swarms

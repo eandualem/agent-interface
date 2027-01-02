@@ -1248,7 +1248,7 @@ mod tests {
             ended: Some(began + 5.0),
         };
         let review = |began: f64| ReviewRun {
-            requester: "lead".into(),
+            requester_id: "lead-id".into(),
             began,
             ended: Some(began + 5.0),
             ..ReviewRun::default()
@@ -1256,6 +1256,7 @@ mod tests {
         let activity = Activity {
             members: vec![Member {
                 name: "lead".into(),
+                registration_id: Some("lead-id".into()),
                 ..Member::default()
             }],
             history: History::Failed("unread"),
