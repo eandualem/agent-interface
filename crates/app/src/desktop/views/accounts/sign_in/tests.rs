@@ -219,11 +219,14 @@ fn a_picked_up_code_comes_into_sight_in_a_short_window(cx: &mut gpui::TestAppCon
         "{send:?}"
     );
 
-    // The question after it begins at its top.
+    // A question that comes while Usage is hidden begins at its top.
+    let visible = harness.read(|_, cx| accounts.read(cx).visible.clone());
+    visible.set(false);
     harness
         .visual
         .simulate_click(send.center(), gpui::Modifiers::none());
     harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
+    visible.set(true);
     harness.visual.run_until_parked();
     let top = harness.visual.debug_bounds("sign-in-target").unwrap().top();
     assert!(top >= px(0.), "{top:?}");

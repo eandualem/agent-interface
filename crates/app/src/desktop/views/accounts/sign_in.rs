@@ -1217,6 +1217,10 @@ impl Dialog {
         self.stage = Stage::Running(action);
         if !self.wants_code() {
             self.picked = None;
+            // What comes while nobody sees it is read from its top.
+            if !self.alone && !self.visible.get() {
+                self.scroll.set_offset(Default::default());
+            }
             if outcome_unknown && !ended {
                 if let Some((field, _)) = &self.typing {
                     let value = field.read(cx).value().to_owned();
@@ -1263,8 +1267,6 @@ impl Dialog {
             }
             cx.emit(Ended::SignedIn { account });
             if let Some((account, runtime)) = users {
-                // A new question is read from its top.
-                self.scroll.set_offset(Default::default());
                 self.stage = Stage::Users(Users {
                     runtime,
                     account,
