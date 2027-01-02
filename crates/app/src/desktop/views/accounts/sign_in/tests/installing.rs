@@ -145,9 +145,14 @@ fn a_cli_opened_by_name_is_installed_from_there_and_a_refusal_offers_it_again(
         ),
     );
     click(&mut harness, INSTALL);
-    harness.wait_until(|_, cx| dialog.read(cx).note.as_deref() == Some(message));
+    harness.wait_until(|_, cx| dialog.read(cx).refused.contains_key("opencode"));
     harness.draw();
     assert!(harness.visual.debug_bounds(INSTALL).is_some());
+    assert!(said(&harness, &dialog).contains(message));
+    // Said of the CLI alone: a sign-in to another has nothing to do with it.
+    harness.read(|_, cx| assert_eq!(dialog.read(cx).note, None));
+    read_again(&mut harness, machine(2, Value::Null, false));
+    assert!(said(&harness, &dialog).contains(message));
 
     // A machine that can't be reached now is asked for nothing.
     let since = harness.core.requests().len();
@@ -174,5 +179,48 @@ fn a_cli_opened_by_name_is_installed_from_there_and_a_refusal_offers_it_again(
     // Once it is there, the same dialog goes on to the sign-in.
     read_again(&mut harness, machine(3, Value::Null, true));
     assert!(harness.visual.debug_bounds("sign-in-continue").is_some());
+    assert!(!said(&harness, &dialog).contains(message));
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_cli_installed_meanwhile_takes_no_choice_from_the_owner(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    let post = install_path();
+    let install = |harness: &mut BoundViewHarness, revision: u64| {
+        read_again(harness, machine(revision, Value::Null, false));
+        let reply = FakeReply::json(202, json!({"revision": revision + 1}));
+        harness.core.route("POST", &post, reply);
+        click(harness, INSTALL);
+        harness.wait_until(|_, cx| {
+            dialog.read(cx).installs.get("opencode") == Some(&Some(revision + 1))
+        });
+    };
+
+    // Chosen again though it was the one chosen.
+    install(&mut harness, 2);
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.choose("codex".into(), cx)));
+    read_again(&mut harness, machine(4, Value::Null, true));
+    harness.read(|_, cx| assert_eq!(dialog.read(cx).runtime.as_deref(), Some("codex")));
+
+    // Gone on with, and a sign-in of it is in the way: what is ended and
+    // started again stays this CLI's.
+    install(&mut harness, 5);
+    let starts = remote_path("/sign-ins");
+    let running = json!({"detail": {"code": "conflict", "reason": "sign_in_running",
+        "message": "Finish the active sign-in."}});
+    harness
+        .core
+        .route("POST", &starts, FakeReply::json(409, running));
+    let left = json!({"items": [{"id": "left", "runtime": "codex", "state": "waiting"}]});
+    harness.core.route("GET", &starts, FakeReply::ok(left));
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).other.is_some());
+    read_again(&mut harness, machine(7, Value::Null, true));
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert_eq!(dialog.runtime.as_deref(), Some("codex"));
+        assert_eq!(dialog.other.as_deref(), Some("left"));
+    });
     harness.finish();
 }

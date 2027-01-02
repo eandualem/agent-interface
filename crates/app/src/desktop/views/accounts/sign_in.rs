@@ -207,8 +207,11 @@ pub(super) struct Dialog {
     /// The CLIs asked to be installed on the picked machine that no read shows
     /// yet, with the revision that does, once Core has said it.
     installs: BTreeMap<String, Option<u64>>,
+    /// Why Core didn't take the last ask to install a CLI, until a read shows
+    /// that installing it stands elsewhere.
+    refused: BTreeMap<String, String>,
     /// The CLI last asked to be installed: chosen once it is there, unless
-    /// the owner chooses another.
+    /// the owner chose or went on with another.
     wanted: Option<String>,
     /// The CLI chosen.
     pub(super) runtime: Option<String>,
@@ -606,6 +609,7 @@ impl Dialog {
             visible,
             choices: Vec::new(),
             installs: BTreeMap::new(),
+            refused: BTreeMap::new(),
             wanted: None,
             runtime,
             scoped,
@@ -662,12 +666,17 @@ impl Dialog {
     }
 
     fn choose(&mut self, runtime: String, cx: &mut Context<Self>) {
-        if self.stage != Stage::Choose || self.busy || self.runtime.as_ref() == Some(&runtime) {
+        if self.stage != Stage::Choose || self.busy {
+            return;
+        }
+        // Said of the one chosen already, too.
+        self.wanted = None;
+        if self.runtime.as_ref() == Some(&runtime) {
             return;
         }
         self.runtime = Some(runtime);
-        self.wanted = None;
         self.note = None;
+        self.other = None;
         cx.notify();
     }
 
@@ -690,8 +699,10 @@ impl Dialog {
             return;
         }
         self.installs.insert(runtime.clone(), None);
+        self.refused.remove(&runtime);
         self.wanted = Some(runtime.clone());
         self.note = None;
+        self.other = None;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let sent = cx.background_executor().spawn({
             let (machine, runtime) = (machine.clone(), runtime.clone());
@@ -711,7 +722,14 @@ impl Dialog {
                     // Lost, it may have begun: the read says so then.
                     Err(failure) => {
                         dialog.installs.remove(&runtime);
-                        dialog.note = Some(dialog.refusal(failure));
+                        let waits = dialog.choices.iter().any(|choice| {
+                            choice.runtime == runtime
+                                && !matches!(choice.install, None | Some(Installing::Running))
+                        });
+                        if waits {
+                            let why = dialog.refusal(failure);
+                            dialog.refused.insert(runtime, why);
+                        }
                     }
                 }
                 cx.emit(Picked(machine));
@@ -727,6 +745,9 @@ impl Dialog {
         if self.installs.contains_key(&choice.runtime) {
             return Some(Installing::Running);
         }
+        if self.refused.contains_key(&choice.runtime) {
+            return Some(Installing::Failed(None));
+        }
         choice.install.clone()
     }
 
@@ -736,7 +757,10 @@ impl Dialog {
             let on = words::on_machine(&self.place.name, self.here());
             return Some(words::installing(&choice.runtime, &on));
         }
-        choice.unavailable.clone()
+        self.refused
+            .get(&choice.runtime)
+            .or(choice.unavailable.as_ref())
+            .cloned()
     }
 
     /// Pick the machine the login is kept on, before the sign-in starts.
@@ -757,6 +781,7 @@ impl Dialog {
         self.held = false;
         self.choices.clear();
         self.installs.clear();
+        self.refused.clear();
         self.wanted = None;
         if !self.scoped {
             self.runtime = None;
@@ -821,7 +846,11 @@ impl Dialog {
         }
         self.users(snapshot);
         self.sync_labels(snapshot);
-        self.choices = choices(snapshot, &self.place.name, self.here());
+        let now = choices(snapshot, &self.place.name, self.here());
+        let before = std::mem::replace(&mut self.choices, now);
+        self.refused.retain(|runtime, _| {
+            install_of(&before, runtime) == install_of(&self.choices, runtime)
+        });
         // A scoped request stays on that CLI even if the new target lacks it.
         if !self.read && !self.scoped {
             self.runtime = self
@@ -1056,6 +1085,8 @@ impl Dialog {
         let Some(runtime) = self.runtime.clone() else {
             return;
         };
+        // A CLI installed meanwhile is not what the owner went on with.
+        self.wanted = None;
         // Core names it; until a read has that name, it is the new one.
         self.name = format!("The new {} account", words::runtime_label(&runtime));
         self.start(
@@ -2342,6 +2373,14 @@ fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
             choose_plan: pool.can_choose_plan(),
         })
         .collect()
+}
+
+/// Where installing `runtime` stands among `choices`.
+fn install_of<'a>(choices: &'a [Choice], runtime: &str) -> Option<&'a Installing> {
+    choices
+        .iter()
+        .find(|choice| choice.runtime == runtime)
+        .and_then(|choice| choice.install.as_ref())
 }
 
 /// Where Core stands with installing a CLI the machine lacks.
