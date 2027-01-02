@@ -3022,11 +3022,13 @@ surfaces missing-document (404) and binding-refusal banners even on periodic
 polls.
 
 Read marks (`desktop::views::seen`) keep opened records beside settings with no
-entry cap in owner-only (`0600`) append-only newline-delimited JSON deltas in
-`seen.log`. Newly opened keys are deduplicated in memory and appended in
-batches on a background writer (prefixed with a newline so any torn prior final
-line stays isolated and ignored on load, and requeued for the next mark if an
-append fails) without rewriting the full set per read. On quit,
+entry cap, combining the `seen.json` entries of older versions with
+owner-only (`0600`) append-only newline-delimited JSON deltas in `seen.log`. A
+mark that stands in `seen.json` is never copied to `seen.log`, so both are read.
+Newly opened keys are deduplicated in memory and appended in batches on a
+background writer (prefixed with a newline so any torn prior final line stays
+isolated and ignored on load, and requeued for the next mark if an append fails)
+without rewriting `seen.json` or the full set per read. On quit,
 `desktop::views::seen::finish_saves` kicks any idle queued marks once and waits
 up to two seconds (the same unmeasured bound `settings::finish_saves` uses) for
 the background writer to finish.

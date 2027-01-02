@@ -1363,12 +1363,15 @@ impl Render for Browser {
                     let finding = browser.find_has_keys(window, cx);
                     if let Some(chooser) = browser.chooser.as_ref().filter(|_| !finding) {
                         if key.key == "escape" && !chooser.view.read(cx).composing(cx) {
-                            browser.chooser = None;
-                            if let Some(focus) = &browser.navigation {
-                                window.focus(focus, cx);
+                            // Held on, it has closed what lay over the chooser.
+                            if !super::held::is_held(event) {
+                                browser.chooser = None;
+                                if let Some(focus) = &browser.navigation {
+                                    window.focus(focus, cx);
+                                }
+                                cx.notify();
                             }
                             cx.stop_propagation();
-                            cx.notify();
                             return;
                         }
                         if chooser.view.read(cx).composing(cx) {
