@@ -1737,7 +1737,9 @@ status, pending changes and revocations. While **Docker and SSH** is open
 with an SSH grant or a recent refusal, the same poll refreshes the agent's
 detail. A refusal can change without a revision increase. An overview that
 omits it preserves the last report for that registration until a detail or
-change reply clears it, and so for SSH grants, which the overview never lists.
+change reply clears it, and so for SSH grants, which the overview never lists:
+until one of those replies was read whole, the row says that they aren't read
+yet, not that there are none.
 With `runtime_extras_v1` or `development_access_v1`, machine-dependent settings
 can change without a revision increase too. The pane then also reads the selected agent's record on an
 `agent.access` event at the revision shown, when the overview changes its live

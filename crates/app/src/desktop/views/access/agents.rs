@@ -2820,10 +2820,19 @@ pub(super) fn fold_summary(
                 1 => parts.push("1 SSH sign-in".to_owned()),
                 n => parts.push(format!("{n} SSH sign-ins")),
             }
-            if parts.is_empty() {
-                Said::new("None", Summary::Quiet)
-            } else {
-                Said::new(parts.join(", "), Summary::Plain)
+            // The list of agents names no SSH sign-in, so that there is none is
+            // said only from the agent's own record.
+            let unread = count == 0 && !access.ssh_known;
+            match (parts.is_empty(), unread) {
+                (true, true) => Said::new("Not read yet", Summary::Quiet),
+                (true, false) => Said::new("None", Summary::Quiet),
+                (false, true) => Said::noted(
+                    parts.join(", "),
+                    Summary::Plain,
+                    "SSH not read yet",
+                    Summary::Quiet,
+                ),
+                (false, false) => Said::new(parts.join(", "), Summary::Plain),
             }
         }
         Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {
