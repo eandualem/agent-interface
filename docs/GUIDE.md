@@ -2476,7 +2476,8 @@ under **Answers to** was replaced, choose the role again.
 
 If another agent takes a name you chose, a profile home that checks
 registrations refuses to give it the access you meant for the previous
-agent. This includes changes to roles, teams and an agent's GitHub identity.
+agent. This includes changes to roles, teams, an agent's GitHub identity and
+the agents of a signed-in browser's site.
 Access names the replaced agent and refreshes the list. Choose again if you
 want to change the new agent's access. In a bulk edit, successful changes to
 other agents stand. If a required registration is missing, Access sends

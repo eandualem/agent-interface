@@ -5777,9 +5777,9 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
                 allow_all_agents: false,
             };
             // Drawn from sites since changed: nothing is sent.
-            pane.set_site(DEFAULT_ID, removed.clone(), 1, cx);
+            pane.set_site(DEFAULT_ID, removed.clone(), 1, None, cx);
             assert!(!pane.is_sending());
-            pane.set_site(DEFAULT_ID, removed, 2, cx);
+            pane.set_site(DEFAULT_ID, removed, 2, None, cx);
         })
         .unwrap();
     let sent = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", &site, TEST_TIMEOUT);

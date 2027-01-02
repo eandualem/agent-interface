@@ -345,7 +345,7 @@ impl Pane {
                     )
                     .text_color(c.attention_text)
                     .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.set_site(&id, removed.clone(), drawn, cx)
+                        pane.set_site(&id, removed.clone(), drawn, None, cx)
                     })),
                 )
             });
@@ -400,7 +400,7 @@ impl Pane {
                         let switch = if fresh {
                             resting_unless(free, switch).on_click(cx.listener(
                                 move |pane, _, _, cx| {
-                                    pane.set_site(&id, toggled.clone(), drawn, cx)
+                                    pane.set_site(&id, toggled.clone(), drawn, None, cx)
                                 },
                             ))
                         } else {
@@ -624,8 +624,8 @@ impl Pane {
         } else {
             "Another agent"
         };
-        // Core takes the added names as the agents they name when the
-        // change arrives, so only from a fresh read of the agents.
+        // An older Core takes the added names as the agents they name when
+        // the change arrives, so only from a fresh read of the agents.
         let has_choices = ready && fresh && model.overview_fresh && !candidates.is_empty();
         row.child(self.with_menu(
             menu,
@@ -703,8 +703,10 @@ impl Pane {
                     agents: with(&site.agents),
                     ..site.clone()
                 };
+                // The menu adds only the agent it showed: the one listed now.
+                let added = on.then(|| self.chosen(agent));
                 let (browser, drawn) = (browser.clone(), *drawn);
-                self.set_site(&browser, site, drawn, cx);
+                self.set_site(&browser, site, drawn, added, cx);
             }
         }
     }
