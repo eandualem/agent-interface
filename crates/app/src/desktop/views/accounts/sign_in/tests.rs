@@ -191,6 +191,11 @@ fn a_picked_up_code_comes_into_sight_in_a_short_window(cx: &mut gpui::TestAppCon
             .core
             .route(method, &path(at), FakeReply::ok(&waiting));
     }
+    let mut signed_in = sign_in("s1", "signed_in", "none", None);
+    signed_in["account_id"] = "b".into();
+    harness
+        .core
+        .route("POST", &path("/sign-ins/s1/code"), FakeReply::ok(signed_in));
     harness
         .visual
         .simulate_resize(gpui::size(px(640.), px(300.)));
@@ -213,6 +218,15 @@ fn a_picked_up_code_comes_into_sight_in_a_short_window(cx: &mut gpui::TestAppCon
         send.top() >= px(0.) && send.bottom() <= px(300.),
         "{send:?}"
     );
+
+    // The question after it begins at its top.
+    harness
+        .visual
+        .simulate_click(send.center(), gpui::Modifiers::none());
+    harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
+    harness.visual.run_until_parked();
+    let top = harness.visual.debug_bounds("sign-in-target").unwrap().top();
+    assert!(top >= px(0.), "{top:?}");
 }
 
 #[gpui::test]

@@ -234,11 +234,20 @@ fn what_a_click_at_the_edge_brings_comes_into_sight(cx: &mut gpui::TestAppContex
 /// It takes the step's place, and gives the keys to the name as it ends.
 #[gpui::test]
 fn a_sign_in_that_is_cancelled_leaves_the_step_where_it_stood(cx: &mut gpui::TestAppContext) {
-    let fixture = |root: &Path| profile_without_accounts("sight-sign-in", root, false);
+    let fixture = |root: &Path| profile_without_accounts("sight-sign-in", root, true);
     let mut low = Low::over(fixture, ready(), cx);
+    low.cx.update(|window, _| window.activate_window());
     let stood = low.place(BUTTON);
     low.enter();
     assert!(low.cx.debug_bounds("sign-in-cancel-running").is_some());
+    // A code picked up scrolls the page, which the step comes back to.
+    low.cx
+        .write_to_clipboard(gpui::ClipboardItem::new_string("example#code".into()));
+    low.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    low.settle();
+    assert!(low.in_window("sign-in-send-picked"));
     low.cx.simulate_keystrokes("escape");
     low.settle();
     assert!(low.cx.debug_bounds("sign-in-cancel-running").is_none());

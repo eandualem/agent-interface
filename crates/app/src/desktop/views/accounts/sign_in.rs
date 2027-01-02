@@ -1263,6 +1263,8 @@ impl Dialog {
             }
             cx.emit(Ended::SignedIn { account });
             if let Some((account, runtime)) = users {
+                // A new question is read from its top.
+                self.scroll.set_offset(Default::default());
                 self.stage = Stage::Users(Users {
                     runtime,
                     account,

@@ -958,6 +958,8 @@ impl Form {
             return;
         };
         let shown = self.shown.clone();
+        // A code picked up moves the page the guide comes back to.
+        let stood = self.scroll.offset();
         let sign_in = cx.new(|cx| {
             FirstSignIn::new(
                 connection,
@@ -973,10 +975,11 @@ impl Form {
         let ended = cx.subscribe_in(
             &sign_in,
             window,
-            |form, sign_in, _: &SignInEnded, window, cx| {
+            move |form, sign_in, _: &SignInEnded, window, cx| {
                 // Another workspace may have them by now.
                 let keys = sign_in.read(cx).has_keys(window, cx);
                 form.signing_in = None;
+                form.scroll.set_offset(stood);
                 // However it ended: Start follows once Core says the tool has
                 // an account, as it does after a cancel that came too late.
                 form.read_accounts(cx);
