@@ -464,8 +464,8 @@ impl Book {
 
     /// Take in `run` as the push stream gave it at `came`, between list reads. One
     /// that ended stays ended, one still to read back too, and one asked to stop stays
-    /// asked, whatever an older frame says of it. Whether it is too old to show,
-    /// [`Self::expire`] says.
+    /// asked, whatever an older frame says of it. Nor does one that runs wait again.
+    /// Whether it is too old to show, [`Self::expire`] says.
     pub fn apply(&mut self, run: Run, came: Instant) {
         let id = &run.run_id;
         if run.is_active() {
@@ -482,9 +482,10 @@ impl Book {
                 self.away = self.away.map(|_| Duration::ZERO);
             }
             match self.runs.active.iter_mut().find(|held| &held.run_id == id) {
-                // From before the stop, which a list read had already told of.
+                // From before the stop or the start, which a list read had already told of.
                 Some(held)
-                    if held.stop_requested_at.is_some() && run.stop_requested_at.is_none() => {}
+                    if held.stop_requested_at.is_some() && run.stop_requested_at.is_none()
+                        || held.state == "running" && run.state == "queued" => {}
                 Some(held) => *held = run,
                 None => self.runs.active.push(run),
             }
