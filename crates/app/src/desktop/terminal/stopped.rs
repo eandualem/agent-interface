@@ -6,6 +6,7 @@ use super::{CardPressed, Detach, LiveTerminal, retry::Ended};
 use crate::desktop::{
     components::{self as ui, Scrolling as _},
     design::{self, colors, tokens},
+    held,
     pane_cards::{cli_mark, runtime_name},
     views,
 };
@@ -663,10 +664,13 @@ impl LiveTerminal {
             .on_key_down(
                 cx.listener(|terminal, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        terminal.card.menu = None;
-                        terminal.focus_terminal(window, cx);
+                        // Held on, it has closed what lay over the menu.
+                        if !held::is_held(event) {
+                            terminal.card.menu = None;
+                            terminal.focus_terminal(window, cx);
+                            cx.notify();
+                        }
                         cx.stop_propagation();
-                        cx.notify();
                     }
                 }),
             )
@@ -695,7 +699,11 @@ impl LiveTerminal {
 
 #[cfg(all(test, not(feature = "skip-shell-tests")))]
 mod tests {
-    use crate::desktop::tests::{BrowserHarness, FakeReply};
+    use crate::desktop::{
+        held,
+        settings_profiles::Origin,
+        tests::{BrowserHarness, FakeReply},
+    };
     use agent_interface_model::{Attachment, Direction};
     use agent_interface_roster::{AgentDetails, Machine, Snapshot};
     use gpui::{
@@ -862,6 +870,57 @@ mod tests {
         assert_eq!(open, Some(true), "the menu is open with the keys");
         assert_eq!(closed, None, "Escape closes it");
         assert_eq!(asked, None);
+    }
+
+    /// Settings opens over the menu, and the Escape that closes it is held on.
+    #[gpui::test]
+    fn an_escape_held_on_from_settings_leaves_the_menu(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = stopped("held-over-start-menu", cx);
+        // Its first frame forgets the CLIs, and a read of them begins.
+        drawn(&mut vcx, "stopped-card");
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        terminal.update(&mut vcx, |terminal, cx| {
+            terminal.card.reading = None;
+            terminal.card.runtime = Some("codex".into());
+            terminal.card.clis = Some(vec![("claude".into(), "Claude Code".into())]);
+            cx.notify();
+        });
+        click(&mut vcx, "start-agent");
+        drawn(&mut vcx, "start-menu");
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_settings(Origin::capture(cx), window, cx);
+            })
+            .unwrap();
+        let settle = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+        };
+        settle(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        settle(&mut vcx);
+        let settings = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.settings.is_some())
+            .unwrap();
+        let menu = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                let menu = terminal.read(cx).card.menu.as_ref();
+                menu.map(|menu| menu.focus.is_focused(window))
+            })
+        };
+        held::repeat_escape(&mut vcx);
+        let held_on = menu(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        let pressed = menu(&mut vcx);
+        harness.close(&mut vcx);
+        assert!(!settings, "Escape closes Settings");
+        assert_eq!(held_on, Some(true), "the menu stays, with the keys");
+        assert_eq!(pressed, None, "an Escape of its own closes it");
     }
 
     /// A start whose machine is slow to answer says so while it waits, and why
