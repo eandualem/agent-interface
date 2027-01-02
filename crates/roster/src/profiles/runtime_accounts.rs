@@ -1008,6 +1008,10 @@ pub struct Changed {
 /// How long a change that runs nothing long may wait for Core to answer.
 const ACCOUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The same for installing a CLI: Core gives the machine ten seconds to begin
+/// and ten more to report it.
+const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long removing an account may wait: Core checks the login on its
 /// machine, then deletes it, each allowed up to 180 seconds for OpenCode.
 const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(370);
@@ -1075,13 +1079,15 @@ impl Connection {
     }
 
     /// Ask Core to install `runtime`'s CLI on `machine` with its official
-    /// installer, where [`Pool::can_install`]. Core answers at once, with the
-    /// snapshot revision that shows it; one under way already is not begun
-    /// again. How it goes arrives as a change. Runs on an I/O worker.
+    /// installer, where [`Pool::can_install`]. Core answers once the machine
+    /// has reported it, with a snapshot revision that shows the try, under way
+    /// or already over; one under way already is not begun again. How it goes
+    /// arrives as a change. Runs on an I/O worker.
     pub fn install_cli(&self, machine: &str, runtime: &str) -> Result<u64, Failure> {
         let path = accounts_path(machine, "/install")?;
         let path = format!("{path}&runtime={}", encode(runtime));
-        let response = self.account_send("POST", &path, Some(serde_json::json!({})), None)?;
+        let body = Some(serde_json::json!({}));
+        let response = self.account_send_within("POST", &path, body, None, INSTALL_WAIT)?;
         decode_object::<Refreshing>(&response.body).map(|answer| answer.revision)
     }
 
