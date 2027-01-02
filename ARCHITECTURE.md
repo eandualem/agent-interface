@@ -1738,6 +1738,9 @@ with an SSH grant or a recent refusal, the same poll refreshes the agent's
 detail. A refusal can change without a revision increase. An overview that
 omits it preserves the last report for that registration until a detail or
 change reply clears it, and so for SSH grants, which the overview never lists.
+That there are none is said only while one of those replies, read whole at the
+overview's revision, tells so; otherwise the row says that SSH isn't read yet.
+Grants once read stay shown until the next such reply.
 With `runtime_extras_v1` or `development_access_v1`, machine-dependent settings
 can change without a revision increase too. The pane then also reads the selected agent's record on an
 `agent.access` event at the revision shown, when the overview changes its live

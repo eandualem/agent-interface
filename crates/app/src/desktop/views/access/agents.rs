@@ -2815,15 +2815,21 @@ pub(super) fn fold_summary(
             if docker {
                 parts.push("Docker".to_owned());
             }
+            // The list of agents names no sign-in, so that there is none is said
+            // only from the agent's own record, and while that isn't in doubt.
+            let known = access.ssh_known && access.complete();
             match count {
+                0 if !known => parts.push("SSH not read yet".to_owned()),
                 0 => {}
                 1 => parts.push("1 SSH sign-in".to_owned()),
                 n => parts.push(format!("{n} SSH sign-ins")),
             }
             if parts.is_empty() {
                 Said::new("None", Summary::Quiet)
-            } else {
+            } else if docker || count > 0 {
                 Said::new(parts.join(", "), Summary::Plain)
+            } else {
+                Said::new(parts.join(", "), Summary::Quiet)
             }
         }
         Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {

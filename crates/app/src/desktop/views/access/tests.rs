@@ -3295,6 +3295,150 @@ fn a_slow_record_holds_the_poll_and_a_failed_one_is_read_again(cx: &mut gpui::Te
     h.finish();
 }
 
+/// What the closed row Docker and SSH says of `name`.
+fn docker_row(model: &model::Model, name: &str) -> String {
+    let agent = model.agent(name).expect("a listed agent");
+    let said = agents::fold_summary(agents::Fold::Docker, agent, model, false).unwrap();
+    // A narrow pane cuts a note away first.
+    assert_eq!(said.note, None);
+    said.value
+}
+
+/// The list names no SSH sign-in, so none is claimed from it alone: not while
+/// the agent's own record is being read, nor once that read failed.
+#[gpui::test]
+fn no_ssh_sign_in_is_claimed_until_the_agents_own_record_was_read(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "ssh-unread", r#"{"items":[]}"#);
+    h.settle();
+    let path = "/api/agents/reviewer/access";
+    let said = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                docker_row(pane.model.as_ref().unwrap(), "reviewer")
+            })
+            .unwrap()
+    };
+    let unread = "SSH not read yet";
+
+    h.core.route("GET", path, FakeReply::raw(500, ""));
+    let (answer, gate) = futures::channel::oneshot::channel();
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.record_gates.push_back(gate);
+            pane.select_agent("reviewer".into(), window, cx)
+        })
+        .unwrap();
+    drive_until_request(&h.core, &mut h.visual, cursor, "GET", path, TEST_TIMEOUT);
+    let reading = |pane: &Pane, _: &gpui::App| pane.records_reading.contains("reviewer");
+    assert!(h.window.read_with(&h.visual, reading).unwrap());
+    assert_eq!(said(&h), unread, "while it is read");
+    answer.send(()).unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.is_reading() && pane.records_reading.is_empty() && pane.record_retry.is_some()
+    });
+    assert_eq!(said(&h), unread, "after the read failed");
+
+    h.core.route("GET", path, FakeReply::ok(&h.reviewer_access));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.model
+            .as_ref()
+            .and_then(|model| model.agent("reviewer"))
+            .is_some_and(|agent| !agent.access.consequences.is_empty())
+    });
+    assert_eq!(said(&h), "None", "once it was read");
+    h.finish();
+}
+
+#[test]
+fn what_docker_and_ssh_says_follows_the_record_it_was_read_from() {
+    use agent_interface_roster::profiles::access::{Agent, Overview};
+
+    let detail: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
+    ))
+    .unwrap();
+    // The record with these grants, at this revision.
+    let record = |grants: Value, revision: u64| -> AgentAccess {
+        let mut record = detail.clone();
+        record["execution_access"]["grants"] = grants;
+        record["revision"] = json!(revision);
+        serde_json::from_value(record).unwrap()
+    };
+    let list = |registration: &str, grants: Value, revision: u64| {
+        let mut access = record(grants, revision);
+        access.consequences.clear();
+        access.ssh_last_refusal = None;
+        Overview {
+            agents: vec![Agent {
+                name: "deployer".into(),
+                registration_id: Some(registration.into()),
+                access,
+                ..Agent::default()
+            }],
+        }
+    };
+    let docker = json!([{
+        "id": "g-docker",
+        "grant": { "kind": "docker" },
+        "status": "active_in_launch",
+        "agent_machine": null,
+        "agent_machine_name": null,
+        "granted_at": "2026-12-19T10:00:00Z",
+        "granted_by": null,
+        "status_detail": null
+    }]);
+    let ssh = detail["execution_access"]["grants"].clone();
+    let none = || json!([]);
+    let said = |model: &model::Model| docker_row(model, "deployer");
+
+    let mut model = model::Model::default();
+    model.read_overview(list("first", none(), 1));
+    assert_eq!(said(&model), "SSH not read yet");
+    // What the list does name is said, and what it leaves out beside it.
+    model.read_overview(list("first", docker.clone(), 2));
+    assert_eq!(said(&model), "Docker, SSH not read yet");
+    // A reply that can't be read, whole or in its grants, tells nothing of them.
+    assert!(model.apply_for("deployer", None));
+    assert_eq!(said(&model), "Docker, SSH not read yet");
+    assert!(model.apply_access(record(json!("unreadable"), 2)));
+    assert_eq!(said(&model), "SSH not read yet");
+
+    assert!(model.apply_access(record(docker.clone(), 2)));
+    assert_eq!(said(&model), "Docker");
+    assert!(model.apply_access(record(none(), 3)));
+    assert_eq!(said(&model), "None");
+    // A later list leaves it as read, but one with a change since may have a
+    // sign-in to tell of.
+    model.read_overview(list("first", none(), 3));
+    assert_eq!(said(&model), "None");
+    model.read_overview(list("first", none(), 4));
+    assert_eq!(said(&model), "SSH not read yet");
+    // Nor does it outlast a change whose outcome isn't known.
+    assert!(model.apply_access(record(none(), 4)));
+    assert_eq!(said(&model), "None");
+    assert!(model.apply_for("deployer", None));
+    assert_eq!(said(&model), "SSH not read yet");
+    // Those that were read stay until the record is read again.
+    assert!(model.apply_access(record(ssh, 5)));
+    assert_eq!(said(&model), "5 SSH sign-ins");
+    model.read_overview(list("first", none(), 6));
+    assert_eq!(said(&model), "5 SSH sign-ins");
+    // Another agent under the same name is not the one that was read, whether
+    // the list tells of it or, before the list, a record.
+    model.read_overview(list("second", none(), 1));
+    assert_eq!(said(&model), "SSH not read yet");
+    assert!(model.apply_access(record(none(), 1)));
+    assert_eq!(said(&model), "None");
+    model.mark_registration_mismatched("deployer", "second".into(), 0);
+    assert_eq!(said(&model), "SSH not read yet");
+    model.read_overview(list("second", none(), 1));
+    assert_eq!(said(&model), "SSH not read yet");
+}
+
 #[test]
 fn a_docker_grant_says_what_core_says_of_it_before_its_risk() {
     let entry = |detail: Value| -> agent_interface_roster::profiles::access::GrantEntry {
