@@ -511,15 +511,6 @@ fn no_browsers_is_not_said_while_an_agent_has_one_not_read_yet(cx: &mut gpui::Te
     h.select("reviewer");
     h.open_fold(agents::Fold::Browsers);
     assert_eq!(said(&h), ["No browsers yet."]);
-
-    // The Browsers tab stands for every agent.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.show(Shown::Browsers, window, cx);
-        })
-        .unwrap();
-    draw_window(&mut h.visual);
-    assert_eq!(said(&h), ["A browser not read yet."]);
     h.finish();
 }
 

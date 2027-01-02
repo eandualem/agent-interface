@@ -328,20 +328,6 @@ pub(super) fn grants(agent: &Agent) -> &[GrantEntry] {
     &agent.access.execution_access.grants
 }
 
-/// What stands in place of the browsers while none is listed. Until they are
-/// read that does not mean none, nor while one of `agents`, whose access is
-/// shown with them, has one that the list does not name yet.
-pub(super) fn no_browsers(model: &Model, agents: &[Agent]) -> &'static str {
-    let has_one = |entry: &GrantEntry| matches!(entry.grant, Grant::Browser { .. });
-    if !model.browsers_read {
-        "The browsers have not been read yet."
-    } else if agents.iter().flat_map(grants).any(has_one) {
-        "A browser not read yet."
-    } else {
-        "No browsers yet."
-    }
-}
-
 /// How many browsers the agent may use: those given to it whole, and those
 /// given site by site where it may use a site, as last read.
 pub(super) fn browsers(model: &Model, agent: &Agent) -> usize {
@@ -1293,17 +1279,11 @@ impl Model {
         }
     }
 
-    /// Leave out a browser that was deleted, with its sites and what agents
-    /// were given of it: another made later may take its ID.
+    /// Leave out a browser that was deleted, with its sites: another made
+    /// later may take its ID.
     pub fn remove_browser(&mut self, id: &str) {
         self.browsers.items.retain(|b| b.id != id);
         self.sites.remove(id);
-        for agent in &mut self.overview.agents {
-            let grants = &mut agent.access.execution_access.grants;
-            grants.retain(
-                |entry| !matches!(&entry.grant, Grant::Browser { browser, .. } if browser == id),
-            );
-        }
     }
 
     /// Show who the agent `name` acts as on GitHub as Core returned it.
@@ -2066,21 +2046,9 @@ mod tests {
         // A failed read keeps the sites last read.
         assert!(!model.read_sites(vec![(browser.id.clone(), None)]));
         assert_eq!(Filter::Browser.count(&model), 2);
-        // A browser deleted takes its sites and its grants along.
-        let given = Grant::Browser {
-            machine: None,
-            machine_name: None,
-            browser: browser.id.clone(),
-        };
-        model.overview.agents[0].access.execution_access.grants =
-            vec![grant_entry("g", given, GrantStatus::ActiveInLaunch)];
-        model.browsers_read = true;
+        // A browser deleted takes its sites along.
         model.remove_browser(&browser.id);
         assert!(model.sites.is_empty());
-        assert_eq!(
-            no_browsers(&model, &model.overview.agents),
-            "No browsers yet."
-        );
     }
 
     #[test]

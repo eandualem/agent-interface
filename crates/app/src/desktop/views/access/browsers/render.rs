@@ -3,7 +3,7 @@
 
 use super::super::choice_id;
 use super::*;
-use crate::desktop::{components::Scrolling as _, views::selection};
+use crate::desktop::components::Scrolling as _;
 
 impl Pane {
     pub(in crate::desktop::views::access) fn browsers_view(&self, cx: &mut Context<Self>) -> Div {
@@ -35,11 +35,11 @@ impl Pane {
                             .text_color(colors().muted),
                         &t.text.row,
                     )
-                    .child(selection::text(
-                        self,
-                        model::no_browsers(model, &model.overview.agents),
-                        cx,
-                    )),
+                    .child(if model.browsers_read {
+                        "No browsers yet."
+                    } else {
+                        "The browsers have not been read yet."
+                    }),
                 ),
             );
         }

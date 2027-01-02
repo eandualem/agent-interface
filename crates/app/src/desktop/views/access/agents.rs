@@ -1866,7 +1866,16 @@ impl Pane {
         let now = chrono::Local::now().fixed_offset();
         let mut card = fold_card();
         if items.is_empty() {
-            let words = model::no_browsers(model, std::slice::from_ref(agent));
+            // None listed does not mean none until the browsers are read, nor
+            // while the agent has one that the list does not name yet.
+            let has_one = |entry: &GrantEntry| matches!(entry.grant, Grant::Browser { .. });
+            let words = if !model.browsers_read {
+                "The browsers have not been read yet."
+            } else if model::grants(agent).iter().any(has_one) {
+                "A browser not read yet."
+            } else {
+                "No browsers yet."
+            };
             let words = selection::text(self, words, cx).text_color(c.muted);
             if !model.browsers_read {
                 return card.child(line(true).child(words));
