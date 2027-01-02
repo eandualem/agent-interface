@@ -2772,12 +2772,12 @@ pub(super) fn fold_summary(
             let browsers: Vec<(&str, Option<String>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
-                    Grant::Browser { browser, .. } => model
-                        .browsers
-                        .items
-                        .iter()
-                        .find(|b| &b.id == browser)
-                        .map(|b| (b.name.as_str(), None)),
+                    Grant::Browser { browser, .. } => {
+                        // The list of browsers can be older than the agent's record.
+                        let listed = model.browsers.items.iter().find(|b| &b.id == browser);
+                        let name = listed.map_or("A browser not read yet", |b| b.name.as_str());
+                        Some((name, None))
+                    }
                     _ => None,
                 })
                 .chain(model.browsers.items.iter().filter_map(|browser| {
@@ -2912,17 +2912,9 @@ pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'stati
                 || access.live_mode != Some(mode)
         });
     let reaches = match (mode, next_start_only) {
-        // What a machine opens to all its agents isn't listed here, so it is named.
-        (Mode::Sandboxed, next) => {
-            let lead = if next {
-                "From its next start, OS-confined"
-            } else {
-                "OS-confined"
-            };
-            format!(
-                "{lead} to its workspace, the grants below and the folders its machine opens to all its agents."
-            )
-        }
+        // Not what that leaves open to it: this can't know all of it.
+        (Mode::Sandboxed, false) => "Runs with OS confinement.".to_owned(),
+        (Mode::Sandboxed, true) => "From its next start, runs with OS confinement.".to_owned(),
         (Mode::Unsandboxed, _) => {
             let lead = if next_start_only {
                 "From its next start, runs"

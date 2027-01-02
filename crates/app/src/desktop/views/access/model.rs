@@ -1967,6 +1967,26 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_that_an_agent_has_is_said_before_the_list_names_it() {
+        use super::super::agents::{Fold, fold_summary};
+        let mut web = agent("web", None, None, Mode::Sandboxed);
+        let model = Model {
+            browsers_read: true,
+            ..Model::default()
+        };
+        let said = |agent: &Agent| fold_summary(Fold::Browsers, agent, &model, false);
+        assert_eq!(said(&web).unwrap().value, "None");
+        let browser = Grant::Browser {
+            machine: None,
+            machine_name: None,
+            browser: "new".into(),
+        };
+        web.access.execution_access.grants =
+            vec![grant_entry("g", browser, GrantStatus::ActiveInLaunch)];
+        assert_eq!(said(&web).unwrap().value, "A browser not read yet");
+    }
+
+    #[test]
     fn site_access_counts_as_using_the_browser() {
         let on = |name: &str, machine: &str| Agent {
             machine: Some(Machine {
