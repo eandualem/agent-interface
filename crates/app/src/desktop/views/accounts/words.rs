@@ -880,6 +880,10 @@ pub(super) fn sign_in_reason(pool: &Pool, name: &str, local: bool) -> Option<Str
 /// Core's reason, or the CLI and the machine alone when a Core too old to
 /// give one is asked.
 pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
+    // It is missing, whatever else Core says of a sign-in from here.
+    if pool.can_install() {
+        return reason_words("not_installed", pool, &on_machine(name, local));
+    }
     sign_in_reason(pool, name, local)
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
 }

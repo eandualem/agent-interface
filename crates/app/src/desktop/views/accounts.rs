@@ -326,7 +326,7 @@ pub(in crate::desktop) struct Pane {
     /// Whether tracked restarts on offline machines are being polled now.
     polling_offline_restarts: bool,
     /// The sign-in dialog, while open.
-    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
+    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 4])>,
     /// Changes to an account just added, sent one after another once its
     /// machine's snapshot shows the last.
     pinning: Option<Pinning>,
@@ -1718,6 +1718,10 @@ impl Pane {
                 pane.read(machine, cx);
             }
         });
+        // Kept here too: the dialog may be closed before a read shows it.
+        let awaited = cx.subscribe(&dialog, |pane, _, awaited: &sign_in::Awaited, cx| {
+            pane.announced(&awaited.0, awaited.1, cx);
+        });
         let keys = cx.subscribe_in(
             &dialog,
             window,
@@ -1728,7 +1732,7 @@ impl Pane {
                 }
             },
         );
-        self.sign_in = Some((dialog, [ended, keys, picked]));
+        self.sign_in = Some((dialog, [ended, keys, awaited, picked]));
         cx.notify();
     }
 

@@ -9,7 +9,7 @@ fn machine(revision: u64, install: Value, there: bool) -> FakeReply {
     } else {
         json!({
             "reason": "not_installed",
-            "remote_sign_in_reason": "not_installed",
+            "remote_sign_in_reason": null,
             "install": {"supported": true, "reason": null}
         })
     };
@@ -89,6 +89,8 @@ fn a_missing_cli_is_installed_where_it_is_wanted_and_then_signed_in_to(
     let text = said(&harness, &dialog);
     assert!(text.contains("Installing OpenCode on Linux…"), "{text}");
     assert!(!text.contains("isn’t installed"), "{text}");
+    // Nor can it be asked for in a dialog opened anew before it shows.
+    harness.read(|_, cx| assert!(!accounts.read(cx).writable(PEER)));
     assert_eq!(harness.posts(since), 1);
 
     // It failed: why, what the installer wrote, and once more.
@@ -209,6 +211,7 @@ fn a_cli_installed_meanwhile_takes_no_choice_from_the_owner(cx: &mut gpui::TestA
     // Gone on with, and a sign-in of it is in the way: what is ended and
     // started again stays this CLI's.
     install(&mut harness, 5);
+    read_again(&mut harness, machine(6, json!({"state": "running"}), false));
     let starts = remote_path("/sign-ins");
     let running = json!({"detail": {"code": "conflict", "reason": "sign_in_running",
         "message": "Finish the active sign-in."}});
@@ -248,6 +251,7 @@ fn a_late_answer_leaves_what_a_read_showed_and_a_newer_try_alone(cx: &mut gpui::
             dialog.update(cx, |dialog, _| {
                 let asked = super::super::Asked {
                     ask,
+                    from: dialog.revision,
                     shown_from: None,
                 };
                 dialog.installs.insert("opencode".into(), asked);
@@ -257,12 +261,24 @@ fn a_late_answer_leaves_what_a_read_showed_and_a_newer_try_alone(cx: &mut gpui::
     let failed = json!({"state": "failed", "reason": "download_failed",
         "detail": "curl: (6) Could not resolve host: opencode.ai"});
     asked(&mut harness, 1);
-    read_again(&mut harness, machine(4, failed, false));
+    read_again(&mut harness, machine(4, failed.clone(), false));
     lost(&mut harness, 1);
     assert!(said(&harness, &dialog).contains("Could not resolve host"));
 
-    // The same of a try that runs when the first one's answer comes.
+    // Failed once more in the same way, read after the answer was lost or
+    // before.
     asked(&mut harness, 2);
+    lost(&mut harness, 2);
+    assert!(!said(&harness, &dialog).contains("Could not resolve host"));
+    read_again(&mut harness, machine(5, failed.clone(), false));
+    assert!(said(&harness, &dialog).contains("Could not resolve host"));
+    asked(&mut harness, 3);
+    read_again(&mut harness, machine(6, failed, false));
+    lost(&mut harness, 3);
+    assert!(said(&harness, &dialog).contains("Could not resolve host"));
+
+    // The same of a try that runs when the first one's answer comes.
+    asked(&mut harness, 4);
     lost(&mut harness, 1);
     let text = said(&harness, &dialog);
     assert!(text.contains("Installing OpenCode on Linux…"), "{text}");

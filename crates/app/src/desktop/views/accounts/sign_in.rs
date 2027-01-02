@@ -63,7 +63,12 @@ pub(super) struct FieldClosed(pub gpui::FocusHandle);
 /// sign-in starts: the pane reads it and gives its accounts back.
 pub(super) struct Picked(pub String);
 
+/// The machine whose accounts Core will show, from this revision on, as
+/// changed by what the dialog asked for.
+pub(super) struct Awaited(pub String, pub u64);
+
 impl EventEmitter<Ended> for Dialog {}
+impl EventEmitter<Awaited> for Dialog {}
 impl EventEmitter<FieldClosed> for Dialog {}
 impl EventEmitter<Picked> for Dialog {}
 
@@ -88,8 +93,12 @@ enum Installing {
     Offered,
     /// Under way.
     Running,
-    /// It failed and can be asked for again; what its installer wrote last.
-    Failed(Option<String>),
+    /// It failed and can be asked for again: Core's reason, and what its
+    /// installer wrote last.
+    Failed {
+        reason: Option<String>,
+        detail: Option<String>,
+    },
 }
 
 /// One ask to install a CLI, as long as no read shows what became of it.
@@ -97,8 +106,19 @@ enum Installing {
 struct Asked {
     /// Which one: a late answer to an earlier ask says nothing of this one.
     ask: u64,
+    /// The revision read when it was asked for.
+    from: u64,
     /// The revision that shows it, once Core has said it.
     shown_from: Option<u64>,
+}
+
+/// Why an ask to install a CLI wasn't taken, or may not have been.
+#[derive(Debug)]
+struct Refused {
+    why: String,
+    /// The revision read when it was asked for, where the answer was lost: a
+    /// later one tells what became of it.
+    lost_from: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -220,7 +240,9 @@ pub(super) struct Dialog {
     asks: u64,
     /// Why Core didn't take the last ask to install a CLI, until a read shows
     /// that installing it stands elsewhere.
-    refused: BTreeMap<String, String>,
+    refused: BTreeMap<String, Refused>,
+    /// The revision of the picked machine's accounts as last taken.
+    revision: u64,
     /// The CLI last asked to be installed: chosen once it is there, unless
     /// the owner chose or went on with another.
     wanted: Option<String>,
@@ -622,6 +644,7 @@ impl Dialog {
             installs: BTreeMap::new(),
             asks: 0,
             refused: BTreeMap::new(),
+            revision: 0,
             wanted: None,
             runtime,
             scoped,
@@ -700,7 +723,7 @@ impl Dialog {
             choice.runtime == runtime
                 && matches!(
                     self.installing(choice),
-                    Some(Installing::Offered | Installing::Failed(_))
+                    Some(Installing::Offered | Installing::Failed { .. })
                 )
         };
         if self.stage != Stage::Choose
@@ -714,6 +737,7 @@ impl Dialog {
         let ask = self.asks;
         let asked = Asked {
             ask,
+            from: self.revision,
             shown_from: None,
         };
         self.installs.insert(runtime.clone(), asked);
@@ -750,12 +774,18 @@ impl Dialog {
             return;
         };
         match answer {
-            Ok(revision) => asked.shown_from = Some(revision),
-            // Lost, it may have begun: the read says so then.
+            Ok(revision) => {
+                asked.shown_from = Some(revision);
+                cx.emit(Awaited(self.machine().to_owned(), revision));
+            }
             Err(failure) => {
+                let lost_from = lost(&failure).then_some(asked.from);
                 self.installs.remove(&runtime);
-                let why = self.refusal(failure);
-                self.refused.insert(runtime, why);
+                // Lost, it may have begun: a later read says so then.
+                if lost_from.is_none_or(|from| self.revision <= from) {
+                    let why = self.refusal(failure);
+                    self.refused.insert(runtime, Refused { why, lost_from });
+                }
             }
         }
         cx.emit(Picked(self.machine().to_owned()));
@@ -768,7 +798,10 @@ impl Dialog {
             return Some(Installing::Running);
         }
         if self.refused.contains_key(&choice.runtime) {
-            return Some(Installing::Failed(None));
+            return Some(Installing::Failed {
+                reason: None,
+                detail: None,
+            });
         }
         choice.install.clone()
     }
@@ -781,6 +814,7 @@ impl Dialog {
         }
         self.refused
             .get(&choice.runtime)
+            .map(|refused| &refused.why)
             .or(choice.unavailable.as_ref())
             .cloned()
     }
@@ -870,8 +904,12 @@ impl Dialog {
         self.sync_labels(snapshot);
         let now = choices(snapshot, &self.place.name, self.here());
         let before = std::mem::replace(&mut self.choices, now);
-        self.refused.retain(|runtime, _| {
-            install_of(&before, runtime) == install_of(&self.choices, runtime)
+        self.revision = snapshot.revision;
+        self.refused.retain(|runtime, refused| {
+            refused
+                .lost_from
+                .is_none_or(|from| snapshot.revision <= from)
+                && install_of(&before, runtime) == install_of(&self.choices, runtime)
         });
         // A scoped request stays on that CLI even if the new target lacks it.
         if !self.read && !self.scoped {
@@ -2412,7 +2450,10 @@ fn installing(pool: &Pool) -> Option<Installing> {
     pool.can_install().then(|| match &pool.install {
         None => Installing::Offered,
         Some(Install::Running) => Installing::Running,
-        Some(Install::Failed { detail, .. }) => Installing::Failed(detail.clone()),
+        Some(Install::Failed { reason, detail }) => Installing::Failed {
+            reason: reason.clone(),
+            detail: detail.clone(),
+        },
     })
 }
 
@@ -2789,7 +2830,7 @@ impl Dialog {
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let label = match install {
             Installing::Offered => "Install",
-            Installing::Failed(_) => "Try again",
+            Installing::Failed { .. } => "Try again",
             Installing::Running => return None,
         };
         let (selector, runtime) = (format!("sign-in-install-{runtime}"), runtime.to_owned());
@@ -2806,7 +2847,11 @@ impl Dialog {
 
     /// What a CLI's installer wrote last, where it failed.
     fn install_detail(&self, install: &Installing, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let Installing::Failed(Some(detail)) = install else {
+        let Installing::Failed {
+            detail: Some(detail),
+            ..
+        } = install
+        else {
             return None;
         };
         let (t, c) = (tokens(), colors());
