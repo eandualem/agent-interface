@@ -593,6 +593,35 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
     assert_eq!(book.finished_ids(), [THIRD, REVIEW, BUILD]);
 }
 
+/// Runs that can't be listed don't look current for longer because the profile's home
+/// was away for a while: only that while doesn't count.
+#[test]
+fn runs_are_as_old_after_the_home_was_away_as_before() {
+    let second = Duration::from_secs(1);
+    let at = Instant::now();
+    let (left, back) = (at + 20 * second, at + 80 * second);
+    // Listed before the home was away, or while it was.
+    for (listed, stale_at) in [(at, back + 10 * second), (left + 5 * second, back + STALE)] {
+        let mut book = Book::default();
+        let run: Run = serde_json::from_value(fixture("run")).unwrap();
+        let away = || Some(Error::HomeMoving { retry_after: 10 });
+        if listed < left {
+            book.apply(run.clone(), listed);
+        }
+        book.age_at(away(), left);
+        if listed > left {
+            book.apply(run, listed);
+        }
+        book.age_at(away(), left + STALE);
+        book.age_at(None, back);
+        assert!(!book.runs().stale, "their own list comes after the roster");
+        book.age_at(Some(Error::Unavailable), stale_at - second);
+        assert!(!book.runs().stale, "too early");
+        book.age_at(Some(Error::Unavailable), stale_at);
+        assert!(book.runs().stale, "shown as current for too long");
+    }
+}
+
 /// A worker whose source went while it took in what the stream told asks for nothing.
 #[test]
 fn a_book_reads_no_list_once_its_source_is_gone() {
